@@ -1,0 +1,665 @@
+{
+ "default_output_type": "INT96",
+ "default_rebase_mode": "CORRECTED",
+ "footers": {
+  "CORRECTED": {
+   "keys": {
+    "org.apache.spark.version": "4.2.0"
+   },
+   "schema": "message spark_schema {\n  required int96 ts;\n}"
+  },
+  "EXCEPTION": {
+   "keys": {
+    "org.apache.spark.version": "4.2.0"
+   },
+   "schema": "message spark_schema {\n  required int96 ts;\n}"
+  },
+  "LEGACY": {
+   "keys": {
+    "org.apache.spark.legacyINT96": "",
+    "org.apache.spark.timeZone": "Asia/Kolkata",
+    "org.apache.spark.version": "4.2.0"
+   },
+   "schema": "message spark_schema {\n  required int96 ts;\n}"
+  }
+ },
+ "nested": {
+  "keys": {
+   "org.apache.spark.version": "4.2.0"
+  },
+  "schema": "message spark_schema {\n  required int32 id;\n  required group a (LIST) {\n    repeated group list {\n      optional int96 element;\n    }\n  }\n  required group st {\n    required int96 x;\n    required int64 n (TIMESTAMP(MICROS,false));\n  }\n  required group m (MAP) {\n    repeated group key_value {\n      required binary key (STRING);\n      required int96 value;\n    }\n  }\n}"
+ },
+ "spark": "4.2.0",
+ "values": [
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000019152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000018152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "a0bd17d4620300009fd51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000052441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "CORRECTED",
+   "zone": "UTC"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000019152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000019152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "a0bd17d462030000a4d51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "000000000000000050441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "LEGACY",
+   "zone": "UTC"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "EXCEPTION",
+   "zone": "UTC"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000000000000000019152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000000000000000018152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "a0bd17d4620300009fd51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000000000000000052441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "CORRECTED",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18c8d82a194e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000057d34701000019152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000057d34701000019152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "a0bd6ea7aa040000a4d51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "000057d34701000050441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "LEGACY",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "EXCEPTION",
+   "zone": "Asia/Kolkata"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "000000000000000019152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "000000000000000018152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "a0bd17d4620300009fd51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "000000000000000052441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "CORRECTED",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e0000acd92400",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00fc2841620000001a152300",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00fc2841620000001a152300",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "a0b94015c5030000a4d51f00",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00fc28416200000050441a00",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "LEGACY",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "002a595332290000d28a2500",
+   "instant": "2024-02-29T12:34:56.123456Z",
+   "micros": 1709210096123456,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "00000000000000008c3d2500",
+   "instant": "1970-01-01T00:00:00Z",
+   "micros": 0,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00008b3d2500",
+   "instant": "1969-12-31T23:59:59.999999Z",
+   "micros": -1,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "0000000000000000add92400",
+   "instant": "1900-01-01T00:00:00Z",
+   "micros": -2208988800000000,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1899-12-31T23:59:59.999999Z",
+   "micros": -2208988800000001,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-15T00:00:00Z",
+   "micros": -12219292800000000,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1582-10-14T00:00:00Z",
+   "micros": -12219379200000000,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "1000-01-01T01:02:03.000004Z",
+   "micros": -30610220276999996,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "error": "org.apache.spark.SparkUpgradeException: [INCONSISTENT_BEHAVIOR_CROSS_VERSION.WRITE_ANCIENT_DATETIME] You may get a different result due to the upgrading to Spark >= 3.0:\nwriting dates before 1582-10-15 or timestamps before 1900-01-01T00:00:00Z into Parquet INT96 files can be dangerous, as the files may be read by Spark 2.x or legacy versions of Hive later, which uses a legacy hybrid calendar that is different from Spark 3.0+'s Proleptic Gregorian calendar.\nSee more details in SPARK-31404.\nYou can set \"spark.sql.parquet.int96RebaseModeInWrite\" to \"LEGACY\" to rebase the datetime values w.r.t. the calendar difference during writing, to get maximum interoperability.\nOr set the config to \"CORRECTED\" to write the datetime values as it is, if you are sure that the written files will only be read by Spark 3.0+ or other systems that use Proleptic Gregorian calendar. SQLSTATE: 42K0B",
+   "instant": "0001-01-01T00:00:00Z",
+   "micros": -62135596800000000,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  },
+  {
+   "hex": "18fc4e91944e00002cfe5100",
+   "instant": "9999-12-31T23:59:59.999999Z",
+   "micros": 253402300799999999,
+   "mode": "EXCEPTION",
+   "zone": "America/Los_Angeles"
+  }
+ ]
+}

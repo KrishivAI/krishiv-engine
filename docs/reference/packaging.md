@@ -23,6 +23,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Google Pub/Sub sources and sinks | no | no | no | no | no | no | no | no |
 | RabbitMQ sources and sinks | no | no | no | no | no | no | no | no |
 | MQTT sources and sinks | no | no | no | no | no | no | no | no |
+| Apache Fluss sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
 | Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
@@ -110,6 +111,10 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### MQTT sources and sinks
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066).
+
+### Apache Fluss sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066).
 
 ### Change data capture sources
 
