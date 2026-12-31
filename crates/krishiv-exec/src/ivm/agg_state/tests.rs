@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::{
     AGG_STATE_V1, AGG_STATE_V2, AGG_STATE_V3, AggState, AggStateError, GroupState, IvmAggSpec,
-    emit_array,
+    double, emit_array,
 };
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, plain};
 
