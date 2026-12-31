@@ -2939,6 +2939,40 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A plan calling a WebAssembly UDF lists `wasm_udf` beside `python_udf` (the
+/// node that evaluates the call); a reader without it refuses the plan naming
+/// the feature, and a digest that is not 32 bytes is corrupt.
+#[test]
+fn a_wasm_udf_needs_its_feature() {
+    assert_eq!(message("wasm_udf").features, ["python_udf", "wasm_udf"]);
+    assert_eq!(Feature::WasmUdf.kind(), FeatureKind::Semantic);
+    let bytes = message("wasm_udf").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::WasmUdf),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["wasm_udf".to_owned()]
+        }
+    );
+    let mut m = message("wasm_udf");
+    let mut cut = 0;
+    for e in &mut m.exprs {
+        if let Some(pb::expr::Kind::Function(f)) = &mut e.kind
+            && let Some(pb::function::Id::WasmUdf(u)) = &mut f.id
+        {
+            u.digest.truncate(31);
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "no WebAssembly UDF in the case");
+    corrupt(&m, "a WebAssembly UDF digest that is not 32 bytes");
+}
+
 /// A Python UDF call with arguments passed by name also lists
 /// `python_udf_named_args`: a reader without it refuses the plan, which it
 /// would run with the arguments in the wrong places.
@@ -3138,6 +3172,36 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- a streaming query's source (stream_source) --------------------------
+
+/// A streaming source lists `stream_source` (semantic: a batch scan of the same source reads other rows), and a
+/// reader without it refuses the plan naming it.
+#[test]
+fn a_streaming_source_needs_stream_source() {
+    assert_eq!(Feature::StreamSource.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::StreamSource),
+    );
+    for name in ["stream_source_format", "stream_source_table"] {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "stream_source"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_source".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
 // ---- incremental stream nodes (ivm_v1) ------------------------------------
 
 const IVM_CASES: [&str; 6] = [
@@ -3188,6 +3252,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 k,
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamMatchJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
@@ -3264,6 +3329,38 @@ fn malformed_stream_nodes_are_refused() {
             }
         }),
         "a delta join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.inputs.truncate(1);
+            }
+        }),
+        "a match join of other than two inputs",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.inputs[1].keys.pop();
+            }
+        }),
+        "a match join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.join_type = pb::JoinType::Inner as i32;
+            }
+        }),
+        "a match join of a type that keeps no match count",
     );
     corrupt(
         corrupted("ivm_delta_scan", |k| {
@@ -3400,6 +3497,47 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// A match join of every join type that keeps match counts survives the codec under `ivm_match_join_v1`; the encoder
+/// refuses what the decoder calls corrupt.
+#[test]
+fn match_joins_survive_the_codec_or_are_refused() {
+    use krishiv_exec::JoinType;
+    assert_eq!(Feature::IvmMatchJoinV1.kind(), FeatureKind::Semantic);
+    for t in [
+        JoinType::LeftOuter,
+        JoinType::RightOuter,
+        JoinType::FullOuter,
+        JoinType::LeftSemi,
+        JoinType::LeftAnti,
+        JoinType::Existence,
+    ] {
+        let plan = plan_of(PhysNode::StreamMatchJoin(inventory::match_join(t)));
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(encode(&decode(&bytes).unwrap()).unwrap(), bytes, "{t:?}");
+    }
+    let refused = |j: krishiv_exec::physical::StreamMatchJoinPlan, expected: &str| {
+        let e = encode(&plan_of(PhysNode::StreamMatchJoin(j))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+    for t in [
+        JoinType::Inner,
+        JoinType::NullAwareAnti,
+        JoinType::RightSemi,
+        JoinType::RightAnti,
+    ] {
+        refused(
+            inventory::match_join(t),
+            "a match join of a type that keeps no match count",
+        );
+    }
+    let mut one = inventory::match_join(JoinType::LeftOuter);
+    one.inputs.truncate(1);
+    refused(one, "a match join of other than two inputs");
+    let mut short = inventory::match_join(JoinType::LeftOuter);
+    short.inputs[1].keys.pop();
+    refused(short, "a match join whose key lists differ in length");
 }
 
 /// Every join type a stream join has survives the codec.
@@ -4498,6 +4636,35 @@ fn a_connector_read_is_refused_at_encode() {
     );
 }
 
+/// A JDBC scan is refused at encode, so its password never travels in a plan (design 0.3.3 §2).
+#[test]
+fn a_jdbc_scan_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "password".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("password", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::files("JDBC", Vec::new(), options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "jdbc".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+}
+
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
@@ -4552,4 +4719,127 @@ fn an_unknown_binary_output_style_is_refused_at_encode() {
             "{style:?}"
         );
     }
+}
+
+// ---- the stream lookup join (lookup_join_v1) -------------------------------
+
+const LOOKUP_CASES: [&str; 3] = [
+    "lookup_join_ordered_cached",
+    "lookup_join_left_unordered",
+    "lookup_join_uncached",
+];
+
+/// Every lookup join lists `lookup_join_v1` (semantic: no batch plan stands in for calls to an external source),
+/// and a reader without it refuses the plan naming it.
+#[test]
+fn the_lookup_join_needs_lookup_join_v1() {
+    assert_eq!(Feature::LookupJoinV1.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::LookupJoinV1),
+    );
+    for name in LOOKUP_CASES {
+        let m = message(name);
+        assert_eq!(m.features, ["lookup_join_v1"], "{name}");
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["lookup_join_v1".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// The lookup join node of `name`'s plan in wire form.
+fn lookup_node(m: &mut pb::PhysicalPlan) -> &mut pb::StreamLookupJoinNode {
+    m.nodes
+        .iter_mut()
+        .rev()
+        .find_map(|n| match n.kind.as_mut() {
+            Some(pb::node::Kind::StreamLookupJoin(j)) => Some(j),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A change to a lookup join's wire form.
+type WireChange = fn(&mut pb::StreamLookupJoinNode);
+
+/// A change to a planned lookup join.
+type PlanChange = fn(&mut krishiv_exec::physical::StreamLookupJoinPlan);
+
+/// A decoder refuses malformed lookup joins written by hand: no key column, a capacity of 0, no attempt, an
+/// unknown join type or output mode, a source schema that is not one.
+#[test]
+fn malformed_lookup_joins_are_refused() {
+    let cases: [(&str, WireChange); 7] = [
+        ("a lookup join with no key column", |j| j.left_keys.clear()),
+        ("a lookup join with a capacity of 0", |j| j.capacity = 0),
+        ("a lookup join with no attempt", |j| j.max_attempts = 0),
+        ("an unknown lookup join type", |j| j.join_type = 0),
+        ("an unknown lookup join type", |j| j.join_type = 99),
+        ("an unknown lookup output mode", |j| j.output_mode = 0),
+        ("an unknown lookup output mode", |j| j.output_mode = 99),
+    ];
+    for (expected, change) in cases {
+        let mut m = message("lookup_join_ordered_cached");
+        change(lookup_node(&mut m));
+        assert_eq!(
+            decode(&m.encode_to_vec()).unwrap_err(),
+            CodecError::Corrupt(expected.to_owned()),
+        );
+    }
+    let mut m = message("lookup_join_uncached");
+    lookup_node(&mut m).source_schema = vec![1, 2, 3];
+    assert!(matches!(
+        decode(&m.encode_to_vec()),
+        Err(CodecError::Corrupt(_))
+    ));
+}
+
+/// The encoder refuses the lookup joins the decoder would refuse, so no plan it writes fails to read back.
+#[test]
+fn the_encoder_refuses_an_invalid_lookup_join() {
+    let base = inventory::nodes()
+        .into_iter()
+        .find(|(n, _)| *n == "lookup_join_uncached")
+        .unwrap()
+        .1;
+    let PhysNode::StreamLookupJoin(base) = base else {
+        unreachable!("the case is a lookup join")
+    };
+    let invalid: [(&str, PlanChange); 3] = [
+        ("no key column", |j| j.left_keys.clear()),
+        ("a capacity of 0", |j| j.capacity = 0),
+        ("no attempt", |j| j.max_attempts = 0),
+    ];
+    for (problem, change) in invalid {
+        let mut j = base.clone();
+        change(&mut j);
+        assert_eq!(
+            encode(&plan_of(PhysNode::StreamLookupJoin(j))).unwrap_err(),
+            CodecError::Unsupported(format!("a lookup join with {problem}")),
+        );
+    }
+}
+
+/// A lookup join must say which relation it reads and which columns the source has.
+#[test]
+fn the_encoder_refuses_a_lookup_join_without_its_source() {
+    let base = inventory::nodes()
+        .into_iter()
+        .find(|(n, _)| *n == "lookup_join_uncached")
+        .unwrap()
+        .1;
+    let PhysNode::StreamLookupJoin(mut base) = base else {
+        unreachable!("the case is a lookup join")
+    };
+    base.relation.clear();
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamLookupJoin(base))).unwrap_err(),
+        CodecError::Unsupported("a lookup join without a relation or a source column".to_owned()),
+    );
 }

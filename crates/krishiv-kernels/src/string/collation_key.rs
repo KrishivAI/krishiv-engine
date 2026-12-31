@@ -68,7 +68,7 @@ pub fn push_collation_key(
                 s.chars().for_each(|c| push_lower(c, out));
             }
         }
-        CollationFamily::Icu { ci, ai } => icu_key(collation, ci, ai, s, out)?,
+        CollationFamily::Icu { .. } => icu_key(collation, s, out)?,
     }
     Ok(())
 }
@@ -77,37 +77,20 @@ pub fn push_collation_key(
 /// secondary, `_AI` primary, `_CS_AI` primary with the case level on), kept per thread.
 #[cfg(feature = "collations-icu")]
 #[inline(never)]
-fn icu_key(
-    collation: Collation,
-    ci: bool,
-    ai: bool,
-    s: &str,
-    out: &mut Vec<u8>,
-) -> Result<(), KernelError> {
+fn icu_key(collation: Collation, s: &str, out: &mut Vec<u8>) -> Result<(), KernelError> {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    use icu_collator::options::{CaseLevel, CollatorOptions, Strength};
-    use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences};
+    use icu_collator::CollatorBorrowed;
 
     thread_local! {
         static COLLATORS: RefCell<HashMap<u32, Option<CollatorBorrowed<'static>>>> = RefCell::new(HashMap::new());
     }
     COLLATORS.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let collator = cache.entry(collation.id()).or_insert_with(|| {
-            let locale = icu_locale_of(collation)?;
-            let mut options = CollatorOptions::default();
-            let (strength, case_level) = match (ci, ai) {
-                (false, false) => (Strength::Tertiary, CaseLevel::Off),
-                (true, false) => (Strength::Secondary, CaseLevel::Off),
-                (true, true) => (Strength::Primary, CaseLevel::Off),
-                (false, true) => (Strength::Primary, CaseLevel::On),
-            };
-            options.strength = Some(strength);
-            options.case_level = Some(case_level);
-            Collator::try_new(CollatorPreferences::from(&locale), options).ok()
-        });
+        let collator = cache
+            .entry(collation.id())
+            .or_insert_with(|| icu_collator(collation));
         let collator = collator.as_ref().ok_or_else(|| {
             KernelError::internal(format!("no ICU data for {}", collation.name()))
         })?;
@@ -115,6 +98,30 @@ fn icu_key(
             .write_sort_key_to(s, out)
             .map_err(|_| KernelError::internal("ICU sort key".to_owned()))
     })
+}
+
+/// The collator of an ICU collation; `None` for another one, or a locale without data.
+#[cfg(feature = "collations-icu")]
+pub(super) fn icu_collator(
+    collation: Collation,
+) -> Option<icu_collator::CollatorBorrowed<'static>> {
+    use icu_collator::options::{CaseLevel, CollatorOptions, Strength};
+    use icu_collator::{Collator, CollatorPreferences};
+
+    let CollationFamily::Icu { ci, ai } = collation.family() else {
+        return None;
+    };
+    let locale = icu_locale_of(collation)?;
+    let mut options = CollatorOptions::default();
+    let (strength, case_level) = match (ci, ai) {
+        (false, false) => (Strength::Tertiary, CaseLevel::Off),
+        (true, false) => (Strength::Secondary, CaseLevel::Off),
+        (true, true) => (Strength::Primary, CaseLevel::Off),
+        (false, true) => (Strength::Primary, CaseLevel::On),
+    };
+    options.strength = Some(strength);
+    options.case_level = Some(case_level);
+    Collator::try_new(CollatorPreferences::from(&locale), options).ok()
 }
 
 /// The ICU locale of an ICU collation: Spark spells it `language[_Script][_ALPHA3]`; ICU reads the
@@ -219,13 +226,7 @@ fn region_alpha2(alpha3: &str) -> Option<&'static str> {
 
 /// Without the `collations-icu` feature an ICU collation has no key.
 #[cfg(not(feature = "collations-icu"))]
-fn icu_key(
-    collation: Collation,
-    _ci: bool,
-    _ai: bool,
-    _s: &str,
-    _out: &mut Vec<u8>,
-) -> Result<(), KernelError> {
+fn icu_key(collation: Collation, _s: &str, _out: &mut Vec<u8>) -> Result<(), KernelError> {
     Err(KernelError::internal(format!(
         "no collation key for {}",
         collation.name()

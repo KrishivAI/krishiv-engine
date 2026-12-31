@@ -65,8 +65,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
 - `src/scan_gate.rs` `ScanGate`, admission of the decode working sets of a query's scan streams
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
+- `src/parquet/code_stage.rs` runtime filters on dictionary codes: a row selection per row group from the key's codes (off by default)
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
+- `src/table_files.rs` `IcebergFiles`: the Parquet, Avro and ORC files of one Iceberg table as one `FileFormat`
+- `src/avro/iceberg_write.rs` `iceberg_avro_encoder`: an Avro file as Java's Iceberg writes it
+- `src/avro/iceberg.rs` field ids, maps with any key, uuids and zoneless timestamps of Avro files Iceberg wrote
 - `src/orc/` ORC read, forked from orc-rust 0.9.0
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/mcap/` MCAP read and write of message rows, a Krishiv extension

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.ivm.driftCheckInterval` entry (kept out of `registry.rs`, which is at its size cap): how often a
+//! The `krishiv.ivm.driftCheckInterval` entry: how often a
 //! materialized view's table is compared with a recompute of its query.
 
 use std::time::Duration;
 
 use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&IVM_DRIFT_CHECK_INTERVAL];
 
 /// `krishiv.ivm.driftCheckInterval`.
 pub static IVM_DRIFT_CHECK_INTERVAL: ConfigEntry = ConfigEntry {

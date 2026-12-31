@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -177,6 +201,14 @@ SQLSTATE `57014`.
 The connector <connector> stopped because the query was cancelled.
 ~~~
 
+## KRISHIV_CONNECTOR_DUPLICATE
+
+SQLSTATE `42710`.
+
+~~~text
+The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once.
+~~~
+
 ## KRISHIV_CONNECTOR_INVALID_OPTION
 
 SQLSTATE `42000`.
@@ -209,12 +241,28 @@ SQLSTATE `0A000`.
 The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
 ~~~
 
+## KRISHIV_COORDINATOR_START_REFUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
 
 ~~~text
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
+~~~
+
+## KRISHIV_DELTA_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
 ~~~
 
 ## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
@@ -345,6 +393,46 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store.
 ~~~
 
+## KRISHIV_ICEBERG_ALTER_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg table <table>: <message>
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES
+
+SQLSTATE `0A000`.
+
+~~~text
+Delete files are currently not supported in changelog scans. Set the read option "krishiv.read-delete-files" to "true" to apply them.
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_OPTION
+
+SQLSTATE `22023`.
+
+~~~text
+<message>
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
 
 SQLSTATE `40001`.
@@ -359,6 +447,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_COMMIT_REFUSED
+
+SQLSTATE `40000`.
+
+~~~text
+The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again.
 ~~~
 
 ## KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN
@@ -668,12 +764,52 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+
+SQLSTATE `22000`.
+
+~~~text
+<message>
+~~~
+
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LISTENER_IO_ERROR
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
 The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
+~~~
+
+## KRISHIV_LOOKUP_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The lookup join could not read <relation> after <attempts> attempt(s) within the timeout <timeout>: <cause>. The query stops rather than emit rows without their lookup values; check the source, or raise the hint's 'timeout' or 'retry'.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
@@ -698,6 +834,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The LOOKUP hint on the join with <relation> cannot be a lookup join: the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.OUTPUT_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the 'unordered' output mode needs an upsert key on an input that updates or deletes rows, and this input has none. Use 'ordered', or give the input a primary key.
 ~~~
 
 ## KRISHIV_MALFORMED_JSON
@@ -844,6 +988,14 @@ SQLSTATE `58030`.
 The embedded engine could not be loaded: <reason>.
 ~~~
 
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.
@@ -858,6 +1010,14 @@ SQLSTATE `42501`.
 
 ~~~text
 The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
+~~~
+
+## KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Krishiv cannot commit safely to <location>: a second "create if absent" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
@@ -1012,6 +1172,14 @@ SQLSTATE `42K0F`.
 The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
 ~~~
 
+## KRISHIV_PIPELINE_STALE_PARENT
+
+SQLSTATE `40001`.
+
+~~~text
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
+~~~
+
 ## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
 
 SQLSTATE `42501`.
@@ -1049,7 +1217,7 @@ A pipeline that stores datasets needs a storage location. Set "storage" in the p
 SQLSTATE `42P07`.
 
 ~~~text
-The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name.
 ~~~
 
 ## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
@@ -1100,6 +1268,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PULSAR_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.
@@ -1113,7 +1289,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> has <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read or write less per query or batch (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -1202,6 +1378,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1604,6 +1788,46 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
+~~~
+
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT
+
+SQLSTATE `42K09`.
+
+~~~text
+The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_TABLE_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The dynamic streaming sink stopped at table <tableName>: <reason>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1628,6 +1852,22 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
 ~~~
 
+## KRISHIV_STREAM_QUERY_ID_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set("spark.sql.streaming.stopActiveRunOnRestart", true) and retry.
+~~~
+
+## KRISHIV_STREAM_QUERY_NAME_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with name <name> as a query with that name is already active in this SparkSession
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
@@ -1642,6 +1882,30 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_UNPROVEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway.
+~~~
+
+## KRISHIV_STREAM_SINK_MARK_TABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED
@@ -1668,12 +1932,52 @@ SQLSTATE `55000`.
 The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
 ~~~
 
+## KRISHIV_STREAM_STAGED_FILE_MISSING
+
+SQLSTATE `58030`.
+
+~~~text
+The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_STOP_TIMEOUT
+
+SQLSTATE `57014`.
+
+~~~text
+Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread.
+~~~
+
+## KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Timeout has to be positive
+~~~
+
+## KRISHIV_STREAM_TOO_MANY_QUERIES
+
+SQLSTATE `54000`.
+
+~~~text
+Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
+~~~
+
+## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot wait for a query state from the same thread that is running the query
 ~~~
 
 ## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
@@ -1706,6 +2010,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
+~~~
+
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
@@ -1778,6 +2090,14 @@ SQLSTATE `42K0E`.
 
 ~~~text
 <message>
+~~~
+
+## KRISHIV_UDF_LANGUAGE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+Functions written in <language> are not allowed on this server. The operator can allow them with "krishiv.udf.wasm.enabled".
 ~~~
 
 ## KRISHIV_UDF_NOT_AVAILABLE

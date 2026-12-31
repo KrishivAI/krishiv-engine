@@ -82,7 +82,11 @@ mod identifier_clause;
 mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
+mod jdbc_read;
+#[cfg(feature = "jdbc")]
 mod jdbc_write;
+#[cfg(feature = "extensions-js")]
+mod js_udfs;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -101,6 +105,12 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+mod partitioned_source;
+/// How the server compares a folder of its own with the paths that queries may reach.
+#[doc(hidden)]
+pub mod places {
+    pub use crate::access::{allowed_roots, overlap, resolve_links};
+}
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]
@@ -130,6 +140,7 @@ mod rows_reservation;
 mod run_site;
 mod runtime;
 mod scripting;
+mod secrets;
 mod session;
 mod sessions;
 pub mod spark_catalog;
@@ -139,6 +150,12 @@ mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+#[cfg(feature = "streaming")]
+pub mod stream;
+#[cfg(feature = "streaming")]
+pub mod stream_sources;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod streams;
 mod system;
 mod system_catalogs;
@@ -152,9 +169,12 @@ pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
+#[cfg(test)]
+mod view_reads_tests;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
+mod wasm_udfs;
 mod window;
 mod work_clock;
 
@@ -170,7 +190,13 @@ pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use build_info::{BuildInfo, build_info};
 pub use config_defaults::{ConfigListing, ConfigSource};
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::sinks::foreach::ForeachWriter;
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
+#[cfg(feature = "streaming")]
+pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{
     capabilities, register_build_features, register_console_view, register_format, register_surface,
@@ -209,6 +235,7 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
+pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

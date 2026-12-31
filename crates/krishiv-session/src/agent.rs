@@ -70,7 +70,7 @@ use arrow_array::types::{
     TimestampMicrosecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_schema::{DataType as ArrowType, Field, IntervalUnit, Schema, TimeUnit};
-use krishiv_common::error::{ErrorContextType, KrishivError};
+use krishiv_common::error::{ErrorClass, ErrorContextType, KrishivError};
 use krishiv_kernels::cast::TimeZoneRules;
 pub use krishiv_kernels::datetime::ZoneRef;
 use krishiv_kernels::datetime::resolve_zone;
@@ -731,11 +731,15 @@ pub struct ErrorSource<'a> {
 /// The `(line, column, offset)` of the error's first SQL span in the
 /// statement, when known. Lines and columns are 1-based (columns count
 /// characters, lines start at `first_line`); the offset is the context's
-/// byte start.
+/// byte start. A denial has none: only the denial of a missing table knows
+/// its span, so the position would tell it from a table that is hidden.
 fn error_position(
     error: &KrishivError,
     source: Option<&ErrorSource<'_>>,
 ) -> Option<(usize, usize, usize)> {
+    if error.error_class() == ErrorClass::KrishivInsufficientPermissions {
+        return None;
+    }
     let ctx = error
         .query_contexts()
         .iter()
@@ -812,7 +816,7 @@ pub fn render_estimate(
 /// Formats bytes as GiB: whole gibibytes bare (`1 GiB`), else one decimal
 /// (`38.2 GiB`). Under a gibibyte (a small gate or scan) the unit follows the
 /// size: `512.0 MiB`, `3.0 KiB`, `900 B`; zero stays `0 GiB`.
-fn format_gib(bytes: u64) -> String {
+pub(crate) fn format_gib(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     const KIB: u64 = 1 << 10;

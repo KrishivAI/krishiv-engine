@@ -14,6 +14,7 @@ use krishiv_types::DataType;
 
 use super::{
     FlowQuery, GraphFlow, GraphName, GraphTableKind, RegisteredGraph, RunSelection, SourceLocation,
+    auto_cdc,
 };
 use crate::Session;
 use crate::pipelines::{
@@ -142,6 +143,8 @@ impl PipelineStart {
             events(RunEvent {
                 member: None,
                 message: format!("Run FAILED: {error}"),
+                refresh_kind: None,
+                refresh_reasons: Vec::new(),
             });
         }
         Ok((plan, run))
@@ -181,12 +184,16 @@ impl PipelineStart {
             for member in &plan.members {
                 events(RunEvent {
                     member: Some(member.name.clone()),
-                    message: plan_message(member),
+                    message: plan_message(&plan, member),
+                    refresh_kind: None,
+                    refresh_reasons: Vec::new(),
                 });
             }
             events(RunEvent {
                 member: None,
                 message: "Run is COMPLETED.".to_owned(),
+                refresh_kind: None,
+                refresh_reasons: Vec::new(),
             });
             return Ok(());
         };
@@ -195,22 +202,36 @@ impl PipelineStart {
 }
 
 /// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
-/// `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
+/// `kind`, `reads` (full names), `graph_fingerprint` and `compared_version` (both the same on
+/// every member; the version is null on a first deploy), `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
 /// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
 /// carries event text, as Spark Connect does, reads the plan from these.
-fn plan_message(member: &MemberPlan) -> String {
-    let name: Vec<_> = member
-        .name
-        .iter()
-        .map(|part| quote_if_needed(part, NameRule::Spark4))
-        .collect();
+fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
+    let quoted = |name: &[String]| {
+        let parts: Vec<_> = name
+            .iter()
+            .map(|part| quote_if_needed(part, NameRule::Spark4))
+            .collect();
+        parts.join(".")
+    };
+    let kind = match member.kind {
+        MemberKind::MaterializedView => "materialized_view",
+        MemberKind::StreamingTable => "streaming_table",
+        MemberKind::TemporaryView => "temporary_view",
+        MemberKind::Sink => "sink",
+    };
+    let reads: Vec<String> = member.reads.iter().map(|name| quoted(name)).collect();
     let schema = member.schema.clone().map(|schema| {
         let json = DataType::Struct(schema).json();
         // The type writes its own JSON, so the text stands in only if that ever fails to parse.
         serde_json::from_str(&json).unwrap_or(serde_json::Value::String(json))
     });
     let plan = serde_json::json!({
-        "name": name.join("."),
+        "name": quoted(&member.name),
+        "kind": kind,
+        "reads": reads,
+        "graph_fingerprint": deploy.graph_fingerprint,
+        "compared_version": deploy.compared_version,
         "change": member.class.as_str(),
         "decision": member.decision.map(Decision::as_str),
         "effect": member.effect.as_str(),
@@ -269,8 +290,8 @@ fn inputs(flow: &GraphFlow) -> AnalysisInputs {
     }
 }
 
-fn definition(flow: &GraphFlow) -> Definition {
-    match &flow.query {
+fn definition(flow: &GraphFlow) -> Result<Definition, KrishivError> {
+    Ok(match &flow.query {
         FlowQuery::Sql(text) => Definition::Sql(text.clone()),
         FlowQuery::Connect {
             relation,
@@ -279,7 +300,8 @@ fn definition(flow: &GraphFlow) -> Definition {
             relation: relation.clone(),
             spark_version: spark_version.clone(),
         },
-    }
+        FlowQuery::AutoCdc(_) => return Err(auto_cdc::not_applied()),
+    })
 }
 
 /// The flows of a graph by target; each dataset takes its own out, so what is left has no dataset.
@@ -314,7 +336,7 @@ impl<'g> Flows<'g> {
             }
             .into());
         };
-        member.source = Some(definition(flow));
+        member.source = Some(definition(flow)?);
         member.analysis = Some(inputs(flow));
         Ok(())
     }
@@ -325,12 +347,12 @@ impl<'g> Flows<'g> {
             .take(target)?
             .into_iter()
             .map(|flow| {
-                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow));
+                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow)?);
                 spec.analysis = Some(inputs(flow));
                 spec.location = location(&flow.location);
-                spec
+                Ok(spec)
             })
-            .collect();
+            .collect::<Result<_, KrishivError>>()?;
         Ok(())
     }
 }
@@ -477,6 +499,26 @@ mod tests {
 
         assert_eq!(tv.kind, MemberKind::TemporaryView);
         assert!(tv.source.is_some());
+    }
+
+    #[test]
+    fn a_flow_target_matches_its_table_without_case_unless_names_are_case_sensitive() {
+        let build = |case_sensitive: bool| {
+            let scope = NameScope {
+                catalog: "spark_catalog".to_owned(),
+                database: "default".to_owned(),
+            };
+            let mut builder =
+                PipelineGraphBuilder::new(scope, BTreeMap::new()).case_sensitive(case_sensitive);
+            let text = "CREATE STREAMING TABLE events; \
+                        CREATE FLOW f AS INSERT INTO EVENTS BY NAME SELECT * FROM STREAM(src);";
+            register_sql(&mut builder, "f.sql", text, &ParserOptions::default()).unwrap();
+            builder.finish().unwrap()
+        };
+        let graph = build(false);
+        assert_eq!(graph.flows[0].target, graph.tables[0].name);
+        let graph = build(true);
+        assert_ne!(graph.flows[0].target, graph.tables[0].name);
     }
 
     #[test]

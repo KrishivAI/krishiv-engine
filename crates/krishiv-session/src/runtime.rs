@@ -138,6 +138,9 @@ pub struct EngineRuntime {
     egress: Arc<krishiv_io::egress::EgressPolicy>,
     /// The declared catalogs (design P3-T067 §2.3), shared by every session.
     pub(crate) catalogs: Arc<crate::catalog_registry::CatalogRegistry>,
+    /// The connectors' streaming sources, by `readStream` format.
+    #[cfg(feature = "streaming")]
+    pub(crate) stream_sources: crate::stream_sources::StreamSources,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
@@ -233,6 +236,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(feature = "streaming")]
+    stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
     #[cfg(feature = "delta")]
     mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
@@ -295,17 +300,20 @@ impl EngineRuntimeBuilder {
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start; every startup refusal of a catalog declaration
-    /// ([`Self::catalogs`]).
+    /// ([`Self::catalogs`]); `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(
-            self.pairs,
-            self.executor,
-            false,
-            self.catalogs,
-            self.sinks,
-            #[cfg(feature = "delta")]
-            self.mv_store,
-        )
+        EngineRuntime::new(self, false)
+    }
+
+    /// Registers a connector's streaming source ([`crate::stream_sources`]): `readStream.format`
+    /// finds it under its name in every session of the runtime.
+    #[cfg(feature = "streaming")]
+    pub fn stream_source(
+        mut self,
+        factory: Arc<dyn crate::stream_sources::StreamSourceFactory>,
+    ) -> Self {
+        self.stream_sources.push(factory);
+        self
     }
 
     /// Where materialized view definitions and refresh history are kept; without one they stay
@@ -381,6 +389,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(feature = "streaming")]
+            stream_sources: Vec::new(),
             #[cfg(feature = "delta")]
             mv_store: None,
         }
@@ -439,25 +449,23 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(
-            pairs,
-            executor,
-            true,
-            None,
-            Vec::new(),
-            #[cfg(feature = "delta")]
-            None,
-        )
+        let mut builder = Self::builder();
+        builder.pairs = pairs;
+        builder.executor = executor;
+        Self::new(builder, true)
     }
 
-    fn new(
-        pairs: Vec<(String, String)>,
-        executor: Option<Arc<dyn Executor>>,
-        private: bool,
-        catalogs: Option<crate::catalog_registry::CatalogSetup>,
-        sinks: Vec<Arc<dyn crate::events::EventSink>>,
-        #[cfg(feature = "delta")] mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
-    ) -> Result<Arc<Self>, KrishivError> {
+    fn new(builder: EngineRuntimeBuilder, private: bool) -> Result<Arc<Self>, KrishivError> {
+        let EngineRuntimeBuilder {
+            pairs,
+            executor,
+            catalogs,
+            sinks,
+            #[cfg(feature = "streaming")]
+            stream_sources,
+            #[cfg(feature = "delta")]
+            mv_store,
+        } = builder;
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
         krishiv_exec::maybe_init_tokio_console();
@@ -486,6 +494,16 @@ impl EngineRuntime {
         // `krishiv.io.egress.privateAddresses = deny` (the server's default).
         let egress = crate::egress::egress_policy(&config, |k| std::env::var(k).ok())?;
         let io = Self::io_scheduler(&config, &executor, &egress)?;
+        #[cfg(feature = "streaming")]
+        let stream_sources = {
+            let mode = catalogs.as_ref().map_or(
+                crate::catalog_decl::DeclMode::Embedded,
+                crate::catalog_registry::CatalogSetup::mode,
+            );
+            let mut deps = crate::stream_sources::StreamSourceDeps::new(mode, Arc::clone(&egress));
+            deps.proxy = crate::egress::egress_proxy(&config);
+            crate::stream_sources::StreamSources::build(stream_sources, deps)?
+        };
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
@@ -569,6 +587,8 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
+        // A root that is no storage location fails the start, not every deploy after it.
+        crate::pipelines::managed_root(&config)?;
         let resource_groups = match config
             .get(&krishiv_common::config::WORKLOAD_RESOURCE_GROUPS_FILE)
             .and_then(krishiv_common::config::ConfigValue::as_str)
@@ -626,6 +646,8 @@ impl EngineRuntime {
             io,
             egress,
             catalogs,
+            #[cfg(feature = "streaming")]
+            stream_sources,
             private,
             delta,
             #[cfg(feature = "delta")]
@@ -723,9 +745,10 @@ impl EngineRuntime {
         self.session_seq.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A worker-local index outside the registry (tests that run a task
-    /// directly, with no `system.queries` row).
-    #[cfg(test)]
+    /// A worker-local index outside the registry: a streaming query, which
+    /// `system.streams` lists, and tests that run a task directly. Neither
+    /// has a `system.queries` row.
+    #[cfg(any(test, feature = "streaming"))]
     pub(crate) fn next_index(&self) -> u64 {
         self.query_index.fetch_add(1, Ordering::Relaxed)
     }
@@ -1087,6 +1110,8 @@ impl EngineRuntime {
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        #[cfg(feature = "streaming")]
+        state.streams.request_close();
         let n = self.cancel_session(number, reason);
         self.sessions.retire(number, || {
             crate::sessions::SessionRow::of(&state, Some(end), 0)

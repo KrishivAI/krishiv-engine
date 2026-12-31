@@ -7,24 +7,43 @@
 //! internal error ([`instantiate`](super::instantiate)); stream lowering in krishiv-stream builds the operators.
 //! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
 //!
+//! [`StreamMatchJoinPlan`] is the outer, semi, anti or existence join of two change streams, under `ivm_match_join_v1`.
+//! [`StreamSourcePlan`] is the leaf of a streaming query instead (design 0.4-DS-2), under the codec feature
+//! `stream_source`: its rows are appended ones, and krishiv-stream's `lower` binds it to a running source.
+//!
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
 //! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
 //! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
 //! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
+//!
+//! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
+//! processing-time join of each input row with the rows an external lookup source answers for its key.
 
-use krishiv_plan::TableVersion;
+use arrow_schema::SchemaRef;
+use krishiv_plan::{BoundColumn, ReadSource, TableVersion};
 use krishiv_types::DataType;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
 use crate::SortKey;
+use crate::join::JoinType;
 use crate::window::{RankLike, WindowFunction, WindowFunctionPlan};
 
 /// The stable id of a stateful stream operator in its query (S0 §4), assigned by the incrementalization pass
 /// (`krishiv_plan::ivm` numbers operators from 1; 0 is the serving-index slot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperatorId(pub u32);
+
+/// A streaming query's source: what `readStream` named and the columns it gives. The plan holds no offsets: a
+/// checkpoint's epoch records do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSourcePlan {
+    /// The source as `readStream` was given it: a format with its options and paths, or a table.
+    pub source: ReadSource,
+    /// The source's columns, in its schema's order.
+    pub output: Vec<BoundColumn>,
+}
 
 /// The change feed of a source table between two versions, `(from, to]` (Delta CDF, Iceberg diff).
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +82,43 @@ pub struct StreamDeltaJoinPlan {
     pub null_safe: Vec<bool>,
     /// Conjuncts over the joined output applied before emit, if any.
     pub residual: Option<Residual>,
+}
+
+/// A two-way equi-join that keeps the unmatched rows of a side, or only one side's rows: outer, semi, anti and
+/// existence joins (design §2 "Outer, semi and anti joins"). Inputs are arranged as in [`StreamDeltaJoinPlan`]; with a
+/// residual, each preserved input also keeps its rows' match counts in state `mc_<input>`. The output is both
+/// projections for an outer join, else the left one, plus the flag of an existence join.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamMatchJoinPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The left and the right input: exactly two.
+    pub inputs: Vec<DeltaJoinInput>,
+    /// A type [`Self::preserves`] accepts.
+    pub join_type: JoinType,
+    /// Per key position, whether it compares with `<=>`. No key at all is a join on the residual alone.
+    pub null_safe: Vec<bool>,
+    /// Conjuncts of the join condition over both projections, left first; they decide what a match is.
+    pub residual: Option<Residual>,
+}
+
+impl StreamMatchJoinPlan {
+    /// The inputs whose rows the output depends on through their match count, or `None` for a type this node does
+    /// not run: an inner join is a [`StreamDeltaJoinPlan`], and the lowering builds every semi join on the left.
+    #[must_use]
+    pub const fn preserves(join_type: JoinType) -> Option<&'static [usize]> {
+        match join_type {
+            JoinType::LeftOuter | JoinType::LeftSemi | JoinType::LeftAnti | JoinType::Existence => {
+                Some(&[0])
+            }
+            JoinType::RightOuter => Some(&[1]),
+            JoinType::FullOuter => Some(&[0, 1]),
+            JoinType::Inner
+            | JoinType::NullAwareAnti
+            | JoinType::RightSemi
+            | JoinType::RightAnti => None,
+        }
+    }
 }
 
 /// An aggregate maintained per touched group: invertible accumulators for
@@ -385,6 +441,67 @@ impl StreamTopNPlan {
     }
 }
 
+/// Which input rows a lookup join keeps (design 0.4-S18 §3 L1: inner and left outer only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupJoinType {
+    /// Rows with at least one match.
+    Inner,
+    /// Every row; one with no match or a NULL key gets NULLs for the source's columns.
+    LeftOuter,
+}
+
+/// The order a lookup join emits rows in (the `LOOKUP` hint's `output-mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupOutputMode {
+    /// Input order.
+    Ordered,
+    /// As the calls complete; rows never pass a watermark, a barrier or the end.
+    Unordered,
+}
+
+/// A lookup join's per-task cache of answers (design 0.4-S18 §3 L2): LRU by bytes under the operator's
+/// reservation, never spilled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookupCachePlan {
+    /// How long after its call started an answer may be used, in milliseconds; `None` while it stays cached.
+    pub ttl_ms: Option<u64>,
+    /// The most bytes the cache holds.
+    pub max_bytes: u64,
+    /// Cache keys the source has no row for, too.
+    pub missing_keys: bool,
+}
+
+/// Joins each input row with the rows a lookup source answers for its key, at processing time (design 0.4-S18
+/// §3 L2). Its output is the input's columns, then `source_schema`'s. It holds no state: a barrier waits for the
+/// calls in flight, and the cache is not checkpointed. The source is resolved by `relation` on the worker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamLookupJoinPlan {
+    /// The input stream.
+    pub input: Box<PhysNode>,
+    /// The lookup source's name, as the query names it.
+    pub relation: String,
+    /// Inner or left outer.
+    pub join_type: LookupJoinType,
+    /// Ordered or unordered.
+    pub output_mode: LookupOutputMode,
+    /// The input's key columns, one per column of the source's lookup key, in that order.
+    pub left_keys: Vec<usize>,
+    /// The most keys of unemitted rows before the input is no longer read; at least 1.
+    pub capacity: u64,
+    /// One call's time limit in milliseconds, from its first attempt to the end of its last.
+    pub timeout_ms: u64,
+    /// Attempts per call before the query fails; at least 1.
+    pub max_attempts: u32,
+    /// The wait between an attempt and the next, in milliseconds.
+    pub retry_delay_ms: u64,
+    /// Ask again, within `max_attempts` and `timeout_ms`, for keys the source has no row for.
+    pub retry_on_miss: bool,
+    /// The answer cache; `None` asks the source for every key.
+    pub cache: Option<LookupCachePlan>,
+    /// The source's columns, appended to the input's.
+    pub source_schema: SchemaRef,
+}
+
 /// What a stream window emits at a barrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamWindowOutput {
@@ -460,9 +577,11 @@ impl StreamWindowPlan {
 }
 
 plan_data!(tuple OperatorId(id));
+plan_data!(struct StreamSourcePlan { source, output });
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
+plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
 plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(
@@ -496,6 +615,33 @@ plan_data!(
 );
 plan_data!(struct StreamTopNPlan {
     operator_id, input, partition_by, order_by, function, limit, retracts, time, output
+});
+plan_data!(
+    enum LookupJoinType {
+        Inner,
+        LeftOuter,
+    }
+);
+plan_data!(
+    enum LookupOutputMode {
+        Ordered,
+        Unordered,
+    }
+);
+plan_data!(struct LookupCachePlan { ttl_ms, max_bytes, missing_keys });
+plan_data!(struct StreamLookupJoinPlan {
+    input,
+    relation,
+    join_type,
+    output_mode,
+    left_keys,
+    capacity,
+    timeout_ms,
+    max_attempts,
+    retry_delay_ms,
+    retry_on_miss,
+    cache,
+    source_schema
 });
 plan_data!(
     enum StreamWindowOutput {

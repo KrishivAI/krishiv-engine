@@ -250,3 +250,35 @@ fn load_sends_the_snapshots_parameter() {
         ]
     );
 }
+
+/// `register_table_as` posts the name and the metadata file to the namespace's `register` path,
+/// once: a 5xx may have registered the table.
+#[test]
+fn a_registration_is_one_post_to_the_namespace() {
+    for status in [200, 409, 503] {
+        let server = serve(move |r| match (path(r), status) {
+            ("/v1/config", _) => Reply::Json(200, CONFIG.into()),
+            ("/v1/namespaces/db/register", 200) => Reply::Json(200, answer("s3://b/t")),
+            ("/v1/namespaces/db/register", s) => Reply::Json(s, "{}".into()),
+            _ => Reply::Json(404, "{}".into()),
+        });
+        let c = client(&server, RestAuth::Token(SecretString::new("tok")), false);
+        let file = "s3://b/t/metadata/v2.metadata.json";
+        let reply = c
+            .register_table_as(&RestCaller::server(), &["db".to_owned()], "t", file)
+            .unwrap();
+        assert_eq!(reply.status, status);
+        let sent: Vec<Seen> = server
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(path(&sent[0]), "/v1/namespaces/db/register");
+        let body: serde_json::Value = serde_json::from_slice(sent[0].body.as_bytes()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"name": "t", "metadata-location": file})
+        );
+    }
+}

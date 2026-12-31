@@ -12,6 +12,7 @@ use super::lexer::{TokenKind, tokenize, unescape_string};
 use super::*;
 
 mod asof;
+mod auto_cdc;
 mod bare_alias;
 mod commands;
 mod function;
@@ -21,6 +22,7 @@ mod json_table;
 mod metric_view;
 mod probe;
 mod sample;
+mod streaming;
 mod tail;
 mod temporal_join;
 mod work;

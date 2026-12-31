@@ -146,6 +146,22 @@ fn a_full_match_regex_keeps_its_anchors_outside_the_pattern_text() {
     );
 }
 
+#[test]
+fn a_find_regex_matches_any_part_unless_anchored() {
+    use crate::scalar::Find;
+    for (pattern, text, want) in [
+        ("topic-.*", "my-topic-1", true),
+        ("^topic-.*", "my-topic-1", false),
+        ("t$", "test", true),
+        ("(?i)TEST", "a-test-b", true),
+        ("x", "test", false),
+    ] {
+        let m = Find::new(pattern, "`subscribePattern`").unwrap();
+        assert_eq!(m.is_match(text).unwrap(), want, "{pattern} on {text}");
+    }
+    assert!(Find::new("(", "`subscribePattern`").is_err());
+}
+
 /// `hash` and `xxhash64` of a calendar interval, against Spark runs over a
 /// table: 4.0 to 4.2.1 skip the days, 4.3.0 hashes them.
 #[test]

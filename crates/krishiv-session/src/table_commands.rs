@@ -1364,14 +1364,16 @@ impl Session {
         ) {
             return self.exec_alter_refs(a).await;
         }
-        let (name, table) = self.altered_table(a, &env)?;
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
+        let (name, table) = self.altered_table(a, &env, original)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return self
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
-        refuse_constraint(&a.action, &name, self.state.profile)?;
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1454,20 +1456,7 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
-                    ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
-                    }
-                    ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
-                    }
-                    _ => return Err(unsupported("this CHANGE COLUMN")),
-                };
+                let change = ColumnChange::of_change(action)?;
                 self.change_column(&mut changed, column, change, &env)?;
             }
             AlterTableAction::AlterColumn {
@@ -1481,9 +1470,27 @@ impl Session {
                         ColumnChange::Nullability
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => return Err(unsupported("ALTER COLUMN ... SET DEFAULT")),
+                    AlterColumnAction::SetDefault(e) => {
+                        self.default_change(&changed, column, e, original, &env)
+                            .await?
+                    }
+                    _ => return Err(unsupported("this ALTER COLUMN")),
                 };
                 self.change_column(&mut changed, column, change, &env)?;
+            }
+            AlterTableAction::AlterColumns(changes) => {
+                let columns = changes.iter().filter_map(|c| match c {
+                    AlterTableAction::ChangeColumn { name, .. }
+                    | AlterTableAction::AlterColumn { name, .. } => Some(name),
+                    _ => None,
+                });
+                return Err(bulk_refusal(&table, columns, &env));
+            }
+            AlterTableAction::AddConstraint(constraint) => {
+                return Err(self.add_constraint_refusal(&table, constraint, &env));
+            }
+            AlterTableAction::DropConstraint { .. } => {
+                return Err(self.constraint_refusal(&table, "DROP CONSTRAINT"));
             }
             AlterTableAction::CommentOnColumns { columns, .. } => {
                 // `AlterTableChangeColumnCommentsCommand`: every column is resolved first, then a column
@@ -1599,6 +1606,7 @@ impl Session {
         &self,
         a: &AlterTable,
         env: &QueryEnv,
+        original: &str,
     ) -> Result<(TableName, Arc<CatalogTable>), KrishivError> {
         let name = self.table_name(&a.table, env)?;
         if self
@@ -1644,8 +1652,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
-                AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
-                _ => None,
+                _ => view_operation(&a.action, original),
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
             if let Some(operation) = partition_operation {
@@ -1699,11 +1706,13 @@ impl Session {
             "COMMENT ON TABLE"
         } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
             // Its own operation also gives the missing table the full search path (Spark 4.2.0).
-            "ALTER TABLE ... ADD CONSTRAINT"
-        } else if matches!(a.action, AlterTableAction::DropConstraint { .. }) {
-            "ALTER TABLE ... DROP CONSTRAINT"
+            alter_columns::ADD_CONSTRAINT
         } else {
-            "ALTER TABLE"
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            // A temporary view and a missing table are refused by the action; a stored table is not.
+            view_operation(&a.action, original)
+                .filter(|_| stored.is_none())
+                .unwrap_or("ALTER TABLE")
         };
         #[cfg(feature = "delta")]
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
@@ -1867,16 +1876,17 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-mod change_column;
+mod alter_columns;
+mod column_default;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
-use change_column::{ColumnChange, refuse_constraint};
+use alter_columns::{ColumnChange, bulk_refusal, view_operation};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1905,6 +1915,7 @@ mod owned_directory_tests;
 mod bucket;
 pub(crate) mod column_mapping;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
@@ -1935,6 +1946,10 @@ mod delta_evolution;
 mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
+#[cfg(feature = "delta")]
+mod delta_target;
+#[cfg(feature = "delta")]
+mod delta_vacuum;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;

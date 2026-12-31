@@ -9,7 +9,9 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use krishiv_types::stream::{
+    EpochId, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 use tokio::sync::{Notify, mpsc};
 
 use super::{ContinuousLoop, ContinuousStart};
@@ -538,7 +540,10 @@ fn config() -> LoopConfig {
         writer: WriterId([7; 16]),
         start_slot: START_SLOT,
         start_header: EntryHeader::start(None, None, GEN),
-        sources: vec![SourceId(0)],
+        sources: vec![SourceEntry {
+            id: SourceId(0),
+            name: None,
+        }],
         tasks: vec![task(0), task(1)],
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,

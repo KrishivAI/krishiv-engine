@@ -344,6 +344,65 @@ fn insert_in_order<T>(
     items.insert(at, item);
 }
 
+/// Runs blocking closures for a query, as [`TaskContext::run_blocking`] does: a
+/// part of a task that owns its state, such as a sink's writer, keeps one.
+#[derive(Clone)]
+pub struct Blocking {
+    query: Arc<QueryContext>,
+    executor: Arc<dyn Executor>,
+    blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl fmt::Debug for Blocking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Blocking")
+            .field("query", &self.query.id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Blocking {
+    /// A handle outside any task; its time counts for no task.
+    #[must_use]
+    pub fn new(query: Arc<QueryContext>, executor: Arc<dyn Executor>) -> Self {
+        Self {
+            query,
+            executor,
+            blocking_ns: Arc::default(),
+        }
+    }
+
+    /// Runs `f` on the blocking pool.
+    ///
+    /// # Errors
+    /// The error of `f`, or the pool's when it did not run `f`.
+    pub async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
+    {
+        let guard = self.query.blocking_started();
+        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
+        // The guard travels with the result, so a result that holds memory
+        // (a reservation) and is dropped because the caller went away (a
+        // cancelled query) is dropped before the query can count the
+        // closure as done (a tuple drops its fields in order).
+        let (out, guard) = run_blocking(&*self.executor, move || {
+            let start = executor.now();
+            let out = f();
+            let ns = executor.now().saturating_duration_since(start).as_nanos();
+            ran.fetch_add(
+                u64::try_from(ns).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            out.map(|v| (v, guard))
+        })
+        .await?;
+        drop(guard);
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod forward_observed_tests {
     use std::sync::Arc;
@@ -1113,6 +1172,10 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// The epoch's batch time in microseconds since 1970 (UTC), for a
+    /// streaming task's operator: what `current_timestamp()` answers for
+    /// every row of the epoch. `None` in a batch query.
+    epoch_micros: Option<i64>,
     /// This task's own bad records, in place of the query's.
     bad_records: Option<Arc<BadRecords>>,
 }
@@ -1150,6 +1213,7 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            epoch_micros: None,
             bad_records: None,
         }
     }
@@ -1167,6 +1231,21 @@ impl TaskContext {
         name: &'static str,
     ) -> Self {
         Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context for the epoch whose batch time is `micros` (since
+    /// 1970, UTC): the clock of the epoch's expressions.
+    #[must_use]
+    pub fn with_epoch_time(mut self, micros: i64) -> Self {
+        self.epoch_micros = Some(micros);
+        self
+    }
+
+    /// The epoch's batch time (see [`with_epoch_time`](Self::with_epoch_time));
+    /// `None` outside a streaming epoch.
+    #[must_use]
+    pub fn epoch_time(&self) -> Option<i64> {
+        self.epoch_micros
     }
 
     /// The same context, keeping the task's bad records in `kept` instead of
@@ -1321,25 +1400,17 @@ impl TaskContext {
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        let guard = self.query.blocking_started();
-        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
-        // The guard travels with the result, so a result that holds memory
-        // (a reservation) and is dropped because the caller went away (a
-        // cancelled query) is dropped before the query can count the
-        // closure as done (a tuple drops its fields in order).
-        let (out, guard) = run_blocking(&*self.executor, move || {
-            let start = executor.now();
-            let out = f();
-            let ns = executor.now().saturating_duration_since(start).as_nanos();
-            ran.fetch_add(
-                u64::try_from(ns).unwrap_or(u64::MAX),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            out.map(|v| (v, guard))
-        })
-        .await?;
-        drop(guard);
-        Ok(out)
+        self.blocking().run(f).await
+    }
+
+    /// The task's blocking pool as a handle that can outlive this context.
+    #[must_use]
+    pub fn blocking(&self) -> Blocking {
+        Blocking {
+            query: Arc::clone(&self.query),
+            executor: Arc::clone(&self.executor),
+            blocking_ns: Arc::clone(&self.blocking_ns),
+        }
     }
 
     /// How long this context's [`run_blocking`](Self::run_blocking)

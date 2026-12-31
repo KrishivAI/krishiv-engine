@@ -5,11 +5,13 @@
 //!
 //! JavaScript surface: `NativeSession.open(conf)`, `execute(sql) -> NativeQuery`,
 //! `setConf`, `getConf`, `close`; `NativeQuery.next()` (Arrow IPC chunks, `null` at the
-//! end) and `cancel()`; `version()`. Failures, panics included, reject with an `Error`
+//! end) and `cancel()`; `pipelineSpec`, `pipelineCall` and `pipelineStart(request) ->
+//! NativePipelineRun` (`next()`, `cancel()`), JSON in and out; `version()`. Failures, panics included, reject with an `Error`
 //! whose message is the JSON of the engine error (`error.rs`).
 
 mod error;
 mod ipc;
+mod pipelines;
 mod query;
 mod session;
 // The `#[napi]` shells, after the structs napi-derive must see first; outside the test
@@ -17,6 +19,7 @@ mod session;
 #[cfg(not(test))]
 mod exports;
 
+pub use pipelines::NativePipelineRun;
 pub use query::NativeQuery;
 pub use session::NativeSession;
 

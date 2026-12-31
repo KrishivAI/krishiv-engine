@@ -437,6 +437,13 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 }),
             ),
             (
+                "stream-scan",
+                node(PlanNode::StreamScan(crate::StreamScan {
+                    source: ReadSource::table(vec!["t".to_owned()], BTreeMap::new()),
+                    output: vec![bound(4, "id")],
+                })),
+            ),
+            (
                 "range",
                 node(PlanNode::Range {
                     start: 0,
@@ -868,6 +875,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         warnings: Vec::new(),
         single_partition: false,
         views: Vec::new(),
+        view_reads: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));
     assert_ne!(CacheKey::of(&analyzed("b", 7)), base, "principals");

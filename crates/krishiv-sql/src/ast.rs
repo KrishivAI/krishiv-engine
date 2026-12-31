@@ -216,6 +216,9 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
+    /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
+    DeltaCommand(DeltaCommand),
     /// `OPTIMIZE table ...` (Delta Lake).
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
@@ -276,6 +279,7 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::DeltaCommand(c) => c.span(),
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
         }
@@ -565,10 +569,10 @@ pub enum SqlSecurity {
     Definer,
 }
 
-/// What follows `RETURN` in a [`CreateFunction`].
+/// What follows `RETURN` in a [`CreateFunction`], or `AS` when its `LANGUAGE` is not SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionBody {
-    /// An expression or a query.
+    /// An expression, a query or another language's source.
     pub kind: FunctionBodyKind,
     /// Source text of the body, which the function's plan keeps so errors
     /// raised while the function is used point into it.
@@ -584,6 +588,9 @@ pub enum FunctionBodyKind {
     /// `RETURN query`: a table function's body (a scalar function's is a
     /// scalar subquery).
     Query(Box<Query>),
+    /// `LANGUAGE name ... AS $$...$$` (Krishiv): the source of a function in
+    /// another language, or its base64 module, exactly as written.
+    Source(String),
 }
 
 /// `CREATE [OR REPLACE] FUNCTION [IF NOT EXISTS] name AS 'python' USING PYTHON 'registered'`:
@@ -861,6 +868,8 @@ pub struct LabelJump {
     pub span: Span,
 }
 
+mod alter_fields;
+pub use alter_fields::*;
 mod query_nodes;
 pub use query_nodes::*;
 
@@ -869,3 +878,6 @@ pub use ddl_nodes::*;
 
 mod pipeline_nodes;
 pub use pipeline_nodes::*;
+
+mod delta_nodes;
+pub use delta_nodes::*;

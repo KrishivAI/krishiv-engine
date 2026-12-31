@@ -16,7 +16,8 @@ impl PhysNode {
             | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
-            | Self::StreamDeltaScan(_) => Vec::new(),
+            | Self::StreamDeltaScan(_)
+            | Self::StreamSource(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }
@@ -62,6 +63,7 @@ impl PhysNode {
                 anchor, recursive, ..
             } => vec![anchor.as_ref(), recursive.as_ref()],
             Self::StreamDeltaJoin(j) => j.inputs.iter().map(|i| &i.input).collect(),
+            Self::StreamMatchJoin(j) => j.inputs.iter().map(|i| &i.input).collect(),
             Self::StreamSymmetricJoin(j) => vec![j.left.input.as_ref(), j.right.input.as_ref()],
             Self::StreamDedup(d) => vec![d.input.as_ref()],
             Self::StreamLimit(l) => vec![l.input.as_ref()],
@@ -69,6 +71,7 @@ impl PhysNode {
             Self::StreamWindow(w) => vec![w.input.as_ref()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_ref()],
             Self::StreamDistinct(d) => vec![d.input.as_ref()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_ref()],
         }
     }
 
@@ -95,7 +98,8 @@ impl PhysNode {
             | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
-            | Self::StreamDeltaScan(_) => Vec::new(),
+            | Self::StreamDeltaScan(_)
+            | Self::StreamSource(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }
@@ -141,6 +145,7 @@ impl PhysNode {
                 anchor, recursive, ..
             } => vec![anchor.as_mut(), recursive.as_mut()],
             Self::StreamDeltaJoin(j) => j.inputs.iter_mut().map(|i| &mut i.input).collect(),
+            Self::StreamMatchJoin(j) => j.inputs.iter_mut().map(|i| &mut i.input).collect(),
             Self::StreamSymmetricJoin(j) => vec![j.left.input.as_mut(), j.right.input.as_mut()],
             Self::StreamDedup(d) => vec![d.input.as_mut()],
             Self::StreamLimit(l) => vec![l.input.as_mut()],
@@ -148,6 +153,7 @@ impl PhysNode {
             Self::StreamWindow(w) => vec![w.input.as_mut()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_mut()],
             Self::StreamDistinct(d) => vec![d.input.as_mut()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_mut()],
         }
     }
 }

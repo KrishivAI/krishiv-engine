@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use arrow_array::ArrayRef;
 use arrow_array::builder::{
-    ArrayBuilder, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder,
-    Float64Builder, Int16Builder, Int32Builder, Int64Builder, StringBuilder,
+    ArrayBuilder, BinaryViewBuilder, BooleanBuilder, Date32Builder, Decimal128Builder,
+    Float32Builder, Float64Builder, Int16Builder, Int32Builder, Int64Builder, StringViewBuilder,
     TimestampMicrosecondBuilder,
 };
 use arrow_schema::DataType;
@@ -18,8 +18,6 @@ use crate::types::Decoder;
 
 /// The microseconds of `24:00`, the last time of day the server holds.
 const END_OF_DAY: i64 = 86_400_000_000;
-/// The most bytes a string or binary column can hold, by its `i32` offsets.
-const MAX_BYTES: usize = i32::MAX as usize;
 
 #[derive(Debug)]
 enum Values {
@@ -30,8 +28,8 @@ enum Values {
     Float32(Float32Builder),
     Float64(Float64Builder),
     Decimal(Decimal128Builder),
-    Text(StringBuilder),
-    Binary(BinaryBuilder),
+    Text(StringViewBuilder),
+    Binary(BinaryViewBuilder),
     Date(Date32Builder),
     Timestamp(TimestampMicrosecondBuilder),
 }
@@ -62,8 +60,8 @@ impl Column {
                     .with_precision_and_scale(precision, scale)
                     .map_err(|_| ValueError::Malformed)?,
             ),
-            DataType::Utf8 => Values::Text(StringBuilder::new()),
-            DataType::Binary => Values::Binary(BinaryBuilder::new()),
+            DataType::Utf8View => Values::Text(StringViewBuilder::new()),
+            DataType::BinaryView => Values::Binary(BinaryViewBuilder::new()),
             DataType::Date32 => Values::Date(Date32Builder::new()),
             DataType::Timestamp(_, zone) => {
                 Values::Timestamp(TimestampMicrosecondBuilder::new().with_timezone_opt(zone))
@@ -109,7 +107,6 @@ impl Column {
                 _ => i128::from(u32::from_be_bytes(fixed(field)?)),
             }),
             Values::Text(values) => {
-                let used = values.values_slice().len();
                 let uuid;
                 let text = match decoder {
                     Decoder::Uuid => {
@@ -119,11 +116,9 @@ impl Column {
                     Decoder::Jsonb => binary::jsonb(field)?,
                     _ => std::str::from_utf8(field).map_err(|_| ValueError::Malformed)?,
                 };
-                room(used, text.len())?;
                 values.append_value(text);
             }
             Values::Binary(values) => {
-                let used = values.values_slice().len();
                 let digits;
                 let bytes = if decoder == Decoder::Bits {
                     digits = binary::bit_digits(field)?;
@@ -131,7 +126,6 @@ impl Column {
                 } else {
                     field
                 };
-                room(used, bytes.len())?;
                 values.append_value(bytes);
             }
             Values::Date(values) => {
@@ -149,7 +143,6 @@ impl Column {
         let Values::Binary(values) = &mut self.values else {
             return Err(ValueError::Malformed);
         };
-        room(values.values_slice().len(), bytes.len())?;
         values.append_value(bytes);
         Ok(())
     }
@@ -185,14 +178,6 @@ impl Column {
             Values::Date(values) => Arc::new(values.finish()),
             Values::Timestamp(values) => Arc::new(values.finish()),
         }
-    }
-}
-
-/// Refuses a value that would take the column past its offsets, where the builder would panic.
-fn room(used: usize, more: usize) -> Result<(), ValueError> {
-    match used.checked_add(more) {
-        Some(total) if total <= MAX_BYTES => Ok(()),
-        _ => Err(ValueError::OutOfRange),
     }
 }
 

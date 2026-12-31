@@ -42,7 +42,7 @@ use crate::plan::types::{
 };
 
 /// Manifests read at once by one plan.
-const MANIFEST_CONCURRENCY: usize = 8;
+pub(crate) const MANIFEST_CONCURRENCY: usize = 8;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -466,7 +466,7 @@ pub(crate) async fn read_manifest_files(
 }
 
 /// A partition value in the spec's single-value serialisation.
-fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
+pub(crate) fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
     Some(match p {
         PrimitiveLiteral::Boolean(b) => vec![u8::from(*b)],
         PrimitiveLiteral::Int(v) => v.to_le_bytes().to_vec(),

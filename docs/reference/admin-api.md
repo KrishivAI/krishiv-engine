@@ -1,5 +1,5 @@
 ---
-description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups over gRPC or REST."
+description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups and pipelines over gRPC or REST."
 ---
 
 # Admin API (`krishiv.admin.v1`)
@@ -31,6 +31,11 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `GetLoad` | `GET /load` | how busy the server is, for an autoscaler: queries running and queued, queue waits, spill, cache hits, what a drain would wait for, and since when there has been no work; the numbers are this server's own, not a sum over several servers; CPU time, spill and cache hits count only queries that ran with `krishiv.metrics.enabled` set (off by default) |
 | `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
 | `ListPartitionAdvice` | `GET /partitionAdvice` | the partition columns that the kept query history suggests, by table and rank, as `system.partition_advice`; needs `Monitor`, because it is drawn from everyone's queries; empty without `krishiv.history.path` |
+| `ListPipelines`, `GetPipeline` | `GET /pipelines`, `GET /pipelines/{pipeline_id}` | the deployed [pipelines](../guides/pipelines.md) that the caller owns, or all with `Manage` |
+| `ListPipelineRuns`, `GetPipelineRun` | `GET /pipelines/{pipeline_id}/runs`, `GET /pipelines/{pipeline_id}/runs/{run_id}` | the recorded runs of a pipeline, newest first |
+| `RunPipeline` | `POST /pipelines/{pipeline_id}:run` | queue a run and return its id |
+| `RefreshPipeline` | `POST /pipelines/{pipeline_id}:refresh` | run every member and answer when the run has ended |
+| `StopPipeline`, `PausePipeline`, `ResumePipeline` | `POST /pipelines/{pipeline_id}:stop`, `:pause`, `:resume` | end the current run and start no more, only start no more, allow runs again |
 
 `GetQuery` answers for your own queries, or for everyone's with `Monitor`; any other id is not found, whether it exists or
 not. It knows the queries of `ListQueries`: one that only the kept history still has, for example after a restart, is not

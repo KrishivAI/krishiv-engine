@@ -57,6 +57,7 @@ fn profile(
         scans: vec![],
         hints: vec![],
         planning_ns: None,
+        memory_estimate: None,
     }
 }
 

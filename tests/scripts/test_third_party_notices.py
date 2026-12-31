@@ -5,6 +5,8 @@ Run: (cd python && uv run pytest ../tests/scripts/test_third_party_notices.py)
 """
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -158,6 +160,30 @@ def test_a_package_without_files_borrows_its_projects_texts(tmp_path: Path) -> N
     assert out.text.count("bsd text") == 1
 
 
+def test_cargo_metadata_is_utf8_whatever_the_locale(tmp_path: Path) -> None:
+    """A crate description outside ASCII (maplit's quotes) must decode where the locale is not UTF-8, as on Windows."""
+    cargo = tmp_path / "cargo"
+    cargo.write_text('#!/bin/sh\nprintf \'{"description":"\\342\\200\\235"}\'\n', encoding="utf-8")
+    cargo.chmod(0o755)
+    code = (
+        "import runpy, sys; from pathlib import Path; "
+        "m = runpy.run_path(sys.argv[1]); "
+        "print(ascii(m['cargo_metadata'](Path('Cargo.toml'), [], 'x')['description']))"
+    )
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPT)], env=env, capture_output=True, encoding="utf-8", check=False
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == r"'\u201d'"
+
+
 def test_the_workspace_cli_resolves(tmp_path: Path) -> None:
     """End to end on this repository: needs cargo and the registry sources.
 
@@ -203,3 +229,14 @@ def test_every_vendored_file_is_there() -> None:
             name = source.removeprefix("vendored:")
             assert name in tpn.VENDORED_FROM
             assert (tpn.VENDORED_DIR / name).is_file()
+
+
+def test_the_notices_of_embedded_modules_are_found_through_linked_workspace_crates(
+    metadata: dict, tmp_path: Path
+) -> None:
+    assert tpn.module_notices(metadata, "app") == set()
+    for root in (tmp_path / "ws" / "w", tmp_path / "reg" / "a"):  # only the workspace crate's counts
+        (root / "modules").mkdir()
+        (root / tpn.MODULE_NOTICES).write_text("QuickJS")
+    assert tpn.module_notices(metadata, "app") == {tmp_path / "ws" / "w" / tpn.MODULE_NOTICES}
+    assert tpn.module_notices(metadata, "w") == {tmp_path / "ws" / "w" / tpn.MODULE_NOTICES}

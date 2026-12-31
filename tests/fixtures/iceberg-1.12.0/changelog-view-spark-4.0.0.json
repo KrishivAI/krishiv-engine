@@ -1,0 +1,6001 @@
+{
+ "_oracle": {
+  "iceberg": "1.12.0",
+  "spark": "4.0.0"
+ },
+ "ancestors_current": {
+  "args": "table => 'db.t'",
+  "rows": [
+   [
+    4,
+    4
+   ],
+   [
+    3,
+    3
+   ],
+   [
+    2,
+    2
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "schema": "struct<snapshot_id:bigint,timestamp:bigint>"
+ },
+ "ancestors_empty_table": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot handle an empty identifier for parameter 'table'",
+   "sqlstate": null
+  }
+ },
+ "ancestors_missing_table": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.RuntimeException",
+   "message": "Couldn't load table 'db.nope' in catalog 'o'",
+   "sqlstate": null
+  }
+ },
+ "ancestors_null_id": {
+  "args": "table => 'db.t', snapshot_id => NULL",
+  "rows": [
+   [
+    4,
+    4
+   ],
+   [
+    3,
+    3
+   ],
+   [
+    2,
+    2
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "schema": "struct<snapshot_id:bigint,timestamp:bigint>"
+ },
+ "ancestors_of_id": {
+  "args": "table => 'db.t', snapshot_id => {s1}",
+  "rows": [
+   [
+    1,
+    1
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "schema": "struct<snapshot_id:bigint,timestamp:bigint>"
+ },
+ "ancestors_positional": {
+  "args": "'db.t', {s0}",
+  "rows": [
+   [
+    0,
+    0
+   ]
+  ],
+  "schema": "struct<snapshot_id:bigint,timestamp:bigint>"
+ },
+ "ancestors_unknown_id": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot find snapshot: 42",
+   "sqlstate": null
+  }
+ },
+ "both_ends": {
+  "args": "options => map('end-snapshot-id', '{s0}', 'end-timestamp', '{t0}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set both end-snapshot-id and end-timestamp for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "both_starts": {
+  "args": "options => map('start-snapshot-id', '{s0}', 'start-timestamp', '{t0}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set both start-snapshot-id and start-timestamp for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "branch_changes": {
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "java_class": null,
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`br`.`branch_b`.`changes` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "sqlstate": "42P01"
+  }
+ },
+ "branch_head_as_end": {
+  "args": "options => map('end-snapshot-id', '{s1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`br_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "branch_procedure": {
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "java_class": null,
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`br`.`branch_b`.`changes` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "sqlstate": "42P01"
+  }
+ },
+ "changelog": {
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "java_class": null,
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`t`.`changelog` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "sqlstate": "42P01"
+  }
+ },
+ "changes": {
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "a",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ],
+  "sql": "SELECT * FROM o.db.t.changes"
+ },
+ "changes_metadata_columns": {
+  "error": {
+   "class": null,
+   "java_class": "org.apache.spark.SparkException",
+   "message": "Job aborted due to stage failure: Task 0 in stage {n} failed 1 times, most recent failure: Lost task {n} in stage {n} (TID {n}) ({host} executor driver): java.lang.ClassCastException: class java.lang.Integer cannot be cast to class org.apache.spark.unsafe.types.UTF8String (java.lang.Integer i",
+   "sqlstate": null
+  }
+ },
+ "changes_projection": {
+  "error": {
+   "class": null,
+   "java_class": "org.apache.iceberg.exceptions.ValidationException",
+   "message": "Cannot find field '_change_ordinal' in struct: struct<1: id: optional long, 2: name: optional string>",
+   "sqlstate": null
+  }
+ },
+ "changes_reader": [
+  [
+   1,
+   "a",
+   "DELETE",
+   0,
+   4
+  ],
+  [
+   2,
+   "b",
+   "DELETE",
+   0,
+   4
+  ],
+  [
+   2,
+   "b",
+   "INSERT",
+   0,
+   4
+  ],
+  [
+   3,
+   "c",
+   "DELETE",
+   0,
+   4
+  ],
+  [
+   3,
+   "c",
+   "INSERT",
+   0,
+   4
+  ]
+ ],
+ "changes_upper": {
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "a",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ],
+  "sql": "SELECT * FROM o.db.t.CHANGES"
+ },
+ "changes_version": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.UnsupportedOperationException",
+   "message": "AS OF is not supported for changelogs",
+   "sqlstate": null
+  }
+ },
+ "changes_with": {
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    0,
+    4
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    0,
+    4
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    4
+   ],
+   [
+    3,
+    "c",
+    "DELETE",
+    0,
+    4
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    4
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ],
+  "sql": "SELECT * FROM o.db.t.changes WITH (`start-snapshot-id` = '{s3}')"
+ },
+ "default": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "describe_changes": [
+  [
+   "id",
+   "bigint",
+   null
+  ],
+  [
+   "name",
+   "string",
+   null
+  ],
+  [
+   "_change_type",
+   "string",
+   "Record type in changelog"
+  ],
+  [
+   "_change_ordinal",
+   "int",
+   "Change ordinal in changelog"
+  ],
+  [
+   "_commit_snapshot_id",
+   "bigint",
+   "Commit snapshot ID"
+  ]
+ ],
+ "dup_updates": {
+  "args": "identifier_columns => array('id')",
+  "read_error": {
+   "class": null,
+   "java_class": "org.apache.spark.SparkException",
+   "message": "Job aborted due to stage failure: Task 0 in stage {n} failed 1 times, most recent failure: Lost task {n} in stage {n} (TID {n}) ({host} executor driver): java.lang.IllegalStateException: Cannot compute updates because there are multiple rows with the same identifier fields([id,_change_ordinal",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`dup_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "dupins_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`dupins_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "b",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    1,
+    "c",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    7,
+    "q",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    null,
+    "n",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    null,
+    "n",
+    "INSERT",
+    3,
+    3
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "dupins_updates": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`dupins_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "a",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    1,
+    "b",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    1,
+    "c",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    7,
+    "q",
+    "UPDATE_AFTER",
+    3,
+    3
+   ],
+   [
+    7,
+    null,
+    "INSERT",
+    2,
+    2
+   ],
+   [
+    7,
+    null,
+    "UPDATE_BEFORE",
+    3,
+    3
+   ],
+   [
+    null,
+    "n",
+    "INSERT",
+    2,
+    2
+   ],
+   [
+    null,
+    "n",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "empty": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`empty_changes`"
+   ]
+  ],
+  "rows": [],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "empty_table_name": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot handle an empty identifier for parameter 'table'",
+   "sqlstate": null
+  }
+ },
+ "end_s1": {
+  "args": "options => map('end-snapshot-id', '{s1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "end_unknown": {
+  "args": "options => map('end-snapshot-id', '42')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot find the end snapshot: 42",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "expired_no_start": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`expired_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    3,
+    "INSERT",
+    0,
+    2
+   ],
+   [
+    4,
+    "INSERT",
+    1,
+    3
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "expired_start_expired_older": {
+  "args": "options => map('start-snapshot-id', '{s0}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Starting snapshot (exclusive) {s0} is not a parent ancestor of end snapshot {s3}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`expired_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "expired_start_expired_parent": {
+  "args": "options => map('start-snapshot-id', '{s1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`expired_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    3,
+    "INSERT",
+    0,
+    2
+   ],
+   [
+    4,
+    "INSERT",
+    1,
+    3
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "expired_start_timestamp": {
+  "args": "options => map('start-timestamp', '{t2-1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalStateException",
+   "message": "Cannot find snapshot older than {time}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`expired_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "expired_start_timestamp_before_all": {
+  "args": "options => map('start-timestamp', '1')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalStateException",
+   "message": "Cannot find snapshot older than {time}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`expired_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "identifier_fields_default": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`idf_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "b",
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    false
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "identifier_fields_updates": {
+  "args": "compute_updates => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`idf_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "a",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    1,
+    "b",
+    "UPDATE_AFTER",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    false
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "insert_changes": {
+  "error": {
+   "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "java_class": null,
+   "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `o`.`db`.`t`.`changes` does not support append in batch mode. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000;",
+   "sqlstate": "0A000"
+  }
+ },
+ "mor_after_delete": {
+  "args": "options => map('start-snapshot-id', '{s2}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.UnsupportedOperationException",
+   "message": "Delete files are currently not supported in changelog scans",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`mor_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "mor_all": {
+  "args": "",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.UnsupportedOperationException",
+   "message": "Delete files are currently not supported in changelog scans",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`mor_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "mor_before_delete": {
+  "args": "options => map('end-snapshot-id', '{s1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`mor_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "net_from_s0": {
+  "args": "net_changes => true, options => map('start-snapshot-id', '{s0}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    3,
+    4
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    1,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "net_ids": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Not support net changes with update images",
+   "sqlstate": null
+  }
+ },
+ "net_ids_no_updates": {
+  "args": "net_changes => true, compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    4,
+    4
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "no_table": {
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "java_class": null,
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`nope`.`changes` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "sqlstate": "42P01"
+  }
+ },
+ "option_as-of-timestamp": {
+  "args": "options => map('as-of-timestamp', '{t1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set neither snapshot-id, as-of-timestamp, branch and tag for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "option_branch": {
+  "args": "options => map('branch', 'main')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set neither snapshot-id, as-of-timestamp, branch and tag for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "option_case": {
+  "args": "options => map('START-SNAPSHOT-ID', '{s3}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    0,
+    4
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "option_snapshot-id": {
+  "args": "options => map('snapshot-id', '{s1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set neither snapshot-id, as-of-timestamp, branch and tag for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "option_tag": {
+  "args": "options => map('tag', 'main')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set neither snapshot-id, as-of-timestamp, branch and tag for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "option_unknown": {
+  "args": "options => map('no-such-option', '1')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "options_null": {
+  "args": "options => NULL",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "positional_names": {
+  "args": "changelog_view => 'v1'",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "v1"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "start_after_end": {
+  "args": "options => map('start-snapshot-id', '{s2}', 'end-snapshot-id', '{s1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Starting snapshot (exclusive) {s2} is not a parent ancestor of end snapshot {s1}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "start_eq_end": {
+  "args": "options => map('start-snapshot-id', '{s1}', 'end-snapshot-id', '{s1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Starting snapshot (exclusive) {s1} is not a parent ancestor of end snapshot {s1}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "start_not_number": {
+  "args": "options => map('start-snapshot-id', 'x')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.NumberFormatException",
+   "message": "For input string: \"x\"",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "start_s0": {
+  "args": "options => map('start-snapshot-id', '{s0}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    3,
+    4
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    2,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    0,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    0,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    2,
+    3
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    1,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "start_unknown": {
+  "args": "options => map('start-snapshot-id', '42')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Starting snapshot (exclusive) 42 is not a parent ancestor of end snapshot {s4}",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_end_before_all": {
+  "args": "options => map('end-timestamp', '1')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_end_between": {
+  "args": "options => map('end-timestamp', '{t2-1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_end_exact": {
+  "args": "options => map('end-timestamp', '{t1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_id_start_ts_end_before_all": {
+  "args": "options => map('start-snapshot-id', '{s2}', 'end-timestamp', '1')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    1,
+    4
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    0,
+    3
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    3
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_range": {
+  "args": "options => map('start-timestamp', '{t0}', 'end-timestamp', '{t2}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    2,
+    "B",
+    "INSERT",
+    0,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    0,
+    1
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    1,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_same": {
+  "args": "options => map('start-timestamp', '{t1}', 'end-timestamp', '{t1}')",
+  "read_error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot set start-timestamp to be greater than end-timestamp for changelogs",
+   "sqlstate": null
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_start_after_all": {
+  "args": "options => map('start-timestamp', '99999999999999')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_start_before": {
+  "args": "options => map('start-timestamp', '{t1-1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    3,
+    4
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    2,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    0,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    0,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    2,
+    3
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    1,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_start_before_all": {
+  "args": "options => map('start-timestamp', '1')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "ts_start_exact": {
+  "args": "options => map('start-timestamp', '{t1}')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    2,
+    4
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    1,
+    3
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    1,
+    3
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    0,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arb": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arb_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arb_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arb_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arr": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arr_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     1,
+     2
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<int>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arr_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arr_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     1,
+     2
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<int>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arr_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arr_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     1,
+     2
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     3
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<int>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_arr_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_arr_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     1,
+     2
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     3
+    ],
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "array<int>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_bin": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_bin_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_bin_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_bin_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "02",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_bin_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_bin_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_bin_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_bin_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "02",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "02",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_map": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Identifier field is required as table contains unorderable columns: [v]",
+   "sqlstate": null
+  }
+ },
+ "type_map_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_map_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    {
+     "k": 1,
+     "l": 2
+    },
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    {
+     "k": 2
+    },
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    {
+     "k": 2
+    },
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    {
+     "k": 2
+    },
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "map<string,int>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_map_ids_no_updates": {
+  "error": {
+   "class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "java_class": null,
+   "message": "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"v ASC NULLS FIRST\" due to data type mismatch: The `sortorder` does not support ordering on type \"MAP<STRING, INT>\". SQLSTATE: 42K09; line 1 pos 0;",
+   "sqlstate": "42K09"
+  }
+ },
+ "type_map_net": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Identifier field is required as table contains unorderable columns: [v]",
+   "sqlstate": null
+  }
+ },
+ "type_nan": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nan_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "nan",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "-0.0",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nan_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nan_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "nan",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "-0.0",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nan_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nan_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "nan",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    "-0.0",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    "-0.0",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nan_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nan_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "nan",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "-0.0",
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nub": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nub_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    null,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    null,
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    null,
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nub_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nub_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    2,
+    null,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    null,
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    null,
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nub_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nub_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    null,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    null,
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    null,
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_nub_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_nub_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "01",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "01",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    null,
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "binary",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_stb": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_stb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "struct<x:binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_stb_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_stb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "struct<x:binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_stb_ids_no_updates": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_stb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    3,
+    [
+     "02"
+    ],
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "struct<x:binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "type_stb_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`ty_stb_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    [
+     "01"
+    ],
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    [
+     "02"
+    ],
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "struct<x:binary>",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "updates_false_ids": {
+  "args": "compute_updates => false, identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "updates_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    2,
+    "B",
+    "UPDATE_BEFORE",
+    3,
+    3
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "UPDATE_AFTER",
+    3,
+    3
+   ],
+   [
+    2,
+    "b",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "updates_ids_case": {
+  "args": "identifier_columns => array('ID')",
+  "read_error": {
+   "class": "FIELD_NOT_FOUND",
+   "java_class": null,
+   "message": "[FIELD_NOT_FOUND] No such struct field `ID` in `id`, `name`, `_change_type`, `_change_ordinal`, `_commit_snapshot_id`. SQLSTATE: 42704",
+   "sqlstate": "42704"
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "updates_ids_empty": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot compute the update images because identifier columns are not set",
+   "sqlstate": null
+  }
+ },
+ "updates_ids_missing": {
+  "error": {
+   "class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "java_class": null,
+   "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `name`, `_change_type`, `_change_ordinal`, `_commit_snapshot_id`]. SQLSTATE: 42703",
+   "sqlstate": "42703"
+  }
+ },
+ "updates_ids_quoted": {
+  "args": "identifier_columns => array('`id`')",
+  "read_error": {
+   "class": "FIELD_NOT_FOUND",
+   "java_class": null,
+   "message": "[FIELD_NOT_FOUND] No such struct field `id` in `id`, `name`, `_change_type`, `_change_ordinal`, `_commit_snapshot_id`. SQLSTATE: 42704",
+   "sqlstate": "42704"
+  },
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`t_changes`"
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "updates_true_no_ids": {
+  "error": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Cannot compute the update images because identifier columns are not set",
+   "sqlstate": null
+  }
+ },
+ "view_after_commit_c": {
+  "rows": [
+   [
+    1,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ],
+  "sql": "SELECT * FROM later"
+ },
+ "view_after_commit_o": {
+  "rows": [
+   [
+    1,
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ],
+  "sql": "SELECT * FROM later"
+ },
+ "view_empty": {
+  "error": {
+   "class": "_LEGACY_ERROR_TEMP_1321",
+   "java_class": null,
+   "message": "Invalid view name: .",
+   "sqlstate": null
+  }
+ },
+ "view_quoted": {
+  "args": "changelog_view => '`v 1`'",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`v 1`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "a",
+    "DELETE",
+    4,
+    4
+   ],
+   [
+    1,
+    "a",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "B",
+    "DELETE",
+    3,
+    3
+   ],
+   [
+    2,
+    "B",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "b",
+    "INSERT",
+    3,
+    3
+   ],
+   [
+    3,
+    "c",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    4,
+    "d",
+    "INSERT",
+    2,
+    2
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "name",
+    "string",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "view_two_parts": {
+  "error": {
+   "class": "TEMP_VIEW_NAME_TOO_MANY_NAME_PARTS",
+   "java_class": null,
+   "message": "[TEMP_VIEW_NAME_TOO_MANY_NAME_PARTS] CREATE TEMPORARY VIEW or the corresponding Dataset APIs only accept single-part view names, but got: a.b. SQLSTATE: 428EK",
+   "sqlstate": "428EK"
+  }
+ },
+ "view_unquoted_space": {
+  "error": {
+   "class": "_LEGACY_ERROR_TEMP_1321",
+   "java_class": null,
+   "message": "Invalid view name: v 1.",
+   "sqlstate": null
+  }
+ },
+ "zero_sign": {
+  "args": "",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`zero_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "-0.0",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    1,
+    "0.0",
+    "DELETE",
+    1,
+    1
+   ],
+   [
+    1,
+    "0.0",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    2,
+    "5.0",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "zero_sign_ids": {
+  "args": "identifier_columns => array('id')",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`zero_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "-0.0",
+    "UPDATE_AFTER",
+    1,
+    1
+   ],
+   [
+    1,
+    "0.0",
+    "INSERT",
+    0,
+    0
+   ],
+   [
+    1,
+    "0.0",
+    "UPDATE_BEFORE",
+    1,
+    1
+   ],
+   [
+    2,
+    "5.0",
+    "INSERT",
+    0,
+    0
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ },
+ "zero_sign_net": {
+  "args": "net_changes => true",
+  "result_schema": "struct<changelog_view:string>",
+  "returned": [
+   [
+    "`zero_changes`"
+   ]
+  ],
+  "rows": [
+   [
+    1,
+    "-0.0",
+    "INSERT",
+    1,
+    1
+   ],
+   [
+    2,
+    "5.0",
+    "INSERT",
+    1,
+    1
+   ]
+  ],
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "v",
+    "double",
+    true
+   ],
+   [
+    "_change_type",
+    "string",
+    false
+   ],
+   [
+    "_change_ordinal",
+    "int",
+    true
+   ],
+   [
+    "_commit_snapshot_id",
+    "bigint",
+    true
+   ]
+  ]
+ }
+}

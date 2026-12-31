@@ -303,6 +303,67 @@ fn delta_classes_equal_the_vendored_subset() {
     );
 }
 
+const KAFKA_JSON: &str = include_str!("../../vendored/kafka-error-conditions.json");
+
+/// P4-T020: every class of the vendored Kafka subset (Spark 4.2.1's Kafka
+/// connector, the same in 4.3.0) is registered with that file's SQLSTATE and
+/// template in both releases; a sub-class joins its parent's text with a space,
+/// and a parent with sub-classes is not a class of its own, as in Spark.
+#[test]
+fn kafka_classes_equal_the_vendored_subset() {
+    let doc = json(KAFKA_JSON);
+    let lines = |v: &serde_json::Value| -> String {
+        v["message"]
+            .as_array()
+            .expect("message lines")
+            .iter()
+            .map(|l| l.as_str().expect("line"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut want = Vec::new();
+    for (name, info) in doc.as_object().expect("object") {
+        let state = info["sqlState"]
+            .as_str()
+            .expect("Kafka classes have a SQLSTATE");
+        match info.get("subClass").and_then(|s| s.as_object()) {
+            None => want.push((name.clone(), state, lines(info))),
+            Some(subs) => {
+                assert!(ErrorClass::from_name(name).is_none(), "{name}");
+                for (sub, sub_info) in subs {
+                    let template = format!("{} {}", lines(info), lines(sub_info));
+                    want.push((format!("{name}.{sub}"), state, template));
+                }
+            }
+        }
+    }
+    assert_eq!(want.len(), 8);
+    for (name, state, template) in &want {
+        let c = ErrorClass::from_name(name).expect("registered");
+        assert_eq!(c.sql_state(), Some(*state), "{name}");
+        assert_eq!(c.message_template(), template, "{name}");
+        for release in [SparkRelease::V4_2, SparkRelease::V4_3] {
+            assert_eq!(
+                c.message_template_for(release),
+                Some(template.as_str()),
+                "{name}"
+            );
+        }
+    }
+    let e: KrishivError = KafkaDataLossCouldNotReadOffsetRange {
+        start_offset: "3".to_owned(),
+        end_offset: "9".to_owned(),
+        topic_partition: "t-0".to_owned(),
+        group_id: "g".to_owned(),
+    }
+    .into();
+    assert_eq!(
+        e.error_class().name(),
+        "KAFKA_DATA_LOSS.COULD_NOT_READ_OFFSET_RANGE"
+    );
+    assert_eq!(e.sql_state(), Some("22000"));
+}
+
 /// P3-T021: the catalog parse-limit class names the limit, its value and the fix.
 #[test]
 fn catalog_limit_exceeded_names_the_limit() {
@@ -378,6 +439,17 @@ fn release_leaves(
     out
 }
 
+/// The classes from Spark's main `error-conditions.json`: not Krishiv's, Delta's
+/// or the Kafka connector's (whose classes share Spark's `KAFKA_` prefix).
+fn spark_main_classes() -> impl Iterator<Item = &'static ErrorClass> {
+    let kafka = json(KAFKA_JSON);
+    let kafka: BTreeSet<String> = kafka.as_object().expect("object").keys().cloned().collect();
+    ErrorClass::ALL.iter().filter(move |c| {
+        let top = c.name().split('.').next().unwrap_or_default();
+        !top.starts_with("KRISHIV_") && !is_delta(top) && !kafka.contains(top)
+    })
+}
+
 /// PR-64: the Spark classes are exactly the union of 4.2.1's and 4.3.0's, each with the SQLSTATE the JSON
 /// declares, and the generator's 4.2.0 count (from the live container) plus 4.2.1's two added classes is
 /// 4.2.1's count (`PARQUET_FIELD_REQUESTED_MORE_THAN_ONCE`, `WINDOW_FUNCTION_PARTITION_SIZE_EXCEEDS_LIMIT`).
@@ -386,11 +458,7 @@ fn registry_is_the_union_of_spark_4_2_1_and_4_3_0() {
     let v42 = release_leaves(&json(SPARK_4_2_JSON));
     let v43 = release_leaves(&json(SPARK_4_3_JSON));
     let union: BTreeSet<&String> = v42.keys().chain(v43.keys()).collect();
-    let spark: BTreeSet<String> = ErrorClass::ALL
-        .iter()
-        .filter(|c| !c.name().starts_with("KRISHIV_") && !is_delta(c.name()))
-        .map(|c| c.name().to_owned())
-        .collect();
+    let spark: BTreeSet<String> = spark_main_classes().map(|c| c.name().to_owned()).collect();
     assert_eq!(spark.iter().collect::<BTreeSet<_>>(), union);
     assert_eq!(v42.len(), 1931);
     assert_eq!(v43.len(), 2001);
@@ -412,10 +480,7 @@ fn registry_is_the_union_of_spark_4_2_1_and_4_3_0() {
 fn per_release_templates_match_the_vendored_registries() {
     let v42 = release_leaves(&json(SPARK_4_2_JSON));
     let v43 = release_leaves(&json(SPARK_4_3_JSON));
-    for c in ErrorClass::ALL
-        .iter()
-        .filter(|c| !c.name().starts_with("KRISHIV_") && !is_delta(c.name()))
-    {
+    for c in spark_main_classes() {
         let name = c.name().to_owned();
         let t42 = v42.get(&name).map(|(_, t)| t.as_str());
         let t43 = v43.get(&name).map(|(_, t)| t.as_str());
@@ -812,6 +877,17 @@ fn iceberg_commit_classes_match_java_exceptions() {
         "{failed}"
     );
 
+    // A catalog's classed refusal is final: 40000, not the retryable 40001.
+    let refused = KrishivError::from(KrishivIcebergCommitRefused {
+        table: "db.t".to_owned(),
+        catalog_class: "quota_exceeded".to_owned(),
+        status: "403".to_owned(),
+    });
+    assert_eq!(refused.sql_state(), Some("40000"));
+    for part in ["db.t", "quota_exceeded", "HTTP 403"] {
+        assert!(refused.message().contains(part), "{refused}");
+    }
+
     let unknown = KrishivError::from(KrishivIcebergCommitStateUnknown {
         table: "db.t".to_owned(),
         snapshot_id: "7".to_owned(),
@@ -912,5 +988,70 @@ fn a_value_equal_to_the_key_stays() {
     assert_eq!(
         hidden.message_parameters(),
         [("confValue", "x".to_owned()), ("confName", key.to_owned())]
+    );
+}
+
+#[test]
+fn an_ordinal_parameter_index_becomes_a_number() {
+    let e: KrishivError = DatatypeMismatchUnexpectedInputType {
+        sql_expr: "\"f(a, b)\"".to_owned(),
+        param_index: "second".to_owned(),
+        required_type: "\"INT\"".to_owned(),
+        input_sql: "\"b\"".to_owned(),
+        input_type: "\"STRING\"".to_owned(),
+    }
+    .into();
+    assert!(
+        e.to_string().contains("The second parameter requires"),
+        "{e}"
+    );
+    let e = e.with_numeric_param_index();
+    assert!(e.to_string().contains("The 2 parameter requires"), "{e}");
+    assert!(
+        e.message_parameters()
+            .contains(&("paramIndex", "2".to_owned())),
+        "{:?}",
+        e.message_parameters()
+    );
+}
+
+#[test]
+fn an_error_without_a_parameter_index_is_unchanged() {
+    let error = || -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "second".to_owned(),
+            conf_value: "x".to_owned(),
+        }
+        .into()
+    };
+    let (before, after) = (error(), error().with_numeric_param_index());
+    assert_eq!(after.to_string(), before.to_string());
+    assert_eq!(after.message_parameters(), before.message_parameters());
+}
+
+#[test]
+fn a_missing_table_names_no_search_path_before_spark_4_2() {
+    let e = KrishivError::from(TableOrViewNotFound {
+        relation_name: "`t`".to_owned(),
+        search_path: "[`spark_catalog`.`default`]".to_owned(),
+    });
+    assert!(e.to_string().contains("Search path: [`spark_catalog`"));
+    let old = e.without_search_path();
+    assert_eq!(
+        old.message_parameters(),
+        &[("relationName", "`t`".to_owned())]
+    );
+    let text = old.to_string();
+    assert!(text.contains("`t` cannot be found"), "{text}");
+    assert!(!text.contains("earch path"), "{text}");
+    assert!(text.ends_with("SQLSTATE: 42P01"), "{text}");
+    // Another class keeps its parameters.
+    let other = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "x".to_owned(),
+    });
+    assert_eq!(
+        other.clone().without_search_path().to_string(),
+        other.to_string()
     );
 }

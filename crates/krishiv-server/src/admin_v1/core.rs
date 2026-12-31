@@ -13,13 +13,14 @@ use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
     DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
-    GetDrainStatusRequest, GetLoadRequest, GetQueryRequest, GetReadinessRequest,
-    GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest, LiftRevocationRequest,
-    ListPartitionAdviceRequest, ListQueriesRequest, ListResourceGroupsRequest,
-    ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest, PausePipelineRequest,
-    RefreshPipelineRequest, ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest,
-    ResumePipelineRequest, ResumeServingRequest, RevokeCredentialsRequest,
-    SetConfigDefaultsRequest, SetLogLevelRequest, ValidateResourceGroupConfigRequest,
+    GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest, GetPipelineRunRequest,
+    GetQueryRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, LiftRevocationRequest, ListPartitionAdviceRequest, ListPipelineRunsRequest,
+    ListPipelinesRequest, ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest,
+    ListSessionsRequest, ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
+    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
+    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
+    SetLogLevelRequest, StopPipelineRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -33,12 +34,14 @@ const MUTATING: &[&str] = &[
     "ReplaceResourceGroupConfig",
     "ReloadResourceGroupConfig",
     "SetConfigDefaults",
-    "PausePipeline",
-    "ResumePipeline",
     "RefreshPipeline",
     "SetLogLevel",
     "RevokeCredentials",
     "LiftRevocation",
+    "RunPipeline",
+    "StopPipeline",
+    "PausePipeline",
+    "ResumePipeline",
 ];
 
 pub(super) struct Core {
@@ -249,14 +252,6 @@ impl Core {
                 let r = GetConfigRequest::decode(request).map_err(bad)?;
                 Ok(api.get_config(call, r).await?.encode_to_vec())
             }
-            "PausePipeline" => {
-                let r = PausePipelineRequest::decode(request).map_err(bad)?;
-                Ok(api.pause_pipeline(call, r).await?.encode_to_vec())
-            }
-            "ResumePipeline" => {
-                let r = ResumePipelineRequest::decode(request).map_err(bad)?;
-                Ok(api.resume_pipeline(call, r).await?.encode_to_vec())
-            }
             "RefreshPipeline" => {
                 let r = RefreshPipelineRequest::decode(request).map_err(bad)?;
                 Ok(api.refresh_pipeline(call, r).await?.encode_to_vec())
@@ -297,6 +292,38 @@ impl Core {
                 let r = ListPartitionAdviceRequest::decode(request).map_err(bad)?;
                 Ok(api.list_partition_advice(call, r).await?.encode_to_vec())
             }
+            "ListPipelines" => {
+                let r = ListPipelinesRequest::decode(request).map_err(bad)?;
+                Ok(api.list_pipelines(call, r).await?.encode_to_vec())
+            }
+            "GetPipeline" => {
+                let r = GetPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.get_pipeline(call, r).await?.encode_to_vec())
+            }
+            "ListPipelineRuns" => {
+                let r = ListPipelineRunsRequest::decode(request).map_err(bad)?;
+                Ok(api.list_pipeline_runs(call, r).await?.encode_to_vec())
+            }
+            "GetPipelineRun" => {
+                let r = GetPipelineRunRequest::decode(request).map_err(bad)?;
+                Ok(api.get_pipeline_run(call, r).await?.encode_to_vec())
+            }
+            "RunPipeline" => {
+                let r = RunPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.run_pipeline(call, r).await?.encode_to_vec())
+            }
+            "StopPipeline" => {
+                let r = StopPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.stop_pipeline(call, r).await?.encode_to_vec())
+            }
+            "PausePipeline" => {
+                let r = PausePipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.pause_pipeline(call, r).await?.encode_to_vec())
+            }
+            "ResumePipeline" => {
+                let r = ResumePipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.resume_pipeline(call, r).await?.encode_to_vec())
+            }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }
     }
@@ -308,16 +335,6 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
     Ok(match rpc {
         "KillSession" => KillSessionRequest::decode(request).map_err(bad)?.request_id,
         "CancelQuery" => CancelQueryRequest::decode(request).map_err(bad)?.request_id,
-        "PausePipeline" => {
-            PausePipelineRequest::decode(request)
-                .map_err(bad)?
-                .request_id
-        }
-        "ResumePipeline" => {
-            ResumePipelineRequest::decode(request)
-                .map_err(bad)?
-                .request_id
-        }
         "RefreshPipeline" => {
             RefreshPipelineRequest::decode(request)
                 .map_err(bad)?
@@ -360,6 +377,22 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
                 .map_err(bad)?
                 .request_id
         }
+        "RunPipeline" => RunPipelineRequest::decode(request).map_err(bad)?.request_id,
+        "StopPipeline" => {
+            StopPipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "PausePipeline" => {
+            PausePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "ResumePipeline" => {
+            ResumePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
         _ => String::new(),
     })
 }
@@ -371,16 +404,6 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
     Ok(match rpc {
         "KillSession" => {
             let mut m = KillSessionRequest::decode(request).map_err(bad)?;
-            m.request_id.clear();
-            m.encode_to_vec()
-        }
-        "PausePipeline" => {
-            let mut m = PausePipelineRequest::decode(request).map_err(bad)?;
-            m.request_id.clear();
-            m.encode_to_vec()
-        }
-        "ResumePipeline" => {
-            let mut m = ResumePipelineRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }
@@ -436,6 +459,26 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "LiftRevocation" => {
             let mut m = LiftRevocationRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "RunPipeline" => {
+            let mut m = RunPipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "StopPipeline" => {
+            let mut m = StopPipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "PausePipeline" => {
+            let mut m = PausePipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "ResumePipeline" => {
+            let mut m = ResumePipelineRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

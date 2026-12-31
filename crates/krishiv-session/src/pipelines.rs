@@ -19,6 +19,7 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
+use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
 use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
@@ -29,12 +30,14 @@ pub(crate) use record::OwnerIdentity;
 pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use run::RefreshKind;
 
 mod analysis;
 mod assemble;
 mod conf;
 mod deploy;
 mod diff;
+mod json;
 mod lifecycle;
 mod names;
 mod plans;
@@ -44,6 +47,9 @@ mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+
+pub(crate) use analysis::{case_sensitivity, folded};
+pub(crate) use storage::managed_root;
 pub(crate) mod store;
 mod system_tests;
 
@@ -433,6 +439,11 @@ pub enum Effect {
 pub struct MemberPlan {
     /// The dataset's name.
     pub name: DatasetName,
+    /// Its kind; for a removed member, the kind it was deployed as.
+    pub kind: MemberKind,
+    /// The datasets its queries name in the new graph, qualified, a temporary view of the graph by
+    /// its name alone. Empty for a removed member.
+    pub reads: Vec<DatasetName>,
     /// How it differs.
     pub class: MemberClass,
     /// The decision that applies, for a changed member.
@@ -451,6 +462,12 @@ pub struct MemberPlan {
 }
 
 /// What a deploy did, or would do.
+///
+/// A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+/// the answer names that version and has no members. An id is forgotten when retention removes
+/// its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+/// such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+/// of a forgotten id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeployPlan {
@@ -458,6 +475,10 @@ pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     /// The deployment version now current, `None` when nothing is deployed.
     pub version: Option<u64>,
+    /// The fingerprint of the requested graph: its definitions and who reads whom.
+    pub graph_fingerprint: String,
+    /// The deployment version the graph was compared with, `None` when nothing was deployed.
+    pub compared_version: Option<u64>,
     /// Every member of the old and new graphs.
     pub members: Vec<MemberPlan>,
 }
@@ -532,6 +553,10 @@ pub struct RunEvent {
     pub member: Option<DatasetName>,
     /// The text shown to the user.
     pub message: String,
+    /// How the member is refreshed, on the events of its refresh.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, as on [`MemberRun::refresh_reasons`].
+    pub refresh_reasons: Vec<String>,
 }
 
 /// A finished run.
@@ -576,6 +601,36 @@ impl Session {
 }
 
 impl Pipelines<'_> {
+    /// The request with the datasets a client named as text. A name may leave out its catalog and schema when
+    /// one member has it; the run refuses a name that is no member or fits more than one.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_SELECTION_INVALID` for a named dataset beside `full_refresh_all` or one named in both
+    /// lists, and the parser's error for a name that is no identifier.
+    pub fn select(
+        &self,
+        mut request: RunRequest,
+        full_refresh_all: bool,
+        refresh: &[String],
+        full_refresh: &[String],
+    ) -> Result<RunRequest, KrishivError> {
+        let parser = self.session.parser_options();
+        let catalog = self.session.catalog();
+        let scope = NameScope {
+            catalog: catalog.current_catalog(),
+            database: catalog.current_database(),
+        };
+        // Spark's checks of the two lists; the names stay as written for the run to resolve.
+        RunSelection::new(full_refresh_all, refresh, full_refresh, &scope, &parser)?;
+        let names = |list: &[String]| -> Result<Vec<DatasetName>, KrishivError> {
+            list.iter().map(|name| parse_name(name, &parser)).collect()
+        };
+        request.refresh_selection = names(refresh)?;
+        request.full_refresh_selection = names(full_refresh)?;
+        request.full_refresh_all = full_refresh_all;
+        Ok(request)
+    }
+
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
@@ -603,6 +658,20 @@ impl Pipelines<'_> {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
         run::run(self.session, request, events).await
+    }
+
+    /// Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
+    ///
+    /// The run goes on after this call and holds the session's state until it ended, so the session may be
+    /// dropped. Only [`Self::stop`] ends it early. A call made while another run waits for its turn returns
+    /// the id of that run.
+    ///
+    /// # Errors
+    /// Everything [`Self::run`] refuses before a run exists: an unknown, paused or stopped pipeline, one that
+    /// awaits its owner, an unknown dataset in the selection and a read-only session. A later failure is in
+    /// the run's record.
+    pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
+        run::start(self.session, request).await
     }
 
     /// [`run`](Self::run), returning a run that failed with what failed it instead of the error
