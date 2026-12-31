@@ -83,7 +83,8 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 - `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly, nightly-bench.
 - `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, on demand, or after a merge labelled `budget-approved` or `unsafe-reviewed`: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
 - `bench/` (uv harness; baselines in `bench/baselines/`, see `bench/README.md`), `tests/` (`spark-golden/` vendored
-  Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`),
+  Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`,
+  `cluster/`: containers with limits and faults, `python3 tests/cluster/selftest.py`),
   `python/` (maturin package), `ui/` (Svelte source; built assets are committed in `crates/krishiv-ui-assets`).
 - `.claude/agents/` (implementer, spark-semantics, reviewer, perf-analyst), `.claude/skills/krishiv-*`,
   `.claude/settings.json` + `.claude/hooks/` (SessionStart/Stop), `.githooks/pre-commit`.

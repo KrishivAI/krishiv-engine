@@ -501,6 +501,13 @@ jobs:
           uv run --frozen --no-sync --project ../../python ruff check .
           uv run --frozen --no-sync --project ../../python ruff format --check .
           uv run --frozen --no-sync --project ../../python ty check .
+      # The containers with limits and faults; its self-test needs Docker and a real disk, so it is not run here.
+      - name: tests/cluster/ (ruff, ty)
+        working-directory: tests/cluster
+        run: |
+          uv run --frozen --no-sync --project ../../python ruff check .
+          uv run --frozen --no-sync --project ../../python ruff format --check .
+          uv run --frozen --no-sync --project ../../python ty check .
       # The workflow helper scripts, with their own .github/scripts/pyproject.toml configuration.
       - name: .github/scripts/ (ruff, ty)
         working-directory: .github/scripts
