@@ -7,17 +7,18 @@
 //! watermark, also when a session it would have joined is still open: Spark filters before it reads the state.
 //!
 //! The rows of a batch are aggregated by key and window, then merged with the sessions of the key that they overlap or
-//! touch, in the order of the starts. The merged session replaces its parts. A batch is taken in slices when its keys'
-//! sessions pass the prefetch budget; the order in which an order-dependent function such as `collect_list` sees the
-//! rows is by start inside one slice, not over the slices.
+//! touch, in the order of the starts. The merged session replaces its parts. A batch is taken in slices of whole keys when
+//! its keys' sessions pass the prefetch budget, so a slice never parts the rows of a key: a sum that overflows only on the
+//! way, or the order `collect_list` sees, does not depend on the budget. The batches of an epoch are merged one by one.
 //!
 //! A batch emits nothing. The barrier does: in append mode the sessions that end at or before the eviction watermark,
 //! which leave the state, in complete mode every session. Complete mode drops no late row and evicts nothing, so its
 //! state grows with the number of sessions, and a key's older sessions are read, though not held, with each batch of
 //! the key.
 //!
-//! The state is described in [`layout`]. Both modes write the same entries, so a query may change its mode at a
-//! restart; it may change its gap too, as in Spark, because a session keeps the end it was stored with.
+//! The state is described in `layout.rs`. Both modes write the same entries, so a query may change its mode at a
+//! restart; it may change its gap too, as in Spark, because a session keeps the end it was stored with. The sessions that
+//! append mode emitted have left the state: a query that goes on in complete mode does not show them again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -50,7 +51,6 @@ use crate::context::StreamTaskContext;
 use crate::ivm_state::{
     LAST_COMMIT, LOAD_SLICE_BYTES, Table, arrow_error, corrupt, internal, own_group,
 };
-use crate::join::layout::expired_buckets;
 use crate::join::overlay::{Chunk, Overlay, Span};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -60,10 +60,10 @@ mod merge;
 
 pub(crate) use layout::session_state_names;
 use layout::{
-    Bounds, INDEX_KEY_EXTRA, Stored, index_key, index_value, indexed_session, is_window,
-    read_bounds, session_key, state_row, value_header, window_column,
+    Bounds, INDEX_KEY_EXTRA, Stored, closed_prefix, index_key, index_value, indexed_session,
+    is_window, read_bounds, session_key, state_row, value_header, window_column,
 };
-use merge::{Part, Session, sessions};
+use merge::{Part, Session, joined, sessions, touches};
 
 /// The scans that run at once: the keys of a prefetch, or the key groups of a barrier's step.
 const SCANS: usize = 16;
@@ -74,8 +74,11 @@ const OUTPUT_ROWS: usize = 8_192;
 /// The state bytes after which one step of a barrier stops.
 const STEP_BYTES: usize = 1 << 20;
 
-/// The closing sessions one state read of a barrier looks up.
+/// The most closing sessions one state read of a barrier looks up.
 const CLOSING_ROWS: usize = 1_024;
+
+/// How much larger each such read may be than the one before. The first reads one session: its size is not known yet.
+const CLOSING_GROWTH: usize = 8;
 
 /// What a prefetched session costs beyond its key and value.
 const STORED_BYTES: usize = 128;
@@ -134,7 +137,7 @@ struct Task {
     cursor: Option<Cursor>,
     /// Holds the bytes of `cursor`.
     pinned: Reservation,
-    /// The first row of the batch the next prefetch reads.
+    /// How many of the batch's keys, in the order they first come, are taken already.
     resume: usize,
     /// The late rows of the slices taken since the driver last asked.
     late: Vec<LateRows>,
@@ -148,10 +151,11 @@ struct Task {
 /// A prefetched slice of a batch.
 struct Cursor {
     num_rows: usize,
-    /// The row of the batch the next slice starts at.
-    end: usize,
-    /// The rows of the slice that belong to a session and are not late.
+    /// The keys of the batch that are taken with this slice, when there are more.
+    next: Option<usize>,
+    /// The rows of the slice's keys that belong to a session and are not late.
     kept: Batch,
+    /// The late rows of the whole batch, with its first slice.
     late: Option<Batch>,
     /// By key, the sessions that a row of the slice may join.
     open: BTreeMap<Bytes, Vec<Stored>>,
@@ -162,8 +166,8 @@ struct Cursor {
 /// The rows of a batch that belong to a session, sorted out.
 struct Sorted {
     kept: RecordBatch,
-    /// The window of each kept row, and the row of the batch it came from.
-    windows: Vec<(usize, Bounds)>,
+    /// The window of each kept row.
+    windows: Vec<Bounds>,
     /// The late rows, as a mask over the batch.
     late: BooleanBuffer,
 }
@@ -182,6 +186,21 @@ struct Emission {
     spans: VecDeque<(Bytes, Bytes)>,
     /// Whether committed entries can be in them.
     committed: bool,
+    /// How many closing sessions the next read may look up.
+    fetch: usize,
+    /// The bytes of the largest closing session so far.
+    largest: usize,
+}
+
+impl Emission {
+    fn new(spans: VecDeque<(Bytes, Bytes)>, committed: bool) -> Self {
+        Self {
+            spans,
+            committed,
+            fetch: 1,
+            largest: 1,
+        }
+    }
 }
 
 /// One step's read of an [`Emission`].
@@ -377,9 +396,9 @@ impl SessionAggregate {
         let late = BooleanBuffer::collect_bool(bounds.len(), |row| {
             valid(row).is_some_and(|bounds| bounds.end <= late_us)
         });
-        let windows: Vec<(usize, Bounds)> = (0..bounds.len())
+        let windows: Vec<Bounds> = (0..bounds.len())
             .filter(|&row| !late.value(row))
-            .filter_map(|row| Some((row, valid(row)?)))
+            .filter_map(valid)
             .collect();
         let kept = if windows.len() == bounds.len() {
             rows.clone()
@@ -396,7 +415,7 @@ impl SessionAggregate {
         })
     }
 
-    /// Reads the sessions that the next rows of `batch` may join, until they hold `budget` bytes.
+    /// Reads the sessions that the rows of the next keys of `batch` join, until they hold `budget` bytes.
     async fn look_up(&self, batch: &Batch, budget: usize, task: &mut Task) -> Result<PrefetchStep> {
         if task.epoch.is_none() {
             return Err(internal(
@@ -416,72 +435,76 @@ impl SessionAggregate {
             )));
         }
         let num_rows = data.num_rows();
-        let start = task.resume.min(num_rows);
-        let rows = data.slice(start, num_rows - start);
-        let sorted = self.sort_out(&rows, task.watermark)?;
-        let keys: Vec<ArrayRef> = (self.spec.aggregate.group_by.iter())
+        let sorted = self.sort_out(data, task.watermark)?;
+        let columns: Vec<ArrayRef> = (self.spec.aggregate.group_by.iter())
             .map(|&ordinal| Arc::clone(sorted.kept.column(ordinal)))
             .collect();
-        let prefixes = self.prefixes(&keys, sorted.kept.num_rows(), &task.groups)?;
-        // What the rows of each key span: a session outside it joins none of them.
-        let mut reach: BTreeMap<&Bytes, Bounds> = BTreeMap::new();
-        for (prefix, (_, bounds)) in prefixes.iter().zip(&sorted.windows) {
-            let all = reach.entry(prefix).or_insert(*bounds);
-            all.start = all.start.min(bounds.start);
-            all.end = all.end.max(bounds.end);
+        let prefixes = self.prefixes(&columns, sorted.kept.num_rows(), &task.groups)?;
+        // The keys in the order they first come, each with its windows, and the place of each row's key.
+        let mut keys: Vec<(&Bytes, Vec<Bounds>)> = Vec::new();
+        let mut places: BTreeMap<&Bytes, usize> = BTreeMap::new();
+        let mut key_of = Vec::with_capacity(prefixes.len());
+        for (prefix, bounds) in prefixes.iter().zip(&sorted.windows) {
+            let place = *places.entry(prefix).or_insert(keys.len());
+            if place == keys.len() {
+                keys.push((prefix, Vec::new()));
+            }
+            if let Some((_, windows)) = keys.get_mut(place) {
+                windows.push(*bounds);
+            }
+            key_of.push(place);
         }
+        let total = keys.len();
+        let first = task.resume.min(total);
+        let mut left = keys.into_iter().skip(first).peekable();
         let mut open: BTreeMap<Bytes, Vec<Stored>> = BTreeMap::new();
-        let mut bytes = if sorted.kept.num_rows() == rows.num_rows() {
-            0
-        } else {
-            sorted.kept.get_array_memory_size()
-        };
-        let mut taken = 0;
-        while taken < prefixes.len() {
-            let mut wave = Vec::new();
-            for prefix in prefixes.iter().skip(taken) {
-                if !open.contains_key(prefix) {
-                    if wave.len() == SCANS {
-                        break;
-                    }
-                    open.insert(prefix.clone(), Vec::new());
-                    wave.push((prefix, reach.get(prefix).copied()));
-                }
-                taken += 1;
+        let mut bytes = 0;
+        while left.peek().is_some() && (open.is_empty() || bytes < budget) {
+            let wave = (left.by_ref().take(SCANS))
+                .map(|(prefix, windows)| Scan::new(prefix, windows))
+                .collect::<Result<Vec<_>>>()?;
+            let wanted = wave.len();
+            let budget = budget.saturating_sub(bytes);
+            let read = load(&mut task.sessions, wave, budget, open.is_empty()).await?;
+            let whole = read.len() == wanted;
+            for scan in read {
+                bytes += scan.bytes;
+                open.insert(scan.prefix, scan.found);
             }
-            for (prefix, stored) in Load::plan(&wave)?.finish(&mut task.sessions).await? {
-                bytes += STORED_BYTES + stored.key.len() + stored.value.len();
-                open.entry(prefix).or_default().push(stored);
-            }
-            if bytes >= budget {
+            if !whole {
                 break;
             }
         }
-        // The slice ends in front of the first kept row whose key was not read.
-        let length = sorted
-            .windows
-            .get(taken)
-            .map_or(rows.num_rows(), |(row, _)| *row);
-        let late = sorted.late.slice(0, length);
-        let late = if late.count_set_bits() == 0 {
+        let taken = first + open.len();
+        let kept = if open.len() == total {
+            sorted.kept
+        } else {
+            let slice = first..taken;
+            let keep = key_of.iter().map(|place| slice.contains(place)).collect();
+            filter(&sorted.kept, keep)?
+        };
+        if kept.num_rows() < num_rows {
+            bytes += kept.get_array_memory_size();
+        }
+        let late = if first > 0 || sorted.late.count_set_bits() == 0 {
             None
         } else {
-            Some(Batch::new(filter(&rows.slice(0, length), late)?))
+            Some(Batch::new(filter(data, sorted.late)?))
         };
         // What was found is kept on a refusal: the driver holds the reservation `budget` came from until the slice is
         // processed, and does not read it again. `process` refuses until these bytes are charged as well.
         task.pinned.shrink(task.pinned.size());
         let _refused = task.pinned.try_grow(bytes);
-        let end = start + length;
+        let next = (taken < total).then_some(taken);
         task.cursor = Some(Cursor {
             num_rows,
-            end,
-            kept: Batch::new(sorted.kept.slice(0, taken)),
+            next,
+            kept: Batch::new(kept),
             late,
             open,
             bytes,
         });
-        Ok(if end < num_rows {
+        Ok(if next.is_some() {
             PrefetchStep::More
         } else {
             PrefetchStep::Ready
@@ -510,11 +533,7 @@ impl SessionAggregate {
         }
         // Nothing was changed up to here, and nothing fails from here on.
         if let Some(cursor) = task.cursor.take() {
-            task.resume = if cursor.end < cursor.num_rows {
-                cursor.end
-            } else {
-                0
-            };
+            task.resume = cursor.next.unwrap_or(0);
             if let Some(late) = cursor.late {
                 task.late.push(LateRows {
                     operator: self.spec.operator.0,
@@ -723,10 +742,7 @@ impl SessionAggregate {
                 let to = after(&from)?;
                 spans.push_back((from, to));
             }
-            return Ok(Emission {
-                spans,
-                committed: true,
-            });
+            return Ok(Emission::new(spans, true));
         }
         let closed_us = task.watermark.for_eviction_us;
         // Without a new watermark only a session the epoch changed can be closed: the others were looked at before,
@@ -740,9 +756,12 @@ impl SessionAggregate {
             task.touched.iter().copied().collect()
         };
         for group in groups {
-            spans.push_back(expired_buckets(key_group(group)?, closed_us));
+            let group = key_group(group)?;
+            // Up to and with the sessions that end at the watermark, also when that is the largest time there is.
+            let to = after(&closed_prefix(group, closed_us))?;
+            spans.push_back((group_start(group), to));
         }
-        Ok(Emission { spans, committed })
+        Ok(Emission::new(spans, committed))
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut Task) -> Result<EmitStep> {
@@ -800,67 +819,74 @@ impl SessionAggregate {
     /// Emits the next sessions of the whole state.
     async fn emit_all(&self, task: &mut Task) -> Result<EmitStep> {
         let wave = read_wave(&mut task.sessions, task.emission.as_ref()).await?;
-        let taken = wave.entries.len().min(OUTPUT_ROWS);
+        let mut taken = wave.entries.len().min(OUTPUT_ROWS);
         if taken == 0 {
             task.advance(wave, 0);
             return Ok(EmitStep::Continue);
         }
-        let entries: Vec<(&Bytes, &Bytes)> = (wave.entries.iter().take(taken))
-            .map(|(_, key, value)| (key, value))
-            .collect();
-        let bytes = entries
-            .iter()
-            .map(|(key, value)| key.len() + value.len())
-            .sum();
-        let Some(batch) = self.results(&entries, bytes, &mut task.scratch)? else {
-            return Ok(EmitStep::NeedMemory {
-                bytes: task.scratch.refused,
-            });
-        };
-        task.advance(wave, taken);
-        Ok(EmitStep::Batch(batch))
+        loop {
+            let entries: Vec<(&Bytes, &Bytes)> = (wave.entries.iter().take(taken))
+                .map(|(_, key, value)| (key, value))
+                .collect();
+            let bytes = entries
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum();
+            if let Some(batch) = self.results(&entries, bytes, &mut task.scratch)? {
+                task.advance(wave, taken);
+                return Ok(EmitStep::Batch(batch));
+            }
+            if taken == 1 {
+                return Ok(EmitStep::NeedMemory {
+                    bytes: task.scratch.refused,
+                });
+            }
+            // Fewer sessions may fit.
+            task.scratch.release();
+            taken /= 2;
+        }
     }
 
     /// Emits the next sessions the watermark closed, and deletes them.
     async fn close(&self, task: &mut Task) -> Result<EmitStep> {
         let wave = read_wave(&mut task.index, task.emission.as_ref()).await?;
-        let mut closed: Vec<(Bytes, Bytes)> = Vec::new();
-        let mut bytes = 0;
-        let most = wave.entries.len().min(OUTPUT_ROWS);
-        while closed.len() < most && bytes < STEP_BYTES {
-            let next = wave.entries.iter().take(most).skip(closed.len());
-            let wanted = next
-                .take(CLOSING_ROWS)
-                .map(|(_, key, _)| indexed_session(key))
-                .collect::<Result<Vec<_>>>()?;
-            for (key, value) in values(&mut task.sessions, wanted).await? {
-                bytes += key.len() + value.len();
-                closed.push((key, value));
-            }
-        }
+        let mut closed = read_closed(task, &wave).await?;
         if closed.is_empty() {
             task.advance(wave, 0);
             return Ok(EmitStep::Continue);
         }
-        let entries: Vec<(&Bytes, &Bytes)> =
-            closed.iter().map(|(key, value)| (key, value)).collect();
-        let Some(batch) = self.results(&entries, bytes, &mut task.scratch)? else {
-            return Ok(EmitStep::NeedMemory {
-                bytes: task.scratch.refused,
-            });
+        let (batch, index) = loop {
+            let entries: Vec<(&Bytes, &Bytes)> =
+                closed.iter().map(|(key, value)| (key, value)).collect();
+            let bytes = entries
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum();
+            let lacking = match self.results(&entries, bytes, &mut task.scratch)? {
+                None => task.scratch.refused,
+                Some(batch) => {
+                    let index: Vec<Bytes> = (wave.entries.iter().take(closed.len()))
+                        .map(|(_, key, _)| key.clone())
+                        .collect();
+                    let deletes = (closed.iter().map(|(key, _)| key).chain(&index))
+                        .map(|key| write_bytes(key, None))
+                        .sum();
+                    if task.memory.try_grow(deletes).is_ok() {
+                        break (batch, index);
+                    }
+                    deletes
+                }
+            };
+            if closed.len() == 1 {
+                return Ok(EmitStep::NeedMemory { bytes: lacking });
+            }
+            // Fewer sessions may fit.
+            task.scratch.release();
+            closed.truncate(closed.len() / 2);
+            if let Some(emission) = &mut task.emission {
+                emission.fetch = closed.len();
+            }
         };
-        let index = wave
-            .entries
-            .iter()
-            .take(closed.len())
-            .map(|(_, key, _)| key);
-        let index: Vec<Bytes> = index.cloned().collect();
-        let deletes = (closed.iter().map(|(key, _)| key).chain(&index))
-            .map(|key| write_bytes(key, None))
-            .sum();
-        if task.memory.try_grow(deletes).is_err() {
-            return Ok(EmitStep::NeedMemory { bytes: deletes });
-        }
         for (key, _) in &closed {
             task.sessions.overlay.delete(key.clone());
         }
@@ -952,66 +978,69 @@ impl StreamStateOp for SessionAggregate {
     }
 }
 
-/// The scans of a prefetch.
-struct Load {
-    scans: Vec<Scan>,
-}
-
 /// One key's scan.
 struct Scan {
     prefix: Bytes,
-    from: Bytes,
+    /// What the key's new windows cover, in order and apart.
+    windows: Vec<Bounds>,
+    /// The first key left unread; `None` when the scan is done.
+    from: Option<Bytes>,
     to: Bytes,
-    /// A session that ends before this joins no row.
-    first_end: i64,
+    /// The sessions that a window touches, in key order.
+    found: Vec<Stored>,
+    /// The bytes of `found`.
+    bytes: usize,
 }
 
-impl Load {
-    /// The scans of `keys`, each with what its rows span.
-    fn plan(keys: &[(&Bytes, Option<Bounds>)]) -> Result<Self> {
-        let scans = keys
-            .iter()
-            .map(|&(prefix, reach)| {
-                let reach =
-                    reach.ok_or_else(|| internal("a key of a session aggregate has no rows"))?;
-                // A session that starts where the last row's window ends touches it.
-                let to = match reach.end.checked_add(1) {
-                    Some(end) => session_key(prefix, end),
-                    None => after(prefix)?,
-                };
-                Ok(Scan {
-                    prefix: prefix.clone(),
-                    from: prefix.clone(),
-                    to,
-                    first_end: reach.start,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Self { scans })
+impl Scan {
+    fn new(prefix: &Bytes, windows: Vec<Bounds>) -> Result<Self> {
+        let windows = joined(windows);
+        let last =
+            (windows.last()).ok_or_else(|| internal("a key of a session aggregate has no rows"))?;
+        // A session that starts where the last window ends touches it.
+        let to = match last.end.checked_add(1) {
+            Some(end) => session_key(prefix, end),
+            None => after(prefix)?,
+        };
+        Ok(Self {
+            prefix: prefix.clone(),
+            windows,
+            from: Some(prefix.clone()),
+            to,
+            found: Vec::new(),
+            bytes: 0,
+        })
     }
+}
 
-    /// The sessions of the scans that a row may join, with their key's prefix, in key order for each key.
-    async fn finish(mut self, table: &mut Table) -> Result<Vec<(Bytes, Stored)>> {
-        let mut found = Vec::new();
-        while !self.scans.is_empty() {
-            let spans = self.scans.iter().map(|scan| (&scan.from, &scan.to));
-            let chunks = scan(table, spans, true, LOAD_SLICE_BYTES).await?;
-            let mut rest = Vec::new();
-            for (scan, chunk) in self.scans.into_iter().zip(chunks) {
-                for (key, value) in chunk.entries {
-                    let stored = Stored::read(key, value)?;
-                    if stored.bounds.end >= scan.first_end {
-                        found.push((scan.prefix.clone(), stored));
-                    }
-                }
-                if let Some(from) = chunk.next {
-                    rest.push(Scan { from, ..scan });
+/// Runs `scans` side by side. Once what they found passes `budget`, only the first ones that are done go on, so that no
+/// more than one key passes it by more than a slice a scan; `least` keeps the first scan in any case.
+async fn load(
+    table: &mut Table,
+    mut scans: Vec<Scan>,
+    budget: usize,
+    least: bool,
+) -> Result<Vec<Scan>> {
+    while scans.iter().any(|scan| scan.from.is_some()) {
+        let spans = (scans.iter()).filter_map(|scan| Some((scan.from.as_ref()?, &scan.to)));
+        let chunks = self::scan(table, spans, true, LOAD_SLICE_BYTES).await?;
+        let running = scans.iter_mut().filter(|scan| scan.from.is_some());
+        for (scan, chunk) in running.zip(chunks) {
+            for (key, value) in chunk.entries {
+                let stored = Stored::read(key, value)?;
+                if touches(&scan.windows, stored.bounds) {
+                    scan.bytes += STORED_BYTES + stored.key.len() + stored.value.len();
+                    scan.found.push(stored);
                 }
             }
-            self.scans = rest;
+            scan.from = chunk.next;
         }
-        Ok(found)
+        if scans.iter().map(|scan| scan.bytes).sum::<usize>() > budget {
+            let done = scans.iter().take_while(|scan| scan.from.is_none()).count();
+            scans.truncate(done.max(usize::from(least)));
+        }
     }
+    Ok(scans)
 }
 
 /// Reads `spans` of `table` at once, each up to `budget` bytes. The scans start here and not in the future: a state
@@ -1063,6 +1092,39 @@ async fn read_wave(table: &mut Table, emission: Option<&Emission>) -> Result<Wav
         }
     }
     Ok(wave)
+}
+
+/// The first closing sessions that the index entries of `wave` name, about [`STEP_BYTES`] of them, at least one when there
+/// is one. The reads grow with what is known of the sessions' size, and stop where the pool does.
+async fn read_closed(task: &mut Task, wave: &Wave) -> Result<Vec<(Bytes, Bytes)>> {
+    let mut closed: Vec<(Bytes, Bytes)> = Vec::new();
+    let mut bytes = 0;
+    let most = wave.entries.len().min(OUTPUT_ROWS);
+    while closed.len() < most && bytes < STEP_BYTES {
+        let emission = (task.emission.as_mut())
+            .ok_or_else(|| internal("a session aggregate emits outside a barrier"))?;
+        let fetch = ((STEP_BYTES - bytes) / emission.largest).clamp(1, emission.fetch);
+        let wanted = (wave
+            .entries
+            .iter()
+            .take(most)
+            .skip(closed.len())
+            .take(fetch))
+        .map(|(_, key, _)| indexed_session(key))
+        .collect::<Result<Vec<_>>>()?;
+        let read = values(&mut task.sessions, wanted).await?;
+        for (key, value) in read {
+            let size = key.len() + value.len();
+            emission.largest = emission.largest.max(size);
+            bytes += size;
+            closed.push((key, value));
+        }
+        emission.fetch = (emission.fetch * CLOSING_GROWTH).min(CLOSING_ROWS);
+        if !task.scratch.hold(bytes) {
+            break;
+        }
+    }
+    Ok(closed)
 }
 
 /// The values of the sessions `wanted`, each a key and the end the index has for it, in their order.

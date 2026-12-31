@@ -42,9 +42,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
   `[group][key][start]` -> header, end, partial row; `session_expiry_index` holds `[group][end][key][start]`. A session that grows deletes its old index entry, and its
   old session entry when the start moved, also when they are only in the overlay. The mode and the gap are not in the
-  state, so both may change at a restart. `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against
-  a reference model, restores, two tasks from one, a full pool, the stored bytes; `tests/goldens.rs` replays Spark 4.2.0's
-  session runs of `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`.
+  state, so both may change at a restart; what append mode emitted has left the state, so complete mode does not show it
+  after such a change. A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
+  a prefetch holds only the stored sessions that a new window touches; the sessions one merge joins must fit in memory
+  together. A barrier step that the pool refuses is tried with half the sessions, down to one.
+  `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against a reference model, restores, two
+  tasks from one, a full pool, the stored bytes; `tests/goldens.rs` replays Spark 4.2.0's session runs of `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
