@@ -28,10 +28,9 @@ the snapshot's own checksum covers, also records the kept manifest's **number, l
   and requires that the checkpoint's entry in the newest manifest has the same number. Anything else is damage.
 - `open` does the same for every source before the clone, and checks the clone afterwards (section 2).
 
-This is version 2 of SlateDB's handle. A version 1 handle has nothing to compare with. It still opens, with today's
-checks. The first commit of a handle that was opened from one always writes a new snapshot, also if the epoch wrote no
-row, so version 1 does not live on in idle state. Until then this damage can stay unseen, and the documentation says
-so.
+The three fields are part of **version 1** of SlateDB's handle, which no release has written yet. So every snapshot that
+a release writes has them, and there is no older form to read. This holds only if they are merged before the format is
+frozen; after that they would need a version 2 and rules for snapshots without them.
 
 ## 2. The clone holds what it should
 
@@ -81,8 +80,7 @@ taken during the sweep needs nothing that step 1 did not already show.
 
 **What it may do then:**
 
-- **If one of these manifests cannot be read, or differs, the sweep deletes nothing** and reports which one. The same
-  holds as long as a retained snapshot has a version 1 handle, because its manifest cannot be compared.
+- **If one of these manifests cannot be read, or differs, the sweep deletes nothing** and reports which one.
 - **A needed instance is never deleted,** whatever its own manifests show, and also if it has none.
 - SlateDB's collector may run in a needed instance only if each pin that the needing manifests expect is there, by its
   id, and the manifest that the pin keeps names all the needed SSTs. The collector trusts these entries. If one is
@@ -113,8 +111,8 @@ can be broken by mistake, so the files are asked too, in the read-only half of t
 - `verify` makes the same comparison **before** it lets SlateDB decode a file, and never calls an unknown version
   damage.
 - SlateDB's checksums do not cover these fields. A flipped bit in an SST's field is therefore reported as an unknown
-  version, and the start is refused where it could have fallen back. That is the safe side. For a manifest under a
-  version 2 handle, length and checksum are compared first, so there a flipped bit is damage.
+  version, and the start is refused where it could have fallen back. That is the safe side. For a kept
+  manifest, length and checksum are compared first, so there a flipped bit is damage.
 - A test compares our list of versions with what the SlateDB in use writes.
 
 ## 5. Tests
@@ -128,7 +126,6 @@ They come on top of the list that both stores must pass (`own-store.md`, section
 | A clone whose manifest was changed before the check: an SST left out, one added from another instance, a range too wide, two level-0 files exchanged, a pin removed | the open fails before a row is read |
 | **An ancestor loses its newest manifest, which held the pin; then its last two; then all.** After each: ten sweeps with the shortest ages, then a restart | no file that a retained checkpoint needs is gone, the instance is reported, rows equal |
 | The same, then the checkpoints that need it are released | the instance is deleted |
-| A kept manifest of a retained snapshot is missing or changed; a retained version 1 handle | the sweep deletes nothing and says why |
+| A kept manifest of a retained snapshot is missing or changed | the sweep deletes nothing and says why |
 | A checkpoint is taken, and an ancestor detached by compaction, at every step of a sweep | no needed file deleted |
-| Idle state restored from a version 1 handle | its next snapshot has version 2, and later sweeps delete again |
 | An unknown version in a manifest and in an SST, under a snapshot version that this build knows | named version error, nothing written, no fall-back |
