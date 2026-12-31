@@ -14,10 +14,11 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::{check_column_name_duplication, quote_parts};
 use krishiv_sql::ast::{
-    ColumnDef, ColumnName, CreateFlow, CreatePermanentView, CreatePipelineDataset, CreateTable,
-    DdlName, ExprKind, IncrementalMode, Literal, PartitionField, PartitionFieldKind,
-    PermanentViewColumn, PipelineDatasetKind, Query, RefreshSchedule, Set, SetKind, Statement,
-    TableElement, TableOption, TimeZone, Use,
+    AutoCdc, ColumnDef, ColumnName, ColumnSelection, CreateFlow, CreatePermanentView,
+    CreatePipelineDataset, CreateTable, DdlName, Expr, ExprKind, FlowBody, Ident, IncrementalMode,
+    Insert, Literal, PartitionField, PartitionFieldKind, PermanentViewColumn, PipelineDatasetKind,
+    Query, RefreshSchedule, Set, SetKind, Span, Statement, TableElement, TableOption, TimeZone,
+    Use,
 };
 use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
 use krishiv_sql::{ParserOptions, parse_multipart_identifier, parse_statement, redact_sql};
@@ -25,8 +26,8 @@ use krishiv_types::{Metadata, StructField, StructType};
 
 use super::nodes::node_name;
 use super::{
-    FlowQuery, GraphFlow, GraphName, GraphTable, GraphTableKind, GraphView, NameScope,
-    PipelineGraphBuilder, SourceLocation,
+    AutoCdcSpec, CdcColumns, CdcExpr, FlowQuery, GraphFlow, GraphName, GraphTable, GraphTableKind,
+    GraphView, NameScope, PipelineGraphBuilder, ScdType, SourceLocation,
 };
 
 /// Registers the definitions of the SQL file `path`, whose text is `text`.
@@ -96,6 +97,10 @@ fn split_statements(text: &str) -> Vec<(usize, &str)> {
     statements
 }
 
+/// Spark's answer to a flow that is neither an insert nor an Auto CDC.
+const UNKNOWN_FLOW: &str =
+    "Unknown flow type. Only INSERT INTO and AUTO CDC INTO flows are supported.";
+
 /// The `PRIMARY KEY` of a materialized view's maintenance clauses. A deployment keeps no other one, so a
 /// clause that asks for more than the default is refused rather than dropped.
 fn maintenance(
@@ -157,12 +162,15 @@ impl Origin<'_> {
     }
 
     fn query(&self, query: &Query) -> FlowQuery {
-        FlowQuery::Sql(
-            self.sql
-                .get(query.span.start..query.span.end)
-                .unwrap_or(self.sql)
-                .to_owned(),
-        )
+        FlowQuery::Sql(self.text(query.span))
+    }
+
+    /// The text of this statement at `span`.
+    fn text(&self, span: Span) -> String {
+        self.sql
+            .get(span.start..span.end)
+            .unwrap_or(self.sql)
+            .to_owned()
     }
 }
 
@@ -249,6 +257,22 @@ impl SqlFile<'_> {
     ) -> Result<(), KrishivError> {
         let table = &dataset.table;
         let name = GraphName::qualified(self.name_parts(origin, &table.name)?, &self.scope)?;
+        // A graph table keeps neither, so a statement that names them is not taken without them.
+        if table.location.is_some() {
+            return Err(origin.refuse("LOCATION is not supported for a pipeline dataset"));
+        }
+        if !table.options.is_empty() {
+            return Err(origin.refuse("OPTIONS is not supported for a pipeline dataset"));
+        }
+        let has_columns = table
+            .elements
+            .iter()
+            .any(|element| matches!(element, TableElement::Column(_)));
+        if dataset.auto_cdc.is_some() && has_columns {
+            return Err(origin.refuse(
+                "Explicit column lists are not supported for AUTO CDC streaming tables; omit the column list and let schema be inferred from the flow.",
+            ));
+        }
         let (partition_cols, clustering_columns) = organization(origin, table)?;
         let primary_key = maintenance(origin, dataset)?;
         let graph_table = GraphTable {
@@ -275,6 +299,9 @@ impl SqlFile<'_> {
             location: origin.location(),
         };
         self.builder.add_table(graph_table);
+        if let Some(params) = &dataset.auto_cdc {
+            return self.auto_cdc_flow(origin, name.clone(), name, params);
+        }
         if let Some(query) = &table.as_query {
             self.implicit_flow(origin, name, query);
         }
@@ -390,10 +417,58 @@ impl SqlFile<'_> {
             .into());
         }
         let name = GraphName::qualified(parts, &self.scope)?;
-        let [insert] = flow.insert.clauses.as_slice() else {
-            return Err(origin.refuse(
-                "Unknown flow type. Only INSERT INTO and AUTO CDC INTO flows are supported.",
-            ));
+        match &flow.body {
+            FlowBody::Insert(insert) => self.insert_flow(origin, name, insert),
+            FlowBody::AutoCdc(flow) => {
+                let target = self.name_parts(origin, &flow.target)?;
+                let target = GraphName::qualified(target, &self.scope)?;
+                self.auto_cdc_flow(origin, name, target, &flow.params)
+            }
+            _ => Err(origin.refuse(UNKNOWN_FLOW)),
+        }
+    }
+
+    fn auto_cdc_flow(
+        &mut self,
+        origin: &Origin<'_>,
+        name: GraphName,
+        target: GraphName,
+        params: &AutoCdc,
+    ) -> Result<(), KrishivError> {
+        let scd_type = match params.scd_type.as_deref() {
+            Some("2") => ScdType::Type2,
+            _ => ScdType::Type1,
+        };
+        if params.track_history.is_some() && scd_type != ScdType::Type2 {
+            return Err(origin.refuse("AUTO CDC TRACK HISTORY requires STORED AS SCD TYPE 2."));
+        }
+        // The parser refuses a flow without `SEQUENCE BY`.
+        let Some(sequence_by) = &params.sequence_by else {
+            return Err(origin.refuse(UNKNOWN_FLOW));
+        };
+        let expr = |expr: &Expr| CdcExpr::Sql(origin.text(expr.span));
+        let spec = AutoCdcSpec {
+            source: origin.text(params.source.span),
+            keys: names(&params.keys),
+            sequence_by: expr(sequence_by),
+            delete_when: params.delete_when.as_ref().map(expr),
+            columns: params.columns.as_ref().map(selection),
+            scd_type,
+            track_history: params.track_history.as_ref().map(selection),
+            case_sensitive: self.parser.case_sensitive,
+        };
+        self.add_flow(origin, name, target, FlowQuery::AutoCdc(Box::new(spec)));
+        Ok(())
+    }
+
+    fn insert_flow(
+        &mut self,
+        origin: &Origin<'_>,
+        name: GraphName,
+        insert: &Insert,
+    ) -> Result<(), KrishivError> {
+        let [insert] = insert.clauses.as_slice() else {
+            return Err(origin.refuse(UNKNOWN_FLOW));
         };
         let refusals = [
             (
@@ -460,6 +535,17 @@ impl SqlFile<'_> {
         )?;
         Ok(Some(StructType::new(fields)))
     }
+}
+
+fn selection(columns: &ColumnSelection) -> CdcColumns {
+    match columns {
+        ColumnSelection::Only(columns) => CdcColumns::Only(names(columns)),
+        ColumnSelection::Except(columns) => CdcColumns::Except(names(columns)),
+    }
+}
+
+fn names(columns: &[Ident]) -> Vec<String> {
+    columns.iter().map(|column| column.value.clone()).collect()
 }
 
 fn field(origin: &Origin<'_>, column: &ColumnDef) -> Result<StructField, KrishivError> {

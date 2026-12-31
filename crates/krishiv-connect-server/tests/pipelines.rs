@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::expression::{ExprType, UnresolvedAttribute};
 use krishiv_connect::proto::v4_3::pipeline_command::define_flow::{
-    Details, WriteRelationFlowDetails,
+    AutoCdcFlowDetails, Details, WriteRelationFlowDetails,
 };
 use krishiv_connect::proto::v4_3::pipeline_command::{self as wire, CommandType};
 use krishiv_connect::proto::v4_3::pipeline_command_result::ResultType;
@@ -509,6 +510,66 @@ async fn a_run_refuses_a_contradictory_selection() {
     }
 }
 
+fn column(name: &str) -> pb::Expression {
+    pb::Expression {
+        expr_type: Some(ExprType::UnresolvedAttribute(UnresolvedAttribute {
+            unparsed_identifier: name.to_owned(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// A type 1 Auto CDC flow into `target` with key `id`, after `change`.
+fn auto_cdc(
+    graph: &str,
+    target: &str,
+    change: impl FnOnce(&mut AutoCdcFlowDetails),
+) -> CommandType {
+    let mut details = AutoCdcFlowDetails {
+        source: Some("changes".to_owned()),
+        keys: vec![column("id")],
+        sequence_by: Some(column("id")),
+        ..Default::default()
+    };
+    change(&mut details);
+    define(wire::DefineFlow {
+        details: Some(Details::AutoCdcFlowDetails(Box::new(details))),
+        ..flow(graph, "f", target)
+    })
+}
+
+/// An Auto CDC flow is part of the graph, with Spark's errors for its definition; a run of it is refused, never
+/// applied in part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_cdc_flow_is_defined_and_its_run_is_refused() {
+    let run = start().await;
+    let g = create(&run).await;
+    assert_eq!(
+        refused(&run, auto_cdc(&g, "t", |d| d.source = None)).await,
+        "AUTOCDC_MISSING_SOURCE"
+    );
+    assert_eq!(
+        refused(&run, auto_cdc(&g, "t", |d| d.keys.clear())).await,
+        "AUTOCDC_EMPTY_KEYS"
+    );
+    pipeline(&run, output(&g, "t", pb::OutputType::Table))
+        .await
+        .expect("output");
+    pipeline(&run, auto_cdc(&g, "t", |_| ()))
+        .await
+        .expect("the flow is accepted");
+    let status = pipeline(&run, run_of(&g, |_| ()))
+        .await
+        .expect_err("nothing applies the changes yet");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        status.message().contains("AUTO CDC flows"),
+        "{}",
+        status.message()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_needs_datasets_and_their_flows() {
     let run = start().await;
@@ -554,6 +615,18 @@ async fn a_graph_is_started_once() {
     let plan: serde_json::Value =
         serde_json::from_str(plan.strip_prefix("Plan: ").expect("a plan")).expect("JSON");
     assert_eq!(plan["change"], "added", "{plan}");
+    assert_eq!(plan["kind"], "materialized_view", "{plan}");
+    assert_eq!(plan["reads"], serde_json::json!([]), "{plan}");
+    let fingerprint = plan["graph_fingerprint"].as_str().expect("a fingerprint");
+    assert!(
+        fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{plan}"
+    );
+    assert_eq!(
+        plan.get("compared_version"),
+        Some(&serde_json::Value::Null),
+        "{plan}"
+    );
     assert_eq!(plan["effect"], "initial", "{plan}");
     assert_eq!(plan["schema"]["type"], "struct", "{plan}");
     let again = pipeline(&run, run_of(&g, |_| ()))

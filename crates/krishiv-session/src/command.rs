@@ -588,7 +588,11 @@ impl Session {
                 // rewrote fails there (the count's own aggregate would rewrite it).
                 let filled = match frame.analysis().await {
                     Ok(a) => {
-                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                        let root = a.analyzed.plan.root();
+                        // A stream is refused here for `CACHE LAZY TABLE` too, as Spark refuses it.
+                        match krishiv_plan::analyzer::refuse_unplannable(root)
+                            .and_then(|()| Ok(krishiv_plan::analyzer::check_batch(root)?))
+                        {
                             Ok(()) if *lazy => frame.is_cached().await.map(drop),
                             Ok(()) => frame.clone().internal().count().await.map(drop),
                             Err(e) => Err(e),
@@ -1019,7 +1023,7 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for persisted functions (without
-    /// `TEMPORARY`), `LANGUAGE` other than SQL, `IDENTIFIER(...)` names
+    /// `TEMPORARY`), `IDENTIFIER(...)` names
     /// and table functions (`RETURNS TABLE`); `ROUTINE_ALREADY_EXISTS`
     /// without `OR REPLACE`; Spark's `USER_DEFINED_FUNCTIONS.*` and
     /// `DUPLICATE_ROUTINE_*` errors for the declaration; whatever the
@@ -1033,10 +1037,9 @@ impl Session {
         if let Some(language) = &f.characteristics.language
             && !language.value.eq_ignore_ascii_case("SQL")
         {
-            return Err(unsupported(&format!(
-                "LANGUAGE {} functions",
-                language.value
-            )));
+            return self
+                .exec_create_language_function(f, redacted, &language.value)
+                .await;
         }
         let (namespace, part) = if f.temporary {
             // The parser admits a qualifier only from Spark 4.2 and only the session's.
@@ -1581,7 +1584,8 @@ impl Session {
                 return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
-            if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
+            let exists = !f.or_replace && current.get(namespace, &entry.def.name).is_some();
+            if exists && !f.if_not_exists {
                 return Err(RoutineAlreadyExists {
                     new_routine_type: "function".to_owned(),
                     routine_name: quote_all(&qualified),
@@ -1610,6 +1614,10 @@ impl Session {
                 .await?;
             self.refuse_session_variables(&object, &entry.def, unvaried, redacted)
                 .await?;
+            // Spark analyses the body first, then `IF NOT EXISTS` leaves the existing function alone.
+            if exists {
+                return self.empty_frame().await;
+            }
             let mut entry = entry.clone();
             self.describe_determinism(f, &mut entry, &*candidate);
             entry.described = crate::sql_functions::with_columns(&entry, columns);
@@ -1680,7 +1688,7 @@ impl Session {
 const MAX_DEFINE_ATTEMPTS: usize = 16;
 
 /// `KRISHIV_UNSUPPORTED_FEATURE` for `feature`.
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -1688,7 +1696,7 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 /// `NOT_NULL_ON_FUNCTION_PARAMETERS`, quoting `span` of the statement.
-fn not_null(redacted: &RedactedSql, span: Span) -> KrishivError {
+pub(crate) fn not_null(redacted: &RedactedSql, span: Span) -> KrishivError {
     UserDefinedFunctionsNotNullOnFunctionParameters {
         input: redacted.fragment(span.range()).to_owned(),
     }
@@ -1706,7 +1714,7 @@ fn origin(source: krishiv_plan::SourceId, span: Span) -> Origin {
 
 /// The type `spec` names. `CHAR` and `VARCHAR` are for table schemas only:
 /// Spark rejects them in a function's signature.
-fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
+pub(crate) fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
     if spec.has_char_or_varchar() {
         return Err(UnsupportedCharOrVarcharAsString {}.into());
     }
@@ -1728,7 +1736,7 @@ fn has_subquery(e: &PlanExpr) -> bool {
 }
 
 /// A name as Spark quotes it in errors: `` `name` ``.
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -1758,7 +1766,7 @@ fn table_not_found(parts: &[String], search_path: String) -> KrishivError {
 }
 
 /// Column names as Spark lists them in errors: `` `a`, `b` ``.
-fn list(names: &[String]) -> String {
+pub(crate) fn list(names: &[String]) -> String {
     names
         .iter()
         .map(|n| quote(n))

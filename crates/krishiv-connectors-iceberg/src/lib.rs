@@ -14,7 +14,10 @@ pub mod plan;
 pub mod pointer_store;
 pub mod rest_commit;
 
+pub use iceberg_v0::maintenance::add_files::SourceTable;
+pub use iceberg_v0::maintenance::snapshot::NewTable;
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
+pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::IcebergTableProvider;
 pub use iceberg_v0::storage::StorageRegistration;
@@ -29,7 +32,7 @@ pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
-        CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_with, apply_commit,
-        live_files, write_table, write_table_with,
+        CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_batch, append_with,
+        apply_commit, live_files, write_table, write_table_with,
     };
 }

@@ -934,6 +934,7 @@ impl<'a> Estimator<'a> {
                     } else {
                         StatSource::Guess
                     },
+                    avg_width: s.avg_width,
                 };
                 (c.id, col)
             })
@@ -969,8 +970,11 @@ fn union(
                 max: Some(f64::NEG_INFINITY),
                 range_estimated: false,
                 source: StatSource::Provided,
+                avg_width: None,
             };
             let mut nulls = 0.0;
+            // The row-weighted mean width; unknown when an input's is.
+            let (mut width_sum, mut width_rows, mut width_known) = (0.0, 0.0, true);
             for (est, ids) in ests.iter().zip(positions) {
                 match ids.get(j).and_then(|id| est.cols.get(id)) {
                     Some(a) => {
@@ -980,8 +984,16 @@ fn union(
                         c.max = c.max.zip(a.max).map(|(x, y)| x.max(y));
                         c.range_estimated |= a.range_estimated;
                         c.source = c.source.min(a.source);
+                        match a.avg_width {
+                            Some(w) => {
+                                width_sum += w * est.rows;
+                                width_rows += est.rows;
+                            }
+                            None => width_known = false,
+                        }
                     }
                     None => {
+                        width_known = false;
                         c.ndv = c.ndv.max(est.rows);
                         c.min = None;
                         c.max = None;
@@ -990,6 +1002,7 @@ fn union(
                 }
             }
             c.ndv = cap(c.ndv, rows);
+            c.avg_width = (width_known && width_rows > 0.0).then(|| width_sum / width_rows);
             c.null_frac = if rows > 0.0 {
                 (nulls / rows).clamp(0.0, 1.0)
             } else {
@@ -1114,6 +1127,7 @@ fn expand(est: RelStats, projections: &[Vec<Arc<Expr>>], output: &[BoundColumn])
                 } else {
                     StatSource::Guess
                 },
+                avg_width: bounds.and_then(|c| c.avg_width),
             },
         );
     }
@@ -1287,6 +1301,7 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
                 max: bounded.then_some(hi as f64),
                 range_estimated: false,
                 source: StatSource::Provided,
+                avg_width: None,
             },
         );
     } else {

@@ -303,6 +303,13 @@ impl Display for NodeLine<'_> {
                 scan.version
                     .map_or(Ok(()), |v| write!(f, " @ version {}", v.0))
             }
+            PlanNode::StreamScan(scan) => {
+                write!(f, "StreamScan {} [", SourceText(&scan.source))?;
+                for (i, c) in scan.output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")
+            }
             PlanNode::Project { exprs, .. } => write!(f, "Project [{}]", List(exprs)),
             PlanNode::WithColumns { columns, .. } => {
                 f.write_str("WithColumns [")?;
@@ -1104,11 +1111,12 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));

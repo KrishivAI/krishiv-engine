@@ -27,6 +27,15 @@ never from memory), copy the new entry in key order with the same two-space ` : 
 SQLSTATE there; `DELTA_VERSION_NOT_FOUND` becomes `ErrorClass::DeltaVersionNotFound` and the struct
 `DeltaVersionNotFound`. List the class in `crates/krishiv-connectors-delta/src/lib.rs`'s crate docs.
 
+## A Kafka class (Spark's Kafka connector)
+The Kafka connector's classes (`KAFKA_DATA_LOSS.*`, ...) live in their own Spark file, not in `error-conditions.json`.
+The subset Krishiv raises is vendored in `crates/krishiv-common/vendored/kafka-error-conditions.json`, copied verbatim
+from apache/spark tag `v4.2.1`, `connector/kafka-0-10-sql/src/main/resources/error/kafka-error-conditions.json`
+(`gh api -H 'Accept: application/vnd.github.raw' 'repos/apache/spark/contents/connector/kafka-0-10-sql/src/main/resources/error/kafka-error-conditions.json?ref=v4.2.1'`);
+check that `v4.3.0` has the same entry, since one text serves both releases. `build.rs` requires the `KAFKA_` prefix and a
+SQLSTATE there (a class without one in Spark's file cannot be vendored yet); `kafka_classes_equal_the_vendored_subset`
+checks every leaf.
+
 ## A Krishiv-only class
 1. **Entry** in `crates/krishiv-common/krishiv-error-classes.json`, keyed alphabetically:
    `"message"` as an array of lines with `<param>` placeholders, and a `"sqlState"` (required for `KRISHIV_*`;

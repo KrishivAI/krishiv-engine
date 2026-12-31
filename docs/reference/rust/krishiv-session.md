@@ -3530,6 +3530,11 @@ pub struct CatalogSetup {
   One setting; keys that are not catalog declarations are ignored.
 
 - ```rust
+  pub fn warehouses(self: &Self) -> impl Iterator<Item = (&str, &str)> { /* ... */ }
+  ```
+  The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+
+- ```rust
   pub fn factory(self: Self, factory: Arc<dyn CatalogFactory>) -> Self { /* ... */ }
   ```
   The factory of one catalog type (a later one of the same type replaces it).
@@ -9702,6 +9707,7 @@ pub enum FlowQuery {
         relation: Vec<u8>,
         spark_version: String,
     },
+    AutoCdc(Box<AutoCdcSpec>),
 }
 ```
 
@@ -9727,6 +9733,16 @@ Fields:
 |------|------|---------------|
 | `relation` | `Vec<u8>` | The `spark.connect.Relation` message. |
 | `spark_version` | `String` | The Spark version of the protocol it is encoded in. |
+
+###### `AutoCdc`
+
+An Auto CDC flow: the changes of a feed, applied to the target by key.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `Box<AutoCdcSpec>` |  |
 
 ##### Implementations
 
@@ -9969,7 +9985,7 @@ pub struct GraphTable {
 | `format` | `Option<String>` | The table format, if one was named. |
 | `partition_cols` | `Vec<String>` | The partition columns. |
 | `clustering_columns` | `Vec<String>` | The clustering columns. |
-| `primary_key` | `Vec<String>` | The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one. |
+| `primary_key` | `Vec<String>` | The columns of the `PRIMARY KEY` maintenance clause of a materialized view; empty without one. |
 | `properties` | `std::collections::BTreeMap<String, String>` | The table properties. |
 | `comment` | `Option<String>` | The comment. |
 | `location` | `SourceLocation` | Where it was defined. |
@@ -10442,6 +10458,12 @@ pub struct PipelineGraphBuilder {
   An empty graph whose names default to `scope` and whose flows run with `sql_conf`.
 
 - ```rust
+  pub fn case_sensitive(self: Self, case_sensitive: bool) -> Self { /* ... */ }
+  ```
+  Whether the session that registers this graph tells names apart by case; a
+  `spark.sql.caseSensitive` of the graph's own wins.
+
+- ```rust
   pub fn scope(self: &Self) -> &NameScope { /* ... */ }
   ```
   The catalog and schema unqualified names default to.
@@ -10486,7 +10508,8 @@ pub struct PipelineGraphBuilder {
 - ```rust
   pub fn finish(self: &Self) -> Result<RegisteredGraph, KrishivError> { /* ... */ }
   ```
-  The finished graph, checked in Spark's order: something to run, then outputs, then flows.
+  The finished graph, checked in Spark's order: something to run, then outputs, then flows,
+  and last the Auto CDC flows.
 
 ###### Trait Implementations
 
@@ -10693,6 +10716,30 @@ pub fn parse_schema(ddl: &str, parser: &krishiv_sql::ParserOptions) -> Result<kr
 ```
 
 ### Re-exports
+
+#### Re-export `AutoCdcSpec`
+
+```rust
+pub use auto_cdc::AutoCdcSpec;
+```
+
+#### Re-export `CdcColumns`
+
+```rust
+pub use auto_cdc::CdcColumns;
+```
+
+#### Re-export `CdcExpr`
+
+```rust
+pub use auto_cdc::CdcExpr;
+```
+
+#### Re-export `ScdType`
+
+```rust
+pub use auto_cdc::ScdType;
+```
 
 #### Re-export `PipelineStart`
 
@@ -12512,6 +12559,8 @@ The plan for one member.
 ```rust
 pub struct MemberPlan {
     pub name: DatasetName,
+    pub kind: MemberKind,
+    pub reads: Vec<DatasetName>,
     pub class: MemberClass,
     pub decision: Option<Decision>,
     pub effect: Effect,
@@ -12527,6 +12576,8 @@ pub struct MemberPlan {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `name` | `DatasetName` | The dataset's name. |
+| `kind` | `MemberKind` | Its kind; for a removed member, the kind it was deployed as. |
+| `reads` | `Vec<DatasetName>` | The datasets its queries name in the new graph, qualified, a temporary view of the graph by<br>its name alone. Empty for a removed member. |
 | `class` | `MemberClass` | How it differs. |
 | `decision` | `Option<Decision>` | The decision that applies, for a changed member. |
 | `effect` | `Effect` | The effect on the next run. |
@@ -12638,10 +12689,18 @@ pub struct MemberPlan {
 
 What a deploy did, or would do.
 
+A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+the answer names that version and has no members. An id is forgotten when retention removes
+its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+of a forgotten id.
+
 ```rust
 pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     pub version: Option<u64>,
+    pub graph_fingerprint: String,
+    pub compared_version: Option<u64>,
     pub members: Vec<MemberPlan>,
 }
 ```
@@ -12652,9 +12711,19 @@ pub struct DeployPlan {
 |------|------|---------------|
 | `pipeline_id` | `Option<String>` | The pipeline's id, `None` for a dry run of a new pipeline. |
 | `version` | `Option<u64>` | The deployment version now current, `None` when nothing is deployed. |
+| `graph_fingerprint` | `String` | The fingerprint of the requested graph: its definitions and who reads whom. |
+| `compared_version` | `Option<u64>` | The deployment version the graph was compared with, `None` when nothing was deployed. |
 | `members` | `Vec<MemberPlan>` | Every member of the old and new graphs. |
 
 ##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn to_json(self: &Self) -> Value { /* ... */ }
+  ```
+  The plan as JSON, with the field names of the Python API. Names are dotted and quoted as Spark
+  quotes them; a schema is Spark's schema JSON.
 
 ###### Trait Implementations
 
@@ -13156,6 +13225,8 @@ Progress of a run.
 pub struct RunEvent {
     pub member: Option<DatasetName>,
     pub message: String,
+    pub refresh_kind: Option<RefreshKind>,
+    pub refresh_reasons: Vec<String>,
 }
 ```
 
@@ -13165,6 +13236,8 @@ pub struct RunEvent {
 |------|------|---------------|
 | `member` | `Option<DatasetName>` | The member it is about, `None` for the run as a whole. |
 | `message` | `String` | The text shown to the user. |
+| `refresh_kind` | `Option<RefreshKind>` | How the member is refreshed, on the events of its refresh. |
+| `refresh_reasons` | `Vec<String>` | Why, as on [`MemberRun::refresh_reasons`]. |
 
 ##### Implementations
 
@@ -13399,6 +13472,12 @@ pub struct Pipelines<'s> {
 ###### Methods
 
 - ```rust
+  pub fn select(self: &Self, request: RunRequest, full_refresh_all: bool, refresh: &[String], full_refresh: &[String]) -> Result<RunRequest, KrishivError> { /* ... */ }
+  ```
+  The request with the datasets a client named as text. A name may leave out its catalog and schema when
+  one member has it; the run refuses a name that is no member or fits more than one.
+
+- ```rust
   pub async fn deploy(self: &Self, request: DeployRequest) -> Result<DeployPlan, KrishivError> { /* ... */ }
   ```
   Deploys a pipeline, or plans it when `dry_run` is set.
@@ -13407,6 +13486,11 @@ pub struct Pipelines<'s> {
   pub async fn run(self: &Self, request: RunRequest, events: &mut dyn FnMut(RunEvent) + Send) -> Result<PipelineRun, KrishivError> { /* ... */ }
   ```
   Runs a deployed pipeline to its end as its owner, reporting progress to `events`.
+
+- ```rust
+  pub async fn start(self: &Self, request: RunRequest) -> Result<String, KrishivError> { /* ... */ }
+  ```
+  Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
 
 - ```rust
   pub async fn stop(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
@@ -13525,6 +13609,12 @@ pub use lifecycle::PipelineStatus;
 
 ```rust
 pub use lifecycle::RunRecord;
+```
+
+#### Re-export `RefreshKind`
+
+```rust
+pub use run::RefreshKind;
 ```
 
 ## Module `resource_groups`
@@ -16085,6 +16175,30 @@ pub use metric_view::metric_view_outline;
 
 ```rust
 pub use observation::Observation;
+```
+
+### Re-export `PartitionBatches`
+
+```rust
+pub use partitioned_source::PartitionBatches;
+```
+
+### Re-export `PartitionedSource`
+
+```rust
+pub use partitioned_source::PartitionedSource;
+```
+
+### Re-export `PlannedPartitions`
+
+```rust
+pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `SourceRead`
+
+```rust
+pub use partitioned_source::SourceRead;
 ```
 
 ### Re-export `ExplainVerbose`

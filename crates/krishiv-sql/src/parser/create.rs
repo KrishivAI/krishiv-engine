@@ -4,6 +4,16 @@
 use super::*;
 use crate::ast::ChangeColumnAction;
 
+/// What a column definition of `ALTER TABLE .. ADD COLUMNS` or `REPLACE COLUMNS` says beyond its
+/// [`ColumnDef`].
+#[derive(Debug, Default)]
+pub(super) struct AlteredColumn {
+    /// `FIRST` or `AFTER column` (the first one, when repeated).
+    pub(super) position: Option<ChangeColumnAction>,
+    /// Every descriptor as written, repeats included: its name in Spark's messages and its text.
+    pub(super) descriptors: Vec<(&'static str, Span)>,
+}
+
 impl Parser<'_> {
     /// `CREATE ...`: a temporary view, a table (or `TABLE ... LIKE`), a
     /// function, or a namespace. Anything else (`CREATE VIEW`,
@@ -47,6 +57,28 @@ impl Parser<'_> {
         self.kw_at(n, "VIEW")
     }
 
+    /// A `CREATE` statement of a pipeline. Spark has these since 4.1; Krishiv reads them under every
+    /// profile, but a wrong one is an error at the word after `CREATE` where Spark has none.
+    fn pipeline_command(
+        &mut self,
+        command: impl FnOnce(&mut Self) -> PR<Statement>,
+    ) -> PR<Statement> {
+        if self.opts.stream_relations {
+            return command(self);
+        }
+        let checkpoint = self.checkpoint();
+        match command(self) {
+            Err(Fail::Syntax) => {
+                self.restore(checkpoint);
+                self.fail()
+            }
+            statement => {
+                self.commit(checkpoint);
+                statement
+            }
+        }
+    }
+
     pub(super) fn create_command_inner(&mut self) -> PR<Statement> {
         let start = self.start();
         self.expect_kw("CREATE")?;
@@ -75,7 +107,7 @@ impl Parser<'_> {
                 return self.create_function_command(start, true, false);
             }
             if self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW") {
-                return self.create_pipeline_dataset_command(start, true);
+                return self.pipeline_command(|p| p.create_pipeline_dataset_command(start, true));
             }
             return self.fail();
         }
@@ -84,13 +116,13 @@ impl Parser<'_> {
             return self.create_function_command(start, false, temporary);
         }
         if !temporary && self.kw_at(0, "FLOW") {
-            return self.create_flow_command(start);
+            return self.pipeline_command(|p| p.create_flow_command(start));
         }
         if !temporary
             && ((self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW"))
                 || (self.kw_at(0, "STREAMING") && self.kw_at(1, "TABLE")))
         {
-            return self.create_pipeline_dataset_command(start, false);
+            return self.pipeline_command(|p| p.create_pipeline_dataset_command(start, false));
         }
         let external = self.eat_kw("EXTERNAL");
         if self.kw_at(0, "TABLE") {
@@ -389,7 +421,7 @@ impl Parser<'_> {
     ) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("TABLE")?;
-            p.create_table_after_keyword(start, or_replace, temporary, external, None)
+            p.create_table_after_keyword(start, or_replace, temporary, external, None, None)
         })
     }
 
@@ -414,7 +446,9 @@ impl Parser<'_> {
             }
             let mut maintenance = ViewMaintenance::default();
             let view = (kind == PipelineDatasetKind::MaterializedView).then_some(&mut maintenance);
-            match p.create_table_after_keyword(start, or_replace, false, false, view)? {
+            let mut auto_cdc = None;
+            let flow = Some(&mut auto_cdc);
+            match p.create_table_after_keyword(start, or_replace, false, false, view, flow)? {
                 Statement::CreateTable(table) => {
                     let span = table.span;
                     Ok(Statement::CreatePipelineDataset(Box::new(
@@ -423,6 +457,7 @@ impl Parser<'_> {
                             table: *table,
                             maintenance: (maintenance != ViewMaintenance::default())
                                 .then_some(maintenance),
+                            auto_cdc,
                             span,
                         },
                     )))
@@ -432,7 +467,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `CREATE FLOW name [COMMENT '...'] AS INSERT ...`, after the `CREATE` at `start`.
+    /// `CREATE FLOW name [COMMENT '...'] AS INSERT ...|AUTO CDC INTO ...`, after the `CREATE` at `start`.
     pub(super) fn create_flow_command(&mut self, start: usize) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("FLOW")?;
@@ -443,20 +478,24 @@ impl Parser<'_> {
                 None
             };
             p.expect_kw("AS")?;
-            let clause_start = p.start();
-            p.expect_kw("INSERT")?;
-            let clause = p.insert_clause(clause_start, false)?;
-            let insert_span = p.span_from(clause_start);
+            let body = if p.opts.spark_4_3_grammar && p.kw_at(0, "AUTO") && p.kw_at(1, "CDC") {
+                FlowBody::AutoCdc(Box::new(p.auto_cdc_into()?))
+            } else {
+                let clause_start = p.start();
+                p.expect_kw("INSERT")?;
+                let clause = p.insert_clause(clause_start, false)?;
+                FlowBody::Insert(Box::new(Insert {
+                    source: None,
+                    clauses: vec![clause],
+                    span: p.span_from(clause_start),
+                }))
+            };
             let span = p.span_from(start);
             p.command_end()?;
             Ok(Statement::CreateFlow(Box::new(CreateFlow {
                 name,
                 comment,
-                insert: Insert {
-                    source: None,
-                    clauses: vec![clause],
-                    span: insert_span,
-                },
+                body,
                 span,
             })))
         })
@@ -521,6 +560,7 @@ impl Parser<'_> {
         temporary: bool,
         external: bool,
         mut view: Option<&mut ViewMaintenance>,
+        flow: Option<&mut Option<AutoCdc>>,
     ) -> PR<Statement> {
         let p = self;
         {
@@ -707,6 +747,13 @@ impl Parser<'_> {
                 None
             })
             .map(Box::new);
+            if as_query.is_none()
+                && p.opts.spark_4_3_grammar
+                && p.kw_at(0, "FLOW")
+                && let Some(flow) = flow
+            {
+                *flow = Some(p.auto_cdc_tail()?);
+            }
             let duplicate_clause = CREATE_TABLE_CLAUSES
                 .iter()
                 .zip(seen)
@@ -770,15 +817,16 @@ impl Parser<'_> {
         self.table_column_at(None)
     }
 
-    /// A column definition; with `position` (`ALTER TABLE .. ADD COLUMNS`) a `FIRST` or `AFTER column` is one of
-    /// the descriptors, in any order (Spark's `colDefinitionDescriptorWithPosition`); a second one is a repeat.
+    /// A column definition; with `altered` (`ALTER TABLE .. ADD COLUMNS` and `REPLACE COLUMNS`) a
+    /// `FIRST` or `AFTER column` is one of the descriptors, in any order (Spark's
+    /// `colDefinitionDescriptorWithPosition`); a second one is a repeat.
     pub(super) fn table_column_at(
         &mut self,
-        mut position: Option<&mut Option<ChangeColumnAction>>,
+        mut altered: Option<&mut AlteredColumn>,
     ) -> PR<ColumnDef> {
         let start = self.start();
         // `ADD COLUMNS` takes a dotted path to a nested field.
-        let name = if position.is_some() {
+        let name = if altered.is_some() {
             self.column_path()?
         } else {
             self.column_name()?
@@ -799,7 +847,8 @@ impl Parser<'_> {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut duplicate_descriptor = None;
         loop {
-            let positioned = position.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
+            let descriptor_start = self.start();
+            let positioned = altered.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
             let descriptor = if positioned {
                 Some("FIRST|AFTER")
             } else if self.kw_at(0, "NOT") {
@@ -829,10 +878,8 @@ impl Parser<'_> {
                     self.pos += 1;
                     ChangeColumnAction::After(self.column_name()?)
                 };
-                if let Some(slot) = position.as_deref_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(this);
+                if let Some(altered) = altered.as_deref_mut() {
+                    altered.position.get_or_insert(this);
                 }
             } else if self.eat_kw("NOT") {
                 not_null = true;
@@ -861,6 +908,10 @@ impl Parser<'_> {
                 constraints.push(self.column_constraint()?);
             } else {
                 break;
+            }
+            if let (Some(altered), Some(d)) = (altered.as_deref_mut(), descriptor) {
+                let span = self.span_from(descriptor_start);
+                altered.descriptors.push((d, span));
             }
         }
         Ok(ColumnDef {

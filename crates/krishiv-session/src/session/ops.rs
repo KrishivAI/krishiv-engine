@@ -233,16 +233,10 @@ impl Session {
         result
     }
 
-    /// This session's parser options, from its configuration. Public under `unstable-ir`, for a
-    /// Connect server that parses `Expression.expression_string` while it translates a plan.
-    #[cfg(feature = "unstable-ir")]
+    /// This session's parser options, from its configuration: what a client passes to
+    /// [`register_sql`](crate::pipeline_graph::register_sql) and to the other calls that parse a
+    /// pipeline's files, and a Connect server to parse `Expression.expression_string`.
     pub fn parser_options(&self) -> ParserOptions {
-        parser_options(&self.state.conf.effective(), self.state.profile)
-    }
-
-    /// This session's parser options, from its configuration.
-    #[cfg(not(feature = "unstable-ir"))]
-    pub(crate) fn parser_options(&self) -> ParserOptions {
         parser_options(&self.state.conf.effective(), self.state.profile)
     }
 
@@ -925,67 +919,104 @@ impl Session {
     ) -> Result<(StoreId, Option<StoreRegistration>), KrishivError> {
         let at = &checked.at;
         #[cfg(unix)]
-        if let Some(local) = at.display.strip_prefix("file:") {
-            // The policy may have answered before a component of the path became a link, so the
-            // resolved path is held against the roots here too. `anchor` follows no link, so the
-            // folder it opens is the one compared.
-            let roots = &self.state.runtime.local_roots;
-            if !roots.is_empty()
-                && !roots
-                    .iter()
-                    .any(|r| std::path::Path::new(local).starts_with(r))
-            {
-                return Err(crate::access::unresolved(
-                    self,
-                    StatementClass::Write,
-                    &checked.shown,
-                    Privilege::Modify,
-                ));
-            }
-            match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
-                Ok(anchored) => {
-                    let id = at.store.private_to(job);
-                    let anchored = Arc::new(anchored);
-                    self.state
-                        .io
-                        .register_store(id.clone(), Arc::clone(&anchored) as Arc<dyn ObjectStore>);
-                    self.state.io.register_staging_sweeper(id.clone(), anchored);
-                    let registration = StoreRegistration {
-                        io: Arc::clone(&self.state.io),
-                        id: id.clone(),
-                    };
-                    return Ok((id, Some(registration)));
-                }
-                Err(krishiv_io::AnchorError::Swapped(_)) => {
-                    // A link or file where a directory was checked: the
-                    // audited denial if the path now resolves elsewhere.
-                    crate::access::still_physical(
-                        self,
-                        checked,
-                        Privilege::Modify,
-                        StatementClass::Write,
-                    )?;
-                    return Err(anchor_failed(
-                        at,
-                        "a component of the path is not a directory",
-                    ));
-                }
-                Err(krishiv_io::AnchorError::UnsupportedName(name)) => {
-                    return Err(KrishivUnsupportedFeature {
-                        feature: format!(
-                            "writing below the directory {name:?} (a name with a control \
-                             character above the target)"
-                        ),
-                    }
-                    .into());
-                }
-                Err(krishiv_io::AnchorError::Io(e)) => {
-                    return Err(anchor_failed(at, &e.to_string()));
-                }
-            }
+        if let Some(anchored) = self.anchor(checked)? {
+            let id = at.store.private_to(job);
+            let anchored = Arc::new(anchored);
+            self.state
+                .io
+                .register_store(id.clone(), Arc::clone(&anchored) as Arc<dyn ObjectStore>);
+            self.state.io.register_staging_sweeper(id.clone(), anchored);
+            let registration = StoreRegistration {
+                io: Arc::clone(&self.state.io),
+                id: id.clone(),
+            };
+            return Ok((id, Some(registration)));
         }
         let _ = job;
         Ok((at.store.clone(), None))
+    }
+
+    /// The store anchored at the deepest existing directory above a local
+    /// target; `None` for any other path.
+    #[cfg(unix)]
+    fn anchor(
+        &self,
+        checked: &crate::access::Checked,
+    ) -> Result<Option<krishiv_io::BeneathStore>, KrishivError> {
+        let at = &checked.at;
+        let Some(local) = at.display.strip_prefix("file:") else {
+            return Ok(None);
+        };
+        // The policy may have answered before a component of the path became a link, so the
+        // resolved path is held against the roots here too. `anchor` follows no link, so the
+        // folder it opens is the one compared.
+        let roots = &self.state.runtime.local_roots;
+        if !roots.is_empty()
+            && !roots
+                .iter()
+                .any(|r| std::path::Path::new(local).starts_with(r))
+        {
+            return Err(crate::access::unresolved(
+                self,
+                StatementClass::Write,
+                &checked.shown,
+                Privilege::Modify,
+            ));
+        }
+        match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
+            Ok(anchored) => Ok(Some(anchored)),
+            Err(krishiv_io::AnchorError::Swapped(_)) => {
+                // A link or file where a directory was checked: the
+                // audited denial if the path now resolves elsewhere.
+                crate::access::still_physical(
+                    self,
+                    checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                )?;
+                Err(anchor_failed(
+                    at,
+                    "a component of the path is not a directory",
+                ))
+            }
+            Err(krishiv_io::AnchorError::UnsupportedName(name)) => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "writing below the directory {name:?} (a name with a control \
+                     character above the target)"
+                ),
+            }
+            .into()),
+            Err(krishiv_io::AnchorError::Io(e)) => Err(anchor_failed(at, &e.to_string())),
+        }
+    }
+
+    /// A streaming query's checkpoint folder at `text`, authorized as a
+    /// directory write, and the location as errors show it. A local one is anchored
+    /// as those writes are.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn checkpoint_root(
+        &self,
+        text: &str,
+        env: &QueryEnv,
+    ) -> Result<(krishiv_stream::checkpoint_root::CheckpointRoot, String), KrishivError> {
+        let options = BTreeMap::new();
+        self.authorize_write_options(&options, &options).await?;
+        let checked = self.locate_write_path(text, &options, env)?;
+        self.authorize_write_path(&checked).await?;
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
+        #[cfg(unix)]
+        if let Some(anchored) = self.anchor(&checked)? {
+            let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
+                Arc::new(anchored),
+                checked.at.path.clone(),
+            );
+            return Ok((root, checked.at.display));
+        }
+        let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
+            self.state.io.object_store(&checked.at.store)?,
+            checked.at.path.clone(),
+        );
+        Ok((root, checked.at.display))
     }
 
     /// `path` in the qualified form reads and writes use (`file:/a/b`),

@@ -11,10 +11,11 @@
 //!   file type's range makes the comparison constant, never a cast error:
 //!   `int_col = 3e9` on an `INT32` column matches nothing);
 //! - maps every decoded **batch** back ([`SchemaMapper::map_batch`]): a
-//!   missing column, struct field or nested field is null (recursively
-//!   through structs, lists and maps), legal widenings are cast, and the
-//!   result has the table's names and types made nullable (Spark reads file
-//!   sources with `asNullable`).
+//!   missing column, struct field or nested field reads as its initial
+//!   default ([`crate::INITIAL_DEFAULT_KEY`]), without one as null
+//!   (recursively through structs, lists and maps), legal widenings are
+//!   cast, and the result has the table's names and types made nullable
+//!   (Spark reads file sources with `asNullable`).
 //!
 //! Legal type changes (file → table): integer widening, integers and
 //! `float` to `double`, integers and decimals to a decimal that holds them,
@@ -27,6 +28,8 @@
 //! silently). An ANSI interval's stored integer reads as that integer (a
 //! year-month interval as an `int`, a day-time one as a `bigint`), and the
 //! other way round, as Spark's Parquet reader goes by the physical type.
+//! Fixed-length bytes read as `binary`; in a table that matches columns by
+//! field id (Iceberg), 16 of them also read as a `string`, a UUID's text.
 //! Anything else is `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
 //! Case-insensitive resolution matching several fields is
 //! `FAILED_READ_FILE.NO_HINT` caused by Spark's duplicate-field error
@@ -45,14 +48,14 @@ use arrow_array::types::{
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, LargeListArray,
     LargeStringArray, ListArray, MapArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
-    StringArray, StringViewArray, StructArray, new_null_array,
+    StringArray, StringViewArray, StructArray,
 };
 use arrow_schema::{
     ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 use krishiv_common::error::{
-    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature,
-    LegacyErrorTemp2093,
+    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, InvalidUtf8String, KrishivError,
+    KrishivUnsupportedFeature, LegacyErrorTemp2093,
 };
 
 use crate::error::{FormatError, Result, internal};
@@ -73,6 +76,9 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A decimal stored as `FIXED_LEN_BYTE_ARRAY` of this many bytes read as
+    /// `binary`: Spark returns the stored bytes.
+    FixedDecimalBytes(usize),
     /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
@@ -89,8 +95,8 @@ enum Conv {
 /// One output column.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Missing in the file.
-    Null,
+    /// Missing in the file: every row is the column's default ([`missing`]).
+    Missing,
     /// Position in the decoded batch and conversion.
     Take(usize, Conv),
 }
@@ -98,6 +104,8 @@ enum Plan {
 /// Resolution rules of the mapper.
 #[derive(Debug)]
 struct Resolver {
+    /// Whether the Parquet type rules apply ([`PARQUET_RULES_KEY`]).
+    parquet: bool,
     table: SchemaRef,
     file: SchemaRef,
     mapping: FieldMapping,
@@ -148,12 +156,27 @@ impl SchemaMapper {
         path: &str,
         dates_as_numbers: bool,
     ) -> Result<Self> {
+        let typed = Arc::clone(&file_schema);
+        Self::typed(req, file_schema, typed, path, dates_as_numbers)
+    }
+
+    /// [`Self::with_dates_as_numbers`] with the file schema as the format types
+    /// it for resolution ([`crate::FileMetadata::mapping_schema`]); decoders
+    /// still produce `file_schema`.
+    pub(crate) fn typed(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        typed: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
+        let parquet = typed.metadata().contains_key(PARQUET_RULES_KEY);
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
         };
-        let stored = Arc::clone(&file_schema);
-        let file_schema = match without_ids {
+        let stored = file_schema;
+        let typed = match without_ids {
             Some(WithoutFieldIds::Refuse) => {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!(
@@ -164,12 +187,13 @@ impl SchemaMapper {
             }
             // The mapped ids are written onto the file's fields; the file is
             // then read by id like any other.
-            Some(WithoutFieldIds::Names(m)) => m.apply(&file_schema),
-            _ => file_schema,
+            Some(WithoutFieldIds::Names(m)) => m.apply(&typed),
+            _ => typed,
         };
         let resolver = Arc::new(Resolver {
             table: Arc::clone(&req.table_schema),
-            file: file_schema,
+            file: typed,
+            parquet,
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
@@ -181,13 +205,13 @@ impl SchemaMapper {
         let mut columns = Vec::with_capacity(projected.fields().len());
         for tf in projected.fields() {
             let Some(j) = resolver.find(resolver.file.fields(), tf, true)? else {
-                columns.push(Plan::Null);
+                columns.push(Plan::Missing);
                 continue;
             };
             let ff = resolver.file.field(j);
             let resolved = resolver.resolve(tf, ff, &[tf.name().clone()], true)?;
             let Some((conv, subs)) = resolved else {
-                columns.push(Plan::Null);
+                columns.push(Plan::Missing);
                 continue;
             };
             let pos = file_order
@@ -269,6 +293,11 @@ impl SchemaMapper {
     #[must_use]
     pub fn file_request(&self, req: &ScanRequest) -> ScanRequest {
         ScanRequest {
+            variant_predicates: req
+                .variant_predicates
+                .iter()
+                .filter_map(|p| self.map_variant_predicate(p))
+                .collect(),
             table_schema: Arc::clone(&self.stored),
             projection: self.file_projection.clone(),
             predicate: req.predicate.as_ref().and_then(|p| self.map_predicate(p)),
@@ -329,6 +358,27 @@ impl SchemaMapper {
         self.resolver.map_predicate(expr)
     }
 
+    /// A conjunct on a variant request field (column path: the variant
+    /// column, then the field's index) with the column in the file's names;
+    /// `None` drops it, which only loses pruning.
+    fn map_variant_predicate(&self, expr: &PushdownExpr) -> Option<PushdownExpr> {
+        let mut mapped = expr.clone();
+        let (PushdownExpr::Cmp { column: path, .. }
+        | PushdownExpr::In { column: path, .. }
+        | PushdownExpr::IsNull(path)
+        | PushdownExpr::IsNotNull(path)) = &mut mapped
+        else {
+            return None;
+        };
+        let (field, variant) = path.0.split_last()?;
+        let (mut file, _, _) = self
+            .resolver
+            .resolve_path(&ColumnPath(variant.to_vec()))??;
+        file.0.push(field.clone());
+        *path = file;
+        Some(mapped)
+    }
+
     /// A decoded batch (in [`Self::file_output_schema`]) in the table's
     /// names and types.
     ///
@@ -347,7 +397,7 @@ impl SchemaMapper {
         let mut out = Vec::with_capacity(self.output.fields().len());
         for (plan, field) in self.columns.iter().zip(self.output.fields()) {
             out.push(match plan {
-                Plan::Null => new_null_array(field.data_type(), rows),
+                Plan::Missing => missing(field, rows)?,
                 Plan::Take(pos, conv) => convert(batch.column(*pos), conv, field.data_type())?,
             });
         }
@@ -490,8 +540,33 @@ fn spark_name(dt: &DataType) -> String {
     )
 }
 
-/// Whether the file type `file` can be read as `table` by a leaf cast.
-fn leaf_castable(file: &DataType, table: &DataType) -> bool {
+/// Schema metadata of a typed file schema: its leaves are read under the
+/// type rules of Spark's vectorized Parquet reader.
+pub(crate) const PARQUET_RULES_KEY: &str = "krishiv.parquet.rules";
+
+/// Field metadata of a decimal leaf of a typed Parquet file schema: how the
+/// file stores it ([`CARRIER_INT32`], [`CARRIER_INT64`], [`CARRIER_BYTES`]).
+pub(crate) const DECIMAL_CARRIER_KEY: &str = "krishiv.parquet.decimal_carrier";
+pub(crate) const CARRIER_INT32: &str = "int32";
+pub(crate) const CARRIER_INT64: &str = "int64";
+pub(crate) const CARRIER_BYTES: &str = "bytes";
+/// The byte width of a `FIXED_LEN_BYTE_ARRAY` decimal, on a
+/// [`CARRIER_BYTES`] field.
+pub(crate) const DECIMAL_WIDTH_KEY: &str = "krishiv.parquet.decimal_width";
+
+/// Whether the file leaf `file` can be read as `table` by a leaf cast.
+/// `parquet` selects the Parquet rules; every other format keeps the
+/// widenings all readers share.
+fn leaf_castable(file: &Field, table: &DataType, parquet: bool) -> bool {
+    if !parquet {
+        return widening(file.data_type(), table);
+    }
+    let carrier = file.metadata().get(DECIMAL_CARRIER_KEY).map(String::as_str);
+    parquet_castable(file.data_type(), carrier, table)
+}
+
+/// The widenings of every format.
+fn widening(file: &DataType, table: &DataType) -> bool {
     use DataType as D;
     let int_digits = |d: &D| match d {
         D::Int8 => Some(3),
@@ -502,16 +577,14 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
     };
     match (file, table) {
         (D::Interval(IntervalUnit::YearMonth), t) => {
-            matches!(t, D::Int32) || leaf_castable(&D::Int32, t)
+            matches!(t, D::Int32) || widening(&D::Int32, t)
         }
-        (D::Duration(TimeUnit::Microsecond), t) => {
-            matches!(t, D::Int64) || leaf_castable(&D::Int64, t)
-        }
+        (D::Duration(TimeUnit::Microsecond), t) => matches!(t, D::Int64) || widening(&D::Int64, t),
         (D::Int8 | D::Int16 | D::Int32, D::Interval(IntervalUnit::YearMonth))
         | (D::Int64, D::Duration(TimeUnit::Microsecond))
         | (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (
-            D::Binary | D::LargeBinary | D::BinaryView,
+            D::Binary | D::LargeBinary | D::BinaryView | D::FixedSizeBinary(_),
             D::Binary | D::LargeBinary | D::BinaryView,
         )
         | (D::Int8, D::Int16 | D::Int32 | D::Int64)
@@ -530,6 +603,67 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
             int_digits(f).is_some_and(|d| i16::from(*p) - i16::from(*s) >= d)
         }
         _ => false,
+    }
+}
+
+/// Spark 4's vectorized Parquet reader reads the physical value as the
+/// table's type, so the answer depends on how the file stores the column
+/// (`carrier` for a decimal).
+fn parquet_castable(file: &DataType, carrier: Option<&str>, table: &DataType) -> bool {
+    use DataType as D;
+    match (file, table) {
+        (D::Interval(IntervalUnit::YearMonth), t) => {
+            matches!(t, D::Int32) || parquet_castable(&D::Int32, None, t)
+        }
+        (D::Duration(TimeUnit::Microsecond), t) => {
+            matches!(t, D::Int64) || parquet_castable(&D::Int64, None, t)
+        }
+        // An integer column reads as a decimal only with the integer digits
+        // of its physical type: 10 for INT32 (tinyint included), 20 for INT64.
+        (D::Int8 | D::Int16 | D::Int32, D::Decimal64(p, s) | D::Decimal128(p, s)) => {
+            i16::from(*p) - i16::from(*s) >= 10
+        }
+        (D::Int64, D::Decimal64(p, s) | D::Decimal128(p, s)) => i16::from(*p) - i16::from(*s) >= 20,
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Decimal64(..) | D::Decimal128(..),
+        ) => widening(file, table),
+        (D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..), t) => match carrier {
+            Some(CARRIER_INT32) => matches!(
+                t,
+                D::Int8
+                    | D::Int16
+                    | D::Int32
+                    | D::Int64
+                    | D::Float64
+                    | D::Date32
+                    | D::Interval(IntervalUnit::YearMonth)
+            ),
+            Some(CARRIER_INT64) => {
+                matches!(t, D::Int64 | D::Duration(TimeUnit::Microsecond))
+            }
+            Some(CARRIER_BYTES) => matches!(t, D::Binary | D::LargeBinary | D::BinaryView),
+            _ => false,
+        },
+        (D::Int8 | D::Int16 | D::Int32, D::Date32)
+        | (
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
+        )
+        | (
+            D::Date32,
+            D::Int8
+            | D::Int16
+            | D::Int32
+            | D::Int64
+            | D::Float64
+            | D::Interval(IntervalUnit::YearMonth),
+        )
+        | (
+            D::Timestamp(TimeUnit::Microsecond, None),
+            D::Int64 | D::Duration(TimeUnit::Microsecond),
+        ) => true,
+        _ => widening(file, table),
     }
 }
 
@@ -724,9 +858,30 @@ impl Resolver {
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
-            _ if leaf_castable(f, t) || self.dates_as_numbers && date_as_number(f, t) => {
+            // Iceberg's `uuid`, a string column of its table: 16 bytes in the file. Only a table that
+            // matches columns by field id has one.
+            (
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+                DataType::FixedSizeBinary(16),
+            ) if !matches!(self.mapping, FieldMapping::ByName { .. }) => {
                 Ok(Some((Conv::Cast, whole)))
             }
+            _ if leaf_castable(ff, t, self.parquet) => {
+                let width = ff.metadata().get(DECIMAL_WIDTH_KEY);
+                let conv = match width.and_then(|w| w.parse().ok()) {
+                    Some(w)
+                        if matches!(
+                            t,
+                            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        ) =>
+                    {
+                        Conv::FixedDecimalBytes(w)
+                    }
+                    _ => Conv::Cast,
+                };
+                Ok(Some((conv, whole)))
+            }
+            _ if self.dates_as_numbers && date_as_number(f, t) => Ok(Some((Conv::Cast, whole))),
             _ => Err(self.mismatch(at, t, f)),
         }
     }
@@ -741,9 +896,10 @@ impl Resolver {
     }
 
     /// The file path, file type and table type of the table column `path`;
-    /// `Some(None)` when it is missing in the file; `None` when it cannot be
-    /// resolved (ambiguous, not a struct path) or is read floored to a lower
-    /// nanosecond precision (no predicate is pushed onto it).
+    /// `Some(None)` when it is missing in the file and so NULL; `None` when it
+    /// cannot be resolved (ambiguous, not a struct path), is missing but has a
+    /// default, or is read floored to a lower nanosecond precision (no
+    /// predicate is pushed onto it).
     fn resolve_path(&self, path: &ColumnPath) -> Option<Option<(ColumnPath, DataType, DataType)>> {
         let mut tchildren = self.table.fields().clone();
         let mut fchildren = self.file.fields().clone();
@@ -762,6 +918,11 @@ impl Resolver {
                 return None;
             };
             let Some(j) = found else {
+                // The file's rows hold the default, which is not NULL and no
+                // file column: nothing is pushed onto it.
+                if tf.metadata().contains_key(crate::INITIAL_DEFAULT_KEY) {
+                    return None;
+                }
                 return Some(None);
             };
             let ff = &fchildren[j];
@@ -1125,6 +1286,12 @@ fn nanos_cut(tf: &Field, ff: &Field) -> Option<i64> {
     (t < f).then(|| 10_i64.pow(u32::from(9 - t)))
 }
 
+/// `rows` values of the table field `field` that a file does not have: its
+/// initial default ([`crate::INITIAL_DEFAULT_KEY`]), NULL without one.
+fn missing(field: &Field, rows: usize) -> Result<ArrayRef> {
+    crate::scalar_column(field, &crate::initial_default(field)?, rows)
+}
+
 /// `array` converted by `conv` to `target`.
 fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef> {
     match conv {
@@ -1150,6 +1317,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
+        Conv::FixedDecimalBytes(width) => decimal_binary(array, Some(*width), target),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
         Conv::Struct(children) => {
@@ -1162,7 +1330,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             let mut out = Vec::with_capacity(fields.len());
             for (field, child) in fields.iter().zip(children) {
                 out.push(match child {
-                    None => new_null_array(field.data_type(), sa.len()),
+                    None => missing(field, sa.len())?,
                     Some((pos, c)) => convert(sa.column(*pos), c, field.data_type())?,
                 });
             }
@@ -1323,6 +1491,20 @@ fn pow10(scale: i8) -> i128 {
     u32::try_from(scale).map_or(1, |s| 10_i128.pow(s.min(38)))
 }
 
+/// A UUID's 16 big-endian bytes as text, as `java.util.UUID` prints it.
+fn uuid_text(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
+    }
+    out
+}
+
 /// A leaf conversion (see the module docs for the legal ones).
 fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     use DataType as D;
@@ -1347,7 +1529,7 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
             );
             return cast_leaf(&stored, target);
         }
-        (D::Int8 | D::Int16, D::Interval(IntervalUnit::YearMonth)) => {
+        (D::Int8 | D::Int16 | D::Date32, D::Interval(IntervalUnit::YearMonth)) => {
             let wide = cast_leaf(array, &D::Int32)?;
             return cast_leaf(&wide, target);
         }
@@ -1376,6 +1558,96 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 .as_primitive::<Int64Type>()
                 .reinterpret_cast::<DurationMicrosecondType>(),
         ),
+        (D::Utf8View, D::BinaryView) => Arc::new(array.as_string_view().clone().to_binary_view()),
+        (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Binary | D::LargeBinary | D::BinaryView) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Utf8 => array
+                    .as_string::<i32>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                D::LargeUtf8 => array
+                    .as_string::<i64>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                _ => array
+                    .as_string_view()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+            };
+            binary_of(values, target)?
+        }
+        (D::Binary | D::LargeBinary | D::BinaryView, D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Binary => array.as_binary::<i32>().iter().collect(),
+                D::LargeBinary => array.as_binary::<i64>().iter().collect(),
+                _ => array.as_binary_view().iter().collect(),
+            };
+            let mut text: Vec<Option<&str>> = Vec::with_capacity(values.len());
+            for v in values {
+                text.push(match v {
+                    None => None,
+                    Some(b) => Some(std::str::from_utf8(b).map_err(|e| {
+                        KrishivError::from(InvalidUtf8String {
+                            str: format!("a BINARY value read as a STRING ({e})"),
+                        })
+                    })?),
+                });
+            }
+            match target {
+                D::Utf8 => Arc::new(StringArray::from(text)),
+                D::LargeUtf8 => Arc::new(LargeStringArray::from(text)),
+                _ => Arc::new(StringViewArray::from(text)),
+            }
+        }
+        (D::Timestamp(TimeUnit::Microsecond, None), D::Duration(TimeUnit::Microsecond)) => {
+            let micros = cast_leaf(array, &D::Int64)?;
+            return cast_leaf(&micros, target);
+        }
+        (D::Date32, D::Int8 | D::Int16 | D::Int64 | D::Float64) => {
+            let days = array.as_primitive::<Date32Type>();
+            physical(days.iter().map(|v| v.map(i64::from)), target)?
+        }
+        (D::Int8 | D::Int16, D::Date32) => {
+            let wide = cast_leaf(array, &D::Int32)?;
+            Arc::new(
+                wide.as_primitive::<Int32Type>()
+                    .reinterpret_cast::<Date32Type>(),
+            )
+        }
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Binary | D::LargeBinary | D::BinaryView,
+        ) => decimal_binary(array, None, target)?,
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Int8
+            | D::Int16
+            | D::Int32
+            | D::Int64
+            | D::Float64
+            | D::Date32
+            | D::Interval(IntervalUnit::YearMonth)
+            | D::Duration(TimeUnit::Microsecond),
+        ) => {
+            // An INT32 or INT64 decimal: the stored integer, read as the
+            // target's physical value.
+            #[expect(clippy::cast_possible_truncation, reason = "stored as INT32 or INT64")]
+            let stored: Vec<Option<i64>> = unscaled(array)?.map(|v| v.map(|v| v as i64)).collect();
+            match target {
+                D::Date32 | D::Interval(IntervalUnit::YearMonth) => {
+                    let narrow = physical(stored.into_iter(), &D::Int32)?;
+                    return cast_leaf(&narrow, target);
+                }
+                D::Duration(_) => {
+                    let wide: ArrayRef = Arc::new(PrimitiveArray::<Int64Type>::from(stored));
+                    return cast_leaf(&wide, target);
+                }
+                _ => physical(stored.into_iter(), target)?,
+            }
+        }
         (D::Utf8 | D::LargeUtf8 | D::Utf8View, _) => {
             let values: Vec<Option<&str>> = match from {
                 D::Utf8 => array.as_string::<i32>().iter().collect(),
@@ -1401,6 +1673,18 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 D::BinaryView => Arc::new(BinaryViewArray::from(values)),
                 _ => return Err(internal(format!("cannot cast {from} to {target}"))),
             }
+        }
+        (D::FixedSizeBinary(16), D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let text: StringArray = array
+                .as_fixed_size_binary()
+                .iter()
+                .map(|v| v.map(uuid_text))
+                .collect();
+            return cast_leaf(&(Arc::new(text) as ArrayRef), target);
+        }
+        (D::FixedSizeBinary(_), _) => {
+            let values: BinaryArray = array.as_fixed_size_binary().iter().collect();
+            return cast_leaf(&(Arc::new(values) as ArrayRef), target);
         }
         (D::Timestamp(unit, _), D::Timestamp(_, tz)) => match unit {
             TimeUnit::Second => Arc::new(
@@ -1524,6 +1808,93 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     Ok(out)
 }
 
+/// Bytes as a binary column of the table's width.
+fn binary_of(values: Vec<Option<&[u8]>>, target: &DataType) -> Result<ArrayRef> {
+    Ok(match target {
+        DataType::Binary => Arc::new(BinaryArray::from(values)),
+        DataType::LargeBinary => Arc::new(LargeBinaryArray::from(values)),
+        DataType::BinaryView => Arc::new(BinaryViewArray::from(values)),
+        other => return Err(internal(format!("cannot read bytes as {other}"))),
+    })
+}
+
+/// The unscaled values of a decimal array of any carrier.
+fn unscaled(array: &ArrayRef) -> Result<Box<dyn Iterator<Item = Option<i128>> + '_>> {
+    Ok(match array.data_type() {
+        DataType::Decimal32(..) => Box::new(
+            array
+                .as_primitive::<Decimal32Type>()
+                .iter()
+                .map(|v| v.map(i128::from)),
+        ),
+        DataType::Decimal64(..) => Box::new(
+            array
+                .as_primitive::<Decimal64Type>()
+                .iter()
+                .map(|v| v.map(i128::from)),
+        ),
+        DataType::Decimal128(..) => Box::new(array.as_primitive::<Decimal128Type>().iter()),
+        other => return Err(internal(format!("{other} is not a decimal"))),
+    })
+}
+
+/// A byte-stored decimal as `binary`: the big-endian two's complement of the
+/// unscaled value, `width` bytes wide (a `FIXED_LEN_BYTE_ARRAY` column) or
+/// in the fewest bytes (a `BYTE_ARRAY` column as writers encode it).
+fn decimal_binary(array: &ArrayRef, width: Option<usize>, target: &DataType) -> Result<ArrayRef> {
+    let values: Vec<Option<[u8; 32]>> = unscaled(array)?
+        .map(|v| {
+            v.map(|v| {
+                let mut bytes = [if v < 0 { u8::MAX } else { 0 }; 32];
+                bytes[16..].copy_from_slice(&v.to_be_bytes());
+                bytes
+            })
+        })
+        .collect();
+    let slices = values.iter().map(|v| {
+        v.as_ref().map(|b| {
+            let start = match width {
+                Some(w) => b.len().saturating_sub(w),
+                // Drop each byte that only repeats the next one's sign bit.
+                None => b
+                    .windows(2)
+                    .take_while(|p| matches!((p[0], p[1] >> 7), (0, 0) | (u8::MAX, 1)))
+                    .count(),
+            };
+            b.get(start..).unwrap_or(b)
+        })
+    });
+    binary_of(slices.collect(), target)
+}
+
+/// A physical integer read as the table's integer or `double`: narrower
+/// integers keep the low bits, as Spark's vectorized reader does.
+fn physical(values: impl Iterator<Item = Option<i64>>, target: &DataType) -> Result<ArrayRef> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the physical value read at the table's width, as Spark does"
+    )]
+    Ok(match target {
+        DataType::Int8 => Arc::new(PrimitiveArray::<Int8Type>::from_iter(
+            values.map(|v| v.map(|v| v as i8)),
+        )),
+        DataType::Int16 => Arc::new(PrimitiveArray::<Int16Type>::from_iter(
+            values.map(|v| v.map(|v| v as i16)),
+        )),
+        DataType::Int32 => Arc::new(PrimitiveArray::<Int32Type>::from_iter(
+            values.map(|v| v.map(|v| v as i32)),
+        )),
+        DataType::Int64 => Arc::new(PrimitiveArray::<Int64Type>::from_iter(values)),
+        DataType::Float64 => Arc::new(
+            PrimitiveArray::<arrow_array::types::Float64Type>::from_iter(
+                values.map(|v| v.map(|v| v as f64)),
+            ),
+        ),
+        other => return Err(internal(format!("cannot read an integer as {other}"))),
+    })
+}
+
 /// Integer sources: widening to a wider integer, `double` or decimal, and
 /// checked narrowing.
 fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
@@ -1609,83 +1980,11 @@ fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
 }
 
 #[cfg(test)]
-mod floor_tests {
-    use super::*;
+mod cast_tests;
 
-    /// A nanosecond column read under the other zone label still floors to the table's precision,
-    /// and the result carries the table's label.
-    #[test]
-    fn a_relabelled_nanosecond_read_floors_to_the_table_precision() {
-        use krishiv_types::DataType as K;
-        let ltz9 = K::TimestampNanos { precision: 9 }.to_arrow_field("t", true);
-        let ntz7 = K::TimestampNtzNanos { precision: 7 }.to_arrow_field("t", true);
-        let ntz9 = K::TimestampNtzNanos { precision: 9 }.to_arrow_field("t", true);
-        let ltz8 = K::TimestampNanos { precision: 8 }.to_arrow_field("t", true);
-        assert_eq!(nanos_cut(&ntz7, &ltz9), Some(100));
-        assert_eq!(nanos_cut(&ltz8, &ntz9), Some(10));
-        assert_eq!(nanos_cut(&ntz9, &ltz9), None);
-        let a: ArrayRef = Arc::new(
-            PrimitiveArray::<TimestampNanosecondType>::from(vec![123_456_789]).with_timezone("UTC"),
-        );
-        let out = convert(&a, &Conv::FloorNanos(100), ntz7.data_type()).unwrap();
-        assert_eq!(out.data_type(), ntz7.data_type());
-        assert_eq!(
-            out.as_primitive::<TimestampNanosecondType>().value(0),
-            123_456_700
-        );
-    }
-
-    /// A value whose floor to the precision is below the `i64` carrier is `DATETIME_OVERFLOW`, not a
-    /// panic or a wrap to 2262; one step above floors as usual.
-    #[test]
-    fn a_floor_below_the_nanosecond_carrier_overflows() {
-        let target = DataType::Timestamp(TimeUnit::Nanosecond, None);
-        let floor = |v: i64, unit: i64| {
-            let a: ArrayRef = Arc::new(PrimitiveArray::<TimestampNanosecondType>::from(vec![v]));
-            convert(&a, &Conv::FloorNanos(unit), &target)
-                .map(|a| a.as_primitive::<TimestampNanosecondType>().value(0))
-        };
-        // `i64::MIN + 8` is a multiple of 100: below it, the floor at precision 7 or 8 leaves the carrier.
-        for (v, unit) in [
-            (i64::MIN, 100),
-            (i64::MIN + 7, 100),
-            (i64::MIN, 10),
-            (i64::MIN + 7, 10),
-        ] {
-            let err = floor(v, unit).unwrap_err().to_string();
-            assert!(err.contains("DATETIME_OVERFLOW"), "{v} {unit}: {err}");
-        }
-        assert_eq!(floor(i64::MIN + 8, 100).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN + 91, 100).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN + 9, 10).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN, 1).unwrap(), i64::MIN);
-        assert_eq!(floor(-1, 100).unwrap(), -100);
-    }
-
-    /// QA3-10: a table read makes every field nullable, but a spatial or variant value's carrier struct is one
-    /// value: its children stay as the engine builds them, so the functions over it still bind.
-    #[test]
-    fn carrier_structs_keep_their_children_when_read_as_nullable() {
-        use krishiv_types::{DataType as K, Srid};
-        let geometry = K::Geometry {
-            srid: Srid::Fixed(4326),
-        }
-        .to_arrow();
-        let geography = K::Geography {
-            srid: Srid::Fixed(4326),
-        }
-        .to_arrow();
-        let variant = K::Variant.to_arrow();
-        for carrier in [&geometry, &geography, &variant] {
-            assert_eq!(&as_nullable_type(carrier), carrier);
-        }
-        let plain = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
-        let DataType::Struct(relaxed) = as_nullable_type(&plain) else {
-            panic!("a struct stays a struct");
-        };
-        assert!(relaxed[0].is_nullable());
-    }
-}
+#[cfg(test)]
+#[path = "schema_map_floor_tests.rs"]
+mod floor_tests;
 
 #[cfg(test)]
 #[path = "schema_map_convert_tests.rs"]

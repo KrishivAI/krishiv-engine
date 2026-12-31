@@ -92,12 +92,22 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
         | AlterTableAction::RenameColumn { .. }
         | AlterTableAction::DropColumns(..)
         | AlterTableAction::UnsetTblProperties { .. } => true,
-        AlterTableAction::ChangeColumn { action, .. } => matches!(
-            action,
-            ChangeColumnAction::Comment(_)
-                | ChangeColumnAction::SetNotNull
-                | ChangeColumnAction::DropNotNull
-        ),
+        AlterTableAction::ChangeColumn { action, .. } => {
+            matches!(
+                action,
+                ChangeColumnAction::Comment(_)
+                    | ChangeColumnAction::SetNotNull
+                    | ChangeColumnAction::DropNotNull
+            ) || matches!(
+                action,
+                // The full form changes the comment; `delta_alter` checks that the type stays.
+                ChangeColumnAction::Hive {
+                    comment: Some(_),
+                    position: None,
+                    ..
+                }
+            )
+        }
         AlterTableAction::AlterColumn { action, .. } => matches!(
             action,
             AlterColumnAction::Comment(_)
@@ -233,8 +243,23 @@ impl Session {
             } => {
                 let change = match action {
                     ChangeColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
+                    ChangeColumnAction::Hive {
+                        data_type, comment, ..
+                    } => {
+                        let (written, _) = data_type.to_column_type()?;
+                        let case_sensitive = env.analysis.conf.case_sensitive;
+                        // A column that does not resolve is the connector's error.
+                        if column_type(table, &path_of(column)?, case_sensitive)
+                            .is_some_and(|(_, current)| current != written)
+                        {
+                            return Err(refused("ALTER TABLE"));
+                        }
+                        ColumnChange::Comment(comment.clone().unwrap_or_default())
+                    }
                     ChangeColumnAction::SetNotNull => ColumnChange::SetNotNull,
-                    _ => ColumnChange::DropNotNull,
+                    ChangeColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    // A new type or position, and Hive's form that restates the type.
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column {
                     path: path_of(column)?,
@@ -271,7 +296,8 @@ impl Session {
                         ColumnChange::SetDefault(text)
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => ColumnChange::DropNotNull,
+                    AlterColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column { path, change }
             }

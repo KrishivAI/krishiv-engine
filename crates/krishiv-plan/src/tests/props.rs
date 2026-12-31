@@ -20,8 +20,9 @@ use crate::{
     FieldOp, FrameBound, FrameUnits, FunctionCall, FunctionId, FunctionKind, Grouping,
     JoinCondition, JoinKind, JoinStrategy, Literal, LogicalPlan, NullOrdering, Origin, PivotValue,
     Plan, PlanId, PlanNode, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SetOperation,
-    SortDirection, SortOrder, SourceId, Span, SqlArgs, Star, SubqueryKind, TableVersion,
-    UnpivotColumnSet, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef, YearMonthField,
+    SortDirection, SortOrder, SourceId, Span, SqlArgs, Star, StreamScan, SubqueryKind,
+    TableVersion, UnpivotColumnSet, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
+    YearMonthField,
 };
 
 // ---- generator ------------------------------------------------------------
@@ -503,6 +504,10 @@ impl Gen<'_> {
                     ),
                 },
             },
+            2 if self.flag() => PlanNode::StreamScan(StreamScan {
+                source: self.source(),
+                output: self.many(0, 2, Gen::bound),
+            }),
             2 => PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
                 source: self.source(),
@@ -1158,6 +1163,15 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         thread_safe: *thread_safe,
                         arg_names: arg_names.clone(),
                     },
+                    FunctionId::WasmUdf {
+                        name,
+                        version,
+                        digest,
+                    } => FunctionId::WasmUdf {
+                        name: name.clone(),
+                        version: version.wrapping_add(1),
+                        digest: *digest,
+                    },
                 };
                 site!(w, *id = other);
                 // The same arguments under another name are another call.
@@ -1493,6 +1507,18 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
                     }],
                 })
             );
+            site!(
+                w,
+                output.push(output.first().cloned().unwrap_or(BoundColumn {
+                    id: AttrId(0),
+                    name: "x".to_owned(),
+                    data_type: DataType::Integer,
+                    nullable: false,
+                }))
+            );
+            m_source(source, w) || output.iter_mut().any(|c| m_bound(c, w))
+        }
+        PlanNode::StreamScan(StreamScan { source, output }) => {
             site!(
                 w,
                 output.push(output.first().cloned().unwrap_or(BoundColumn {

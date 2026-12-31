@@ -76,10 +76,11 @@ use crate::{BoundColumn, CteRef, Scan};
 use crate::{
     CastMode, ColumnRef, DayTimeField, Expr, ExprNode, FieldOp, FunctionCall, Grouping,
     JoinCondition, JoinKind, Literal, LogicalPlan, NullOrdering, Plan, PlanId, PlanNode,
-    ReadSource, ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind,
-    YearMonthField,
+    ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind, YearMonthField,
 };
 
+mod function;
+mod source;
 mod tags;
 mod time_travel;
 mod variant;
@@ -584,43 +585,6 @@ impl<'k, 'a> Encoder<'k, 'a> {
 
     fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());
-    }
-
-    /// A function's identity in a key: its canonical name, never a registry
-    /// id (see `FunctionId`), and for a UDF its version, so a re-registered
-    /// UDF never shares a key with the version it replaced. Kept out of line
-    /// so the recursive expression encoder's frame stays small.
-    #[inline(never)]
-    fn function_id(&mut self, id: &crate::FunctionId) {
-        self.str(id.name());
-        match id {
-            crate::FunctionId::Udf { version, .. } => self.u32(*version),
-            crate::FunctionId::PythonUdf {
-                version,
-                eval_type,
-                thread_safe,
-                arg_names,
-                ..
-            } => {
-                // A tag no Rust UDF key has, so the two never share a key.
-                self.u32(u32::MAX);
-                self.u32(*version);
-                self.u32(eval_type.code().unsigned_abs());
-                self.u32(u32::from(*thread_safe));
-                // Only a call by name writes names: a positional call keeps
-                // the key it had. The tag is no argument count, which is what
-                // follows a positional call.
-                if !arg_names.is_empty() {
-                    self.u32(u32::MAX);
-                    self.len(arg_names.len());
-                    for name in arg_names {
-                        self.bool(name.is_some());
-                        self.str(name.as_deref().unwrap_or_default());
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 
     /// A relation node's Python UDF and its declared result columns.
@@ -1297,6 +1261,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     }
                 }
             }
+            PlanNode::StreamScan(s) => self.stream_scan(s),
             PlanNode::Range {
                 start,
                 end,
@@ -1343,62 +1308,6 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.u8(4);
                 self.expr(e);
             }
-        }
-    }
-
-    fn source(&mut self, s: &'a ReadSource) {
-        match s {
-            ReadSource::Table {
-                name,
-                options,
-                time_travel,
-            } => {
-                // Tag 1 stays byte-identical for a read of the current
-                // version; one with a time-travel clause is tag 5 (tag-1
-                // fields, then the clause).
-                self.u8(if time_travel.is_some() { 5 } else { 1 });
-                self.strs(name);
-                self.options(options);
-                if let Some(t) = time_travel {
-                    self.time_travel(t);
-                }
-            }
-            ReadSource::Local(l) => {
-                self.u8(3);
-                self.put(l.relation().hash.as_bytes());
-                self.arrow_schema(l.schema());
-                self.len(l.batches());
-                self.put(&l.rows().to_le_bytes());
-            }
-            ReadSource::Files {
-                format,
-                paths,
-                options,
-                schema,
-                time_travel,
-            } => {
-                // Tag 2 stays byte-identical for a read that infers; a
-                // declared schema is tag 4 (tag-2 fields, then the schema).
-                // With a time-travel clause they are 6 and 7 (their fields,
-                // then the clause).
-                self.u8(match (schema.is_some(), time_travel.is_some()) {
-                    (false, false) => 2,
-                    (true, false) => 4,
-                    (false, true) => 6,
-                    (true, true) => 7,
-                });
-                self.str(format);
-                self.len(paths.len());
-                paths.iter().for_each(|p| self.option_value(p));
-                self.options(options);
-                if let Some(schema) = schema {
-                    self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
-                }
-                if let Some(t) = time_travel {
-                    self.time_travel(t);
-                }
-            }
-            ReadSource::Connector { .. } => self.connector(s),
         }
     }
 

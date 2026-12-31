@@ -83,7 +83,9 @@ mod coerce;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
 mod exprs;
+mod field_transform;
 mod table_change;
+mod table_change_json;
 mod time_window;
 
 /// Spark's `toPrettySQL` name of a resolved expression (timestamp literals
@@ -139,6 +141,7 @@ mod resolve;
 mod row_policy;
 mod setops;
 mod sqlfn;
+mod streaming;
 mod subquery;
 mod subquery_cte;
 mod subquery_legacy;
@@ -194,14 +197,19 @@ pub use catalog_views::{
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
+pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
+pub use streaming::{
+    OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,
+};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use table_change_json::{table_changes_from_json, table_changes_to_json};
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
@@ -1331,10 +1339,16 @@ async fn analyze_in_release(
     Box::pin(analyze_with(plan, ctx, slot))
         .await
         .map_err(|mut e| {
+            if ctx.profile < SparkProfile::V4_0 {
+                e.error = e.error.with_numeric_param_index();
+            }
             if ctx.profile < SparkProfile::V4_3 {
                 e.error = e
                     .error
                     .in_release(krishiv_common::error::SparkRelease::V4_2);
+            }
+            if ctx.profile < SparkProfile::V4_2 {
+                e.error = e.error.without_search_path();
             }
             e
         })

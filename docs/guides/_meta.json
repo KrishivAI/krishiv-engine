@@ -13,7 +13,9 @@
   "python-udf-sandbox": "Python UDFs in the server: the sandbox",
   "collations-and-icu": "Collations and ICU",
   "python-udf-profiler": "Profile a Python UDF",
+  "wasm-functions": "Functions in WebAssembly",
   "migrating-jvm-udfs": "Migrating JVM UDFs",
+  "javascript-udfs": "JavaScript and TypeScript UDFs",
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "flight-sql": "Arrow Flight SQL",
   "mcp": "Query your data from an AI agent (MCP)",
@@ -36,6 +38,8 @@
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",
+  "streaming-queries-rust": "Streaming queries from Rust (preview)",
+  "streaming-queries-python": "Streaming queries from Python (preview)",
   "pipelines": "Declarative pipelines",
   "late-rows": "Late rows in streaming queries"
 }

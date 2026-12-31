@@ -6,6 +6,20 @@ use std::time::Duration;
 
 use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &EXEC_JOIN_ROW_LAYOUT,
+    &EXEC_JOIN_DIRECT_INDEX,
+    &EXEC_JOIN_FUSE_PROBE_SELECT,
+    &EXEC_JOIN_IDLE_SPILL_AFTER,
+    &EXEC_COALESCE_INPUT,
+    &EXEC_JOIN_STRATEGY,
+    &EXEC_JOIN_SMJ_BUFFER_BYTES,
+    &SQL_ASOF_JOIN_ENABLED,
+    &SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
+    &EXEC_DATAFLOW_SCHEDULING,
+];
+
 /// Hash join keys in the row layout with a size-adaptive index (P2-T158).
 pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.join.rowLayout",
@@ -33,8 +47,9 @@ pub static EXEC_JOIN_DIRECT_INDEX: ConfigEntry = ConfigEntry {
           (dimension joins such as TPC-DS q62's and q14's). A build of at most 4,096 rows gets \
           the array at once; a larger one, up to 1,048,576 rows, only when the key range its \
           build saw fits and once the probe has read four times its rows, and its array and \
-          decoded columns are limited to a thirty-second of the query's memory limit (a \
-          broadcast build shared across tasks keeps the 4,096-row limit). A detailed profile \
+          decoded columns together are limited to a thirty-second of the query's memory limit, \
+          at least 384 KiB (a build that cannot spill, such as a broadcast build shared across \
+          tasks, keeps the 4,096-row limit and 384 KiB). A detailed profile \
           (`PROFILE_DETAILED`) keeps the hashed probe, so it times that one. Results are the same \
           either way; `false` keeps the hashed probe.",
     scope: Scope::Session,

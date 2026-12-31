@@ -123,6 +123,16 @@ const SHAPES: &[(&str, &str)] = &[
         "join_one_key",
         "SELECT * FROM t x JOIN t y ON x.a = y.a JOIN u z ON y.a = z.a",
     ),
+    // Two keys, written in another order in the second join: slot i of every input is the same key.
+    (
+        "join_keys_in_another_order",
+        "SELECT * FROM t x JOIN t y ON x.a = y.a AND x.b = y.b JOIN t z ON y.b = z.b AND y.a = z.a",
+    ),
+    // One key expression in two equalities: both slots stay.
+    (
+        "join_repeated_key",
+        "SELECT * FROM t x JOIN t y ON x.a = y.a AND x.a = y.c",
+    ),
     (
         "with_self_join",
         "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a",

@@ -9,7 +9,7 @@
 //!
 //! `Debug` never shows a property, option, configuration value or query.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use krishiv_common::error::{
@@ -20,6 +20,9 @@ use krishiv_common::names::quote_parts;
 use krishiv_sql::{ParserOptions, parse_multipart_identifier};
 use krishiv_types::StructType;
 
+mod auto_cdc;
+use crate::pipelines::{case_sensitivity, folded};
+
 mod deploy;
 mod nodes;
 mod selection;
@@ -28,6 +31,7 @@ mod sql;
 #[cfg(test)]
 mod tests;
 
+pub use auto_cdc::{AutoCdcSpec, CdcColumns, CdcExpr, ScdType};
 pub use deploy::PipelineStart;
 pub use selection::RunSelection;
 pub use spec::{DefinitionFile, DefinitionLanguage, PipelineSpec, SPEC_FILE_NAMES, SpecError};
@@ -129,6 +133,8 @@ pub enum FlowQuery {
         /// The Spark version of the protocol it is encoded in.
         spark_version: String,
     },
+    /// An Auto CDC flow: the changes of a feed, applied to the target by key.
+    AutoCdc(Box<AutoCdcSpec>),
 }
 
 impl fmt::Debug for FlowQuery {
@@ -139,6 +145,7 @@ impl fmt::Debug for FlowQuery {
                 relation,
                 spark_version,
             } => write!(f, "Connect(<{} bytes>, {spark_version})", relation.len()),
+            Self::AutoCdc(spec) => spec.fmt(f),
         }
     }
 }
@@ -167,7 +174,7 @@ pub struct GraphTable {
     pub partition_cols: Vec<String>,
     /// The clustering columns.
     pub clustering_columns: Vec<String>,
-    /// The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one.
+    /// The columns of the `PRIMARY KEY` maintenance clause of a materialized view; empty without one.
     pub primary_key: Vec<String>,
     /// The table properties.
     pub properties: BTreeMap<String, String>,
@@ -272,6 +279,7 @@ pub struct PipelineGraphBuilder {
     views: Vec<GraphView>,
     sinks: Vec<GraphSink>,
     flows: Vec<GraphFlow>,
+    case_sensitive: bool,
 }
 
 impl fmt::Debug for PipelineGraphBuilder {
@@ -297,7 +305,16 @@ impl PipelineGraphBuilder {
             views: Vec::new(),
             sinks: Vec::new(),
             flows: Vec::new(),
+            case_sensitive: false,
         }
+    }
+
+    /// Whether the session that registers this graph tells names apart by case; a
+    /// `spark.sql.caseSensitive` of the graph's own wins.
+    #[must_use]
+    pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = case_sensitive;
+        self
     }
 
     /// The catalog and schema unqualified names default to.
@@ -370,11 +387,14 @@ impl PipelineGraphBuilder {
         ))
     }
 
-    /// The finished graph, checked in Spark's order: something to run, then outputs, then flows.
+    /// The finished graph, checked in Spark's order: something to run, then outputs, then flows,
+    /// and last the Auto CDC flows.
     ///
     /// # Errors
     /// `RUN_EMPTY_PIPELINE` without a table, persisted view or sink;
-    /// `PIPELINE_DUPLICATE_IDENTIFIERS` for two outputs or two flows of one name.
+    /// `PIPELINE_DUPLICATE_IDENTIFIERS` for two outputs or two flows of one name;
+    /// `INVALID_FLOW_QUERY_TYPE` or `AUTOCDC_MULTIPLE_FLOWS_TO_TARGET` for an Auto CDC flow into a temporary
+    /// view or into a target with another flow, and `KRISHIV_UNSUPPORTED_FEATURE` for every other one.
     pub fn finish(&self) -> Result<RegisteredGraph, KrishivError> {
         if self.tables.is_empty()
             && self.sinks.is_empty()
@@ -383,14 +403,49 @@ impl PipelineGraphBuilder {
             return Err(RunEmptyPipeline {}.into());
         }
         self.check_outputs()?;
-        self.check_flows()?;
+        check_flows(&self.flows)?;
+        // Resolution gives an implicit flow its dataset's spelling, which may be another's name.
+        let flows = self.resolved_flows();
+        check_flows(&flows)?;
+        auto_cdc::check(self, &flows)?;
         Ok(RegisteredGraph {
             tables: self.tables.clone(),
             views: self.views.clone(),
             sinks: self.sinks.clone(),
-            flows: self.flows.clone(),
+            flows,
             sql_conf: self.sql_conf.clone(),
         })
+    }
+
+    /// The flows, each target that no output has as written given the spelling of the one output
+    /// that has it in another case, unless names are case sensitive. A flow may come before its
+    /// dataset, so this waits for the whole graph.
+    fn resolved_flows(&self) -> Vec<GraphFlow> {
+        let mut flows = self.flows.clone();
+        if case_sensitivity(&self.sql_conf).unwrap_or(self.case_sensitive) {
+            return flows;
+        }
+        let key = |name: &GraphName| -> Vec<String> {
+            name.0.iter().map(|part| folded(part, false)).collect()
+        };
+        let tables = self.tables.iter().map(|t| &t.name);
+        let views = self.views.iter().map(|v| &v.name);
+        let sinks = self.sinks.iter().map(|s| &s.name);
+        let outputs: BTreeSet<&GraphName> = tables.chain(views).chain(sinks).collect();
+        for flow in &mut flows {
+            if outputs.contains(&flow.target) {
+                continue;
+            }
+            let wanted = key(&flow.target);
+            let mut found = outputs.iter().filter(|output| key(output) == wanted);
+            if let (Some(&output), None) = (found.next(), found.next()) {
+                if flow.name == flow.target {
+                    flow.name = output.clone();
+                }
+                flow.target = output.clone();
+            }
+        }
+        flows
     }
 
     /// Two outputs of one name. Spark looks the names of tables and views up among all outputs, so two
@@ -420,29 +475,29 @@ impl PipelineGraphBuilder {
         }
         Ok(())
     }
+}
 
-    /// Two flows of one name: the first flow, in definition order, whose name another one has.
-    fn check_flows(&self) -> Result<(), KrishivError> {
-        let mut by_name: BTreeMap<&GraphName, Vec<&GraphFlow>> = BTreeMap::new();
-        for flow in &self.flows {
-            by_name.entry(&flow.name).or_default().push(flow);
-        }
-        for flow in &self.flows {
-            if let Some([first, second, ..]) = by_name.get(&flow.name).map(Vec::as_slice) {
-                let mut datasets = first.target.quoted();
-                if first.target != second.target {
-                    datasets.push(',');
-                    datasets.push_str(&second.target.quoted());
-                }
-                return Err(PipelineDuplicateIdentifiersFlow {
-                    flow_name: flow.name.unquoted(),
-                    dataset_names: datasets,
-                }
-                .into());
-            }
-        }
-        Ok(())
+/// Two flows of one name: the first flow, in definition order, whose name another one has.
+fn check_flows(flows: &[GraphFlow]) -> Result<(), KrishivError> {
+    let mut by_name: BTreeMap<&GraphName, Vec<&GraphFlow>> = BTreeMap::new();
+    for flow in flows {
+        by_name.entry(&flow.name).or_default().push(flow);
     }
+    for flow in flows {
+        if let Some([first, second, ..]) = by_name.get(&flow.name).map(Vec::as_slice) {
+            let mut datasets = first.target.quoted();
+            if first.target != second.target {
+                datasets.push(',');
+                datasets.push_str(&second.target.quoted());
+            }
+            return Err(PipelineDuplicateIdentifiersFlow {
+                flow_name: flow.name.unquoted(),
+                dataset_names: datasets,
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// A graph whose names are unique, ready to be deployed.

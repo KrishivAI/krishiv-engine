@@ -4,13 +4,49 @@
 //! adaptive epoch's ceiling and switch (S3-B), late rows, future rows, delivery, unaligned checkpoints, and the
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
-//! fixed for the query when it starts (a later `SET` applies to the next start).
+//! fixed for the query when it starts (a later `SET` applies to the next start);
+//! and the operator's limits on active queries (design 0.4-DS-2 §4), set at start-up.
 
 use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_LATE_ROWS,
+    &STREAM_FUTURE_ROWS_MAX_AHEAD,
+    &STREAM_FUTURE_ROWS_ACTION,
+    &STREAM_DELIVERY,
+    &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
+    &STREAM_MIN_EPOCHS_TO_RETAIN,
+    &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RESTORE_ON_DEFINITION_CHANGE,
+    &STREAM_RECOVERY_VERIFY_STATE,
+    &STREAM_RECOVERY_MAX_FAILED_STARTS,
+    &STREAM_RECOVERY_MAX_ANCESTORS,
+    &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_WRITER_TOKEN,
+    &STREAM_STATE_FORMAT_UPGRADE,
+    &STREAM_JOIN_STATE_BUCKET_MS,
+    &STREAM_EPOCH_INTERVAL,
+    &STREAM_CHECKPOINT_INTERVAL,
+    &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_ATTEMPTS,
+    &STREAM_CANCEL_GRACE_PERIOD,
+    &STREAM_MAX_ACTIVE_QUERIES,
+    &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+    &STREAM_AUTHORIZATION_INTERVAL,
+    &STREAM_STATE_TTL,
+    &STREAM_STATE_TTL_CLOCK,
+];
 
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
 pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
@@ -463,6 +499,52 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one process runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueries",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(64)),
+    doc: "Most streaming queries active in one process at a time. Each holds a thread and its own \
+          query memory until it stops. A start past the limit is refused with \
+          `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one principal runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueriesPerPrincipal",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(16)),
+    doc: "Most streaming queries one principal has active in one process at a time, over all of \
+          its sessions; `krishiv.stream.maxActiveQueries` still bounds them together. A start \
+          past the limit is refused with `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How long a running query goes without its rights checked again (DS-2 §4).
+pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.authorizationInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(60))),
+    doc: "Longest time a running streaming query goes on without its principal's rights to its \
+          source and sink being checked again. They are also checked at every start and at the \
+          first epoch after a grant changes. A check runs between two epochs; a query whose \
+          right is gone fails there. Zero checks before every epoch.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };

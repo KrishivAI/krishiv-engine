@@ -92,7 +92,8 @@ impl SpillFile {
     }
 
     /// The most a [`SpillReader`] of this file reserves at once (its largest
-    /// frame plus that frame's decoded bound): reserve this much before
+    /// frame plus that frame's decoded bound and the next frame's header):
+    /// reserve this much before
     /// reading the file back and a read can never be refused for memory.
     pub fn max_read_reservation(&self) -> usize {
         self.inner.max_read
@@ -140,6 +141,7 @@ impl SpillFile {
             reservation: reservation.unguarded(),
             held: 0,
             done: false,
+            next: None,
         })
     }
 
@@ -202,6 +204,9 @@ impl SpillFrames {
             .seek(SeekFrom::Start(offset))
             .map_err(|e| SpillError::io("seek in", &r.file.path, e))?;
         r.pos = offset;
+        // The header read ahead with the last frame belongs to the frame
+        // after that one, not to `offset`.
+        r.next = None;
         let (header, start) = r.next_header()?;
         match header.kind {
             KIND_PLAIN | KIND_WEIGHTED => r.read_data(&header, start),
@@ -220,8 +225,8 @@ impl SpillFrames {
 /// # Memory
 /// One frame at a time. Before it reads anything the reader reserves the
 /// frame's size plus the `decoded` bound recorded when the frame was written,
-/// and it keeps that reserved until the next call or until it drops, so the
-/// batch it just returned is covered while the caller processes it (at most
+/// and it keeps that reserved until the next call, [`release`](Self::release)
+/// or until it drops, so the batch it just returned is covered while the caller processes it (at most
 /// about twice the batch's real size, since an uncompressed batch shares the
 /// frame buffer). A caller that keeps a batch longer must reserve it itself.
 /// A frame the pool cannot hold is a retryable [`SpillError::Memory`].
@@ -236,6 +241,9 @@ pub struct SpillReader {
     reservation: Reservation,
     held: usize,
     done: bool,
+    /// The next frame's header, read with the frame before it (one read a
+    /// frame instead of two); the file's cursor is past it.
+    next: Option<[u8; FRAME_HEADER_LEN]>,
 }
 
 impl SpillReader {
@@ -243,7 +251,10 @@ impl SpillReader {
         SpillError::corrupt(&self.file.path, reason)
     }
 
-    fn release(&mut self) {
+    /// Returns what is reserved for the batch read last. Call it once that
+    /// batch is dropped and the next read may be far off, as in a merge of
+    /// many files. The next read reserves again; a second call does nothing.
+    pub fn release(&mut self) {
         self.reservation.shrink(std::mem::take(&mut self.held));
     }
 
@@ -273,7 +284,10 @@ impl SpillReader {
         if remaining < FRAME_HEADER_LEN as u64 {
             return Err(self.corrupt("truncated in a frame header"));
         }
-        read_exact(&mut self.handle, &mut raw, &self.file, "a frame header")?;
+        match self.next.take() {
+            Some(next) => raw = next,
+            None => read_exact(&mut self.handle, &mut raw, &self.file, "a frame header")?,
+        }
         self.pos += FRAME_HEADER_LEN as u64;
         let header = FrameHeader::parse(&raw);
         if header.len > self.len - self.pos {
@@ -296,7 +310,18 @@ impl SpillReader {
         if header.decoded > header.len.saturating_mul(1 << 12).saturating_add(1 << 20) {
             return Err(self.corrupt(format!("implausible decoded size {}", header.decoded)));
         }
-        let need = len.saturating_add(usize::try_from(header.decoded).unwrap_or(usize::MAX));
+        // A data frame is followed by another frame (the footer at least):
+        // its header is read with this payload. A file too short for one is
+        // left for the next call to report.
+        let after = self.len - self.pos - header.len;
+        let ahead = if header.kind == KIND_FOOTER || after < FRAME_HEADER_LEN as u64 {
+            0
+        } else {
+            FRAME_HEADER_LEN
+        };
+        let need = len
+            .saturating_add(ahead)
+            .saturating_add(usize::try_from(header.decoded).unwrap_or(usize::MAX));
         if let Err(e) = self.reservation.try_grow(need) {
             self.handle
                 .seek(SeekFrom::Start(start))
@@ -305,8 +330,12 @@ impl SpillReader {
             return Err(e.into());
         }
         self.held += need;
-        let mut payload = vec![0u8; len];
+        let mut payload = vec![0u8; len + ahead];
         read_exact(&mut self.handle, &mut payload, &self.file, "a frame")?;
+        if ahead > 0 {
+            self.next = payload.get(len..).and_then(|h| h.try_into().ok());
+            payload.truncate(len);
+        }
         self.pos += header.len;
         if header.checksum(&payload) != header.crc {
             return Err(self.corrupt(format!(

@@ -5,7 +5,7 @@
 # duckdb 2.0.0: the interop tests use `fetchall()` (2.0 removed `fetchone()` on
 # relations). On the free-threaded 3.14t build duckdb 2.0.0 re-enables the GIL when
 # imported (it does not declare Py_mod_gil) and nanobind prints leak reports at exit.
-pyarrow==26.0.0
+pyarrow==26.0.1
 polars==2.0.0
 duckdb==2.0.0
 # pandas_udf and toPandas tests (T059 review 2c I3).

@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.pipeline.*` entries (kept out of `registry.rs`, which is at its size cap): what a deploy does with
+//! The `krishiv.pipeline.*` entries: what a deploy does with
 //! a changed definition, and how many deployed versions a pipeline keeps (design `0.4-M4-pipeline-deploy.md` §4.3
 //! and §5).
 
 use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &PIPELINE_ON_DEFINITION_CHANGE,
+    &PIPELINE_DEPLOYMENT_RETENTION,
+    &PIPELINE_HISTORY_RETENTION,
+    &PIPELINE_MANAGED_STORAGE_ROOT,
+];
 
 /// `krishiv.pipeline.onDefinitionChange`.
 pub static PIPELINE_ON_DEFINITION_CHANGE: ConfigEntry = ConfigEntry {
@@ -47,6 +55,19 @@ pub static PIPELINE_HISTORY_RETENTION: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.pipeline.managedStorageRoot`.
+pub static PIPELINE_MANAGED_STORAGE_ROOT: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.managedStorageRoot",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A URI such as s3://bucket/pipelines. A pipeline whose storage is a direct child folder of it needs no WRITE FILES on that path, from the caller or the owner. All other checks stay. It gives nobody access to the folder outside the engine.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
