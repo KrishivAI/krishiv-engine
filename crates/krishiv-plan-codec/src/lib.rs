@@ -99,6 +99,7 @@ mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
+mod stateful;
 pub mod task;
 mod write_base;
 

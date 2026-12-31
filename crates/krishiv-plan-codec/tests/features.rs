@@ -4356,6 +4356,68 @@ fn a_python_udtf_needs_its_feature() {
     );
 }
 
+/// A stateful Python call lists `stateful_python` (semantic: no other node runs one), and a reader without it refuses
+/// the plan naming it.
+#[test]
+fn a_stateful_python_node_needs_its_feature() {
+    assert_eq!(Feature::StatefulPython.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::StatefulPython),
+    );
+    for name in [
+        "stateful_python",
+        "stateful_python_row",
+        "stateful_python_merged",
+        "stateful_python_apart",
+        "stateful_python_group_state",
+    ] {
+        let bytes = message(name).encode_to_vec();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stateful_python".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// A stateful Python node without its API, with an unknown mode, or whose sides are not its inputs is corrupt.
+#[test]
+fn a_stateful_python_node_of_uneven_shape_is_corrupt() {
+    let edits: [(fn(&mut pb::PythonStatefulNode), &str); 4] = [
+        (
+            |p| p.initial_state = None,
+            "a stateful Python node whose frame sides are not its inputs",
+        ),
+        (
+            |p| p.initial_state = Some(pb::PythonInitialState { place: None }),
+            "the place of an initial state is missing",
+        ),
+        (
+            |p| p.api = None,
+            "the API of a stateful Python node is missing",
+        ),
+        (|p| p.output_mode = 9, "an unknown output mode"),
+    ];
+    for (edit, expected) in edits {
+        let mut m = message("stateful_python_merged");
+        let node = m
+            .nodes
+            .iter_mut()
+            .find_map(|n| match &mut n.kind {
+                Some(pb::node::Kind::PythonStateful(p)) => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        edit(node);
+        corrupt(&m, expected);
+    }
+}
+
 /// A `PythonUdtfNode` whose `TABLE` argument is not one struct of named input columns at an argument's place
 /// is corrupt (review R1-8).
 #[test]

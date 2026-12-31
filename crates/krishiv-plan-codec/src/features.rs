@@ -199,6 +199,7 @@ registry! {
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
     (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
+    (stateful_python, StatefulPython, POST_MIGRATION_READER_VERSION, Semantic, "The `PythonStateful` node (`transformWithState` and `applyInPandasWithState`, eval types 208 and 211-214): a Python UDF with a state per key, its initial state, output mode and time mode; no other node runs one."),
     (stream_dedup_v1, StreamDedupV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamDedup` node: the first row of each key of an append-only stream, the keys kept in state (0.4 P4-T032)."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
@@ -651,6 +652,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::PythonCoGroupMap { .. }
             | PhysNode::PythonAggregate { window: None, .. } => Some(Feature::PythonUdfRelations),
             PhysNode::PythonUdtf { .. } => Some(Feature::PythonUdtf),
+            PhysNode::PythonStateful(_) => Some(Feature::StatefulPython),
             PhysNode::TableWrite { .. } => Some(Feature::TableWrite),
             // A partitioned write needs a reader that
             // lays files out by partition (the older fields would be
@@ -745,7 +747,12 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
         Construct::PythonNamedArgs => Some(Feature::PythonUdfNamedArgs),
         // The scalar kinds came with `python_udf`; every other kind is newer.
-        Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
+        Construct::PythonEvalType(t) => match t.kind() {
+            krishiv_plan::PythonUdfKind::Scalar => None,
+            // A reader with only the relation kinds does not know these codes.
+            krishiv_plan::PythonUdfKind::StatefulMap => Some(Feature::StatefulPython),
+            _ => Some(Feature::PythonUdfRelations),
+        },
         Construct::Generator(kind) => match kind {
             krishiv_plan::GeneratorKind::VariantExplode => Some(Feature::VariantExplode),
             krishiv_plan::GeneratorKind::PythonUdtf => Some(Feature::PythonUdfRelations),
@@ -1126,6 +1133,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::PythonUdtf { udf, .. } => {
             f(Construct::PythonEvalType(udf.udf.eval_type));
         }
+        PhysNode::PythonStateful(p) => f(Construct::PythonEvalType(p.udf.udf.eval_type)),
         PhysNode::WriteFiles { write, .. } => {
             if write.as_ref().is_some_and(|w| !w.column_types.is_empty()) {
                 f(Construct::WriteColumnTypes);
@@ -1302,6 +1310,13 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
         out.extend(udf.sides.iter().flat_map(|s| &s.types));
         out.extend(udf.output.iter().map(|c| &c.data_type));
     }
+    if let PhysNode::PythonStateful(p) = node {
+        out.extend(p.udf.sides.iter().flat_map(|s| &s.types));
+        out.extend(p.udf.output.iter().map(|c| &c.data_type));
+        if let krishiv_plan::StatefulKind::GroupState { state, .. } = &p.kind {
+            out.push(state);
+        }
+    }
     out
 }
 
@@ -1435,6 +1450,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::PythonGroupMap { .. }
         | PhysNode::PythonCoGroupMap { .. }
         | PhysNode::PythonUdtf { .. }
+        | PhysNode::PythonStateful(_)
         | PhysNode::StreamIncAggregate(_)
         | PhysNode::StreamDistinct(_)
         | PhysNode::StreamDedup(_)

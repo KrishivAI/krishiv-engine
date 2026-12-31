@@ -3304,7 +3304,20 @@ fn python_relation(
 /// The Python UDF relation nodes (`python_udf_relations`, design P3-T085
 /// §3.1), each over a scan.
 pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
+    use krishiv_exec::physical::{PythonInitialState, PythonStatefulPlan};
     use krishiv_plan::PythonEvalType as T;
+    use krishiv_plan::{GroupStateTimeout, StatefulKind, TimeMode};
+    let stateful = |eval_type: T, initial_state: Option<PythonInitialState>, kind| {
+        let sides = 1 + usize::from(initial_state.is_some());
+        PhysNode::PythonStateful(Box::new(PythonStatefulPlan {
+            input: boxed(scan()),
+            keys: vec![0],
+            initial_state,
+            udf: python_relation(eval_type, sides),
+            output_mode: krishiv_plan::analyzer::OutputMode::Update,
+            kind,
+        }))
+    };
     let call = |eval_type: T| {
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
             ResolvedFunction {
@@ -3345,6 +3358,54 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
                     analyzed: Some(b"pickled".to_vec()),
                 },
             },
+        ),
+        (
+            "stateful_python",
+            stateful(
+                T::TransformWithStatePandas,
+                None,
+                StatefulKind::TransformWithState(TimeMode::EventTime),
+            ),
+        ),
+        (
+            "stateful_python_row",
+            stateful(
+                T::TransformWithStateRow,
+                None,
+                StatefulKind::TransformWithState(TimeMode::ProcessingTime),
+            ),
+        ),
+        (
+            "stateful_python_merged",
+            stateful(
+                T::TransformWithStateRowInitState,
+                Some(PythonInitialState::Merged { side: 1 }),
+                StatefulKind::TransformWithState(TimeMode::None),
+            ),
+        ),
+        (
+            "stateful_python_apart",
+            stateful(
+                T::TransformWithStatePandasInitState,
+                Some(PythonInitialState::Apart {
+                    input: boxed(scan()),
+                    keys: vec![1],
+                }),
+                StatefulKind::TransformWithState(TimeMode::ProcessingTime),
+            ),
+        ),
+        (
+            "stateful_python_group_state",
+            stateful(
+                T::GroupedMapPandasWithState,
+                None,
+                StatefulKind::GroupState {
+                    state: DataType::Struct(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("n", DataType::Long, true),
+                    ])),
+                    timeout: GroupStateTimeout::ProcessingTime,
+                },
+            ),
         ),
         (
             "python_group_map",
@@ -3429,11 +3490,13 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
     ]
 }
 
-/// Every eval type, each in a `PythonEval` call: the scalar ones need only
-/// `python_udf`, every other one `python_udf_relations` too.
+/// Every eval type but the stateful ones, each in a `PythonEval` call: the scalar ones need only
+/// `python_udf`, every other one `python_udf_relations` too. The stateful types came later, with
+/// `stateful_python`: [`python_relations`] has a node for each.
 pub(crate) fn python_eval_types() -> PhysNode {
     let calls = krishiv_plan::PythonEvalType::ALL
         .iter()
+        .filter(|t| t.kind() != krishiv_plan::PythonUdfKind::StatefulMap)
         .enumerate()
         .map(|(i, t)| krishiv_exec::physical::PythonCallPlan {
             call: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(

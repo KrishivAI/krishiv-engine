@@ -243,6 +243,8 @@ message Node {
     StreamMatchJoinNode stream_match_join = 50;
     // feature: stream_source
     StreamSourceNode stream_source = 51;
+    // feature: stateful_python
+    PythonStatefulNode python_stateful = 52;
   }
 }
 
@@ -804,6 +806,67 @@ message PythonCoGroupMapNode {
   repeated uint64 keys = 2;
   uint64 side = 3;
   PythonRelation udf = 4;
+}
+
+// feature: stateful_python
+// A Python UDF with a state per key (`transformWithState`,
+// `applyInPandasWithState`) over the rows of `input` grouped by `keys`.
+message PythonStatefulNode {
+  uint32 input = 1;
+  repeated uint64 keys = 2;
+  PythonInitialState initial_state = 3;
+  PythonRelation udf = 4;
+  StatefulOutputMode output_mode = 5;
+  oneof api {
+    // `transformWithState`: the clock of its timers.
+    StatefulClock timers = 6;
+    // `applyInPandasWithState`.
+    PythonGroupState group_state = 7;
+  }
+}
+
+// feature: stateful_python
+// The rows the state starts from.
+message PythonInitialState {
+  oneof place {
+    // Among the input's rows, marked by this column (0 the initial state,
+    // 1 the input).
+    uint64 side = 1;
+    // In a plan of its own.
+    PythonInitialStateInput apart = 2;
+  }
+}
+
+// feature: stateful_python
+message PythonInitialStateInput {
+  uint32 input = 1;
+  repeated uint64 keys = 2;
+}
+
+// feature: stateful_python
+message PythonGroupState {
+  // The state's struct type.
+  DataType state = 1;
+  StatefulClock timeout = 2;
+}
+
+// feature: stateful_python
+// What timers and timeouts are measured against.
+enum StatefulClock {
+  STATEFUL_CLOCK_UNSPECIFIED = 0;
+  // There are none.
+  STATEFUL_CLOCK_NONE = 1;
+  STATEFUL_CLOCK_PROCESSING_TIME = 2;
+  STATEFUL_CLOCK_EVENT_TIME = 3;
+}
+
+// feature: stateful_python
+// The output mode a stateful call names.
+enum StatefulOutputMode {
+  STATEFUL_OUTPUT_MODE_UNSPECIFIED = 0;
+  STATEFUL_OUTPUT_MODE_APPEND = 1;
+  STATEFUL_OUTPUT_MODE_UPDATE = 2;
+  STATEFUL_OUTPUT_MODE_COMPLETE = 3;
 }
 
 // feature: python_udf_relations

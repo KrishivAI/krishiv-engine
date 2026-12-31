@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 52"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -316,6 +316,9 @@ pub mod node {
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
+        /// feature: stateful_python
+        #[prost(message, tag = "52")]
+        PythonStateful(super::PythonStatefulNode),
     }
 }
 /// feature: nested_loop_split
@@ -994,6 +997,73 @@ pub struct PythonCoGroupMapNode {
     pub side: u64,
     #[prost(message, optional, tag = "4")]
     pub udf: ::core::option::Option<PythonRelation>,
+}
+/// feature: stateful_python
+/// A Python UDF with a state per key (`transformWithState`,
+/// `applyInPandasWithState`) over the rows of `input` grouped by `keys`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PythonStatefulNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, optional, tag = "3")]
+    pub initial_state: ::core::option::Option<PythonInitialState>,
+    #[prost(message, optional, tag = "4")]
+    pub udf: ::core::option::Option<PythonRelation>,
+    #[prost(enumeration = "StatefulOutputMode", tag = "5")]
+    pub output_mode: i32,
+    #[prost(oneof = "python_stateful_node::Api", tags = "6, 7")]
+    pub api: ::core::option::Option<python_stateful_node::Api>,
+}
+/// Nested message and enum types in `PythonStatefulNode`.
+pub mod python_stateful_node {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Api {
+        /// `transformWithState`: the clock of its timers.
+        #[prost(enumeration = "super::StatefulClock", tag = "6")]
+        Timers(i32),
+        /// `applyInPandasWithState`.
+        #[prost(message, tag = "7")]
+        GroupState(super::PythonGroupState),
+    }
+}
+/// feature: stateful_python
+/// The rows the state starts from.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonInitialState {
+    #[prost(oneof = "python_initial_state::Place", tags = "1, 2")]
+    pub place: ::core::option::Option<python_initial_state::Place>,
+}
+/// Nested message and enum types in `PythonInitialState`.
+pub mod python_initial_state {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Place {
+        /// Among the input's rows, marked by this column (0 the initial state,
+        /// 1 the input).
+        #[prost(uint64, tag = "1")]
+        Side(u64),
+        /// In a plan of its own.
+        #[prost(message, tag = "2")]
+        Apart(super::PythonInitialStateInput),
+    }
+}
+/// feature: stateful_python
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonInitialStateInput {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+}
+/// feature: stateful_python
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonGroupState {
+    /// The state's struct type.
+    #[prost(message, optional, tag = "1")]
+    pub state: ::core::option::Option<DataType>,
+    #[prost(enumeration = "StatefulClock", tag = "2")]
+    pub timeout: i32,
 }
 /// feature: python_udf_relations
 /// An aggregate of grouped-aggregate Python UDF calls over `input` clustered
@@ -3098,6 +3168,75 @@ impl StreamWindowOutput {
             "STREAM_WINDOW_OUTPUT_UNSPECIFIED" => Some(Self::Unspecified),
             "STREAM_WINDOW_OUTPUT_CHANGELOG" => Some(Self::Changelog),
             "STREAM_WINDOW_OUTPUT_APPEND" => Some(Self::Append),
+            _ => None,
+        }
+    }
+}
+/// feature: stateful_python
+/// What timers and timeouts are measured against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum StatefulClock {
+    Unspecified = 0,
+    /// There are none.
+    None = 1,
+    ProcessingTime = 2,
+    EventTime = 3,
+}
+impl StatefulClock {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "STATEFUL_CLOCK_UNSPECIFIED",
+            Self::None => "STATEFUL_CLOCK_NONE",
+            Self::ProcessingTime => "STATEFUL_CLOCK_PROCESSING_TIME",
+            Self::EventTime => "STATEFUL_CLOCK_EVENT_TIME",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "STATEFUL_CLOCK_UNSPECIFIED" => Some(Self::Unspecified),
+            "STATEFUL_CLOCK_NONE" => Some(Self::None),
+            "STATEFUL_CLOCK_PROCESSING_TIME" => Some(Self::ProcessingTime),
+            "STATEFUL_CLOCK_EVENT_TIME" => Some(Self::EventTime),
+            _ => None,
+        }
+    }
+}
+/// feature: stateful_python
+/// The output mode a stateful call names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum StatefulOutputMode {
+    Unspecified = 0,
+    Append = 1,
+    Update = 2,
+    Complete = 3,
+}
+impl StatefulOutputMode {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "STATEFUL_OUTPUT_MODE_UNSPECIFIED",
+            Self::Append => "STATEFUL_OUTPUT_MODE_APPEND",
+            Self::Update => "STATEFUL_OUTPUT_MODE_UPDATE",
+            Self::Complete => "STATEFUL_OUTPUT_MODE_COMPLETE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "STATEFUL_OUTPUT_MODE_UNSPECIFIED" => Some(Self::Unspecified),
+            "STATEFUL_OUTPUT_MODE_APPEND" => Some(Self::Append),
+            "STATEFUL_OUTPUT_MODE_UPDATE" => Some(Self::Update),
+            "STATEFUL_OUTPUT_MODE_COMPLETE" => Some(Self::Complete),
             _ => None,
         }
     }
