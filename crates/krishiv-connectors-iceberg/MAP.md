@@ -32,7 +32,7 @@ the errors of 4.0 and 3.5, and the refusal of a selector on `all_*`, are the cal
 manifests: `files`, `data_files`, `delete_files`, `entries`, `partitions` and `all_*`. The field ids of `readable_metrics`
 follow the iteration order of Java's `HashMap`. iceberg-rust turns a null metrics map into an empty one, so a delete
 file's null and empty maps cannot be told apart. `each_manifest` charges a manifest before it is read (by its length and entry counts) and reads ahead
-only while the pool has room; `partitions` keeps its groups charged, `all_manifests` its rows and their batch · `metadata_position_deletes.rs` `position_deletes`: a row per deleted position
+only while the pool has room; `partitions` keeps its groups charged, `all_manifests` its rows (bounds and key metadata too) and their batch. Errors about a manifest or a file name no path: the reader may be confined to other locations · `metadata_position_deletes.rs` `position_deletes`: a row per deleted position
 of the position delete files and deletion vectors; a delete file that stores the deleted `row` is refused; `locate` is asked before
 the file is read, so a refused path is in no error · `stats.rs` row count (record counts
 less applying position deletes and DVs, each once; equality deletes not subtracted), null counts and min/max from

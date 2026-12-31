@@ -583,6 +583,13 @@ async fn capped_reads_fetch_at_most_the_declared_bytes() {
             "{e}"
         );
     }
+    // A location the storage refuses is refused as that, whatever size it is declared to have.
+    let outside = "s3://secret/m.avro";
+    for declared in [None, Some(50), Some(200)] {
+        let e = super::scan::read_capped(&io, "manifest", outside, declared, 100);
+        let e = e.await.unwrap_err().to_string();
+        assert!(!e.contains("KRISHIV_CATALOG_LIMIT_EXCEEDED"), "{e}");
+    }
 }
 
 /// A clean-up delete that fails is logged and answers `false`; a file that is deleted, or was never

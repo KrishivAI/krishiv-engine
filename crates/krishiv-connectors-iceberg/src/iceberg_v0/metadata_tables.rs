@@ -671,15 +671,20 @@ pub(super) fn partition_types(metadata: &TableMetadata, spec: &PartitionSpec) ->
         .collect()
 }
 
-fn manifest_row(
+/// A manifest in an error. Its path is not in it: a reader confined to other locations may not learn it.
+fn named(manifest: &ManifestFile) -> String {
+    format!("a manifest of snapshot {}", manifest.added_snapshot_id)
+}
+
+pub(super) fn manifest_row(
     metadata: &TableMetadata,
     manifest: &ManifestFile,
 ) -> Result<Vec<Value>, KrishivError> {
     let count = |count: Option<u32>, what: &str| {
         let count = count.ok_or_else(|| {
             unsupported(format!(
-                "the manifests table over manifest {}, whose list does not give the {what} file count",
-                manifest.manifest_path
+                "the manifests table over {}, whose list does not give the {what} file count",
+                named(manifest)
             ))
         })?;
         i32::try_from(count)
@@ -721,14 +726,15 @@ pub(super) fn partition_summaries(
         .partition_spec_by_id(manifest.partition_spec_id)
         .ok_or_else(|| {
             internal(format!(
-                "manifest {} names partition spec {}, which the table does not have",
-                manifest.manifest_path, manifest.partition_spec_id
+                "{} names partition spec {}, which the table does not have",
+                named(manifest),
+                manifest.partition_spec_id
             ))
         })?;
     if spec.fields().len() != summaries.len() {
         return Err(internal(format!(
-            "manifest {} has {} partition summaries for {} partition fields",
-            manifest.manifest_path,
+            "{} has {} partition summaries for {} partition fields",
+            named(manifest),
             summaries.len(),
             spec.fields().len()
         )));

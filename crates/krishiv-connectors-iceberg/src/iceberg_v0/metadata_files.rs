@@ -355,8 +355,8 @@ impl Layout {
     pub(super) fn partition_values(&self, file: &ContentFile) -> Result<Vec<Value>, KrishivError> {
         let positions = self.positions.get(&file.spec_id).ok_or_else(|| {
             internal(format!(
-                "file {} has the unknown partition spec {}",
-                file.path, file.spec_id
+                "a file has the unknown partition spec {}",
+                file.spec_id
             ))
         })?;
         self.partition
@@ -371,8 +371,8 @@ impl Layout {
                 }
                 .ok_or_else(|| {
                     internal(format!(
-                        "the partition value {} of file {} cannot be read",
-                        column.name, file.path
+                        "the partition value {} of a file cannot be read",
+                        column.name
                     ))
                 })
             })
@@ -677,12 +677,22 @@ fn manifest_charge(manifest: &ManifestFile) -> usize {
         .saturating_add(entries.saturating_mul(size_of::<Entry>()))
 }
 
-/// The estimated memory of a row of `all_manifests`: its values, its path and four values per partition field.
+/// The estimated memory of a row of `all_manifests`: its values, its path and key metadata, and per partition field
+/// four values and the text of two bounds.
 fn manifest_row_bytes(manifest: &ManifestFile) -> usize {
-    let fields = manifest.partitions.as_ref().map_or(0, Vec::len);
-    (14 + 5 * fields)
+    let fields = manifest.partitions.as_deref().unwrap_or_default();
+    // The text of a number or a time is longer than its bytes, and that of a binary is base64.
+    let bounds = fields
+        .iter()
+        .flat_map(|field| [&field.lower_bound, &field.upper_bound])
+        .flatten()
+        .map(|bound| bound.len().saturating_mul(2).saturating_add(32))
+        .fold(0, usize::saturating_add);
+    (14 + 5 * fields.len())
         .saturating_mul(size_of::<Value>())
         .saturating_add(manifest.manifest_path.len())
+        .saturating_add(manifest.key_metadata.as_ref().map_or(0, Vec::len))
+        .saturating_add(bounds)
 }
 
 fn content_id(content: DataContentType) -> i32 {
@@ -984,6 +994,9 @@ impl IcebergTable {
 
 #[cfg(test)]
 mod tests {
+    use iceberg::spec::FieldSummary;
+
+    use super::super::metadata_tables::manifest_row;
     use super::*;
 
     fn ids(names: &[(&str, bool)], last_id: i32) -> Vec<(String, i32)> {
@@ -1046,6 +1059,75 @@ mod tests {
         ];
         let expected: Vec<_> = expected.map(|(n, i)| (n.to_owned(), i)).to_vec();
         assert_eq!(ids(&names, 145), expected);
+    }
+
+    /// The bounds and the key metadata a row keeps are charged with it.
+    #[test]
+    fn a_manifest_row_is_charged_for_its_long_values() {
+        const LONG: usize = 1 << 20;
+        let mut manifest = manifest();
+        let before = manifest_row_bytes(&manifest);
+        let long = vec![b'a'; LONG];
+        manifest.key_metadata = Some(long.clone());
+        manifest.partitions = Some(vec![FieldSummary {
+            contains_null: false,
+            contains_nan: None,
+            lower_bound: Some(long.clone().into()),
+            upper_bound: Some(long.into()),
+        }]);
+        // A binary bound is kept as base64.
+        assert!(manifest_row_bytes(&manifest) - before >= LONG + 2 * LONG.div_ceil(3) * 4);
+    }
+
+    /// Errors about a manifest leave out its path: they are raised before the path is checked.
+    #[test]
+    fn a_manifests_path_is_in_no_error() {
+        let oracle = super::super::metadata_tables_tests::open("part");
+        let metadata = oracle.table.table.metadata();
+        let summary = FieldSummary {
+            contains_null: false,
+            contains_nan: None,
+            lower_bound: None,
+            upper_bound: None,
+        };
+        let no_count = manifest();
+        let mut no_spec = manifest();
+        no_spec.partition_spec_id = 99;
+        no_spec.partitions = Some(vec![summary.clone()]);
+        let mut summaries = manifest();
+        summaries.partitions = Some(vec![summary; 9]);
+        for (e, says) in [
+            (manifest_row(metadata, &no_count), "added file count"),
+            (partition_summaries(metadata, &no_spec), "partition spec 99"),
+            (
+                partition_summaries(metadata, &summaries),
+                "9 partition summaries",
+            ),
+        ] {
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains(says) && !e.contains("secret"), "{e}");
+        }
+    }
+
+    fn manifest() -> ManifestFile {
+        ManifestFile {
+            manifest_path: "s3://secret/m.avro".to_owned(),
+            manifest_length: 1,
+            partition_spec_id: 0,
+            content: ManifestContentType::Data,
+            sequence_number: 1,
+            min_sequence_number: 1,
+            added_snapshot_id: 7,
+            added_files_count: None,
+            existing_files_count: None,
+            deleted_files_count: None,
+            added_rows_count: None,
+            existing_rows_count: None,
+            deleted_rows_count: None,
+            partitions: None,
+            key_metadata: None,
+            first_row_id: None,
+        }
     }
 
     #[test]

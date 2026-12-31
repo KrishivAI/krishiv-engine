@@ -630,16 +630,26 @@ fn elsewhere(case: &str) -> bool {
         || ["changes_reader", "describe_changes"].contains(&case)
 }
 
-/// Where Krishiv answers and Spark fails, each for a fault of Spark or of Iceberg's Spark 3.5 parser.
-fn answers_where_spark_fails(case: &str, spark: &str) -> bool {
+/// What Krishiv answers where Spark fails, each for a fault of Spark or of Iceberg's Spark 3.5 parser: what Spark
+/// answers to the same question asked in a way it takes.
+fn answer_where_spark_fails(case: &str, spark: &str) -> Option<Value> {
     match case {
-        // `updates_ids_*`: the column is resolved ignoring case or quotes, then looked up as written.
-        // `changes_projection`: Iceberg pushes the filter on `_change_ordinal` into the table's own files.
-        "updates_ids_case" | "updates_ids_quoted" | "changes_projection" => true,
+        // The column is resolved ignoring case or quotes, then looked up as written.
+        "updates_ids_case" | "updates_ids_quoted" => Some(golden("updates_ids")),
+        // Iceberg pushes the filter on `_change_ordinal` into the table's own files.
+        "changes_projection" => {
+            // Of `id`, `name`, `_change_type`, `_change_ordinal` and the snapshot.
+            let all = golden("changes");
+            let rows = all["rows"].as_array().unwrap().iter();
+            let rows = rows.filter(|r| r[0] == 2 && r[3].as_i64().unwrap() > 0);
+            let rows: Vec<Value> = rows.map(|r| json!([r[2], r[0]])).collect();
+            assert_eq!(rows.len(), 6);
+            Some(json!({ "schema": [all["schema"][2], all["schema"][0]], "rows": rows }))
+        }
         // `options_null`: Iceberg's own `CALL` grammar takes no NULL.
         // `changes_with`: Krishiv reads options on a table name in every profile.
-        "options_null" | "changes_with" => spark == "3.5.9",
-        _ => false,
+        "options_null" | "changes_with" if spark == "3.5.9" => Some(golden(case)),
+        _ => None,
     }
 }
 
@@ -718,16 +728,20 @@ fn changes_and_their_view_are_sparks() {
                         differs(d);
                     }
                 }
-                Outcome::Rows { .. } if refused => {
-                    if !answers_where_spark_fails(case, spark) {
-                        differs(format!("answered, want {read_error} {call_error}"));
-                    }
-                }
                 Outcome::Rows {
                     returned,
                     schema,
                     rows,
                 } => {
+                    let instead = refused.then(|| answer_where_spark_fails(case, spark));
+                    let want = match &instead {
+                        Some(None) => {
+                            differs(format!("answered, want {read_error} {call_error}"));
+                            continue;
+                        }
+                        Some(Some(answer)) => answer,
+                        None => want,
+                    };
                     if returned != want["returned"] {
                         differs(format!("returned {returned}"));
                     }

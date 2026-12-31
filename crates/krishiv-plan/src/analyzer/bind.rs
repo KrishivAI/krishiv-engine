@@ -1522,18 +1522,23 @@ async fn load(
                 authorize(ctx, b, &mut checked, refused, origin).await?;
             }
             // An answer without a table still tells of `t`: that it lacks a version (an older Spark's missing
-            // tag is no table at all), or that it exists.
-            if !matches!(loaded, Ok(Some(_))) {
-                if may_base {
-                    let form = form(parts, cs, temporary_only);
-                    bases = super::told_of(&*catalog, bases, form).await;
-                } else {
-                    // Refused on any of them, so none is looked for.
-                    bases = bases.pop().into_iter().collect();
+            // tag is no table at all), or that it exists. A version found is refused in the same words, so
+            // both name the table as written.
+            let bases = match &loaded {
+                Ok(Some(_)) if !of_base => Vec::new(),
+                // Refused on any of them, so none is looked for.
+                _ if !may_base => bases.pop().into_iter().collect(),
+                Ok(Some(m)) => {
+                    let depth = m.ident.namespace.len();
+                    bases.retain(|base| base.namespace.len() == depth);
+                    bases
                 }
-                for base in &bases {
-                    let base = Securable::Table(securable_ident(base));
-                    authorize(ctx, b, &mut checked, base, origin).await?;
+                _ => super::told_of(&*catalog, bases, form(parts, cs, temporary_only)).await,
+            };
+            for base in bases {
+                for base in [securable_ident(&base), securable_ident(&fold(&base, cs))] {
+                    let base = Securable::Table(base);
+                    spellings.push(authorize(ctx, b, &mut checked, base, origin).await?);
                 }
             }
             meta = loaded.map_err(failed)?;

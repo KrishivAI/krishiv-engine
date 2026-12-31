@@ -369,7 +369,8 @@ fn a_selector_of_a_metadata_table_qualifies_its_columns() {
     }
 }
 
-/// Allows the one table with these parts after the catalog, and everything that is no table.
+/// Allows the one table with these parts after the catalog, and everything that is no table. A last part `*` is any
+/// name.
 struct Only(&'static [&'static str]);
 
 impl AccessPolicy for Only {
@@ -384,7 +385,10 @@ impl AccessPolicy for Only {
         _: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
         let allowed = match securable {
-            Securable::Table(t) => t.namespace.iter().chain([&t.name]).eq(self.0.iter()),
+            Securable::Table(t) => match self.0 {
+                [namespace @ .., "*"] => t.namespace.iter().eq(namespace.iter()),
+                parts => t.namespace.iter().chain([&t.name]).eq(parts.iter()),
+            },
             _ => true,
         };
         Box::pin(async move {
@@ -435,19 +439,34 @@ fn a_selector_after_a_metadata_table_name_is_authorized_as_the_table_it_is_of() 
             let e = run(&real, files, &sql).unwrap_err();
             assert_ne!(e.error_class(), denied, "{profile:?} {sql}: {e}");
         }
-        // Allowed only `t`: every version of the real `t.files` is refused in the same words.
-        for (statement, one, other) in [
-            (&read as &dyn Fn(&str) -> String, "branch_b", "branch_none"),
-            (&read, "tag_x", "tag_none"),
-            (&write, "branch_b", "branch_none"),
+        // Allowed only `t`, or only the names as written: every version of the real `t.files` is refused in the
+        // same words.
+        let names: &[&str] = &["db", "t", "files", "*"];
+        for (only, statement, one, other) in [
+            (
+                t,
+                &read as &dyn Fn(&str) -> String,
+                "branch_b",
+                "branch_none",
+            ),
+            (t, &read, "tag_x", "tag_none"),
+            (t, &write, "branch_b", "branch_none"),
+            (names, &read, "branch_b", "branch_none"),
+            (names, &read, "tag_x", "tag_none"),
+            (names, &write, "branch_b", "branch_none"),
         ] {
             let texts = [one, other].map(|selector| {
                 let sql = statement(selector);
-                let e = run(&real, t, &sql).unwrap_err();
-                assert_eq!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+                let e = run(&real, only, &sql).unwrap_err();
+                assert_eq!(e.error_class(), denied, "{profile:?} {only:?} {sql}: {e}");
                 e.to_string().replace(selector, "?")
             });
-            assert_eq!(texts[0], texts[1], "{profile:?} {}", statement(one));
+            assert_eq!(
+                texts[0],
+                texts[1],
+                "{profile:?} {only:?} {}",
+                statement(one)
+            );
         }
         // Without a table `t.files` the name is the metadata table of `t`.
         let rows = run(&none, t, &read("branch_b"));

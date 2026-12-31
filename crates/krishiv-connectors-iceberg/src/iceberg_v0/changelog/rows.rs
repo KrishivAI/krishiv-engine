@@ -111,7 +111,7 @@ async fn source_of(
     };
     let side = |p: &Option<IcebergTableProvider>, path: &str| {
         p.as_ref()
-            .ok_or_else(|| internal(format!("no snapshot to read {path} from")))?
+            .ok_or_else(|| internal("no snapshot to read a changed file from".to_owned()))?
             .file_scan_of(path)
     };
     let columns: Vec<ColumnPath> = read
