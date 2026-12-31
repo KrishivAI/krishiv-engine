@@ -128,6 +128,16 @@ pub(super) struct RefreshJob<'a> {
 
 /// What refreshes a member and commits the result. Returns the refresh id.
 pub(super) trait Refresher: Send + Sync {
+    /// The kind of refresh this refresher does for `member` when the run planned `planned`,
+    /// and why if that is another kind. Records and events carry this one.
+    fn effective(
+        &self,
+        _member: &Member,
+        planned: RefreshKind,
+    ) -> (RefreshKind, Option<&'static str>) {
+        (planned, None)
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
 }
 
@@ -651,6 +661,9 @@ async fn drive(
         let Some(member) = snapshot.deployment.members.get(index) else {
             continue;
         };
+        let (kind, forced) = refresher.effective(member, kind);
+        let mut reasons = reasons;
+        reasons.extend(forced.map(str::to_owned));
         let store = &state.runtime.catalog_store;
         let name = quoted(&member.ident);
         let how = match kind {
