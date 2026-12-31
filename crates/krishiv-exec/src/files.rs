@@ -845,20 +845,6 @@ impl FileReads {
         })
     }
 
-    /// The read option `ignoreMissingFiles`, or else the session conf.
-    fn ignores_missing_files(&self, options: &BTreeMap<String, OptionValue>) -> bool {
-        let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
-        let option = options
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("ignoreMissingFiles"))
-            .map(|(_, v)| v.as_plain().is_some_and(on));
-        option.unwrap_or_else(|| {
-            self.session
-                .get_unregistered("spark.sql.files.ignoreMissingFiles")
-                .is_some_and(on)
-        })
-    }
-
     /// How many paths are listed at a time: as many as requests may run.
     fn width(&self) -> usize {
         self.io.config().max_concurrent_requests.max(1)
