@@ -100,6 +100,8 @@ pub struct Analysis {
     pub filters: BTreeSet<(FilterKind, Leaf)>,
     /// Fixed warning codes, sorted.
     pub warnings: BTreeSet<AnalysisWarning>,
+    /// Whether a query of the statement calls a model: a request that leaves the process.
+    calls_a_model: bool,
 }
 
 /// One result column.
@@ -277,8 +279,13 @@ impl Session {
 impl Analysis {
     /// The analysis of a statement from its parts.
     fn of_parts(parts: crate::access::StatementParts) -> Result<Self, KrishivError> {
+        let calls_a_model = parts
+            .analyzed
+            .iter()
+            .any(|a| krishiv_plan::calls_a_model(a.plan.root()));
         if parts.partial {
             return Ok(Self {
+                calls_a_model,
                 info: parts.info,
                 partial: true,
                 output_schema: Vec::new(),
@@ -297,6 +304,7 @@ impl Analysis {
                 Self::of_query(parts.info, analyzed)
             }
             (statement, _) => Ok(Self {
+                calls_a_model,
                 info: parts.info,
                 partial: false,
                 output_schema: command_schema(statement).unwrap_or_default(),
@@ -322,6 +330,7 @@ impl Analysis {
             })
             .collect();
         Ok(Self {
+            calls_a_model: krishiv_plan::calls_a_model(analyzed.plan.root()),
             info,
             partial: false,
             output_schema,

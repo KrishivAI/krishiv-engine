@@ -11,7 +11,8 @@ use crate::READ_ONLY_PRIVILEGES;
 
 impl Analysis {
     /// Allows the analyzed statement only when it is a complete read: class `READ`, not
-    /// [`Self::partial`], needing no privilege outside [`READ_ONLY_PRIVILEGES`], and no user code ran
+    /// [`Self::partial`], calling no model (ADR 0071: it spends money and
+    /// sends data), needing no privilege outside [`READ_ONLY_PRIVILEGES`], and no user code ran
     /// at analysis ([`AnalysisWarning::UserCodeRanAtAnalysis`]; post hoc, the code has run).
     ///
     /// ```
@@ -27,6 +28,12 @@ impl Analysis {
     /// # Errors
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming why it is not a complete read.
     pub fn check_read_only(&self) -> Result<(), KrishivError> {
+        if self.calls_a_model {
+            return Err(KrishivMcpStatementNotAllowed {
+                statement_class: "READ, but it calls a model (an ai_* function)".to_owned(),
+            }
+            .into());
+        }
         read_only_parts(
             self.info.class,
             self.partial,

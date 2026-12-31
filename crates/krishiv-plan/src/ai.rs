@@ -7,12 +7,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretUrl};
 use krishiv_types::DataType;
 
-use crate::{Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr, ResolvedFunction};
+use crate::{
+    Expr, ExprNode, FunctionId, FunctionKind, LogicalPlan, ResolvedExpr, ResolvedFunction,
+};
 
 /// The functions that ask a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -175,6 +178,16 @@ impl AiCall {
         }
         out
     }
+}
+
+/// Whether `plan` calls a model anywhere, in a subquery plan or an inlined view too.
+#[must_use]
+pub fn calls_a_model(plan: &LogicalPlan) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Plan(plan), |node| match node {
+        crate::walk::Node::Expr(e) if ai_call(e).is_some() => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
 }
 
 /// The model call `e` is, if it is one.

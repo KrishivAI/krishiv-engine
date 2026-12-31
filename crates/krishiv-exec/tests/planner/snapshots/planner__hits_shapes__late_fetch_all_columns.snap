@@ -1,0 +1,8 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 20, [EventTime#2 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 20, [EventTime#2 DESC NULLS LAST], bound #1
+      +- Scan spark_catalog.default.hits [WatchID#0, UserID#1, EventTime#2, EventDate#3, CounterID#4, RegionID#5, ClientIP#6, URL#7, Referer#8, Title#9, SearchPhrase#10, MobilePhoneModel#11, SearchEngineID#12, ResolutionWidth#13, ResolutionHeight#14, IsRefresh#15, IsDownload#16, JavaEnable#17], PushedFilters: [(Referer#8 like '%example%')]

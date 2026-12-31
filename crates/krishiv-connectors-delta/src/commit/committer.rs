@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::builder::{MapBuilder, StringBuilder};
 use arrow_array::cast::AsArray;
@@ -55,6 +56,40 @@ impl KrishivCommitter {
     }
 }
 
+/// A committer that notes when the kernel hands it the commit: an error of a transaction whose
+/// committer was never called comes before the put.
+pub(super) struct Marked {
+    inner: Box<dyn Committer>,
+    called: Arc<AtomicBool>,
+}
+
+impl Marked {
+    /// `inner`, setting `called` when its commit starts.
+    pub(super) fn new(inner: Box<dyn Committer>, called: Arc<AtomicBool>) -> Self {
+        Self { inner, called }
+    }
+}
+
+impl Committer for Marked {
+    fn commit(
+        &self,
+        engine: &dyn Engine,
+        actions: KernelResultIterator<'_, FilteredEngineData>,
+        commit_metadata: CommitMetadata,
+    ) -> KernelResult<CommitResponse> {
+        self.called.store(true, Ordering::Release);
+        self.inner.commit(engine, actions, commit_metadata)
+    }
+
+    fn is_catalog_committer(&self) -> bool {
+        self.inner.is_catalog_committer()
+    }
+
+    fn publish(&self, engine: &dyn Engine, publish_metadata: PublishMetadata) -> KernelResult<()> {
+        self.inner.publish(engine, publish_metadata)
+    }
+}
+
 /// The action an action batch carries: its single top-level column's name.
 fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
     let batch = KrishivEngineData::batch_of(data.data())?;
@@ -67,7 +102,7 @@ fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
 }
 
 /// `lines` parsed into one action batch against `schema`.
-fn parse(
+pub(super) fn parse(
     engine: &dyn Engine,
     lines: &[&Value],
     schema: SchemaRef,
@@ -90,6 +125,33 @@ fn parse(
         .json_handler()
         .parse_json(Box::new(KrishivEngineData::new(strings)), schema)?;
     Ok(FilteredEngineData::with_all_rows_selected(parsed))
+}
+
+/// The `tags` and `clusteringProvider` columns of the added files `paths`: null for a file
+/// without a cube.
+pub(super) fn cube_columns(
+    paths: &StringArray,
+    cubes: &HashMap<String, Cube>,
+) -> KernelResult<[(&'static str, ArrayRef); 2]> {
+    let mut tags = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
+    let mut providers = StringBuilder::new();
+    for path in paths {
+        let cube = path.and_then(|p| cubes.get(p));
+        if let Some(cube) = cube {
+            let columns = serde_json::to_string(&cube.columns)
+                .map_err(|e| KernelError::generic(format!("a cube's columns: {e}")))?;
+            tags.keys().append_value(CUBE_ID_TAG);
+            tags.values().append_value(&cube.id);
+            tags.keys().append_value(CUBE_COLUMNS_TAG);
+            tags.values().append_value(columns);
+        }
+        tags.append(cube.is_some()).map_err(arrow_err)?;
+        providers.append_option(cube.map(|_| LIQUID));
+    }
+    Ok([
+        ("tags", Arc::new(tags.finish())),
+        ("clusteringProvider", Arc::new(providers.finish())),
+    ])
 }
 
 /// `data` with the cubes of its added files as their `tags` and `clusteringProvider`; anything
@@ -115,31 +177,12 @@ fn with_cubes(
     {
         return Err(broken("already has tags or a clusteringProvider"));
     }
-    let mut tags = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
-    let mut providers = StringBuilder::new();
-    for path in paths {
-        let cube = path.and_then(|p| cubes.get(p));
-        if let Some(cube) = cube {
-            let columns = serde_json::to_string(&cube.columns)
-                .map_err(|e| KernelError::generic(format!("a cube's columns: {e}")))?;
-            tags.keys().append_value(CUBE_ID_TAG);
-            tags.values().append_value(&cube.id);
-            tags.keys().append_value(CUBE_COLUMNS_TAG);
-            tags.values().append_value(columns);
-        }
-        tags.append(cube.is_some()).map_err(arrow_err)?;
-        providers.append_option(cube.map(|_| LIQUID));
-    }
     let (mut fields, mut columns, nulls) = (
         adds.fields().iter().cloned().collect::<Vec<_>>(),
         adds.columns().to_vec(),
         adds.nulls().cloned(),
     );
-    let added: [(&str, ArrayRef); 2] = [
-        ("tags", Arc::new(tags.finish())),
-        ("clusteringProvider", Arc::new(providers.finish())),
-    ];
-    for (name, column) in added {
+    for (name, column) in cube_columns(paths, cubes)? {
         fields.push(Arc::new(Field::new(name, column.data_type().clone(), true)));
         columns.push(column);
     }
@@ -154,6 +197,13 @@ fn with_cubes(
 
 /// The operation parameters Delta writes as JSON booleans: the kernel's are strings only.
 const FLAG_PARAMETERS: [&str; 3] = ["auto", "isFull", "applyPurge"];
+
+/// The value of the operation parameter `key` when it is one of [`FLAG_PARAMETERS`].
+pub(super) fn flag(key: &str, value: Option<&str>) -> Option<bool> {
+    value
+        .filter(|_| FLAG_PARAMETERS.contains(&key))
+        .and_then(|v| v.parse().ok())
+}
 
 /// The `commitInfo` batch with `operationParameters` as a struct whose [`FLAG_PARAMETERS`] are
 /// booleans, so the log holds `"auto":false` as delta-spark's does; a commit without such a
@@ -188,10 +238,7 @@ fn with_flags(data: FilteredEngineData) -> KernelResult<FilteredEngineData> {
     let mut typed: Vec<ArrayRef> = Vec::with_capacity(keys.len());
     for (key, value) in keys.iter().zip(values) {
         let key = key.ok_or_else(|| KernelError::internal_error("a parameter without a name"))?;
-        let flag = value
-            .filter(|_| FLAG_PARAMETERS.contains(&key))
-            .and_then(|v| v.parse::<bool>().ok());
-        let column: ArrayRef = match flag {
+        let column: ArrayRef = match flag(key, value) {
             Some(flag) => Arc::new(BooleanArray::from(vec![flag])),
             None => Arc::new(StringArray::from(vec![value])),
         };
