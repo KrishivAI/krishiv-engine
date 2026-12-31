@@ -27,7 +27,9 @@ use crate::cache::SnapshotLease;
 use crate::cache::Substituted;
 use crate::column::Column;
 use crate::run_site::DF_SOURCE;
-use crate::session::{QueryEnv, RecordBatchStream, Session, WriteTarget, read_files, typed_paths};
+use crate::session::{
+    QueryEnv, RecordBatchStream, Session, WholeRefusal, WriteTarget, read_files, typed_paths,
+};
 
 pub(crate) mod checkpoint;
 mod fill_stream;
@@ -50,6 +52,7 @@ mod stat;
 mod summary;
 mod temp_view;
 mod traced;
+mod trial;
 
 pub(crate) use fill_stream::{CacheFill, FillKind};
 
@@ -929,22 +932,16 @@ impl DataFrame {
     /// which lists them again. A run ([`Self::action_analysis`]) also takes, once, an analysis
     /// that read files but has not run yet.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(false, false).await
-    }
-
-    /// [`Self::analysis`] whose read denials write no audit record (P3 PR-14d): the
-    /// caller answers a denial with an analysis of its own, which is audited. A success is
-    /// the frame's ordinary analysis and is kept as one.
-    pub(crate) async fn trial_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(true, false).await
+        self.analysis_with(false, false, None).await
     }
 
     /// `run`: the analysis is for a run of the query, which may take an unrun analysis that
-    /// read files ([`Analysis::unrun`]).
+    /// read files ([`Analysis::unrun`]). `whole`: where a trial leaves a definer view's failure.
     async fn analysis_with(
         &self,
         quiet_denials: bool,
         run: bool,
+        whole: Option<&WholeRefusal>,
     ) -> Result<Arc<Analysis>, KrishivError> {
         let cached = self
             .analysis
@@ -984,6 +981,9 @@ impl DataFrame {
             return Ok(a);
         }
         env.set_quiet_denials(quiet_denials, &self.session.state.policy);
+        if let Some(slot) = whole {
+            env.leave_refusal_in(slot);
+        }
         // A fresh analysis of a SQL statement's frame (an action after `sql`) asks the policy
         // for that statement: its class and query id reach a provider's questions (ADR 0049).
         let context = match (
@@ -1011,7 +1011,7 @@ impl DataFrame {
     /// class. A first analysis that fails is left to the caller, as before:
     /// inside `sql` its refusal handler records it.
     pub(crate) async fn action_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        let error = match self.analysis_with(false, true).await {
+        let error = match self.analysis_with(false, true, None).await {
             Ok(a) => return Ok(a),
             Err(error) => error,
         };
