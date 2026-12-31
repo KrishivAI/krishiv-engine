@@ -46,6 +46,7 @@ pub(crate) mod new_table;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
+mod read_format;
 pub(crate) mod replace;
 pub(crate) mod rest_commit;
 pub(crate) mod rewrite_batch;
@@ -69,6 +70,7 @@ pub(crate) mod types;
 pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
+mod write_format;
 pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 
@@ -107,6 +109,8 @@ mod dst_tests;
 mod evolution_tests;
 #[cfg(test)]
 mod expire_marks_tests;
+#[cfg(test)]
+mod file_format_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
