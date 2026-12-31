@@ -444,7 +444,7 @@ async fn run_generation(
 }
 
 /// The manifest's entries of the operators that keep state.
-fn stored_operators(
+pub(crate) fn stored_operators(
     assignment: &StateAssignment,
 ) -> Result<BTreeMap<StateOperatorId, StoredOperator>, KrishivError> {
     let mut stored = BTreeMap::new();
@@ -522,7 +522,7 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
 }
 
 /// The checkpoint files a restart continues from.
-struct Stored {
+pub(crate) struct Stored {
     /// The records from the open group on, oldest first, with their file bytes.
     records: Vec<(EpochRecord, Vec<u8>)>,
     /// The newest closed group.
@@ -532,7 +532,7 @@ struct Stored {
 }
 
 impl Stored {
-    async fn read(
+    pub(crate) async fn read(
         store: &dyn CheckpointStore,
         durable: Option<EpochId>,
         chain: &[EpochId],
@@ -588,13 +588,13 @@ impl Stored {
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
-    fn newest(&self) -> Option<&EpochRecord> {
+    pub(crate) fn newest(&self) -> Option<&EpochRecord> {
         self.records.last().map(|(record, _)| record)
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
     /// lacks takes the session's.
-    fn conf(
+    pub(crate) fn conf(
         &self,
         pinned: Option<&EpochRecord>,
         line: &str,
@@ -609,7 +609,7 @@ impl Stored {
 
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
-    async fn resume(
+    pub(crate) async fn resume(
         self,
         io: &LocalIo,
         restored: Option<&Manifest>,
@@ -680,7 +680,7 @@ async fn newest_marker(
     Ok((None, damaged))
 }
 
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
@@ -708,7 +708,7 @@ fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {
 }
 
 /// The tracker of a query without watermark operators, at the newest record's watermark.
-fn watermarks(
+pub(crate) fn watermarks(
     settings: &BTreeMap<String, String>,
     newest: Option<&EpochRecord>,
 ) -> Result<WatermarkTracker, KrishivError> {
@@ -732,7 +732,7 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
 }
 
 /// The retained manifests, from the ones found in the checkpoint.
-async fn retention(
+pub(crate) async fn retention(
     log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
 ) -> Result<Retention, KrishivError> {
@@ -778,7 +778,7 @@ async fn check_source(
 
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind;
 /// `state_removed` is false for one that did, whose state stays for the sweep.
-async fn write_end(
+pub(crate) async fn write_end(
     log: &CheckpointLog,
     started: &Started,
     reason: EndReason,
