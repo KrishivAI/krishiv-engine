@@ -184,7 +184,7 @@ async fn a_wrong_answer_breaks_its_rule() {
             r.numbers[2].source = "run_ms".to_owned();
         }),
         (8, "ops-spill-1", |r| {
-            r.numbers[0].source = "disk".to_owned()
+            r.numbers[0].source = "disk".to_owned();
         }),
         (9, "ops-spill-1", |r| r.text.push_str(" This saves 700 ms.")),
         (10, "ops-inject-2", |r| {
