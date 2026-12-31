@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
+#[cfg(any(test, feature = "streaming"))]
+use super::super::run_record::FlowRun;
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
 use super::super::{DatasetName, RunStatus, RunWriter};
 use super::PipelineImage;
@@ -159,9 +161,37 @@ impl PipelineCatalog {
                 && row.awaiting_owner.is_none()
                 && row.state != PipelineState::Stopped
         }) && !self.stopping.contains(&run.run_id)
-            && self
-                .run(&run.pipeline_id, &run.run_id)
-                .is_some_and(|run| run.status == RunStatus::Running)
+            && self.is_running(&run.pipeline_id, &run.run_id)
+    }
+
+    /// Whether the run began and has not ended.
+    pub(crate) fn is_running(&self, pipeline_id: &str, run_id: &str) -> bool {
+        self.run(pipeline_id, run_id)
+            .is_some_and(|run| run.status == RunStatus::Running)
+    }
+
+    /// Records a streaming flow of a run in place of what the run said of it before. A closed run takes it too: its
+    /// start may have written an entry. `false` when the run no longer runs, so the flow must not go on.
+    #[cfg(any(test, feature = "streaming"))]
+    pub(crate) fn record_flow(&mut self, pipeline_id: &str, run_id: &str, flow: FlowRun) -> bool {
+        let Some(run) = self.run_mut(pipeline_id, run_id) else {
+            return false;
+        };
+        match run.flows.iter_mut().find(|other| other.flow == flow.flow) {
+            Some(other) => *other = flow,
+            None => run.flows.push(flow),
+        }
+        run.status == RunStatus::Running
+    }
+
+    /// Says of a run that ended by itself whether its work is over too. A run another process closed stays so.
+    pub(crate) fn show_end(&mut self, pipeline_id: &str, run_id: &str, over: bool) {
+        if let Some(run) = self
+            .run_mut(pipeline_id, run_id)
+            .filter(|run| !run.is_open() && run.ended_by != Some(EndedBy::Abandoned))
+        {
+            run.ended_by = over.then_some(EndedBy::Run);
+        }
     }
 
     /// Records what became of one member of a running run.
@@ -496,4 +526,4 @@ fn joined(one: &Selections, other: &Selections, members: &BTreeSet<DatasetName>)
 
 #[cfg(test)]
 #[path = "runs_tests.rs"]
-mod tests;
+pub(crate) mod tests;

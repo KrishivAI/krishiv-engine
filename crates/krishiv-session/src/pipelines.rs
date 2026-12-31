@@ -40,6 +40,8 @@ mod conf;
 mod deploy;
 mod diff;
 pub(crate) mod durable;
+#[cfg(feature = "streaming")]
+pub(crate) mod flow_start;
 mod json;
 mod lifecycle;
 mod names;
@@ -48,13 +50,14 @@ mod policy;
 mod record;
 mod refresh;
 pub(crate) mod run;
-mod run_record;
+pub(crate) mod run_record;
 mod storage;
 
 pub(crate) use analysis::{case_sensitivity, folded};
 pub(crate) use storage::{canonical_storage, located, managed_root};
 pub(crate) mod store;
 mod system_tests;
+mod work;
 mod writer;
 
 /// The parts of a dataset's name, catalog first.

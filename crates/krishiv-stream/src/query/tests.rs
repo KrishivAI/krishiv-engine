@@ -20,7 +20,7 @@ use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
-use crate::recovery::{VerifyError, WriterClaim};
+use crate::recovery::{StartEntry, VerifyError, WriterClaim};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -179,6 +179,107 @@ impl Calls {
     fn seen(&self) -> Vec<(u64, Vec<i64>)> {
         self.seen.lock().unwrap().clone()
     }
+}
+
+/// Keeps what it is told and how many epochs had run by then, and answers with an error when `refuse` is set.
+#[derive(Default)]
+struct Observer {
+    calls: Arc<Calls>,
+    told: Mutex<Vec<(StartOutcome, usize)>>,
+    refuse: bool,
+}
+
+impl StartObserver for Observer {
+    fn start_ended(&self, outcome: StartOutcome) -> BoxFuture<'_, Result<(), KrishivError>> {
+        let epochs = self.calls.seen().len();
+        self.told.lock().unwrap().push((outcome, epochs));
+        let answer = if self.refuse {
+            Err(InternalError {
+                message: "nobody wants the run".to_owned(),
+            }
+            .into())
+        } else {
+            Ok(())
+        };
+        std::future::ready(answer).boxed()
+    }
+}
+
+impl Observer {
+    async fn run(&self, query: &Query, token: Option<u64>) -> Result<DriveEnd, KrishivError> {
+        let mut run = query.run(self.calls.sink(), StreamTrigger::AvailableNow);
+        run.start.claim.token = token;
+        run_query_observed(run, &Checks, &Env::default(), self, |_| {}).await
+    }
+
+    fn told(&self) -> Vec<(StartOutcome, usize)> {
+        self.told.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn an_observer_is_told_of_the_start_once_and_before_the_first_epoch() {
+    let query = Query::new();
+    let observer = Observer::default();
+    query.source.add(rows(&[1, 2])).unwrap();
+    observer.run(&query, Some(4)).await.unwrap();
+    assert_eq!(observer.calls.seen()[0], (0, vec![1, 2]));
+    let told = observer.told();
+    assert_eq!(told.len(), 1);
+    let (outcome, epochs) = &told[0];
+    assert_eq!(*epochs, 0);
+    assert_eq!(outcome.entry, StartEntry::Written { slot: 0 });
+    // A user's function cannot refuse an older writer.
+    let report = outcome.report.as_ref().unwrap();
+    assert_eq!(report.sinks, BTreeMap::from([(sink_id(), false)]));
+}
+
+#[tokio::test]
+async fn an_observers_error_ends_the_run_before_an_epoch() {
+    let query = Query::new();
+    let observer = Observer {
+        refuse: true,
+        ..Observer::default()
+    };
+    query.source.add(rows(&[1])).unwrap();
+    let error = observer.run(&query, None).await.unwrap_err();
+    assert!(
+        error.to_string().contains("nobody wants the run"),
+        "{error}"
+    );
+    assert!(observer.calls.seen().is_empty());
+    assert!(query.names("epochs/").await.is_empty());
+    let end = query.end(0).await;
+    assert!(matches!(end.reason, EndReason::Failed { .. }));
+
+    // The next run is an ordinary start, which loses no row.
+    query.available_now(observer.calls.sink()).await.unwrap();
+    assert_eq!(observer.calls.seen()[0], (0, vec![1]));
+}
+
+#[tokio::test]
+async fn a_refused_start_is_told_and_keeps_its_own_error() {
+    let query = Query::new();
+    query.source.add(rows(&[1])).unwrap();
+    let first = Observer::default();
+    first.run(&query, Some(5)).await.unwrap();
+    let observer = Observer {
+        refuse: true,
+        ..Observer::default()
+    };
+    let error = observer.run(&query, Some(4)).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN"),
+        "{error}"
+    );
+    let refused = StartOutcome {
+        entry: StartEntry::NotWritten,
+        report: None,
+    };
+    assert_eq!(observer.told(), [(refused, 0)]);
+    assert!(observer.calls.seen().is_empty());
 }
 
 #[tokio::test]

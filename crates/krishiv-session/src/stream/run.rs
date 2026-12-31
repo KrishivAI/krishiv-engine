@@ -27,8 +27,8 @@ use krishiv_stream::coordinator::drive::{DriveEnd, SourceFacts};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
-use krishiv_stream::query::{QueryRun, Stateless, run_query};
-use krishiv_stream::recovery::{StartConfig, WriterClaim};
+use krishiv_stream::query::{QueryRun, Stateless, run_query_observed};
+use krishiv_stream::recovery::{StartConfig, StartObserver, Unobserved, WriterClaim};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
@@ -41,6 +41,7 @@ use super::env::{Env, Reported};
 use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
 use crate::partitions::internal;
+use crate::pipelines::flow_start::FlowStart;
 use crate::session::SessionState;
 use crate::streams::DeliveryGuarantee;
 
@@ -76,6 +77,8 @@ pub(super) struct Starting {
     pub(super) rights: Rights,
     /// What progress reports say about the source and the sink.
     pub(super) reported: Reported,
+    /// The pipeline flow the query is, whose run gives it its writer.
+    pub(super) flow: Option<FlowStart>,
 }
 
 /// A temporary checkpoint folder, removed when this is dropped. It holds the spill directory it
@@ -198,6 +201,7 @@ pub(super) async fn start(
         checkpoint,
         rights,
         reported,
+        flow,
     } = starting;
     let config = state.conf.snapshot();
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
@@ -241,7 +245,10 @@ pub(super) async fn start(
         .conf
         .value(FORCE_DELETE_TEMP)
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let start = start_config(&config, started_at_ms);
+    let mut start = start_config(&config, started_at_ms);
+    if let Some(flow) = &flow {
+        start.claim = flow.claim();
+    }
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
@@ -266,9 +273,17 @@ pub(super) async fn start(
                 }
             }
         });
+        let sink = sink(&launch)?;
+        let flow = flow
+            .map(|flow| flow.begin(metadata.query_id.to_string(), root.location()))
+            .transpose()?;
+        let observer: &dyn StartObserver = match &flow {
+            Some(flow) => flow,
+            None => &Unobserved,
+        };
         let run = QueryRun {
             lowered,
-            sink: sink(&launch)?,
+            sink,
             sink_id: SinkId::default_single(),
             trigger,
             source,
@@ -292,19 +307,26 @@ pub(super) async fn start(
             reported,
         };
         let started = Cell::new(false);
-        let ended = executor
-            .io_handle()
-            .block_on(run_query(run, &Stateless, &env, |cancel| {
+        let ended = executor.io_handle().block_on(run_query_observed(
+            run,
+            &Stateless,
+            &env,
+            observer,
+            |cancel| {
                 // Before the hook below: a stop between the two still reaches it, because a hook
                 // added after a stop runs at once.
                 tasks_run.store(true, Ordering::Release);
                 launch.on_stop(move || cancel.cancel());
                 started.set(true);
                 launch.started();
-            }));
+            },
+        ));
         // The run aborted its tasks, which end at their next await; work between two awaits looks
         // at the query.
         query.cancel();
+        if let Some(flow) = flow {
+            flow.ended();
+        }
         let ended = match ended {
             Err(_) if launch.is_session_gone() => Ok(DriveEnd::Stopped),
             ended => ended,
