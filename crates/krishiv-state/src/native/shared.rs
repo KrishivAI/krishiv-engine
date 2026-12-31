@@ -18,15 +18,15 @@ use tokio::sync::watch;
 
 use super::buffer::{OpenBuffer, Run, cuts_of};
 use super::compact::Merges;
-use super::files::StateFiles;
+use super::files::{StateFiles, StoreError};
 use super::handle::{self, Target};
 use super::manifest::{MAX_FILES, StoreDir};
 use super::release::{InUse, Released};
 use super::restore::{Part, inherit};
-use super::types::{DataFiles, FileEntry, LAST_PART, NextName, Stamp, Version};
+use super::types::{DataFiles, FileEntry, LAST_PART, NextName, Row, Stamp, Version};
 use super::version::sort_files;
 use crate::backend::{Result, StateSlots, internal};
-use crate::key::StateSlot;
+use crate::key::{KEY_HEAD_BYTES, StateSlot};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// The committed epochs a handle can still read.
@@ -43,12 +43,17 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: why`.
-pub(crate) fn write_err(what: &str, why: &dyn std::fmt::Display) -> KrishivError {
+/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: why`, and that by the error of the storage with its own
+/// causes, so that a full disk is named.
+pub(crate) fn write_err(what: &str, why: &StoreError) -> KrishivError {
+    let mut cause = internal(format!("shared state store, {what}: {why}"));
+    if let StoreError::Store(e) = why {
+        cause = cause.with_cause(e.clone());
+    }
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: handle::NATIVE_BACKEND.to_owned(),
     })
-    .with_cause(internal(format!("shared state store, {what}: {why}")))
+    .with_cause(cause)
 }
 
 /// The memory of all writes that wait for their manifest, and of the file entries.
@@ -56,6 +61,8 @@ pub(crate) fn write_err(what: &str, why: &dyn std::fmt::Display) -> KrishivError
 pub(crate) struct Budget {
     /// What the store reserved when it opened, without the share for building files.
     limit: usize,
+    /// The use that counts as full: `limit`, or less in tests, so that small writes spill.
+    full_at: usize,
     used: AtomicUsize,
     /// What is used over the limit, asked from the pool as it comes.
     excess: Mutex<Reservation>,
@@ -65,17 +72,23 @@ pub(crate) struct Budget {
 
 impl Budget {
     /// `base` holds `limit` bytes and the share for building files; `excess` is an empty reservation.
-    pub(crate) fn new(limit: usize, base: Reservation, excess: Reservation) -> Self {
+    pub(crate) fn new(
+        limit: usize,
+        full_at: usize,
+        base: Reservation,
+        excess: Reservation,
+    ) -> Self {
         Self {
             limit,
+            full_at,
             used: AtomicUsize::new(0),
             excess: Mutex::new(excess),
             _base: base,
         }
     }
 
-    pub(crate) fn limit(&self) -> usize {
-        self.limit
+    pub(crate) fn full_at(&self) -> usize {
+        self.full_at
     }
 
     pub(crate) fn used(&self) -> usize {
@@ -749,12 +762,81 @@ impl Shared {
 }
 
 /// The rows of `runs` in key order. Their handles own different keys, so none comes twice.
+///
+/// A slot of a key group belongs to one handle, so the rows below one key head are nearly always all in one run. Then
+/// ordering these sections is enough, and no two keys of different runs are compared.
 pub(crate) fn sorted_rows<'a>(
     runs: impl Iterator<Item = &'a Arc<Run>> + Clone,
 ) -> Vec<(Bytes, Option<Bytes>)> {
-    let mut rows = Vec::with_capacity(runs.clone().map(|r| r.rows.len()).sum());
-    runs.for_each(|r| rows.extend(r.rows.iter().cloned()));
-    // A stable sort finds the sorted runs and merges them.
-    rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut sections: Vec<(&[u8], &[Row])> = Vec::new();
+    for run in runs {
+        let mut rest = &run.rows[..];
+        while let Some((first, _)) = rest.first() {
+            let head = head(first);
+            let end = rest.partition_point(|(key, _)| key.starts_with(head));
+            let (section, after) = rest.split_at(end.max(1));
+            sections.push((head, section));
+            rest = after;
+        }
+    }
+    sections.sort_by_key(|(head, _)| *head);
+    let shared = (sections.iter().zip(sections.iter().skip(1))).any(|((a, _), (b, _))| a == b);
+    let mut rows = Vec::with_capacity(sections.iter().map(|(_, s)| s.len()).sum());
+    for (_, section) in sections {
+        rows.extend_from_slice(section);
+    }
+    if shared {
+        // Two runs of one handle. A stable sort finds the sorted parts and merges them.
+        rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+    }
     rows
+}
+
+/// Key group and slot of a full key.
+fn head(key: &[u8]) -> &[u8] {
+    key.get(..KEY_HEAD_BYTES).unwrap_or(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_write_names_every_cause() {
+        let full = internal("no storage space".to_owned());
+        let store = internal("the request failed".to_owned()).with_cause(full);
+        let e = write_err("epoch 4", &StoreError::Store(store));
+        let causes: Vec<_> = e.causes().map(ToString::to_string).collect();
+        assert_eq!(causes.len(), 3, "{causes:?}");
+        assert!(causes[0].contains("epoch 4"), "{causes:?}");
+        assert!(causes[2].contains("no storage space"), "{causes:?}");
+    }
+
+    proptest! {
+        #[test]
+        fn rows_of_many_runs_come_in_key_order(
+            rows in proptest::collection::btree_map(
+                (0..4u16, 0..3u16, proptest::collection::vec(any::<u8>(), 0..3)),
+                0..5usize,
+                0..60,
+            ),
+            // Whether a slot of a key group stays in one run, as with different handles.
+            apart in any::<bool>(),
+        ) {
+            let mut runs: Vec<Run> = (0..5).map(|_| Run::default()).collect();
+            let mut expected = Vec::new();
+            for ((group, slot, user), run) in rows {
+                let mut key = [group.to_be_bytes(), slot.to_be_bytes()].concat();
+                key.extend(user);
+                let row = (Bytes::from(key), Some(Bytes::from(vec![7; run])));
+                let run = if apart { usize::from(group * 3 + slot) % 5 } else { run };
+                runs[run].rows.push(row.clone());
+                expected.push(row);
+            }
+            let runs: Vec<_> = runs.into_iter().map(Arc::new).collect();
+            prop_assert_eq!(sorted_rows(runs.iter()), expected);
+        }
+    }
 }

@@ -38,7 +38,7 @@ use crate::verify::{VerifyDepth, VerifyError};
 /// The least memory for waiting writes, so that a file and a manifest always fit.
 pub const MIN_WRITE_BUFFER_BYTES: usize = 128 << 20;
 /// The part of it kept for files and manifests while they are built.
-const BUILD_BYTES: usize = 32 << 20;
+const BUILD_BYTES: usize = 48 << 20;
 
 /// Settings of a [`NativeBackend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,9 @@ impl NativeBackend {
         let excess = reservation("state store write buffer excess");
         let limit = bytes - BUILD_BYTES;
         #[cfg(feature = "test-store")]
-        let limit = self.full_at.unwrap_or(limit);
+        let full_at = self.full_at.unwrap_or(limit);
+        #[cfg(not(feature = "test-store"))]
+        let full_at = limit;
         let dir = StoreDir {
             generation,
             uuid: (self.new_uuid)(),
@@ -192,7 +194,7 @@ impl NativeBackend {
             dir,
             Arc::clone(&self.files),
             Arc::<Data>::clone(&self.data),
-            Budget::new(limit, base, excess),
+            Budget::new(limit, full_at, base, excess),
             Arc::clone(&self.uses),
         ));
         self.uses.add_store(&new);

@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_common::error::KrishivError;
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::native::plain::PlainFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
@@ -34,11 +34,15 @@ const LAST: StateSlot = StateSlot(u16::MAX);
 
 /// A new process on `store`, whose write buffer is full at `full_at` bytes.
 fn process(store: &Arc<InMemory>, full_at: usize) -> NativeBackend {
+    process_in(store, full_at, TreePool::new(&MemoryConfig::default()))
+}
+
+/// The same with its memory in `pool`.
+fn process_in(store: &Arc<InMemory>, full_at: usize, pool: Arc<dyn MemoryPool>) -> NativeBackend {
     let files = PlainFiles::new(
         StateStore::for_tests(Arc::clone(store) as _),
         Path::from("q"),
     );
-    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
         .unwrap()
         .with_full_buffer_at(full_at)
@@ -346,4 +350,175 @@ async fn an_epoch_of_200_spills_and_ten_small_ones_after_it_all_end() {
         .await
         .unwrap();
     assert_eq!(rows(&*h, 0..4, A, 11).await, expected);
+}
+
+/// A pool of 512 MiB and what takes the rest of it, for other users, once a store is open.
+fn small_pool() -> (Arc<TreePool>, impl FnOnce() -> Reservation) {
+    const LIMIT: usize = 512 << 20;
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(LIMIT),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    let same = Arc::clone(&pool);
+    let fill = move || {
+        let id = same.register("other users", None);
+        let rest = LIMIT - same.reserved();
+        let mut others = Reservation::new(same, id);
+        others.try_grow(rest).unwrap();
+        others
+    };
+    (pool, fill)
+}
+
+/// `bytes` bytes that do not compress.
+fn noise(seed: u64, bytes: usize) -> Bytes {
+    let mut x = seed.wrapping_mul(2) | 1;
+    let words = std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()
+    });
+    words.flatten().take(bytes).collect()
+}
+
+/// One epoch of `spills` spilled files with rows of `row_bytes`, then ten small epochs, while other users hold all the
+/// rest of the pool.
+async fn spills_with_a_full_pool(spills: u32, row_bytes: usize) {
+    let store = Arc::default();
+    let (pool, fill) = small_pool();
+    let backend = process_in(&store, 1, pool);
+    let mut h = (try_open(&backend, 1, 0, 0..4, &live(&[A]), None).await).unwrap();
+    let _others = fill();
+    let mut expected = Rows::new();
+    for i in 0..spills {
+        let (k, v) = (
+            key(i % 4, A, &format!("{:03}", i % 7)),
+            noise(i.into(), row_bytes),
+        );
+        h.put(k.clone(), v.clone());
+        expected.insert(k, v);
+        h.flush().await.unwrap();
+    }
+    let run = async {
+        checkpoint(&backend, 1, &mut [&mut h]).await;
+        for epoch in 2..=11 {
+            let k = key(1, A, "small");
+            h.put(k.clone(), value(epoch));
+            expected.insert(k, value(epoch));
+            checkpoint(&backend, epoch, &mut [&mut h]).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .unwrap();
+    for (k, v) in &expected {
+        let found = h.multi_get(&[KeyRef(k)], EpochId(11)).await.unwrap();
+        assert!(found == [Some(v.clone())], "{k:?} differs");
+    }
+}
+
+#[tokio::test]
+async fn an_epoch_of_200_spills_ends_with_a_full_pool() {
+    spills_with_a_full_pool(200, 1_000).await;
+}
+
+#[tokio::test]
+async fn an_epoch_of_spilled_rows_of_20_mib_ends_with_a_full_pool() {
+    spills_with_a_full_pool(12, 20 << 20).await;
+}
+
+/// 300 files, range deletes and rows of 200 slots, all with keys of the greatest length that differ only at the end.
+#[tokio::test]
+async fn long_keys_of_many_slots_stay_out_of_the_manifest() {
+    const SLOTS: u16 = 200;
+    let store = Arc::default();
+    let backend = process(&store, 1);
+    let slots = live(&(0..SLOTS).map(StateSlot).collect::<Vec<_>>());
+    let mut h = (try_open(&backend, 1, 0, 0..1, &slots, None).await).unwrap();
+    let long = |i: u16| {
+        key(
+            0,
+            StateSlot(i % SLOTS),
+            &format!("{}{i:05}", "k".repeat(65_526)),
+        )
+    };
+    assert_eq!(long(0).len(), 65_535);
+    let mut expected = Rows::new();
+    for i in 0..300 {
+        h.put(long(i), value(i));
+        expected.insert(long(i), value(i));
+        if let Some(old) = i.checked_sub(SLOTS + 50) {
+            h.delete_range(KeyRef(&long(old)), KeyRef(&long(old + 1_000)));
+            // The range also holds the key 200 further on, in the same slot.
+            expected.retain(|k, _| !(long(old)..long(old + 1_000)).contains(k));
+        }
+        h.flush().await.unwrap();
+    }
+    let sealed = checkpoint(&backend, 1, &mut [&mut h]).await;
+    let all: Vec<_> = store.list(None).try_collect().await.unwrap();
+    let manifest = (all.iter()).filter(|o| o.location.as_ref().contains("/m/"));
+    let largest = manifest.map(|o| o.size).max().unwrap();
+    assert!(largest < 1 << 20, "a manifest of {largest} bytes");
+
+    let again = process(&store, ROOMY);
+    let new = (try_open(&again, 2, 0, 0..1, &slots, Some((1, &sealed))).await).unwrap();
+    for h in [&h, &new] {
+        let mut found = Rows::new();
+        for slot in 0..SLOTS {
+            found.extend(rows(&**h, 0..1, StateSlot(slot), 1).await);
+        }
+        assert!(found == expected, "{} of {}", found.len(), expected.len());
+    }
+}
+
+/// Two stores, one with merged files and one with a single old file, joined by a rescale, then 70 newer files over both.
+#[tokio::test]
+async fn seventy_files_over_two_joined_stores_end() {
+    let store = Arc::default();
+    let (left, right) = (process(&store, ROOMY), process(&store, ROOMY));
+    let mut l = (try_open(&left, 1, 0, 0..1, &live(&[A]), None).await).unwrap();
+    let mut r = (try_open(&right, 1, 0, 1..2, &live(&[A]), None).await).unwrap();
+    let mut expected = Rows::new();
+    let mut put = |h: &mut Handle, g: u32, i: u64, v: &str| {
+        let k = key(g, A, &format!("{i:03}"));
+        h.put(k.clone(), value(v));
+        expected.insert(k, value(v));
+    };
+    for i in 0..100 {
+        put(&mut r, 1, i, "old");
+    }
+    let mut from = checkpoint(&right, 1, &mut [&mut r]).await;
+    for epoch in 1..=20 {
+        for i in 0..20 {
+            put(&mut l, 0, epoch * 5 + i, &format!("left {epoch}"));
+        }
+        let sealed = checkpoint(&left, epoch, &mut [&mut l]).await;
+        if epoch == 20 {
+            from.extend(sealed);
+        }
+        // The merges run beside the epochs.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop((l, r));
+
+    let joined = process(&store, 1);
+    let mut h = (try_open(&joined, 2, 0, 0..2, &live(&[A]), Some((20, &from))).await).unwrap();
+    for i in 0..70 {
+        put(&mut h, 0, i, &format!("new {i}"));
+        put(&mut h, 1, i + 7, &format!("new {i}"));
+        h.flush().await.unwrap();
+    }
+    let run = async {
+        for epoch in 21..=24 {
+            put(&mut h, 0, epoch, "last");
+            checkpoint(&joined, epoch, &mut [&mut h]).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .unwrap();
+    assert_eq!(rows(&*h, 0..2, A, 24).await, expected);
 }

@@ -142,8 +142,8 @@ One budget per query, `krishiv.state.native.writeBufferBytes`, default 256 MiB, 
 the query starts. (SlateDB reserves 8 MiB for each instance: 4.7 GiB for 600.) When it is half full, the store writes
 the largest open buffers out as *spill files*. A later `seal` takes them into the manifest. Until then a crash leaves
 only garbage. When the budget is full, `flush` waits for uploads. A file is built whole in memory before its one
-create request (section 8), so 32 MiB of the budget are kept for that: two files of 16 MiB at a time, or the manifest,
-which is at most 16 MiB (section 6). The file entries in memory, which the versions share, count in the budget too.
+create request (section 8), so 48 MiB of the budget are kept for that: two files at a time, each with up to 16 MiB of
+rows and 8 MiB of index, filters and cuts, or the manifest, which is at most 16 MiB (section 6). The file entries in memory, which the versions share, count in the budget too.
 Its minimum is 128 MiB, so that both always fit. A single row that does not fit there asks the pool for its size, and
 a refusal is an error as below.
 
