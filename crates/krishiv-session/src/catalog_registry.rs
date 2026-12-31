@@ -944,7 +944,8 @@ pub(crate) type DeclaredKey = (Vec<String>, Option<TableVersion>);
 pub(crate) struct DeclaredLoads {
     /// What the query's scans read with: `None` outside a query (a listing), where nothing opens.
     inputs: Option<QueryInputs>,
-    loaded: Mutex<BTreeMap<DeclaredKey, Arc<dyn DeclaredTable>>>,
+    /// With where each table's data credentials come from.
+    loaded: Mutex<BTreeMap<DeclaredKey, (Arc<dyn DeclaredTable>, CatalogStorage)>>,
     opened: Mutex<BTreeMap<DeclaredKey, Arc<dyn TableProvider>>>,
     /// The names that are no table, with the metric view each is (`None`: neither).
     views: Mutex<views::RecordedViews>,
@@ -1004,11 +1005,11 @@ impl DeclaredLoads {
         self.inputs.as_ref()
     }
 
-    fn record(&self, key: DeclaredKey, table: Arc<dyn DeclaredTable>) {
+    fn record(&self, key: DeclaredKey, table: Arc<dyn DeclaredTable>, storage: CatalogStorage) {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, table);
+            .insert(key, (table, storage));
     }
 
     /// The table a scan of `key` reads, when a declared catalog loaded it in this query.
@@ -1017,7 +1018,24 @@ impl DeclaredLoads {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
-            .cloned()
+            .map(|(table, _)| Arc::clone(table))
+    }
+
+    /// Where the data credentials of the table loaded for `key` come from: its catalog's
+    /// declaration, `None` for a table no declared catalog loaded.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the distributed scheduler is the caller; unit tests cover it until then"
+        )
+    )]
+    pub(crate) fn storage(&self, key: &DeclaredKey) -> Option<CatalogStorage> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .map(|(_, storage)| *storage)
     }
 
     /// The provider opened for `key`.
@@ -1076,8 +1094,8 @@ impl Catalog for DeclaredCatalog {
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
-                self.2
-                    .record((loaded.meta.ident.parts(), loaded.meta.version), table);
+                let key = (loaded.meta.ident.parts(), loaded.meta.version);
+                self.2.record(key, table, self.0.decl.storage);
             }
             Ok(Some(loaded.meta))
         })

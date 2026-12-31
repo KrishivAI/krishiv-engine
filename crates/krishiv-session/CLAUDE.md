@@ -53,6 +53,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
+- `src/catalog/deals.rs` lake tables of a distributed stage: which scans deal their own files, and the refusal of `vended` catalogs
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now

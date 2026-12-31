@@ -22,6 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
 - `src/properties.rs` the `delta.` table properties a create takes (delta-spark's known keys), and the ones Krishiv stores itself
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
+- `src/table/dealt.rs` one scan shared among the tasks of a stage, each split checked against the pinned version's files
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
@@ -39,7 +40,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/mv/source.rs` `DeltaMvTable::source_changes`: what a view must do about a source table's new commits
 - Metadata-only DDL: `src/alter/` (`cluster.rs`: `CLUSTER BY`) and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`
-- Tests: `src/table/tests.rs`, `src/table/cache_tests.rs`, `src/table/oracle_tests.rs`, `src/engine/eval/tests.rs`
+- Tests: `src/table/tests.rs`, `src/table/cache_tests.rs`, `src/table/oracle_tests.rs`, `src/table/dealt_tests.rs`, `src/engine/eval/tests.rs`
 - Fuzz target `fuzz/fuzz_targets/delta_commit_json.rs`
 
 ## Built (P3-T021 PR-08a/08b, 37a-37e)

@@ -1356,6 +1356,7 @@ impl ScanPushdown for IcebergScan {
         files: Vec<FileRef>,
         partitions: Vec<FilePartition>,
     ) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        self.check_dealt(&files)?;
         let mut scan = self.clone();
         scan.base = scan.base.with_file_splits(files, partitions);
         scan.prune = false;
@@ -1378,6 +1379,27 @@ impl ScanPushdown for IcebergScan {
             None => Ok(schema),
             Some(split) => Ok(split.projection(&schema)?.schema()),
         }
+    }
+}
+
+impl IcebergScan {
+    /// Checks that every dealt file is one of this scan's own: a split chooses among the
+    /// snapshot's files, it never names another.
+    fn check_dealt(&self, files: &[FileRef]) -> Result<(), KrishivError> {
+        let own: std::collections::HashMap<_, _> =
+            self.base.files().iter().map(|f| (&f.path, f)).collect();
+        for file in files {
+            if !own
+                .get(&file.path)
+                .is_some_and(|f| f.store == file.store && f.size == file.size)
+            {
+                return Err(internal(format!(
+                    "a split of {}, which is not a data file of the Iceberg snapshot",
+                    file.path
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

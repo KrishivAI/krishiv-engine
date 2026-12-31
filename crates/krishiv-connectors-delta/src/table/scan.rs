@@ -17,6 +17,8 @@
 //!   or its path. A deletion vector is read through the kernel (`DvInfo::get_row_indexes`, on
 //!   the log pool), charged to the driver's memory reservation while the file is read, and
 //!   applied as the request's row selection. Kernel transforms are never evaluated on data.
+//! - **Dealing.** The tasks of a stage share the files ([`super::dealt`]): a task's scan lists only
+//!   the files dealt to it, and a pushed filter prunes those.
 //! - **Cancellation.** Every kernel call of a run (the re-listing, the deletion-vector reads)
 //!   goes through the table's engine bound to the running query's cancellation
 //!   ([`DeltaEngine::for_query`]), never the planning engine's token.
@@ -32,18 +34,21 @@ use arrow_array::{ArrayRef, BinaryViewArray, RecordBatch, RecordBatchOptions, UI
 use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
 use delta_kernel::expressions::{Predicate, PredicateRef};
-use krishiv_common::error::{FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::physical::ScanDeal;
 use krishiv_exec::{
     FilterPushdown, GlobalState, LocalState, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
     RuntimeFilters, ScanPushdown, ScanPushdowns, Source, SourceRows, TaskContext,
 };
+use krishiv_io::split::FilePartition;
 use krishiv_io::{
     ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, RowLevel,
-    RowSelection, ScanRequest, ScanStream, SchemaMapper, VersionToken,
+    RowSelection, ScanRequest, ScanStream, SchemaMapper,
 };
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 
+use super::dealt::{self, file_of};
 use super::{Inner, ScanUnit, list_units, partition_array, predicate};
 use crate::engine::DeltaEngine;
 use crate::engine::columnar::{format, format_options};
@@ -64,6 +69,8 @@ pub struct DeltaScan {
     /// ([`ScanPushdowns::row_id`]) and says it [`supports_take`](ScanPushdown::supports_take),
     /// so [`krishiv_exec::planner::RowIdScan`] can wrap it (it never takes rows by position).
     row_ids: bool,
+    /// The files a task of a stage was dealt ([`super::dealt`]); `None` reads the table.
+    dealt: Option<Arc<[ScanUnit]>>,
 }
 
 impl DeltaScan {
@@ -71,6 +78,7 @@ impl DeltaScan {
         Self {
             inner,
             row_ids: false,
+            dealt: None,
         }
     }
 
@@ -79,6 +87,7 @@ impl DeltaScan {
         Self {
             inner,
             row_ids: true,
+            dealt: None,
         }
     }
 
@@ -217,6 +226,7 @@ impl DeltaScan {
             output: Arc::new(Schema::new(fields)),
             pushed: self.kernel_predicate(&p.filters).map(Arc::new),
             runtime: p.dynamic.clone(),
+            dealt: self.dealt.clone(),
         })
     }
 }
@@ -281,6 +291,31 @@ impl ScanPushdown for DeltaScan {
         self.row_ids
     }
 
+    /// The table's live files, whole. A row-level statement's scan is not dealt: its rows are
+    /// matched to the files of one commit.
+    fn deal(&self) -> Option<ScanDeal> {
+        if self.row_ids || self.dealt.is_some() {
+            return None;
+        }
+        dealt::deal(&self.inner)
+    }
+
+    fn with_file_splits(
+        &self,
+        files: Vec<FileRef>,
+        partitions: Vec<FilePartition>,
+    ) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        if self.row_ids || self.dealt.is_some() {
+            return Err(internal(
+                "file splits for a Delta scan that is not dealt".to_owned(),
+            ));
+        }
+        Ok(Arc::new(Self {
+            dealt: Some(dealt::select(&self.inner, &files, &partitions)?),
+            ..self.clone()
+        }))
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
         Ok(Arc::clone(&self.source(pushdowns)?.output))
     }
@@ -309,6 +344,8 @@ pub struct DeltaScanSource {
     /// The join's runtime filters, applied last to each batch (or by the probe above when the
     /// planner handed the row stage to it).
     runtime: RuntimeFilters,
+    /// The files dealt to this task, as [`DeltaScan`]'s.
+    dealt: Option<Arc<[ScanUnit]>>,
 }
 
 impl DeltaScanSource {
@@ -319,11 +356,15 @@ impl DeltaScanSource {
     }
 
     /// The files the scan reads: the table's listing, or with a pushed predicate the kernel's
-    /// pruned listing (on the log pool).
+    /// pruned listing (on the log pool), of the files dealt to this task if any.
     async fn plan(&self, engine: &DeltaEngine) -> Result<Arc<[ScanUnit]>, KrishivError> {
+        let units = self.listed();
         let Some(predicate) = self.pushed.clone() else {
-            return Ok(Arc::clone(&self.inner.units));
+            return Ok(Arc::clone(units));
         };
+        if self.dealt.is_some() && units.is_empty() {
+            return Ok(Arc::clone(units));
+        }
         let snapshot = Arc::clone(&self.inner.snapshot);
         let name = self.inner.name.clone();
         let units = engine
@@ -331,7 +372,15 @@ impl DeltaScanSource {
                 list_units(e, &snapshot, Some(predicate)).map_err(|err| from_kernel(&err, &name))
             })
             .await??;
-        Ok(units.into())
+        Ok(match &self.dealt {
+            Some(dealt) => dealt::keep(dealt, &units),
+            None => units.into(),
+        })
+    }
+
+    /// The files before pruning: the task's, or the table's listing.
+    fn listed(&self) -> &Arc<[ScanUnit]> {
+        self.dealt.as_ref().unwrap_or(&self.inner.units)
     }
 
     async fn open(
@@ -373,23 +422,7 @@ impl DeltaScanSource {
         memory: &mut Reservation,
         unit: &ScanUnit,
     ) -> Result<Current, KrishivError> {
-        let url = engine.table_root().join(&unit.path).map_err(|e| {
-            KrishivError::from(FailedReadFileNoHint {
-                path: unit.path.clone(),
-            })
-            .with_cause(internal(format!(
-                "the Delta log names an unresolvable path: {e}"
-            )))
-        })?;
-        let path = engine.root().confine(&url)?;
-        let file = FileRef {
-            store: engine.store().clone(),
-            path,
-            size: unit.size,
-            // Delta data files are never rewritten in place.
-            version: VersionToken::Immutable,
-            modified_micros: unit.modification_time.checked_mul(1000),
-        };
+        let file = file_of(engine, unit)?;
         let fmt = format()?;
         let options: FormatOptions = format_options()?;
         // A refusal fails the query, so the growth is unguarded (krishiv-memory's rule).
@@ -637,7 +670,7 @@ impl Source for DeltaScanSource {
     }
 
     fn max_parallelism(&self, _global: &GlobalState) -> usize {
-        self.inner.units.len().max(1)
+        self.listed().len().max(1)
     }
 
     fn local_state(

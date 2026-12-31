@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The read path of declared catalogs' tables in the session (design P3-T067 PR-58b) over a fake
 //! catalog whose table opens as a memory table: scans read the provider opened before planning,
-//! distributed stages refuse them, and #836 follow-ups N4 (a cache scan under a declared current
+//! distributed stages refuse those with vended credentials, and #836 follow-ups N4 (a cache scan under a declared current
 //! catalog) and N5 (`REFRESH TABLE spark_catalog.ns.t`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -262,10 +262,11 @@ fn a_declared_table_is_read_through_the_provider_it_opened() {
     assert_eq!(xs(&s, "SELECT x FROM lake.db.t"), [1, 2, 3]);
 }
 
-/// Design P3-T067 §6: a distributed stage refuses a declared table, whatever its storage mode, so vended
-/// credentials never reach a worker (`vended_refused_in_distributed_mode`).
+/// A distributed stage refuses a catalog that vends credentials wherever the plan reads it, for
+/// one task as for several, so they never reach a worker; a table under `allowed-prefixes` is
+/// asked for its own deal (this one has none: one task reads it).
 #[test]
-fn declared_read_refused_in_distributed_mode() {
+fn a_vended_catalog_is_refused_anywhere_in_a_distributed_stage() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -273,26 +274,56 @@ fn declared_read_refused_in_distributed_mode() {
     for storage in ["allowed-prefixes", "vended"] {
         let lake = Arc::new(Lake::default());
         let s = session_with(&lake, &[("krishiv.catalog.lake.storage", storage)]);
-        let df = rt.block_on(s.sql("SELECT x FROM lake.db.t")).unwrap();
-        let analysis = rt.block_on(df.analysis()).unwrap();
-        let (_, physical) = rt
-            .block_on(s.physical(&analysis.analyzed, &analysis.env))
-            .unwrap();
-        let e = analysis
-            .env
-            .catalog
-            .task_specs(&physical, 1, 1)
-            .unwrap_err();
-        assert_eq!(
-            e.error_class().name(),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{storage}"
-        );
-        assert!(
-            e.to_string()
-                .contains("declared catalog `lake` in a distributed stage"),
-            "{storage}: {e}"
-        );
+        rt.block_on(async {
+            s.sql("CREATE TEMPORARY VIEW v AS SELECT * FROM VALUES (1), (2) AS v(x)")
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap();
+        for (sql, probed) in [
+            ("SELECT x FROM lake.db.t", true),
+            (
+                "SELECT /*+ BROADCAST(t) */ v.x FROM v JOIN lake.db.t t ON v.x = t.x",
+                false,
+            ),
+            (
+                "SELECT x FROM v WHERE x < (SELECT max(x) FROM lake.db.t)",
+                false,
+            ),
+        ] {
+            let df = rt.block_on(s.sql(sql)).unwrap();
+            let analysis = rt.block_on(df.analysis()).unwrap();
+            let (_, physical) = rt
+                .block_on(s.physical(&analysis.analyzed, &analysis.env))
+                .unwrap();
+            let catalog = &analysis.env.catalog;
+            for tasks in [1, 3] {
+                let specs = catalog.task_specs(&physical, tasks, 1);
+                if storage == "vended" {
+                    let e = specs.unwrap_err();
+                    assert_eq!(
+                        e.error_class().name(),
+                        "KRISHIV_UNSUPPORTED_FEATURE",
+                        "{sql}"
+                    );
+                    assert!(
+                        e.to_string().contains(
+                            "declared catalog `lake` with vended credentials in a distributed stage"
+                        ),
+                        "{sql}, {tasks} tasks: {e}"
+                    );
+                } else if tasks == 1 {
+                    specs.unwrap_or_else(|e| panic!("{sql}: {e}"));
+                } else if probed {
+                    let e = specs.unwrap_err();
+                    assert!(
+                        e.to_string().contains("a scan without splits"),
+                        "{sql}: {e}"
+                    );
+                }
+            }
+        }
     }
 }
 

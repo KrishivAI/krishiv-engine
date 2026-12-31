@@ -333,7 +333,7 @@ pub(super) fn rows(batches: &[RecordBatch], table: &SchemaRef) -> Vec<Vec<Value>
 }
 
 /// The readable oracle tables.
-const READABLE_TABLES: &[&str] = &[
+pub(super) const READABLE_TABLES: &[&str] = &[
     "deletion-vectors",
     "column-mapping-name",
     "column-mapping-id",
@@ -543,7 +543,7 @@ fn delta_type_widening_read() {
 }
 
 /// One pushed conjunct (`column op value`).
-fn filter(expr: PushdownExpr) -> PushedFilter {
+pub(super) fn filter(expr: PushdownExpr) -> PushedFilter {
     PushedFilter::typed(
         Arc::new(krishiv_exec::FnPredicate(|b: &RecordBatch| {
             Ok(arrow_array::BooleanArray::from(vec![true; b.num_rows()]))

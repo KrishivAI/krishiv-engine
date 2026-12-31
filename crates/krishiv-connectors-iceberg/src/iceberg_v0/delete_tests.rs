@@ -949,6 +949,27 @@ fn equality_deletes_follow_files_through_given_splits() {
     assert_eq!(ids, [10, 11, 12, 20, 22]);
 }
 
+/// A split names only files of the pinned snapshot: another path, or another size at a
+/// file's path, is refused before anything is read.
+#[test]
+fn a_split_of_a_file_outside_the_snapshot_is_refused() {
+    use krishiv_exec::planner::TableProvider;
+
+    let t = build(&[data("a.parquet", 0, 1, 0, 3)], false);
+    let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+    let own = p.files()[0].clone();
+    let scan = p.scan().unwrap();
+    scan.with_file_splits(vec![own.clone()], vec![]).unwrap();
+    let mut other = own.clone();
+    other.path = format!("{}.other", own.path).into();
+    let mut resized = own;
+    resized.size += 1;
+    for file in [other, resized] {
+        let e = scan.with_file_splits(vec![file], vec![]).unwrap_err();
+        assert!(e.to_string().contains("not a data file"), "{e}");
+    }
+}
+
 /// The scan's own deal ([`ScanPushdown::deal`]) over several tasks keeps each
 /// file's equality deletes: the tasks together read the rows of the whole
 /// scan, each once, in its order.

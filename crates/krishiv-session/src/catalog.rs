@@ -44,6 +44,9 @@ use krishiv_plan::{
 use crate::cache::{RelationCache, is_cache_name};
 
 mod connectors;
+mod deals;
+#[cfg(test)]
+mod deals_tests;
 mod declared;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
@@ -696,29 +699,6 @@ impl QueryCatalog {
         }
     }
 
-    /// Whether any scan of `plan` reads a Delta table: every tree
-    /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
-    /// ([`PhysNode::children`]), not only the streaming pipeline.
-    #[cfg(feature = "delta")]
-    fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
-        let mut stack: Vec<&PhysNode> = plan.roots().collect();
-        while let Some(node) = stack.pop() {
-            if let PhysNode::Scan(scan) = node {
-                let delta = match &scan.scan.source {
-                    ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
-                        |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
-                    ),
-                    source => crate::delta::is_delta(source),
-                };
-                if delta {
-                    return true;
-                }
-            }
-            stack.extend(node.children());
-        }
-        false
-    }
-
     /// The scan splits of one stage over `plan`: one [`TaskSpec`] per task
     /// of `tasks`, dealing the streaming pipeline's scans (or relation
     /// batches) in contiguous index ranges, deterministically.
@@ -741,9 +721,9 @@ impl QueryCatalog {
     /// # Errors
     /// `INTERNAL_ERROR` for no tasks, a task count past `u32`, or a scan
     /// whose files were not opened before planning;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a plan that reads Delta anywhere
-    /// (a worker cannot open the session's snapshots), a range source or a
-    /// shared plan across several tasks, and a scan it cannot split.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a plan that reads a catalog with
+    /// vended credentials anywhere ([`Self::refuse_vended`]), a range source
+    /// or a shared plan across several tasks, and a scan it cannot split.
     #[cfg_attr(
         not(test),
         expect(
@@ -782,13 +762,7 @@ impl QueryCatalog {
             return Err(unsupported("a shared plan across several tasks"));
         }
         scans.sort_by_key(|s| s.id);
-        // A worker cannot open the session's Delta snapshots, so no stage
-        // that reads Delta anywhere (a build side, a subquery or a shared
-        // plan included, not only the streaming pipeline) leaves the driver.
-        #[cfg(feature = "delta")]
-        if self.reads_delta(plan) {
-            return Err(unsupported("a Delta scan in a distributed stage"));
-        }
+        self.refuse_vended(plan)?;
         // `partitions` already holds `tasks` as a `u32`: iterating it
         // cannot fail the conversion the `tasks` range would repeat.
         let mut specs: Vec<TaskSpec> = (0..partitions)
@@ -833,6 +807,10 @@ impl QueryCatalog {
         scan: &ScanNode,
         total_slots: u64,
     ) -> Result<Option<ScanDeal>, KrishivError> {
+        // The table deals its own files: it knows their deletes and partition values.
+        if self.is_lake_scan(&scan.scan) {
+            return self.provider(&scan.scan)?.scan().map(|s| s.deal());
+        }
         match &scan.scan.source {
             ReadSource::Table {
                 time_travel: _,
@@ -840,11 +818,6 @@ impl QueryCatalog {
                 options,
             } => {
                 let last = name.last().map_or("", String::as_str);
-                // A declared catalog's table is opened on the driver with the session's
-                // stores; a worker cannot open it yet (design P3-T067 PR-58b).
-                if self.is_declared_scan(name, scan.scan.version) {
-                    return Err(self.declared_refusal(name, " in a distributed stage"));
-                }
                 let Some(table) = self.loaded_for(name) else {
                     // A relation cache snapshot lives on the driver (design P3-T083
                     // §3.8): a memory snapshot is dealt as a memory table without a

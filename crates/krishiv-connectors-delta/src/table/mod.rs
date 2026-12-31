@@ -27,6 +27,7 @@
 //! combined with the cached segment.
 
 pub mod cache;
+mod dealt;
 pub mod predicate;
 pub mod scan;
 mod summary;
@@ -1106,6 +1107,8 @@ fn internal(message: String) -> KrishivError {
 
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod dealt_tests;
 #[cfg(test)]
 pub(crate) mod oracle_tests;
 #[cfg(test)]
