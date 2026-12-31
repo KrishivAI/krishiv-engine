@@ -38,6 +38,7 @@ tracing = { workspace = true, features = ["std"] }
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-cast.workspace = true
 # The compressed-result regression test writes an LZ4 stream.
 arrow-ipc = { workspace = true, features = ["lz4"] }
