@@ -1,0 +1,31 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Project [avg(ss_quantity#10)#4611686018427387980 AS avg1#107, avg(ss_ext_sales_price#15)#4611686018427387981 AS avg2#108, avg(ss_ext_wholesale_cost#16)#4611686018427387982 AS avg3#109, sum(ss_ext_wholesale_cost#16)#4611686018427387983 AS sum(ss_ext_wholesale_cost)#110]
++- HashAggregate keys=[], functions=[avg(ss_quantity#10), avg(ss_ext_sales_price#15), avg(ss_ext_wholesale_cost#16), sum(ss_ext_wholesale_cost#16)]
+   +- Exchange SinglePartition
+      +- PartialHashAggregate keys=[], functions=[avg(ss_quantity#10), avg(ss_ext_sales_price#15), avg(ss_ext_wholesale_cost#16), sum(ss_ext_wholesale_cost#16)]
+         +- Project [ss_quantity#10, ss_ext_sales_price#15, ss_ext_wholesale_cost#16]
+            +- HashJoin Inner, [d_date_sk#79] = [ss_sold_date_sk#0], RuntimeFilter #5: d_date_sk#79 -> spark_catalog.default.date_dim.d_date_sk
+               :- Project [d_date_sk#79]
+               :  +- Scan spark_catalog.default.date_dim [d_date_sk#79, d_year#85], PushedFilters: [((d_year#85 == 2001) and isnotnull(d_date_sk#79))]
+               +- BroadcastExchange
+                  +- Project [ss_sold_date_sk#0, ss_quantity#10, ss_ext_sales_price#15, ss_ext_wholesale_cost#16]
+                     +- HashJoin Inner, [ca_address_sk#66] = [ss_addr_sk#6], residual: ((((((ca_country#76 == 'United States') and (ca_state#74 IN ('TX', 'OH', 'TX'))) and (ss_net_profit#22 >= 100.00)) and (ss_net_profit#22 <= 200.00)) or ((((ca_country#76 == 'United States') and (ca_state#74 IN ('OR', 'NM', 'KY'))) and (ss_net_profit#22 >= 150.00)) and (ss_net_profit#22 <= 300.00))) or ((((ca_country#76 == 'United States') and (ca_state#74 IN ('VA', 'TX', 'MS'))) and (ss_net_profit#22 >= 50.00)) and (ss_net_profit#22 <= 250.00))), RuntimeFilter #4: ca_address_sk#66 -> spark_catalog.default.customer_address.ca_address_sk, probe filter: ((((krishiv_cse_0#4294967296 and (ca_state#74 IN ('TX', 'OH', 'TX'))) or (krishiv_cse_0#4294967296 and (ca_state#74 IN ('OR', 'NM', 'KY')))) or (krishiv_cse_0#4294967296 and (ca_state#74 IN ('VA', 'TX', 'MS')))) and isnotnull(ca_address_sk#66))
+                        :- Project [ca_address_sk#66, ca_state#74, ca_country#76, (ca_country#76 == 'United States') AS krishiv_cse_0#4294967296]
+                        :  +- Scan spark_catalog.default.customer_address [ca_address_sk#66, ca_state#74, ca_country#76]
+                        +- BroadcastExchange
+                           +- Project [ss_sold_date_sk#0, ss_addr_sk#6, ss_quantity#10, ss_ext_sales_price#15, ss_ext_wholesale_cost#16, ss_net_profit#22]
+                              +- HashJoin Inner, [cd_demo_sk#52] = [ss_cdemo_sk#4], residual: (((((((cd_marital_status#54 == 'M') and (cd_education_status#55 == 'Advanced Degree')) and (ss_sales_price#13 >= 100.00)) and (ss_sales_price#13 <= 150.00)) and (hd_dep_count#64 == 3)) or (((((cd_marital_status#54 == 'S') and (cd_education_status#55 == 'College')) and (ss_sales_price#13 >= 50.00)) and (ss_sales_price#13 <= 100.00)) and (hd_dep_count#64 == 1))) or (((((cd_marital_status#54 == 'W') and (cd_education_status#55 == '2 yr Degree')) and (ss_sales_price#13 >= 150.00)) and (ss_sales_price#13 <= 200.00)) and (hd_dep_count#64 == 1))), RuntimeFilter #3: cd_demo_sk#52 -> spark_catalog.default.customer_demographics.cd_demo_sk
+                                 :- Scan spark_catalog.default.customer_demographics [cd_demo_sk#52, cd_marital_status#54, cd_education_status#55], PushedFilters: [(((((cd_marital_status#54 == 'M') and (cd_education_status#55 == 'Advanced Degree')) or ((cd_marital_status#54 == 'S') and (cd_education_status#55 == 'College'))) or ((cd_marital_status#54 == 'W') and (cd_education_status#55 == '2 yr Degree'))) and isnotnull(cd_demo_sk#52))]
+                                 +- BroadcastExchange
+                                    +- Project [ss_sold_date_sk#0, ss_cdemo_sk#4, ss_addr_sk#6, ss_quantity#10, ss_sales_price#13, ss_ext_sales_price#15, ss_ext_wholesale_cost#16, ss_net_profit#22, hd_dep_count#64]
+                                       +- HashJoin Inner, [s_store_sk#23] = [ss_store_sk#7], RuntimeFilter #2: s_store_sk#23 -> spark_catalog.default.store.s_store_sk
+                                          :- Scan spark_catalog.default.store [s_store_sk#23], PushedFilters: [isnotnull(s_store_sk#23)]
+                                          +- BroadcastExchange
+                                             +- Project [ss_sold_date_sk#0, ss_cdemo_sk#4, ss_addr_sk#6, ss_store_sk#7, ss_quantity#10, ss_sales_price#13, ss_ext_sales_price#15, ss_ext_wholesale_cost#16, ss_net_profit#22, hd_dep_count#64]
+                                                +- HashJoin Inner, [ss_hdemo_sk#5] = [hd_demo_sk#61], RuntimeFilter #1: ss_hdemo_sk#5 -> spark_catalog.default.store_sales.ss_hdemo_sk (bloom)
+                                                   :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_cdemo_sk#4, ss_hdemo_sk#5, ss_addr_sk#6, ss_store_sk#7, ss_quantity#10, ss_sales_price#13, ss_ext_sales_price#15, ss_ext_wholesale_cost#16, ss_net_profit#22], PushedFilters: [((((((((((ss_sales_price#13 >= 100.00) and (ss_sales_price#13 <= 150.00)) or ((ss_sales_price#13 >= 50.00) and (ss_sales_price#13 <= 100.00))) or ((ss_sales_price#13 >= 150.00) and (ss_sales_price#13 <= 200.00))) and ((((ss_net_profit#22 >= 100.00) and (ss_net_profit#22 <= 200.00)) or ((ss_net_profit#22 >= 150.00) and (ss_net_profit#22 <= 300.00))) or ((ss_net_profit#22 >= 50.00) and (ss_net_profit#22 <= 250.00)))) and isnotnull(ss_store_sk#7)) and isnotnull(ss_sold_date_sk#0)) and isnotnull(ss_hdemo_sk#5)) and isnotnull(ss_cdemo_sk#4)) and isnotnull(ss_addr_sk#6))]
+                                                   +- BroadcastExchange
+                                                      +- Scan spark_catalog.default.household_demographics [hd_demo_sk#61, hd_dep_count#64], PushedFilters: [((((hd_dep_count#64 == 3) or (hd_dep_count#64 == 1)) or (hd_dep_count#64 == 1)) and isnotnull(hd_demo_sk#61))]

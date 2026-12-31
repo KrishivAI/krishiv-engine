@@ -115,7 +115,8 @@ pub struct StreamInfo {
     pub state_size_bytes: Option<i64>,
     /// Rows dropped for arriving after the watermark.
     pub late_rows_dropped: i64,
-    /// Why it failed, when it did.
+    /// Why it failed, when it did. Never the text of a statement: `system.streams` shows it to a
+    /// read-only copy, which may not read the texts of this session's statements.
     pub error: Option<String>,
     owner: String,
 }
