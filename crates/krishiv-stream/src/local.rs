@@ -5,7 +5,8 @@
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
 //! Stateless chains over one source only: an ack with state, watermarks or a staged sink transaction
-//! is refused, since this writer would leave them out of the manifest.
+//! is refused, since this writer would leave them out of the manifest. A batch-scoped sink may stage
+//! one: its epoch is committed before the manifest, so nothing of it is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -812,13 +813,14 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose. The transactions of a `batch_scoped` sink are
+/// committed by then ([`BatchSinkHook::call`]).
+fn check_ack(ack: &BarrierAck, batch_scoped: bool) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if !batch_scoped && ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -837,7 +839,7 @@ impl CheckpointWriter for LocalWriter {
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, self.batch_scoped())?;
         }
         let mut state = lock(&self.state);
         let closed = state

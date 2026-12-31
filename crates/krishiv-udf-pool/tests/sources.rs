@@ -1160,6 +1160,80 @@ mod runtime {
         );
     }
 
+    /// The local runner commits a batch sink at the barrier step and hands over no transactions.
+    #[test]
+    fn an_epoch_missing_from_the_transactions_is_committed_from_the_sink_s_messages() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        // The writer's error proves that `commit` ran, and with which messages.
+        let telling = writing(&python, "DataSourceStreamWriter", "pass", TELL);
+        for idle_txn in [false, true] {
+            let sink = sink(&udfs, &telling);
+            let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+            let idle = block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
+            block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
+            block_on(tasks[0].prepare(EpochId(0))).expect("write");
+            let txns = if idle_txn { vec![idle] } else { Vec::new() };
+            let e = commit(&sink, 0, txns).unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
+            // The failed epoch stays failed, also for a commit without transactions.
+            let e = commit(&sink, 0, Vec::new()).unwrap_err();
+            assert!(e.to_string().contains("aborted"), "{e}");
+        }
+        let check = "assert (how, b, m) == ('commit', 0, [\"False [Row(a=1, s='x')]\", 'False []']), (how, b, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        prepare(&sink, 0).expect("prepare");
+        for _ in 0..2 {
+            // The second call has no epoch left to commit.
+            assert_eq!(
+                commit(&sink, 0, Vec::new()).expect("commit"),
+                StreamCommitOutcome::Committed
+            );
+        }
+    }
+
+    #[test]
+    fn a_commit_without_transactions_refuses_a_half_written_epoch() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(&python, "DataSourceStreamWriter", "pass", "pass");
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].prepare(EpochId(0))).expect("written");
+        let e = commit(&sink, 0, Vec::new()).unwrap_err();
+        assert!(e.to_string().contains("before every task wrote it"), "{e}");
+    }
+
+    #[test]
+    fn a_retried_epoch_s_abort_names_a_task_that_was_idle_before() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "if r['a'] == 2: raise ValueError('write failed')",
+            "assert how == 'abort' and b == 0 and (m[1:] in ([], [None])), (how, b, m)\n    \
+             if len(m) == 2: raise ValueError('two tasks')",
+        );
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        let row = |a| Batch::new(pairs(&[(a, "x")]));
+        block_on(tasks[0].write(&row(1))).expect("push");
+        let txns = vec![
+            block_on(tasks[0].prepare(EpochId(0))).expect("write"),
+            block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle"),
+        ];
+        block_on(sink.abort(QueryId(1), &SinkId::default_single(), txns)).expect("one task");
+        // The same epoch again, now with a row for the second task.
+        block_on(tasks[0].write(&row(1))).expect("push");
+        block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        block_on(tasks[1].write(&row(2))).expect("push");
+        let e = block_on(tasks[1].prepare(EpochId(0))).unwrap_err();
+        // Spark's error for a failed abort: the writer saw both tasks.
+        assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
+    }
+
     #[test]
     fn a_declined_or_unfinished_epoch_blocks_no_later_commit() {
         let Some(python) = python() else { return };

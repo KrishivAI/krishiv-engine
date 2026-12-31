@@ -7,9 +7,10 @@
 //!
 //! **At least once per batch**, as in Spark: a commit that failed, or whose epoch did not become durable, comes again
 //! with the same batch id and rows, and only the user's writer can tell by that id that it is done. Each task's commit
-//! message is in its [`PreparedTxn`], so the epoch's manifest holds them: a query restarted after that manifest and
-//! before the commit commits the epoch with a new writer. The messages are the user's pickles, so whoever writes the
-//! checkpoint location runs code in the Python workers.
+//! message is in its [`PreparedTxn`], so a manifest that holds them lets a restarted query commit the epoch with a new
+//! writer. A runner that commits at the barrier step, before the manifest, hands over no transactions: the sink then
+//! commits from the messages it holds. The messages are the user's pickles, so whoever writes the checkpoint location
+//! runs code in the Python workers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -154,6 +155,12 @@ impl Inner {
         epoch: EpochId,
         rows: StreamWriteRows,
     ) -> Result<StreamCommitMessage> {
+        // It may have skipped an earlier attempt of the epoch; an abort names every task that began a write.
+        self.state(|s| {
+            if let Some(skipped) = s.skipped.get_mut(&epoch) {
+                skipped.remove(&partition);
+            }
+        });
         // Without a writer there is nothing to abort, as in Spark.
         let writer = self.opening(epoch).await?;
         if self.state(|s| s.epochs.get(&epoch).is_none_or(|e| e.aborting.is_some())) {
@@ -164,9 +171,6 @@ impl Inner {
                 let open = s.epochs.get_mut(&epoch);
                 let e = open.filter(|e| e.aborting.is_none()).ok_or_else(aborted)?;
                 e.messages.insert(partition, message.clone());
-                if let Some(skipped) = s.skipped.get_mut(&epoch) {
-                    skipped.remove(&partition);
-                }
                 Ok(message)
             }),
             Err(e) => Err(self.abort_after(epoch, &writer, e).await),
@@ -211,13 +215,20 @@ impl Inner {
         }
     }
 
-    /// Commits the epochs of `txns`, oldest first, and forgets what is left up to `through`.
+    /// Commits the epochs of `txns` and those this run wrote up to `through`, oldest first. One that `txns` does not
+    /// hold is committed from the messages kept here, never dropped.
     async fn commit(
         &self,
         through: EpochId,
         txns: Vec<PreparedTxn>,
     ) -> Result<StreamCommitOutcome> {
-        for (epoch, by_partition) in prepared(txns)? {
+        let mut epochs = prepared(txns)?;
+        self.state(|s| {
+            for (epoch, e) in s.epochs.range(..=through) {
+                epochs.entry(*epoch).or_insert_with(|| e.messages.clone());
+            }
+        });
+        for (epoch, by_partition) in epochs {
             // An epoch this run wrote needs a message of every task that did not skip it.
             let partial = self.state(|s| {
                 s.epochs.get(&epoch).is_some_and(|e| e.aborting.is_none())
@@ -322,18 +333,21 @@ impl StreamSink for PythonStreamSink {
         Box::pin(async move {
             let epochs: BTreeSet<EpochId> = txns.iter().map(|t| t.epoch).collect();
             for epoch in epochs {
-                let Some(writer) = self
+                let opening = self
                     .0
-                    .state(|s| s.epochs.get(&epoch).map(|e| e.writer.clone()))
-                else {
-                    continue;
+                    .state(|s| s.epochs.get(&epoch).map(|e| e.writer.clone()));
+                let aborted = match opening {
+                    Some(writer) => match writer.await {
+                        Ok(writer) => self.0.abort(epoch, &writer).await,
+                        Err(e) => Err(e),
+                    },
+                    None => Ok(()),
                 };
-                let aborted = match writer.await {
-                    Ok(writer) => self.0.abort(epoch, &writer).await,
-                    Err(e) => Err(e),
-                };
-                // The query goes on after a declined checkpoint: the epoch is never committed.
-                self.0.state(|s| s.epochs.remove(&epoch));
+                // The query goes on after a declined checkpoint: this attempt of the epoch is never committed.
+                self.0.state(|s| {
+                    s.epochs.remove(&epoch);
+                    s.skipped.remove(&epoch);
+                });
                 aborted?;
             }
             Ok(())

@@ -553,7 +553,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         bad_records: 0,
         source_gaps: Vec::new(),
     };
-    assert!(check_ack(&ack).is_ok());
+    assert!(check_ack(&ack, false).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -562,6 +562,8 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    let error = check_ack(&ack).unwrap_err().to_string();
+    let error = check_ack(&ack, false).unwrap_err().to_string();
     assert!(error.contains("staged sink transaction"), "{error}");
+    // A batch-scoped sink committed the epoch before its manifest.
+    assert!(check_ack(&ack, true).is_ok());
 }
