@@ -4478,6 +4478,7 @@ An epoch record's own id, and the facts of the run that created it.
 pub struct RecordReplay {
     pub id: RecordId,
     pub facts: ReplayFacts,
+    pub owners: std::collections::BTreeMap<SourceSplit, TaskId>,
 }
 ```
 
@@ -4487,6 +4488,7 @@ pub struct RecordReplay {
 |------|------|---------------|
 | `id` | `RecordId` | The record's id, new for every record created. |
 | `facts` | `ReplayFacts` | What a replay of the record depends on. |
+| `owners` | `std::collections::BTreeMap<SourceSplit, TaskId>` | The source task that reads each split of the epoch. A replay gives every split to the same<br>task: which task a split goes to also depends on when it was found, and a sink task that<br>committed the epoch skips its rows. |
 
 ##### Implementations
 

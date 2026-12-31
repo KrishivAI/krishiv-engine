@@ -29,7 +29,7 @@ use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_agg::aggregate_expr;
 use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_options::{map_entry, option};
+use crate::encode_options::{identity_url, map_entry, option};
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
@@ -56,10 +56,12 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 /// read counts its name, options and declared schema. An inline secret counts
 /// as present only and a URL with credentials as its redacted form, so a
 /// changed password keeps the bytes and a changed location does not. The
-/// query's start time is left out.
+/// query's start time and the expressions' places in the SQL text are left out.
 ///
 /// # Errors
-/// As [`encode`], without the refusals above.
+/// As [`encode`], without the refusals above, and [`CodecError::Unsupported`]
+/// for a URL whose location cannot be told from its credentials: one with a
+/// raw `/` in what stands before its last `@`.
 pub fn identity(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     use prost::Message as _;
     let e = Encoder {
@@ -1059,7 +1061,12 @@ impl Encoder {
             _ => return Err(unresolved("an expression kind this version does not know")),
         };
         Ok(pb::Expr {
-            origin: origin(e.origin),
+            // Where the text stood: the source ids of SQL functions differ from run to run.
+            origin: if self.identity {
+                None
+            } else {
+                origin(e.origin)
+            },
             kind: Some(kind),
         })
     }
@@ -1287,8 +1294,7 @@ fn read_source_as(
         OptionValue::Secret(SecretValue::Inline(_)) if identity => {
             Ok(pb::OptionValue { kind: None })
         }
-        // `Display` keeps the location and redacts the credentials.
-        OptionValue::Url(url) if identity => option(key, &OptionValue::Plain(url.to_string())),
+        OptionValue::Url(url) if identity => identity_url(key, url),
         _ => option(key, value),
     };
     let schema_type = |s: &Option<krishiv_types::StructType>| {

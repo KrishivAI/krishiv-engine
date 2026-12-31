@@ -321,6 +321,10 @@ pub struct RecordReplay {
     pub id: RecordId,
     /// What a replay of the record depends on.
     pub facts: ReplayFacts,
+    /// The source task that reads each split of the epoch. A replay gives every split to the same
+    /// task: which task a split goes to also depends on when it was found, and a sink task that
+    /// committed the epoch skips its rows.
+    pub owners: BTreeMap<SourceSplit, TaskId>,
 }
 
 /// What the replay of an epoch depends on beside its offsets: a restart that cannot rebuild it

@@ -18,7 +18,7 @@ use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGe
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::hint_path;
-use crate::coordinator::cut::{NoDataRule, OperatorNoData};
+use crate::coordinator::cut::{Assignment, NoDataRule, OperatorNoData};
 use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
@@ -1849,6 +1849,7 @@ mod driven;
 mod facts;
 mod fall_back;
 mod groups;
+mod owners;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

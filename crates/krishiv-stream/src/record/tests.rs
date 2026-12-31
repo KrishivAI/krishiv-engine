@@ -51,6 +51,13 @@ fn replay() -> RecordReplay {
                 ),
             ]),
         },
+        owners: BTreeMap::from([(
+            split(0, "topic-0"),
+            TaskId {
+                fragment: 0,
+                partition: 5,
+            },
+        )]),
     }
 }
 
