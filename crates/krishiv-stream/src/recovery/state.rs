@@ -30,6 +30,8 @@ use krishiv_types::stream::{EpochId, QueryId};
 
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
+use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::Sweeper;
 use crate::manifest::Manifest;
 use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
@@ -298,6 +300,16 @@ impl StateStart {
             pool,
             claim: Mutex::new(claim),
         }
+    }
+
+    /// What removes the state that generations before `generation` left behind, over the query's
+    /// checkpoint `store`; `None` for state that is not durable.
+    #[must_use]
+    pub fn sweeper(&self, store: Arc<dyn CheckpointStore>, generation: u32) -> Option<Sweeper> {
+        // Only a durable backend has instances.
+        self.state.bytes_per_instance()?;
+        let backend = self.state.backend()?;
+        Some(Sweeper::new(store, backend, generation))
     }
 
     /// The partitions of the stateful operators: the checkpoint's, unless it has none of them.
