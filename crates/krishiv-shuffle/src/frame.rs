@@ -220,15 +220,32 @@ pub fn body_len(header: &[u8]) -> Result<usize, FrameError> {
 /// [`FrameError::Body`] when Arrow IPC cannot encode it.
 pub fn batch_body(batch: &RecordBatch) -> Result<Vec<u8>, FrameError> {
     let mut out = Vec::new();
-    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut out, &batch.schema())
+    write_batch(&mut out, batch)?;
+    Ok(out)
+}
+
+/// Appends `batch` to `out` as an Arrow IPC stream of one batch.
+fn write_batch(out: &mut Vec<u8>, batch: &RecordBatch) -> Result<(), FrameError> {
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(out, &batch.schema())
         .map_err(|e| FrameError::Body(e.to_string()))?;
     writer
         .write(batch)
         .map_err(|e| FrameError::Body(e.to_string()))?;
-    writer
-        .finish()
-        .map_err(|e| FrameError::Body(e.to_string()))?;
-    drop(writer);
+    writer.finish().map_err(|e| FrameError::Body(e.to_string()))
+}
+
+/// `batch` as a whole `Data` frame of `header`, encoded in place after room
+/// for the header, so the body is not copied into the frame.
+///
+/// # Errors
+/// [`FrameError::Body`] when Arrow IPC cannot encode it, or past 4 GiB.
+pub fn batch_frame(header: &FrameHeader, batch: &RecordBatch) -> Result<Vec<u8>, FrameError> {
+    let mut out =
+        Vec::with_capacity(HEADER_BYTES + 1024 + batch.get_array_memory_size().min(1 << 22));
+    out.resize(HEADER_BYTES, 0);
+    write_batch(&mut out, batch)?;
+    let (head, body) = out.split_at_mut(HEADER_BYTES);
+    head.copy_from_slice(&header_bytes(header, body)?);
     Ok(out)
 }
 

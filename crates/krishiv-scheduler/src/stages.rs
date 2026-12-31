@@ -433,9 +433,9 @@ impl StageRunner {
         let (worker, shuffle) = match worker.spill_scope()? {
             Some(scope) => (
                 worker.with_spill(scope.clone()),
-                LocalShuffle::on_disk(scope),
+                LocalShuffle::managed(Some(scope), &query, &self.executor),
             ),
-            None => (worker, LocalShuffle::in_memory()),
+            None => (worker, LocalShuffle::managed(None, &query, &self.executor)),
         };
         // The plan's own schemas; a plan written without them is
         // instantiated, unrun, to learn them.

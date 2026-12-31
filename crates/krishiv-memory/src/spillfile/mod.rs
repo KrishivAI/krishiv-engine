@@ -78,6 +78,7 @@ use arrow_ipc::writer::IpcWriteOptions;
 use arrow_schema::ArrowError;
 
 mod cache;
+mod charge;
 mod compact;
 mod dir;
 mod error;
@@ -89,6 +90,7 @@ mod writer;
 #[cfg(not(loom))]
 mod tests;
 
+pub use charge::SpillCharge;
 pub use dir::{SpillConfig, SpillManager, SpillScope, check_spill_root};
 pub use error::SpillError;
 pub use reader::{SpillFile, SpillFrames, SpillReader};

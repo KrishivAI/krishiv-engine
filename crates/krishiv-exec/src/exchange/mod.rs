@@ -40,8 +40,10 @@ use krishiv_types::batch::Batch;
 
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::exchange_stats::PartitionStats;
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut};
+pub use crate::output_spill::{OutputSpill, SpillUnread};
 use crate::physical::{ExchangeFilterPlan, ExchangeId, HashScheme, Partitioning, ValueId, Version};
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::sync::{Mutex, lock};
@@ -134,12 +136,30 @@ pub trait ExchangeWriter: Send {
     /// A partition out of range; a failed write.
     fn write(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()>;
 
+    /// As [`write`](Self::write), for rows written to free their memory (a
+    /// spill): a writer that keeps frames in memory while there is room
+    /// writes this one to its storage at once. By default the same as
+    /// `write`.
+    ///
+    /// # Errors
+    /// As [`write`](Self::write).
+    fn write_through(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()> {
+        self.write(reduce, batch)
+    }
+
+    /// Whether [`commit`](Self::commit) copies enough on disk to belong on
+    /// the blocking pool.
+    fn commit_blocks(&self) -> bool {
+        false
+    }
+
     /// Makes the output visible to readers (unless another attempt of the
-    /// same map partition committed first, which keeps its own).
+    /// same map partition committed first, which keeps its own). Returns the
+    /// rows and in-memory bytes written to each reduce partition.
     ///
     /// # Errors
     /// A failed write; the output is then not visible.
-    fn commit(self: Box<Self>) -> Result<()>;
+    fn commit(self: Box<Self>) -> Result<Vec<PartitionStats>>;
 }
 
 /// One reduce partition of one map output.
@@ -397,32 +417,60 @@ impl ExchangeSink {
         Ok(())
     }
 
-    /// Writes partition `p`'s buffered rows as one frame and frees their
-    /// memory; the bytes freed.
-    fn emit(&self, l: &mut SinkLocal, p: usize) -> Result<usize> {
+    /// Takes partition `p`'s buffered rows as one frame, with the bytes
+    /// they are charged; `None` without rows.
+    fn take_frame(&self, l: &mut SinkLocal, p: usize) -> Result<Option<(RecordBatch, usize)>> {
         let Some(buffered) = l.buffers.get_mut(p) else {
-            return Ok(0);
+            return Ok(None);
         };
         if buffered.batches.is_empty() {
-            return Ok(0);
+            return Ok(None);
         }
         let batches = std::mem::take(&mut buffered.batches);
         let bytes = std::mem::take(&mut buffered.bytes);
         buffered.rows = 0;
         let frame = arrow_select::concat::concat_batches(&self.schema, &batches)
             .map_err(|e| internal(e.to_string()))?;
-        drop(batches);
-        write(&l.global, p, &frame)?;
-        l.reservation.shrink(bytes.min(l.reservation.size()));
-        Ok(bytes)
+        Ok(Some((frame, bytes)))
     }
 
-    /// Writes every partition's buffered rows; the bytes freed.
-    fn emit_all(&self, l: &mut SinkLocal) -> Result<usize> {
-        let mut freed = 0;
-        for p in 0..l.buffers.len() {
-            freed += self.emit(l, p)?;
+    /// Writes partition `p`'s buffered rows as one frame and frees their
+    /// memory.
+    fn emit(&self, l: &mut SinkLocal, p: usize) -> Result<()> {
+        if let Some((frame, bytes)) = self.take_frame(l, p)? {
+            with_writer(&l.global, |w| w.write(reduce_of(p)?, &frame))?;
+            drop(frame);
+            l.reservation.shrink(bytes.min(l.reservation.size()));
         }
+        Ok(())
+    }
+
+    /// Writes every partition's buffered rows.
+    fn emit_all(&self, l: &mut SinkLocal) -> Result<()> {
+        for p in 0..l.buffers.len() {
+            self.emit(l, p)?;
+        }
+        l.signal.set_spillable_bytes(l.reservation.size());
+        Ok(())
+    }
+
+    /// Writes every partition's buffered rows through to the exchange's
+    /// storage; the bytes freed. The writer stays locked throughout, so the
+    /// frames go out in partition order, as one segment of the output.
+    fn spill_all(&self, l: &mut SinkLocal) -> Result<usize> {
+        let global = Arc::clone(&l.global);
+        let freed = with_writer(&global, |w| {
+            let mut freed = 0;
+            for p in 0..l.buffers.len() {
+                if let Some((frame, bytes)) = self.take_frame(l, p)? {
+                    w.write_through(reduce_of(p)?, &frame)?;
+                    drop(frame);
+                    l.reservation.shrink(bytes.min(l.reservation.size()));
+                    freed += bytes;
+                }
+            }
+            Ok(freed)
+        })?;
         l.signal.set_spillable_bytes(l.reservation.size());
         Ok(freed)
     }
@@ -492,9 +540,11 @@ impl Sink for ExchangeSink {
         if l.reservation.try_grow(held).is_err() {
             // Hand the rows on at once rather than ask for memory with
             // half the input applied.
-            for (p, b) in parts {
-                write(&l.global, p, &b)?;
-            }
+            with_writer(&l.global, |w| {
+                parts
+                    .iter()
+                    .try_for_each(|(p, b)| w.write_through(reduce_of(*p)?, b))
+            })?;
             l.signal.set_spillable_bytes(l.reservation.size());
             return Ok(SinkStatus::NeedMoreInput);
         }
@@ -552,7 +602,11 @@ impl Sink for ExchangeSink {
             let writer = lock(&g.writer)
                 .take()
                 .ok_or_else(|| internal("an exchange committed twice".to_owned()))?;
-            writer.commit()?;
+            if writer.commit_blocks() {
+                ctx.run_blocking(move || writer.commit()).await?;
+            } else {
+                writer.commit()?;
+            }
             // Published only once the rows are visible: a partial whose
             // output never committed is never merged.
             if let Some((values, producer)) = &self.publisher {
@@ -596,22 +650,29 @@ impl Sink for ExchangeSink {
         _target: usize,
         _ctx: &'a TaskContext,
     ) -> BoxFuture<'a, Result<usize>> {
-        // The buffered rows go out as frames: the writer's storage holds
-        // them from here on.
-        let freed = local_mut::<SinkLocal>(local, "ExchangeSink").and_then(|l| self.emit_all(l));
+        // The buffered rows go out as frames on disk, where the exchange
+        // has a disk.
+        let freed = local_mut::<SinkLocal>(local, "ExchangeSink").and_then(|l| self.spill_all(l));
         Box::pin(std::future::ready(freed))
     }
 }
 
-/// Writes `batch` to reduce partition `p` through the writer of the sink
-/// whose global state is `global`.
-fn write(global: &GlobalState, p: usize, batch: &RecordBatch) -> Result<()> {
+/// Runs `f` on the writer of the sink whose global state is `global`,
+/// locked meanwhile.
+fn with_writer<T>(
+    global: &GlobalState,
+    f: impl FnOnce(&mut dyn ExchangeWriter) -> Result<T>,
+) -> Result<T> {
     let g = global_ref::<SinkGlobal>(global, "ExchangeSink")?;
-    let reduce = u32::try_from(p).map_err(|_| internal(format!("reduce partition {p}")))?;
-    lock(&g.writer)
+    let mut writer = lock(&g.writer);
+    let writer = writer
         .as_mut()
-        .ok_or_else(|| internal("an exchange written after its commit".to_owned()))?
-        .write(reduce, batch)
+        .ok_or_else(|| internal("an exchange written after its commit".to_owned()))?;
+    f(writer.as_mut())
+}
+
+fn reduce_of(p: usize) -> Result<u32> {
+    u32::try_from(p).map_err(|_| internal(format!("reduce partition {p}")))
 }
 
 /// `batch`'s rows by reduce partition `routes[i]`, in input order within

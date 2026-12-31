@@ -42,7 +42,7 @@ use crate::executor::Executor;
 use crate::sync::{Event, Mutex, lock};
 
 /// The spill side of a finished output.
-pub(crate) trait SpillUnread: Send + Sync + 'static {
+pub trait SpillUnread: Send + Sync + 'static {
     /// Moves the unread in-memory part to disk, at least `target` bytes of
     /// it where the output spills in parts (a join build's partitions), and
     /// frees its memory; returns the bytes freed (0 if nothing was left in
@@ -91,7 +91,7 @@ impl<S, F: FnMut() -> S> Drop for Unfinished<'_, S, F> {
 
 /// The memory consumer of a finished output and its spill hook (see the
 /// [module docs](self)).
-pub(crate) struct OutputSpill {
+pub struct OutputSpill {
     me: Weak<Self>,
     signal: SpillSignal,
     output: OnceLock<Weak<dyn SpillUnread>>,
@@ -102,6 +102,8 @@ pub(crate) struct OutputSpill {
     /// Since when no reader has started on the output, if it is waiting
     /// for one ([`set_idle`](Self::set_idle)).
     idle_since: Mutex<Option<Instant>>,
+    /// Idle for its whole life ([`register_idle`](Self::register_idle)).
+    always_idle: bool,
     query: Arc<QueryContext>,
     executor: Arc<dyn Executor>,
 }
@@ -122,15 +124,7 @@ impl OutputSpill {
         op: OperatorId,
         name: &str,
     ) -> (Arc<Self>, Arc<ConsumerHandle>) {
-        let hook = Arc::new_cyclic(|me| Self {
-            me: Weak::clone(me),
-            signal: SpillSignal::new(),
-            output: OnceLock::new(),
-            running: Mutex::new(false),
-            idle_since: Mutex::new(None),
-            query: Arc::clone(query),
-            executor: Arc::clone(executor),
-        });
+        let hook = Self::hook(query, executor, false);
         let consumer = ConsumerHandle::register_counted(
             Arc::clone(query.pool()),
             name,
@@ -140,13 +134,47 @@ impl OutputSpill {
         (hook, consumer)
     }
 
+    /// A hook and its consumer for finished outputs that no operator of the
+    /// query owns (an exchange's map outputs): always
+    /// [idle](Spillable::idle), so asked to spill before running consumers.
+    pub fn register_idle(
+        query: &Arc<QueryContext>,
+        executor: &Arc<dyn Executor>,
+        name: &str,
+    ) -> (Arc<Self>, Arc<ConsumerHandle>) {
+        let hook = Self::hook(query, executor, true);
+        let consumer = ConsumerHandle::register(
+            Arc::clone(query.pool()),
+            name,
+            Some(Arc::clone(&hook) as Arc<dyn Spillable>),
+        );
+        (hook, consumer)
+    }
+
+    fn hook(
+        query: &Arc<QueryContext>,
+        executor: &Arc<dyn Executor>,
+        always_idle: bool,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            me: Weak::clone(me),
+            signal: SpillSignal::new(),
+            output: OnceLock::new(),
+            running: Mutex::new(false),
+            idle_since: Mutex::new(None),
+            always_idle,
+            query: Arc::clone(query),
+            executor: Arc::clone(executor),
+        })
+    }
+
     /// The output this hook spills (held weakly: the output owns the hook).
-    pub(crate) fn attach(&self, output: Weak<dyn SpillUnread>) {
+    pub fn attach(&self, output: Weak<dyn SpillUnread>) {
         let _ = self.output.set(output);
     }
 
     /// Publishes the bytes a spill would free.
-    pub(crate) fn set_spillable_bytes(&self, bytes: usize) {
+    pub fn set_spillable_bytes(&self, bytes: usize) {
         self.signal.set_spillable_bytes(bytes);
     }
 
@@ -248,6 +276,9 @@ impl Spillable for OutputSpill {
     }
 
     fn idle(&self) -> bool {
+        if self.always_idle {
+            return true;
+        }
         let after = self.query.config().join_idle_spill_after;
         lock(&self.idle_since).is_some_and(|since| since.elapsed() >= after)
     }

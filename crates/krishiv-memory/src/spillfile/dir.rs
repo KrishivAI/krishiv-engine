@@ -39,6 +39,7 @@ use krishiv_common::config::{
     SPILL_ZSTD_LEVEL,
 };
 
+use super::charge::SpillCharge;
 use super::writer::SpillWriter;
 use super::{SpillCodec, SpillError};
 use crate::Reservation;
@@ -647,6 +648,17 @@ impl SpillScope {
     #[doc(hidden)]
     pub fn set_test_finish_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.inner.finish_hook.set(WriterHook(hook));
+    }
+
+    pub(super) fn inner(&self) -> &ScopeInner {
+        &self.inner
+    }
+
+    /// An empty charge against the spill cap, for a file its caller writes
+    /// into [`dir`](Self::dir) in a format of its own.
+    #[must_use]
+    pub fn charge(&self) -> SpillCharge {
+        SpillCharge::new(self.clone())
     }
 
     /// The drop-behind window of this scope's writers in bytes

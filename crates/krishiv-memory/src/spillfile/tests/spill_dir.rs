@@ -365,3 +365,27 @@ fn relative_spill_candidate_is_not_writable() {
     assert!(!dir::writable(Path::new("relative/krishiv/spill")));
     assert!(dir::writable(&std::env::temp_dir()));
 }
+
+#[test]
+fn a_charge_counts_a_file_of_another_format_against_the_cap() {
+    let dir = TestDir::new();
+    let manager = SpillManager::open(&SpillConfig {
+        max_bytes: 100,
+        ..dir.config(SpillCodec::None)
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let mut a = scope.charge();
+    a.grow(60).unwrap();
+    let mut b = scope.charge();
+    let err = b.grow(41).unwrap_err();
+    assert!(matches!(err, SpillError::CapExceeded { .. }), "{err}");
+    assert_eq!((manager.used_bytes(), b.bytes()), (60, 0));
+    b.grow(40).unwrap();
+    drop(a);
+    assert_eq!(manager.used_bytes(), 40);
+    scope.cancel().unwrap();
+    assert!(matches!(b.grow(1), Err(SpillError::Cancelled)));
+    drop(b);
+    assert_eq!(manager.used_bytes(), 0);
+}

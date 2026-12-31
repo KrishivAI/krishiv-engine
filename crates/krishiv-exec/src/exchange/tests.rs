@@ -238,6 +238,8 @@ fn a_partitions_frame_carries_only_its_own_view_strings() {
 #[derive(Debug, Default)]
 struct Recorded {
     writes: std::sync::Mutex<Vec<(u32, usize)>>,
+    /// How many of `writes` were a spill's.
+    through: std::sync::atomic::AtomicUsize,
     committed: std::sync::atomic::AtomicBool,
 }
 
@@ -253,11 +255,18 @@ impl super::ExchangeWriter for RecordedWriter {
         Ok(())
     }
 
-    fn commit(self: Box<Self>) -> crate::Result<()> {
+    fn write_through(&mut self, reduce: u32, batch: &RecordBatch) -> crate::Result<()> {
+        self.0
+            .through
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.write(reduce, batch)
+    }
+
+    fn commit(self: Box<Self>) -> crate::Result<Vec<crate::PartitionStats>> {
         self.0
             .committed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
+        Ok(Vec::new())
     }
 }
 
