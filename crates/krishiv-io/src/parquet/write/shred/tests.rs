@@ -163,6 +163,28 @@ fn boolean_and_decimal_values_are_sized_as_spark_sizes_them() {
     assert_eq!(list(38, true), 80 - 16);
 }
 
+/// Spark's `UnsafeMapData`: the key array's size in 8 bytes, then the array of the
+/// keys and that of the values.
+#[test]
+fn a_map_is_sized_as_spark_sizes_it() {
+    use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
+
+    let mut b = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    b.keys().append_value("a");
+    b.values().append_value(1);
+    b.keys().append_value("123456789");
+    b.values().append_null();
+    b.append(true).unwrap();
+    b.append(true).unwrap();
+    b.append(false).unwrap();
+    let maps = one(Arc::new(b.finish()));
+    // keys: count 8 + bitset 8 + slots 16 + pad(1) + pad(9); values: 8 + 8 + pad(2 * 4)
+    assert_eq!(row_bytes(&maps, 0), 16 + 8 + 56 + 24);
+    // an empty map holds two counts
+    assert_eq!(row_bytes(&maps, 1), 16 + 8 + 8 + 8);
+    assert_eq!(row_bytes(&maps, 2), 16);
+}
+
 /// Iceberg's sample is counted in rows, and ends at the byte limit too.
 #[test]
 fn an_iceberg_sample_ends_at_the_size_limit() {

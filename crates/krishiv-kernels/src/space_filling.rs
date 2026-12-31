@@ -109,39 +109,54 @@ pub fn string_key(value: &str, key: &mut [u8]) {
     binary_key(value.as_bytes().get(..end).unwrap_or_default(), key);
 }
 
-/// Where the bits of an interleaved key come from: `(column, byte, shift)` for each of its bits,
-/// the most significant first.
-fn interleave_plan(widths: &[usize], width: usize) -> Vec<(usize, usize, u8)> {
-    let bits = width.saturating_mul(8);
-    let mut plan = Vec::new();
-    let longest = widths.iter().copied().max().unwrap_or(0);
-    for byte in 0..longest {
-        for shift in (0..8).rev() {
-            for (column, _) in widths
-                .iter()
-                .enumerate()
-                .filter(|(_, width)| byte < **width)
-            {
-                if plan.len() == bits {
-                    return plan;
-                }
-                plan.push((column, byte, shift));
-            }
-        }
-    }
-    plan
+/// Byte positions at which the same columns have key bytes left.
+struct Turn {
+    bytes: std::ops::Range<usize>,
+    columns: Vec<usize>,
 }
 
-/// Writes the bits `plan` names out of `row` (one key per column) to the zeroed `key`.
-fn interleave(plan: &[(usize, usize, u8)], row: &[impl AsRef<[u8]>], key: &mut [u8]) {
-    for (to, bits) in key.iter_mut().zip(plan.chunks(8)) {
-        for (at, &(column, byte, shift)) in (0u8..8).rev().zip(bits) {
-            let from = row
-                .get(column)
-                .and_then(|key| key.as_ref().get(byte))
-                .copied()
-                .unwrap_or(0);
-            *to |= ((from >> shift) & 1) << at;
+/// The columns that take part at each byte position of an interleaved key, from the first: one
+/// entry per distinct width, however wide the keys are.
+fn turns(widths: &[usize]) -> Vec<Turn> {
+    let mut ends: Vec<usize> = widths.iter().copied().filter(|width| *width > 0).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut start = 0;
+    ends.into_iter()
+        .map(|end| Turn {
+            bytes: std::mem::replace(&mut start, end)..end,
+            columns: (0..widths.len())
+                .filter(|column| widths.get(*column).is_some_and(|width| *width >= end))
+                .collect(),
+        })
+        .collect()
+}
+
+/// Writes the bits of `row` (one key per column) in turn to the zeroed `key`, the most
+/// significant first, until it is full.
+fn interleave(turns: &[Turn], row: &[impl AsRef<[u8]>], key: &mut [u8]) {
+    let mut to = key.iter_mut();
+    let (mut bits, mut filled) = (0u8, 0u8);
+    for turn in turns {
+        for byte in turn.bytes.clone() {
+            for shift in (0u8..8).rev() {
+                for column in &turn.columns {
+                    let from = row
+                        .get(*column)
+                        .and_then(|key| key.as_ref().get(byte))
+                        .copied()
+                        .unwrap_or(0);
+                    bits = (bits << 1) | ((from >> shift) & 1);
+                    filled = filled.saturating_add(1);
+                    if filled == 8 {
+                        let Some(to) = to.next() else {
+                            return;
+                        };
+                        *to = bits;
+                        (bits, filled) = (0, 0);
+                    }
+                }
+            }
         }
     }
 }
@@ -160,14 +175,14 @@ pub fn zorder(columns: &[KeyColumn], max_width: usize) -> Result<KeyColumn, TryR
     });
     let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
     let mut out = KeyColumn::zeroed(rows, width)?;
-    let plan = interleave_plan(&widths, width);
+    let turns = turns(&widths);
     let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
     let mut row = Vec::with_capacity(columns.len());
     for key in out.keys_mut() {
         row.clear();
-        // A column of width 0 has no keys and takes no part in the plan.
+        // A column of width 0 has no keys and takes no turn.
         row.extend(keys.iter_mut().map(|keys| keys.next().unwrap_or_default()));
-        interleave(&plan, &row, key);
+        interleave(&turns, &row, key);
     }
     Ok(out)
 }
@@ -225,7 +240,7 @@ pub fn hilbert(columns: &[KeyColumn]) -> Result<KeyColumn, TryReserveError> {
     let width = columns.len().saturating_mul(NUMBER_BYTES);
     let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
     let mut out = KeyColumn::zeroed(rows, width)?;
-    let plan = interleave_plan(&widths, width);
+    let turns = turns(&widths);
     let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
     let mut axes = Vec::with_capacity(columns.len());
     let mut bytes: Vec<[u8; NUMBER_BYTES]> = Vec::with_capacity(columns.len());
@@ -239,7 +254,7 @@ pub fn hilbert(columns: &[KeyColumn]) -> Result<KeyColumn, TryReserveError> {
         hilbert_transpose(&mut axes);
         bytes.clear();
         bytes.extend(axes.iter().map(|axis| axis.to_be_bytes()));
-        interleave(&plan, &bytes, key);
+        interleave(&turns, &bytes, key);
     }
     Ok(out)
 }
@@ -279,6 +294,14 @@ mod tests {
         assert_eq!(key.into_bytes(), [0b1010_1010, 0b1010_1010, 0xff, 0xff]);
         let key = zorder(&[b, a], 3).unwrap();
         assert_eq!(key.into_bytes(), [0b0101_0101, 0b0101_0101, 0xff]);
+    }
+
+    /// What says whose bit comes next does not grow with the keys.
+    #[test]
+    fn wide_keys_take_as_many_turns_as_there_are_widths() {
+        let turns = turns(&[1 << 20, NUMBER_BYTES, 0, 1 << 20]);
+        let turns: Vec<_> = turns.into_iter().map(|t| (t.bytes, t.columns)).collect();
+        assert_eq!(turns, [(0..8, vec![0, 1, 3]), (8..1 << 20, vec![0, 3])]);
     }
 
     #[test]

@@ -154,8 +154,9 @@ impl Table {
             .len()
     }
 
-    /// The rows in `id` order.
+    /// The rows in `id` order; no value is NULL.
     fn rows(&self) -> Vec<(i32, i32)> {
+        use arrow_array::Array as _;
         use arrow_array::cast::AsArray;
         use arrow_array::types::Int32Type;
         sql(&self.s, "SELECT id, p FROM lake.db.t ORDER BY id")
@@ -164,6 +165,11 @@ impl Table {
             .flat_map(|batch| {
                 let ids = batch.column(0).as_primitive::<Int32Type>();
                 let ps = batch.column(1).as_primitive::<Int32Type>();
+                assert_eq!(
+                    (ids.null_count(), ps.null_count()),
+                    (0, 0),
+                    "a value is lost"
+                );
                 ids.values()
                     .iter()
                     .copied()
