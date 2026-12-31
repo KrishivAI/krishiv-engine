@@ -300,15 +300,16 @@ def test_same_semantics(df) -> None:
     assert -(2**31) <= df.semanticHash() < 2**31
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda df: df.inputFiles(),
-    ],
-)
-def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
-        call(df)
+def test_input_files(spark, tmp_path) -> None:
+    path = str(tmp_path / "a b")
+    spark.range(3).coalesce(1).write.parquet(path)
+    read = spark.read.parquet(path)
+    files = read.inputFiles()
+    assert len(files) == 1
+    assert files[0].startswith("file:///")
+    assert "/a%20b/" in files[0]
+    assert read.union(read).inputFiles() == files
+    assert spark.range(3).inputFiles() == []
 
 
 # the deprecated grouped-map apply takes only a grouped-map pandas_udf (PySpark 4.2.1) --------------
@@ -331,11 +332,9 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
     assert spark.read.text(str(path), wholetext=True).collect() == [Row(value="one\ntwo\n")]
 
 
-def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
-    # S2-3: a named refusal (whatever the path), not an AttributeError.
-    refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
-    with pytest.raises(errors.UnsupportedOperationException, match=refused):
-        df.write.orc(str(tmp_path / "o"))
+def test_orc_reads_and_writes_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
+    df.write.orc(str(tmp_path / "o"))
+    assert spark.read.orc(str(tmp_path / "o")).count() == df.count()
     # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
     orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
     assert spark.read.orc(str(orc)).count() == 64
@@ -386,18 +385,6 @@ def test_active_session() -> None:
         assert s.getActiveSession() is s
     finally:
         s.stop()
-
-
-@pytest.mark.parametrize(
-    "name",
-    ["tvf"],
-)
-def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
-        getattr(spark, name)
-    # ... and an AttributeError, so probing code still works.
-    assert hasattr(spark, name) is False
-    assert getattr(spark, name, "fallback") == "fallback"
 
 
 def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:

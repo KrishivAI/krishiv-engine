@@ -211,13 +211,14 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 22 };
+        let kinds = if depth == 0 { 5 } else { 24 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
                 name: self.many(1, 2, Gen::name),
                 plan_id: self.plan_ref(),
                 by_identifier: self.flag(),
+                metadata: self.flag(),
             }),
             1 => ExprNode::Literal(self.literal()),
             2 => ExprNode::Star(Star {
@@ -383,6 +384,10 @@ impl Gen<'_> {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
             },
+            22 => ExprNode::WithMetadata {
+                expr: Arc::new(self.expr(d)),
+                metadata: krishiv_types::Metadata::with_comment(self.name()),
+            },
             _ => ExprNode::Subquery {
                 kind: match self.pick(3) {
                     0 => SubqueryKind::Scalar,
@@ -464,40 +469,6 @@ impl Gen<'_> {
 
     fn input(&mut self, depth: u8) -> Arc<LogicalPlan> {
         Arc::new(self.plan(depth))
-    }
-
-    fn stateful_map(&mut self, d: u8) -> crate::StatefulMap {
-        crate::StatefulMap {
-            input: self.input(d),
-            keys: self.exprs(),
-            initial_state: self.flag().then(|| crate::InitialState {
-                input: self.input(d),
-                keys: self.exprs(),
-            }),
-            udf: crate::PythonUdfRef {
-                name: self.name(),
-                version: u32::from(self.pick(5)),
-                eval_type: crate::PythonEvalType::TransformWithStateRow,
-                thread_safe: self.flag(),
-                deterministic: self.flag(),
-            },
-            output: self.many(1, 2, Gen::bound),
-            output_mode: if self.flag() {
-                crate::analyzer::OutputMode::Append
-            } else {
-                crate::analyzer::OutputMode::Update
-            },
-            kind: if self.flag() {
-                crate::StatefulKind::TransformWithState(crate::TimeMode::EventTime)
-            } else {
-                crate::StatefulKind::GroupState {
-                    state: DataType::Struct(krishiv_types::StructType::new([
-                        krishiv_types::StructField::new(self.name(), DataType::Long, self.flag()),
-                    ])),
-                    timeout: crate::GroupStateTimeout::ProcessingTime,
-                }
-            },
-        }
     }
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
@@ -801,7 +772,7 @@ impl Gen<'_> {
                 }),
             },
         };
-        LogicalPlan { node, origin }
+        LogicalPlan::new(node).with_origin(origin)
     }
 }
 
@@ -841,6 +812,9 @@ macro_rules! site {
         }
     };
 }
+
+// Below the macro, which it uses.
+mod stateful;
 
 fn other_type(t: &DataType) -> DataType {
     if *t == DataType::Integer {
@@ -1092,6 +1066,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             m_string(name, w) || m_expr(expr, w)
         }
         ExprNode::Alias { expr, name } => m_string(name, w) || m_expr(expr, w),
+        ExprNode::WithMetadata { expr, metadata } => {
+            site!(
+                w,
+                *metadata = if metadata.is_empty() {
+                    krishiv_types::Metadata::with_comment("c")
+                } else {
+                    krishiv_types::Metadata::empty()
+                }
+            );
+            m_expr(expr, w)
+        }
         ExprNode::StoredField { expr, comment } => {
             site!(
                 w,
@@ -1449,33 +1434,7 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             site!(w, udf.version += 1);
             m_plan(input, w) || m_exprs(keys, w) || output.iter_mut().any(|c| m_bound(c, w))
         }
-        PlanNode::StatefulMap(m) => {
-            site!(w, m.udf.version += 1);
-            site!(
-                w,
-                m.output_mode = match m.output_mode {
-                    crate::analyzer::OutputMode::Append => crate::analyzer::OutputMode::Update,
-                    _ => crate::analyzer::OutputMode::Append,
-                }
-            );
-            site!(
-                w,
-                m.kind = match m.kind {
-                    crate::StatefulKind::TransformWithState(crate::TimeMode::None) =>
-                        crate::StatefulKind::TransformWithState(crate::TimeMode::EventTime),
-                    _ => crate::StatefulKind::TransformWithState(crate::TimeMode::None),
-                }
-            );
-            if m.initial_state
-                .as_mut()
-                .is_some_and(|i| m_plan(&mut i.input, w) || m_exprs(&mut i.keys, w))
-            {
-                return true;
-            }
-            m_plan(&mut m.input, w)
-                || m_exprs(&mut m.keys, w)
-                || m.output.iter_mut().any(|c| m_bound(c, w))
-        }
+        PlanNode::StatefulMap(m) => stateful::mutate(m, w),
         PlanNode::CoGroupMap {
             left,
             right,

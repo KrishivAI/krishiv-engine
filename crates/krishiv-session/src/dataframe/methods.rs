@@ -20,6 +20,21 @@ fn names(cols: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 }
 
 impl DataFrame {
+    /// The metadata column `name` of this DataFrame (PySpark's `metadataColumn`), such as the
+    /// `_metadata` struct of a file source: never a data column, and found after a `select` that
+    /// left it out. Unlike in Spark, a file with a data column `_metadata` has no metadata column.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.table("t");
+    /// let paths = df.select([df.metadata_column("_metadata").get_field("file_path")]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn metadata_column(&self, name: &str) -> Column {
+        Column::metadata(name, self.id())
+    }
+
     fn column_names_op(&self, op: ColumnNamesOp) -> Self {
         self.derive(PlanNode::ColumnNames {
             input: Arc::clone(&self.plan),
@@ -101,6 +116,7 @@ impl DataFrame {
                 name: parse_attribute_name(event_time)?,
                 plan_id: None,
                 by_identifier: false,
+                metadata: false,
             }))),
             delay_ms,
         }))

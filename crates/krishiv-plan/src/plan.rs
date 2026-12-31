@@ -14,12 +14,15 @@ mod asof;
 mod compare;
 mod generator;
 mod join;
+mod keep;
 mod stateful;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 pub use join::{JoinCondition, JoinKind, JoinStrategy};
 pub use stateful::{GroupStateTimeout, InitialState, StatefulKind, StatefulMap, TimeMode};
 mod source;
+
+use keep::KeepAlive;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
@@ -92,6 +95,8 @@ pub struct LogicalPlan {
     pub node: PlanNode,
     /// Where it came from.
     pub origin: Origin,
+    /// See [`LogicalPlan::keeping`].
+    keep: KeepAlive,
 }
 
 /// What joins the parts of a qualified table-function name in
@@ -972,6 +977,7 @@ impl LogicalPlan {
         Self {
             node,
             origin: Origin::UNKNOWN,
+            keep: KeepAlive(None),
         }
     }
 

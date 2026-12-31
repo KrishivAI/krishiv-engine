@@ -192,6 +192,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
   `watermarks` are `EpochFacts::watermarks`.
+  A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
+  (`BatchSinkHook::call`), so its ack may hold a staged one; another sink's is still refused.
 - `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. Tells the loop which source each task reads (`LoopConfig::task_sources`), so
   `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`), and which of the query's

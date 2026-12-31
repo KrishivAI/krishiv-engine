@@ -55,13 +55,15 @@ pub enum Command {
     SessionClose,
     /// `ListActions` (no session; the actions this server serves).
     ListActions,
+    /// `DoExchange` of a table subscription.
+    Subscribe,
     /// Everything design §4.6 refuses.
     Unsupported,
 }
 
 impl Command {
     /// Every command, in label order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Handshake,
         Self::StatementQuery,
         Self::StatementUpdate,
@@ -82,6 +84,7 @@ impl Command {
         Self::SessionOptions,
         Self::SessionClose,
         Self::ListActions,
+        Self::Subscribe,
         Self::Unsupported,
     ];
 
@@ -109,6 +112,7 @@ impl Command {
             Self::SessionOptions => "session_options",
             Self::SessionClose => "session_close",
             Self::ListActions => "list_actions",
+            Self::Subscribe => "subscribe",
             Self::Unsupported => "unsupported",
         }
     }
