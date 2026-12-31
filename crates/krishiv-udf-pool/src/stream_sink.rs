@@ -46,6 +46,8 @@ struct Inner {
 struct State {
     /// The partitions that have a writer.
     tasks: BTreeSet<u32>,
+    /// Per epoch, the tasks that run no `write` for it (before the epoch has a writer).
+    idle: BTreeMap<EpochId, BTreeSet<u32>>,
     /// The epochs written and not yet committed.
     epochs: BTreeMap<EpochId, Epoch>,
 }
@@ -59,6 +61,8 @@ type Aborting = Shared<BoxFuture<'static, Result<()>>>;
 struct Epoch {
     writer: Opening,
     messages: BTreeMap<u32, StreamCommitMessage>,
+    /// Tasks without an input partition and without rows: they wrote nothing and have no message.
+    skipped: BTreeSet<u32>,
     /// Its abort, once it failed, awaited by every task that fails: nothing more of it is written or committed.
     aborting: Option<Aborting>,
 }
@@ -108,13 +112,26 @@ impl Inner {
     /// The writer of `epoch`, made by the first task that asks.
     fn opening(&self, epoch: EpochId) -> Opening {
         self.state(|s| {
+            let idle = s.idle.remove(&epoch);
             let entry = s.epochs.entry(epoch).or_insert_with(|| Epoch {
                 writer: self.instance.stream_writer(self.overwrite).shared(),
                 messages: BTreeMap::new(),
+                skipped: idle.unwrap_or_default(),
                 aborting: None,
             });
             entry.writer.clone()
         })
+    }
+
+    /// `partition` runs no `write` for `epoch`. An epoch no task writes has no writer and no commit,
+    /// as Spark runs no task for it.
+    fn skip(&self, partition: u32, epoch: EpochId) {
+        self.state(|s| {
+            match s.epochs.get_mut(&epoch) {
+                Some(e) => e.skipped.insert(partition),
+                None => s.idle.entry(epoch).or_default().insert(partition),
+            };
+        });
     }
 
     async fn write(&self, partition: u32, epoch: EpochId, rows: StreamWriteRows) -> Result<()> {
@@ -127,6 +144,7 @@ impl Inner {
             Ok(message) => self.state(|s| {
                 let open = s.epochs.get_mut(&epoch);
                 let e = open.filter(|e| e.aborting.is_none()).ok_or_else(aborted)?;
+                e.skipped.remove(&partition);
                 e.messages.insert(partition, message);
                 Ok(())
             }),
@@ -139,7 +157,8 @@ impl Inner {
         let aborting = self.state(|s| {
             let e = s.epochs.get_mut(&epoch)?;
             if e.aborting.is_none() {
-                let messages: Messages = s.tasks.iter().map(|t| e.messages.remove(t)).collect();
+                let wrote = s.tasks.iter().filter(|t| !e.skipped.contains(t));
+                let messages: Messages = wrote.map(|t| e.messages.remove(t)).collect();
                 e.aborting = Some(writer.abort(epoch.0, &messages).shared());
             }
             e.aborting.clone()
@@ -174,9 +193,11 @@ impl Inner {
     async fn commit(&self, through: EpochId) -> Result<StreamCommitOutcome> {
         loop {
             let next = self.state(|s| {
+                // Epochs no task wrote.
+                s.idle.retain(|epoch, _| *epoch > through);
                 let (epoch, e) = s.epochs.first_key_value()?;
-                let messages: Messages =
-                    s.tasks.iter().map(|t| e.messages.get(t).cloned()).collect();
+                let wrote = s.tasks.iter().filter(|t| !e.skipped.contains(t));
+                let messages: Messages = wrote.map(|t| e.messages.get(t).cloned()).collect();
                 let failed = e.aborting.is_some();
                 (*epoch <= through).then(|| (*epoch, e.writer.clone(), messages, failed))
             });
@@ -257,6 +278,17 @@ impl StreamSink for PythonStreamSink {
     }
 }
 
+fn prepared(sink_id: &SinkId, epoch: EpochId) -> PreparedTxn {
+    PreparedTxn {
+        sink_id: sink_id.clone(),
+        epoch,
+        generation: 0,
+        format_version: 0,
+        has_file_actions: false,
+        payload: TxnPayload::None,
+    }
+}
+
 fn aborted() -> KrishivError {
     internal("this batch of a Python data source was aborted")
 }
@@ -276,14 +308,15 @@ impl StreamSinkWriter for Task {
         let rows = std::mem::replace(&mut self.rows, self.sink.rows());
         Box::pin(async move {
             self.sink.write(self.partition, epoch, rows).await?;
-            Ok(PreparedTxn {
-                sink_id: self.sink.id.clone(),
-                epoch,
-                generation: 0,
-                format_version: 0,
-                has_file_actions: false,
-                payload: TxnPayload::None,
-            })
+            Ok(prepared(&self.sink.id, epoch))
         })
+    }
+
+    fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
+        if !self.rows.is_empty() {
+            return self.prepare(epoch);
+        }
+        self.sink.skip(self.partition, epoch);
+        Box::pin(ready(Ok(prepared(&self.sink.id, epoch))))
     }
 }

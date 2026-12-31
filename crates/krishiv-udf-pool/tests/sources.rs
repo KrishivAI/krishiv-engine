@@ -1124,6 +1124,32 @@ mod runtime {
     }
 
     #[test]
+    fn a_task_without_input_or_rows_writes_nothing_and_has_no_message() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let check = "assert (how, m) == ('commit', [\"False [Row(a=1, s='x')]\"]), (how, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
+        // The idle task first, before the epoch has a writer.
+        block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
+        block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        assert_eq!(
+            commit(&sink, 0).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
+        // An epoch no task writes runs no user code, so its commit does not reach the writer's check.
+        for task in &mut tasks {
+            block_on(task.prepare_unassigned(EpochId(1))).expect("idle");
+        }
+        assert_eq!(
+            commit(&sink, 1).expect("nothing to commit"),
+            StreamCommitOutcome::Committed
+        );
+    }
+
+    #[test]
     fn a_declined_or_unfinished_epoch_blocks_no_later_commit() {
         let Some(python) = python() else { return };
         let (_pool, udfs) = udfs(&python);

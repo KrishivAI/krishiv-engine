@@ -248,8 +248,8 @@ pub(crate) mod pool {
     use krishiv_connect::translate::parse_datatype_string;
     use krishiv_exec::SourceFilter;
     use krishiv_session::{
-        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, SourcePlanner,
-        SourceRead,
+        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, ReadStop,
+        SourcePlanner, SourceRead,
     };
     use krishiv_udf_pool::{SourceClass, SourceInstance, SourceReadLimits};
 
@@ -339,6 +339,15 @@ pub(crate) mod pool {
         fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
             let batches = self.read.open(partition, self.limits.clone())?;
             Ok(Box::new(block_on_stream(batches)))
+        }
+
+        fn open_stoppable(
+            &self,
+            partition: usize,
+        ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
+            let batches = self.read.open(partition, self.limits.clone())?;
+            let stop = batches.canceller().map(|c| Box::new(c) as ReadStop);
+            Ok((Box::new(block_on_stream(batches)), stop))
         }
     }
 }

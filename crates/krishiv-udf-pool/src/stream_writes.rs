@@ -196,6 +196,12 @@ impl StreamWriteRows {
         }
     }
 
+    #[cfg(feature = "streaming")]
+    /// Whether no row was pushed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.file.is_none()
+    }
+
     /// Adds the rows of `batch`, whose columns are the instance's schema in order. May write to disk, so it blocks
     /// for that long.
     ///

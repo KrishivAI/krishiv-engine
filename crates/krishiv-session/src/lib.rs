@@ -224,7 +224,9 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
-pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+pub use partitioned_source::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
