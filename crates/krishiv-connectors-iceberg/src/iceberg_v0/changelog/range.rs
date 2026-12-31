@@ -218,15 +218,8 @@ impl History {
     }
 }
 
-/// The changes of the snapshots `options` name, oldest first, without the `replace` ones.
-///
-/// By default as Spark: a delete manifest in one of the snapshots is refused, and every file
-/// comes whole. With `krishiv.read-delete-files` a snapshot that has delete files, or whose
-/// parent has, is diffed against its parent as [`super::file_changes`] does.
-///
-/// # Errors
-/// The errors of [`History::resolve`]; `KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES`; an expired
-/// parent whose deletes are needed; the errors of reading manifests.
+/// [`range_changes_up_to`] the current snapshot, for tests.
+#[cfg(test)]
 pub(in crate::iceberg_v0) async fn range_changes(
     table: &IcebergTable,
     options: &ChangelogOptions,
@@ -235,10 +228,17 @@ pub(in crate::iceberg_v0) async fn range_changes(
     range_changes_up_to(table, options, head).await
 }
 
-/// [`range_changes`] of the table when `head` was its current snapshot.
+/// The changes of the snapshots `options` name, oldest first, without the `replace` ones.
+///
+/// By default as Spark: a delete manifest in one of the snapshots is refused, and every file
+/// comes whole. With `krishiv.read-delete-files` a snapshot that has delete files, or whose
+/// parent has, is diffed against its parent as [`super::file_changes`] does.
+///
+/// The range is resolved as when `head` was the table's current snapshot.
 ///
 /// # Errors
-/// As [`range_changes`].
+/// The errors of [`History::resolve`]; `KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES`; an expired
+/// parent whose deletes are needed; the errors of reading manifests.
 pub(super) async fn range_changes_up_to(
     table: &IcebergTable,
     options: &ChangelogOptions,

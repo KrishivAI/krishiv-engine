@@ -42,11 +42,8 @@ struct Part {
     weight: i64,
 }
 
-/// The rows `changes` inserted and retracted, under the table's current schema whichever snapshot
-/// made them, as Spark's changelog scan reads them.
-///
-/// # Errors
-/// An unknown snapshot or parent; the errors of opening the two snapshots and of building the scans.
+/// [`snapshot_source_as`] under the current schema, for tests.
+#[cfg(test)]
 pub(in crate::iceberg_v0) async fn snapshot_source(
     table: &IcebergTable,
     changes: &SnapshotChanges,
@@ -56,10 +53,11 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
     snapshot_source_as(table, changes, read, config).await
 }
 
-/// [`snapshot_source`] with the rows in the schema of `read`.
+/// The rows `changes` inserted and retracted, under the schema of `read` whichever snapshot
+/// made them, as Spark's changelog scan reads them.
 ///
 /// # Errors
-/// As [`snapshot_source`].
+/// An unknown snapshot or parent; the errors of opening the two snapshots and of building the scans.
 pub(super) async fn snapshot_source_as(
     table: &IcebergTable,
     changes: &SnapshotChanges,

@@ -818,6 +818,31 @@ fn the_ancestors_are_sparks() {
     }
 }
 
+/// A struct inside a struct, read whole from the table, its changes and their view.
+#[test]
+fn a_nested_struct_of_the_changes_is_read() {
+    let mut lake = Lake::new();
+    let s = session(&lake.server, SparkProfile::V4_1, None);
+    lake.table(
+        &s,
+        "n",
+        "s STRUCT<i:STRUCT<x:INT,y:STRING>>",
+        &["INSERT INTO $t VALUES (named_struct('i', named_struct('x', 1, 'y', 'a')))"],
+    );
+    must(
+        &s,
+        "CALL o.system.create_changelog_view(table => 'db.n', changelog_view => 'nested')",
+    );
+    for from in ["o.db.n", "o.db.n.changes", "nested"] {
+        let rows = run(&s, &format!("SELECT s.i, s.i.x FROM {from}"));
+        assert_eq!(
+            json!(cells(&rows.unwrap())),
+            json!([[[1, "a"], 1]]),
+            "{from}"
+        );
+    }
+}
+
 /// `rows` without the pairs that only carry a row over to another file.
 fn net(rows: &[Vec<Value>]) -> BTreeSet<String> {
     let of = |r: &[Value], kind: &str| {

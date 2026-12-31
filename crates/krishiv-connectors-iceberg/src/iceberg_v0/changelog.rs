@@ -21,10 +21,12 @@ mod table_tests;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(test)]
 use iceberg::spec::Operation;
 use krishiv_common::error::KrishivError;
 
 use super::table::IcebergTable;
+#[cfg(test)]
 use crate::plan::snapshot::time_travel_error;
 use crate::plan::{DataFileEntry, TaskDeletes, VersionSpec};
 
@@ -78,6 +80,7 @@ type Files = BTreeMap<String, (Arc<DataFileEntry>, TaskDeletes)>;
 /// # Errors
 /// An unknown `to`; a `from` that is not `to` or one of its ancestors, or a history with an
 /// expired snapshot inside the range; the errors of planning a snapshot.
+#[cfg(test)]
 pub(super) async fn file_changes(
     table: &IcebergTable,
     from: Option<i64>,

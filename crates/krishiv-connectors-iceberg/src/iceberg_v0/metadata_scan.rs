@@ -29,7 +29,7 @@ use super::deletes::DELETE_FILE_CONCURRENCY;
 use super::metadata_files::{Entry, Layout};
 use super::metadata_tables::{MetadataTableKind, internal, metadata_schema};
 use super::table::{IcebergMetadata, IcebergTable, pinned_version};
-use super::types::{arrow_schema, spark_schema};
+use super::types::{plain_schema, spark_schema};
 use crate::plan::snapshot::{VersionSpec, time_travel_error};
 use crate::plan::version::{ReadDialect, ReadRequest, Selector};
 
@@ -158,7 +158,7 @@ impl MetadataTableProvider {
     ) -> Result<Self, KrishivError> {
         use MetadataTableKind as K;
         let metadata = table.table.metadata();
-        let schema = arrow_schema(&metadata_schema(metadata, kind)?)?;
+        let schema = plain_schema(&metadata_schema(metadata, kind)?)?;
         let units = match kind {
             K::Snapshots
             | K::History

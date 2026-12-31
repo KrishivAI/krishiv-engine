@@ -14,8 +14,9 @@ use arrow_schema::{DataType, Field, Fields, TimeUnit};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Map, Value, json};
 
-use super::metadata_tables::MetadataTableKind;
+use super::metadata_tables::{MetadataTableKind, metadata_schema};
 use super::oracle_tests::{Oracle, open_at};
+use super::types::arrow_schema;
 
 pub(super) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -276,7 +277,9 @@ fn every_metadata_table_is_what_spark_reads() {
                 }
             };
             compared += 1;
-            let ours = json!(iceberg_fields(batch.schema().fields()));
+            // The rows have no field ids; the schema they are made of has.
+            let schema = metadata_schema(oracle.table.table.metadata(), kind).unwrap();
+            let ours = json!(iceberg_fields(arrow_schema(&schema).unwrap().fields()));
             wrong.extend(difference(
                 &format!("{at} schema"),
                 &ours,

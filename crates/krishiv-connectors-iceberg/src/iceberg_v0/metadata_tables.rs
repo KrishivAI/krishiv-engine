@@ -31,7 +31,7 @@ use super::metadata_files::{Layout, all_manifests_schema};
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::storage::from_iceberg;
 use super::table::IcebergTable;
-use super::types::arrow_schema;
+use super::types::plain_schema;
 
 pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -203,7 +203,7 @@ pub(crate) fn record_batch(
     schema: &Schema,
     rows: Vec<Vec<Value>>,
 ) -> Result<RecordBatch, KrishivError> {
-    let arrow = arrow_schema(schema)?;
+    let arrow = plain_schema(schema)?;
     let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
     let columns = transpose(arrow.fields().len(), rows)?
         .into_iter()
