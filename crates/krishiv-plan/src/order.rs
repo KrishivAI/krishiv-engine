@@ -20,7 +20,8 @@ use crate::{
 /// - a registry function whose reviewed decision holds for its argument types
 ///   ([`OrderRule`](krishiv_functions::registry::OrderRule));
 /// - a native UDF, or a Python UDF called row by row. The other Python kinds see a whole batch,
-///   group or iterator, so how the rows were cut can show in their result.
+///   group or iterator, so how the rows were cut can show in their result. A WebAssembly UDF sees
+///   a whole batch too.
 ///
 /// `ansi` is the session's mode. A part pinned to ANSI mode ([`ResolvedExpr::EvalMode`]) makes the
 /// whole expression count as ANSI, the stricter side (a sum that overflows raises).
@@ -79,6 +80,9 @@ fn call_holds(f: &ResolvedFunction, raw_type: Option<&DataType>, ansi: bool) -> 
         FunctionId::PythonUdf { eval_type, .. } => {
             matches!(eval_type, PythonEvalType::ArrowBatched)
         }
+        // A module gets a whole batch of rows, and its instance keeps its memory from one batch to
+        // the next. Marked deterministic or not, its result can depend on both the order and the cut.
+        FunctionId::WasmUdf { .. } => false,
         FunctionId::Registry { name, .. } => {
             let types = match raw_type {
                 Some(t) => vec![t.clone()],

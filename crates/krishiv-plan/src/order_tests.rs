@@ -110,6 +110,19 @@ fn a_python_udf_holds_only_when_it_sees_one_row() {
     }
 }
 
+/// Its call is deterministic, and still sees a whole batch and the memory of the one before.
+#[test]
+fn a_wasm_udf_does_not_hold() {
+    let id = FunctionId::WasmUdf {
+        name: "f".to_owned(),
+        version: 1,
+        digest: [0; 32],
+    };
+    let f = function(id, vec![col(DataType::Long)], DataType::Long);
+    assert!(f.deterministic);
+    assert!(!order_insensitive(&call(f), false));
+}
+
 fn scan(source: ReadSource, version: Option<i64>) -> Repeatability {
     Scan {
         source,
