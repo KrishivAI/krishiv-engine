@@ -15,7 +15,7 @@ use super::{DeleteIndex, FileFormatKind, ScanPlan};
 pub(crate) fn snapshot() -> TableSnapshot {
     let field = |id, name: &str, ty| SchemaField {
         id,
-        path: ColumnPath::new([name]),
+        path: ColumnPath::new(name),
         ty,
     };
     let by_id = PartitionFieldInfo::new(
