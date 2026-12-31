@@ -402,6 +402,35 @@ fn weights_past_i64_are_weight_overflow() {
     assert!(error.to_string().contains("arr_0_0"), "{error}");
 }
 
+/// Review of #1799: a pair that one term inserts and another deletes is in neither snapshot, so it is not in the
+/// output; one the terms change by different amounts is there once, with its net weight.
+#[test]
+fn a_pair_two_terms_meet_is_returned_once_with_its_net_weight() {
+    let keys = [key("double", false)];
+    for (stored_copies, change, net) in [(1, -1, None), (3, -1, Some(2)), (1, 2, Some(3))] {
+        let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
+        let dr = prepare(&r, &[(Some(1.0), 2, stored_copies)], LateRetraction::Error);
+        join2(&mut l, &mut r, &PreparedDelta::default(), &dr).expect("joins");
+        let dl = prepare(&l, &[(Some(1.0), 1, 1)], LateRetraction::Error);
+        let dr = prepare(&r, &[(Some(1.0), 2, change)], LateRetraction::Error);
+        let out = join2(&mut l, &mut r, &dl, &dr).expect("joins");
+        let weights: Vec<i64> = out.iter().map(|row| row.weight).collect();
+        assert_eq!(weights, Vec::from_iter(net), "{stored_copies} {change}");
+    }
+}
+
+/// Two terms whose weights fit but whose sum does not are `KRISHIV_IVM_WEIGHT_OVERFLOW`.
+#[test]
+fn a_net_weight_past_i64_is_weight_overflow() {
+    let keys = [key("double", false)];
+    let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let dr = prepare(&r, &[(Some(1.0), 2, 1 << 61)], LateRetraction::Error);
+    join2(&mut l, &mut r, &PreparedDelta::default(), &dr).expect("joins");
+    let dl = prepare(&l, &[(Some(1.0), 1, 2)], LateRetraction::Error);
+    let dr = prepare(&r, &[(Some(1.0), 2, 1 << 61)], LateRetraction::Error);
+    assert_overflow(join2(&mut l, &mut r, &dl, &dr));
+}
+
 /// Review 0f02213b8 P3: sides with other key types or edges are refused before anything is integrated.
 #[test]
 fn sides_with_other_key_tuples_are_refused() {
