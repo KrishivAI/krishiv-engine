@@ -535,7 +535,7 @@ impl DeltaTable {
             &self.inner.engine,
             &self.inner.snapshot,
             stream,
-            self.inner.engine.table_root().as_str(),
+            self.name(),
         )
         .await
     }

@@ -437,7 +437,13 @@ fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
         append(&mut old, vec![1], 1).await.unwrap();
         let expires = json!({"delta.setTransactionRetentionDuration": "interval 7 days"});
         set_properties(dir.path(), &expires);
-        append(&mut old, vec![2], 2).await.unwrap_err();
+        // Named as the table, never by where it is stored.
+        let root = dir.path().file_name().unwrap().to_str().unwrap();
+        let named = |error: &KrishivError| {
+            let text = error.to_string();
+            assert!(text.contains("default.t") && !text.contains(root), "{text}");
+        };
+        named(&append(&mut old, vec![2], 2).await.unwrap_err());
         drop(old);
         for (stream, start) in [
             ("a", PushStart::New),
@@ -448,6 +454,7 @@ fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
             let error = refused.err().unwrap();
             let class = error.error_class();
             assert_eq!(class, ErrorClass::KrishivIngestMarkExpires, "{error}");
+            named(&error);
         }
         set_properties(dir.path(), &json!({}));
         let again = s.open_push(target("a"), schema(), PushStart::Resume).await;
