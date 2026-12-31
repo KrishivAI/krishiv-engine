@@ -5,7 +5,7 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory | postgres
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
 //!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
@@ -38,6 +38,13 @@
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 //! krishiv.catalog.default                = <name>
 //! ```
+//!
+//! `type = postgres` is a PostgreSQL database read through a platform: the `uri` is the platform's
+//! address for foreign databases (`http` only on this machine), the `warehouse` names the
+//! database's catalog there (`<workspace>/<catalog>`), and the platform hands out the database's
+//! address and password for each read. The platform decides who sees a table, so it must learn who
+//! asks: `auth = token` with `option.actAsUser = true`, or `auth = delegated`. It is read only and
+//! holds no files, so it takes no `storage` and no `allowConfigKeys`.
 //!
 //! `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 //! with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
@@ -134,6 +141,8 @@ pub enum CatalogType {
     Sqlite,
     /// An in-memory catalog.
     Memory,
+    /// A PostgreSQL database whose names and passwords a platform hands out (read only).
+    Postgres,
 }
 
 impl CatalogType {
@@ -147,6 +156,7 @@ impl CatalogType {
             Self::Glue => "glue",
             Self::Sqlite => "sqlite",
             Self::Memory => "memory",
+            Self::Postgres => "postgres",
         }
     }
 
@@ -158,6 +168,7 @@ impl CatalogType {
             "glue" => Self::Glue,
             "sql" | "sqlite" => Self::Sqlite,
             "memory" => Self::Memory,
+            "postgres" => Self::Postgres,
             _ => return None,
         })
     }
@@ -195,13 +206,14 @@ impl CatalogType {
             Self::Unity => &["write"],
             Self::Sqlite => &["catalogName"],
             Self::Memory => &[],
+            Self::Postgres => &["actAsUser"],
         }
     }
 
     fn needs_uri(self) -> bool {
         matches!(
             self,
-            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite
+            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite | Self::Postgres
         )
     }
 }
@@ -983,7 +995,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite, memory or postgres",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -1229,6 +1241,24 @@ fn decl(
             Some(set)
         }
     };
+    if kind == CatalogType::Postgres {
+        for f in ["storage", "allowConfigKeys"] {
+            if let Some((k, _)) = get(f) {
+                return Err(invalid(
+                    k,
+                    "",
+                    "a postgres catalog holds no files; this setting does not apply",
+                ));
+            }
+        }
+        check_postgres(
+            &key_of,
+            uri.as_deref(),
+            warehouse.as_deref(),
+            &auth,
+            &options,
+        )?;
+    }
     Ok(CatalogDecl {
         name: name.to_owned(),
         kind,
@@ -1243,6 +1273,65 @@ fn decl(
         allow_insecure,
         options,
     })
+}
+
+/// What a `postgres` catalog needs beyond the common rules (module docs). The answers of its `uri`
+/// hold database passwords, so plain `http` stays on this machine whatever `allowInsecure` says.
+fn check_postgres(
+    key_of: &dyn Fn(&str) -> String,
+    uri: Option<&str>,
+    warehouse: Option<&str>,
+    auth: &CatalogAuth,
+    options: &BTreeMap<String, String>,
+) -> Result<(), KrishivError> {
+    let uri = uri.unwrap_or_default();
+    if strip_prefix_ci(uri, "https://").is_none() && !is_loopback_uri(uri) {
+        return Err(invalid(
+            &key_of("uri"),
+            &shown_uri(uri),
+            "the uri of a postgres catalog must be https (http only to this machine)",
+        ));
+    }
+    if uri.contains(['@', '?', '#']) {
+        return Err(invalid(
+            &key_of("uri"),
+            &shown_uri(uri),
+            "the uri of a postgres catalog takes no user, query or fragment",
+        ));
+    }
+    // The parts become path segments of every call: none may name another path.
+    let warehouse_ok = warehouse.is_some_and(|w| {
+        w.split('/').count() == 2
+            && w.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
+    });
+    if !warehouse_ok {
+        return Err(invalid(
+            &key_of("warehouse"),
+            warehouse.unwrap_or_default(),
+            "a postgres catalog needs warehouse = <workspace>/<catalog>",
+        ));
+    }
+    let names_the_user = match auth {
+        CatalogAuth::Token(_) => options
+            .get("actAsUser")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        CatalogAuth::Delegated { .. } => true,
+        CatalogAuth::None | CatalogAuth::ClientCredentials { .. } => false,
+    };
+    if !names_the_user {
+        return Err(invalid(
+            &key_of("auth"),
+            auth.name(),
+            "a postgres catalog must tell the platform who asks: auth = token with \
+             option.actAsUser = true, or auth = delegated",
+        ));
+    }
+    Ok(())
 }
 
 /// The `auth = delegated` fields (§3.3).

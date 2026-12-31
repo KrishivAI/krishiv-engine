@@ -7,13 +7,14 @@ use krishiv_io::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::*;
 
-const ALL: [CatalogType; 6] = [
+const ALL: [CatalogType; 7] = [
     CatalogType::IcebergRest,
     CatalogType::Hive,
     CatalogType::Unity,
     CatalogType::Glue,
     CatalogType::Sqlite,
     CatalogType::Memory,
+    CatalogType::Postgres,
 ];
 
 fn parse(pairs: &[(&str, &str)], mode: DeclMode) -> Result<CatalogDeclarations, KrishivError> {
@@ -1123,4 +1124,84 @@ fn option_write_is_a_unity_option_and_no_memory_option() {
         DeclMode::Embedded,
     );
     assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
+}
+
+const POSTGRES: [(&str, &str); 6] = [
+    ("krishiv.catalog.shop.type", "postgres"),
+    (
+        "krishiv.catalog.shop.uri",
+        "https://platform.example.com/internal/compute/v1/foreign/",
+    ),
+    ("krishiv.catalog.shop.warehouse", "ws-1/shop"),
+    ("krishiv.catalog.shop.auth", "token"),
+    ("krishiv.catalog.shop.token", "env:PLATFORM_TOKEN"),
+    ("krishiv.catalog.shop.option.actAsUser", "true"),
+];
+
+/// [`POSTGRES`] with `field` set to `value`, or removed.
+fn postgres_with(field: &str, value: Option<&str>) -> Result<CatalogDeclarations, KrishivError> {
+    let key = format!("krishiv.catalog.shop.{field}");
+    let pairs = POSTGRES
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k != key)
+        .chain(value.map(|v| (key.as_str(), v)));
+    CatalogDeclarations::parse(pairs, DeclMode::Server, &ALL, None)
+}
+
+#[test]
+fn a_postgres_catalog_names_the_platform_and_the_person() {
+    let decl = &parse(&POSTGRES, DeclMode::Server).unwrap().catalogs[0];
+    assert_eq!(decl.kind, CatalogType::Postgres);
+    assert_eq!(decl.kind.name(), "postgres");
+    assert_eq!(decl.warehouse.as_deref(), Some("ws-1/shop"));
+    assert_eq!(decl.declared_hosts(), ["platform.example.com"]);
+
+    for (field, value, reason) in [
+        ("uri", None, "needs a uri"),
+        (
+            "uri",
+            Some("https://u:pw@p.example.com/f/"),
+            "takes no user",
+        ),
+        (
+            "uri",
+            Some("https://p.example.com/f/?token=pw"),
+            "takes no user",
+        ),
+        ("warehouse", None, "<workspace>/<catalog>"),
+        ("warehouse", Some("shop"), "<workspace>/<catalog>"),
+        ("warehouse", Some("ws-1/.."), "<workspace>/<catalog>"),
+        ("warehouse", Some("ws-1/shop/x"), "<workspace>/<catalog>"),
+        ("warehouse", Some("ws-1/sh%2Fop"), "<workspace>/<catalog>"),
+        ("option.actAsUser", None, "who asks"),
+        ("option.actAsUser", Some("false"), "who asks"),
+        ("option.write", Some("true"), "has no option `write`"),
+        ("storage", Some("vended"), "holds no files"),
+        ("allowConfigKeys", Some("s3.endpoint"), "holds no files"),
+    ] {
+        let error = postgres_with(field, value).unwrap_err().to_string();
+        assert!(error.contains(reason), "{field}={value:?}: {error}");
+        assert!(!error.contains("pw"), "{field}={value:?}: {error}");
+    }
+}
+
+#[test]
+fn a_postgres_catalog_uses_plain_http_only_on_this_machine() {
+    let parse_uri = |uri: &str, insecure: &str| {
+        let key = "krishiv.catalog.shop.uri";
+        let pairs = POSTGRES
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != key)
+            .chain([(key, uri), ("krishiv.catalog.shop.allowInsecure", insecure)]);
+        CatalogDeclarations::parse(pairs, DeclMode::Server, &ALL, None)
+    };
+    parse_uri("http://127.0.0.1:8080/foreign/", "true").unwrap();
+    // The common rule: a server never uses http unasked.
+    parse_uri("http://127.0.0.1:8080/foreign/", "false").unwrap_err();
+    let error = parse_uri("http://platform.example.com/foreign/", "true")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("must be https"), "{error}");
 }
