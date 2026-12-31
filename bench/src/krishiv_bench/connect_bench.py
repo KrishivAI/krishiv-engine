@@ -194,9 +194,15 @@ def produced(query: Any, rate: int) -> int:
 
 
 def finish(query: Any, seconds: float = 600) -> None:
-    """Waits for a query that ends on its own."""
-    if not query.awaitTermination(seconds):
-        raise TimeoutError(f"the stream did not end after {seconds:.0f} s")
+    """Waits for a query that ends on its own. The limit of ``awaitTermination`` is the server's: one that does not
+    answer at all must not hold the run either."""
+
+    def ended() -> bool:
+        if not query.awaitTermination(seconds):
+            raise TimeoutError(f"the stream did not end after {seconds:.0f} s")
+        return True
+
+    wait_for(ended, seconds, "the stream did not end")
 
 
 def check_running(queries: list) -> None:
@@ -253,15 +259,16 @@ def wait_for(done, seconds: float, what: str, pause: float = 0.2) -> None:
         time.sleep(pause)
 
 
-def committed(spark: Any, sink: str) -> int:
-    """Different rows in the sink so far: a row written again is no progress. A read that fails raises: a count of 0
-    would pass old rows off as new ones."""
-    return spark.read.parquet(f"{sink}/out").select("id").distinct().count()
+def committed(spark: Any, sink: str, until: float) -> int:
+    """Different rows in the files of the sink written up to ``until``: a row written again is no progress. The count
+    may run later than ``until``. A read that fails raises: a count of 0 would pass old rows off as new ones."""
+    rows = spark.read.parquet(f"{sink}/out").selectExpr("id", "unix_micros(_metadata.file_modification_time) AS at")
+    return rows.where(f"at <= {int(until * 1e6)}").select("id").distinct().count()
 
 
 def has_output(spark: Any, sink: str) -> bool:
     try:
-        return committed(spark, sink) > 0
+        return committed(spark, sink, time.time()) > 0
     except Exception:  # no metadata log yet
         return False
 
@@ -286,12 +293,13 @@ def written_after(spark: Any, sink: str, since: float) -> float | None:
     return None if first is None else first / 1e6
 
 
-def kill_and_restart(driver: SparkDriver) -> float:
-    """Kills the engine's container, starts it again and opens a new session. Returns when the kill was done."""
+def kill_and_restart(driver: SparkDriver) -> tuple[float, float]:
+    """Kills the engine's container and starts it again with a new session. Returns when the kill began and ended."""
     name = driver.engine.container
     check_owns(name, driver.engine.remote)
+    began = time.time()  # the clock of the files' modification times
     subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True)
-    killed = time.time()  # the clock of the files' modification times
+    killed = time.time()
     subprocess.run(["docker", "start", name], check=True, capture_output=True)
     old, driver.engine.spark = driver.engine.spark, None
 
@@ -307,7 +315,7 @@ def kill_and_restart(driver: SparkDriver) -> float:
         stop(old)  # or PySpark keeps the dead session as its default, which getOrCreate hands out
     if proc := getattr(driver.engine, "_p", None):
         proc.check()  # the restarted server is another process: measure that one
-    return killed
+    return began, killed
 
 
 def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: float, tag: str) -> dict[str, Any]:
@@ -359,12 +367,13 @@ def stream_case(
 
     def window() -> tuple[int, int]:
         """The rows the producer and the consumer moved in ``seconds``."""
-        early = committed(driver.engine.spark, sink)
-        first = produced(queries[0], rate)  # next to the sleep: a batch that ends during a count is not in the window
+        first, start = produced(queries[0], rate), time.time()
         time.sleep(seconds)
-        sent = produced(queries[0], rate) - first
+        sent, end = produced(queries[0], rate) - first, time.time()
         check_running(queries)
-        return sent, committed(driver.engine.spark, sink) - early  # before the drain, which writes what was left
+        # Counted after the window, by the times of the files: what is written during a count is in neither number.
+        early = committed(driver.engine.spark, sink, start)
+        return sent, committed(driver.engine.spark, sink, end) - early
 
     wait_for(lambda: has_output(driver.engine.spark, sink), 120, "no output")
     moved = [window()]
@@ -372,14 +381,14 @@ def stream_case(
     if op == "recovery":
         acked = produced(queries[0], rate)
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
-        killed = kill_and_restart(driver)
+        began_kill, killed = kill_and_restart(driver)
         queries.clear()
         start()
         resumed = [query.id for query in queries] == ids
 
         def recovered() -> bool:
             if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed)):
-                extra["recovery_s"] = at - killed
+                extra["recovery_s"] = at - began_kill  # from the failure; new files only after it
             # past the batch that is only sent again: the producer has new rows of its own
             return "recovery_s" in extra and produced(queries[0], rate) > acked
 

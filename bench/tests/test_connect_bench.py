@@ -71,6 +71,8 @@ class Chain:
                 return Chain(self.spark, self.sql, self.source, unique=True)
             if name == "where":
                 self.spark.selected.append(args[0])
+                if args[0].startswith("at "):
+                    return Chain(self.spark, self.sql, self.source)
                 if args[0].startswith("id < "):
                     self.spark.bound = int(args[0].removeprefix("id < "))
                     return Chain(self.spark, source="produced")
@@ -184,7 +186,7 @@ def servers(monkeypatch):
 
     def restart(driver):
         driver.engine.spark.killed = True
-        return time.time()
+        return time.time(), time.time()
 
     monkeypatch.setattr(connect_bench, "kill_and_restart", restart)
     return statements
@@ -396,7 +398,7 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     checked = []
     target.engine._p = SimpleNamespace(check=lambda: checked.append(True))
     began = time.time()
-    assert began <= connect_bench.kill_and_restart(target) <= time.time()
+    assert began <= (found := connect_bench.kill_and_restart(target))[0] <= found[1] <= time.time()
     assert [c[1] for c in calls[2:]] == ["port", "kill", "start"]
     assert target.engine.spark is session
     assert checked == [True]
@@ -409,7 +411,7 @@ def test_waiting_gives_up():
     broken = SimpleNamespace(read=None)
     assert not connect_bench.has_output(broken, "/x")
     with pytest.raises(AttributeError):
-        connect_bench.committed(broken, "/x")
+        connect_bench.committed(broken, "/x", 0.0)
 
 
 def test_a_query_that_does_not_stop_is_left_after_a_minute(monkeypatch):
@@ -480,8 +482,8 @@ def test_a_query_that_does_not_end_fails_the_case(servers):
 
 
 def test_no_new_file_is_no_recovery_yet():
-    none = SimpleNamespace(collect=lambda: [[None]])
-    sink = SimpleNamespace(selectExpr=lambda _: none)
+    sink = SimpleNamespace(collect=lambda: [[None]])
+    sink.selectExpr = sink.where = sink.join = sink.select = lambda *_: sink
     spark = SimpleNamespace(read=SimpleNamespace(parquet=lambda _: sink))
     assert connect_bench.written_after(spark, "/x", 0.0) is None
     assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0) is None
@@ -549,5 +551,19 @@ def test_half_of_an_odd_window_is_rounded_up(servers, monkeypatch, end, status):
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))
     rows = iter((1, 10, 40))  # first output, then both ends of the window
-    monkeypatch.setattr(connect_bench, "committed", lambda spark, sink: next(rows))
+    monkeypatch.setattr(connect_bench, "committed", lambda *_: next(rows))
     assert connect_bench.kafka_case(fake, "delay", 60, 10, 5.0, "s")["status"] == status
+
+
+def test_a_server_that_does_not_answer_does_not_hold_the_drain():
+    release = threading.Event()
+    query = SimpleNamespace(awaitTermination=lambda _: release.wait())
+    with pytest.raises(TimeoutError, match="did not end"):
+        connect_bench.finish(query, 0.05)
+    release.set()
+
+
+def test_the_sink_rows_of_a_window_are_those_of_its_files():
+    spark = FakeSpark()
+    connect_bench.committed(spark, "/x", 2.0)
+    assert spark.selected[-1] == "at <= 2000000"
