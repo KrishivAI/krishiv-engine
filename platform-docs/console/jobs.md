@@ -157,12 +157,14 @@ one call, in the order asked. Runs you may not read are left out.
 
 ## What a run cost
 
-> **Draft.** An install cannot set rates for its compute sizes yet, so `cost` is always `null`. The console does not
-> show it.
+A run's page shows **Cost** when the operator has set a rate for each size that ran
+([cost rates](../reference/settings.md#cost-rates)). It is at the rates set now, in the
+currency's smallest unit (cents for euros).
 
 `GET /api/v1/w/{ws}/runs` and `GET /api/v1/w/{ws}/runs/{run}` answer `cost` for each run: the whole running time of the
 run's own job compute, and the run's queries' share of other computes, at the operator's rates of today. It is in the
-smallest unit of the operator's currency. Whoever may read the run sees it, including the part from a shared compute.
+smallest unit of the currency that `currency` names. Whoever may read the run sees it, including the part from a shared
+compute.
 
 `cost` grows until the usage hours are final. It is `null` when a size that ran has no rate, when nothing is charged to
 the run yet, from 35 days after the run was queued, and in the answer to a change such as a cancel.

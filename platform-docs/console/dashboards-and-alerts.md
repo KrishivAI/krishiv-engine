@@ -103,9 +103,8 @@ somebody saved in the meantime, nothing is restored, and the history shows their
 
 ## Alerts
 
-> **Draft.** The `platformd` binary serves alerts, but does not check them on a schedule yet. Until it does, an alert
-> is checked only when somebody opens it and chooses **Evaluate now**. Nothing is sent when an alert's state changes,
-> because there are no notification destinations yet.
+> **Draft.** Nothing is sent when an alert's state changes, because there are no notification destinations yet. Open the
+> alert to see its state.
 
 ### Make an alert
 
@@ -142,7 +141,18 @@ turned on.
 Only the person an alert runs as can turn it on again. If someone else edits and saves it, it runs as them from then
 on, and they can turn it on.
 
-**Evaluations** lists the evaluations that were recorded, newest first.
+**Evaluations** lists the evaluations that were recorded, newest first. The newest 1,000 of an alert are kept, for at
+most 30 days.
+
+### On its schedule
+
+The server checks an alert that is turned on every so many minutes, and starts at most about 10 seconds late when the
+workspace has fewer than four checks under way. Before each check it asks whether the person the alert runs as may still
+use the compute. If not, nothing runs, and the alert shows Error with `KRISHIV_ALERT_RUN_AS_REFUSED`. A check that takes
+longer than 15 minutes is stopped and shows Error with `KRISHIV_ALERT_TIMED_OUT`.
+
+The query of each check is in the query history, with its text, as a query of the person the alert runs as. The alert
+keeps the error class of a failed check and not the engine's message.
 
 ### Evaluate now
 
@@ -157,7 +167,7 @@ for this limit is not in the audit log; an evaluation that starts is.
 
 An evaluation uses the alert's compute. If the compute has stopped because it was idle, the evaluation starts it, and it
 is billed while it runs. If a person stopped the compute, or it reached its spending cap, the query does not run, and
-**Evaluate now** says why.
+the alert, or **Evaluate now**, says why.
 
 ## From the API
 

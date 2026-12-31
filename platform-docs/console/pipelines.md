@@ -140,6 +140,18 @@ version before. **Edit from this version** opens the editor with those files; no
 | Replaced | A later version was deployed |
 | Differs from the engine | The tables were changed outside the pipeline since the deploy |
 
+## Triggered and continuous
+
+A **triggered** pipeline runs when you start it or on its schedule, then stops. A **continuous** pipeline runs all the
+time. Continuous runs are not available yet: **Settings** shows the choice, turned off.
+
+A continuous pipeline will filter and reshape the rows of one source and append them to an Iceberg table. Counts,
+deduplication (`DISTINCT`) and joins need a materialized view with a triggered run.
+
+The page of a continuous run says since when it runs and how often the pipeline was started again in the last hour. When its
+compute does not answer, the run waits until that compute is confirmed stopped, and whoever may stop the compute gets a
+link to it.
+
 ## Check the data
 
 A file under `checks/` states what the rows of a dataset should be. It is read when you deploy, and open Spark ignores

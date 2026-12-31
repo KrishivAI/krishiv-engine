@@ -94,6 +94,7 @@ The three `KRISHIV_OBJECT_STORE_STS_` settings are refused unless the key mode i
 | `KRISHIV_COMPUTES_LOCAL_LOG_WRITER` | not set: output goes to files in the member's directory | The program that takes a member's output |
 | `KRISHIV_COMPUTES_LOCAL_ENGINE_CATALOGS` | `false` | Give members the workspace's catalogs |
 | `KRISHIV_COMPUTES_LOCAL_ENGINE_STATEMENTS` | `false` | Needs `..._ENGINE_CATALOGS=true`. Leave it off where jobs read or write workspace catalogs |
+| `KRISHIV_COMPUTES_LOCAL_ENGINE_PIPELINES` | `false` | Needs `..._ENGINE_CATALOGS=true` and an engine of 0.4.0 or later: members check pipelines whose state is in the workspace's own folder |
 
 The Compose form sets ports 8480 to 8499, which is room for ten members.
 
@@ -125,7 +126,35 @@ ready for use: [Kubernetes](../operations/kubernetes.md) says what is missing.
 ## The settings file
 
 `KRISHIV_PLATFORMD_CONFIG` is the path of `platformd.toml`. Its sections `[admission]`, `[jobs]` and `[limits]` are
-described in [What an install starts](install.md#computes).
+described in [What an install starts](install.md#computes), and `[compute]` here.
+
+### Cost rates
+
+The `[compute]` section says what an hour of each compute size costs. With it, usage, job runs and budgets show a cost
+beside the hours. Without it they show hours only.
+
+```toml
+[compute]
+currency = "EUR"
+
+[compute.cost_per_hour]
+XS = 30
+S = 60
+M = 120
+L = 240
+XL = 480
+```
+
+| Key | Meaning |
+|---|---|
+| `currency` | Three capital letters, such as `EUR`. Needed when there are rates |
+| `cost_per_hour.<size>` | The cost of one hour of one compute of that size, in the smallest unit of the currency (cents for `EUR`): a whole number from 0 to 1,000,000,000. `0` means free |
+
+A size may be left out. The cost of anything that ran on it is then unknown, never zero, and the answers name the size.
+A budget in cost needs a rate for every size.
+
+`platformd` reads the file when it starts, and costs are worked out when they are read. A new rate therefore also
+changes what past hours cost.
 
 ## Development
 

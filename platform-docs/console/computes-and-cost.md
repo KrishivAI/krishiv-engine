@@ -137,8 +137,11 @@ rule as the forecast on **Budgets**. It appears once the month has enough days t
 rate for every size that ran. If a rate is missing, the page names the sizes. The API gives the same figure with
 `GET /api/v1/w/{ws}/usage/forecast`.
 
-> **Draft.** Cost needs a rate for each compute size, and `platformd` has no setting for rates yet. Until then the
-> pages show hours and no cost, and a budget can only be in core hours.
+The operator sets the currency and the cost of one hour of each compute size
+([cost rates](../reference/settings.md#cost-rates)). The console shows cost in the currency's smallest unit (cents
+for euros) and does not name the currency yet; the API's answers do, in `currency`. Cost is at the rates set now, so
+changing a rate changes past figures too. A figure that used a size with no rate has no cost. Without rates the pages
+show hours only, and a budget can only be in core hours.
 
 ## Budgets
 
