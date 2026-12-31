@@ -6,8 +6,8 @@
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
 //!   the snapshot read becomes the version (the current snapshot, or the one an `AS OF` clause or a
 //!   name such as `t.branch_x` picks, `iceberg_read.rs`).
-//!   Read restrictions and server-side planning are refused by the client before anything is
-//!   returned.
+//!   Read restrictions become the table's row filter and column masks (`declared/restrictions.rs`),
+//!   and one that is not understood refuses the table. Server-side planning is refused by the client.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
 //!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
@@ -48,7 +48,7 @@ use async_trait::async_trait;
 
 use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, ConfigValue};
 use krishiv_common::error::{
-    ErrorClass, KrishivError, KrishivIcebergCommitStateUnknown,
+    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergCommitStateUnknown,
     KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature, SchemaNotFound,
     TableOrViewAlreadyExists,
 };
@@ -61,7 +61,9 @@ use krishiv_connectors_iceberg::{
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableRead;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
+use krishiv_plan::analyzer::{
+    BoxFuture, NameForm, StoredView, TableIdent, TableMeta, TableRestrictions, ViewDraft,
+};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
@@ -76,10 +78,12 @@ use super::iceberg_read::{
     LastPart, base_table, describe, is_writable, metadata_table_refused, write_branch,
 };
 use super::rest_views::{self, RestViewWrite};
+use super::restrictions;
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
+use crate::iceberg_rest::restrictions::{ReadRestrictions, Refused};
 use crate::iceberg_rest::signer::RestSigner;
 use crate::iceberg_rest::types::error_model;
 use crate::iceberg_rest::{
@@ -130,6 +134,8 @@ fn unsupported(feature: String) -> KrishivError {
 #[derive(Debug)]
 struct Loaded {
     metadata: IcebergMetadata,
+    /// What the catalog restricts for the caller this was loaded for; `None` when nothing.
+    restrictions: Option<Restricted>,
     metadata_location: String,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
@@ -142,6 +148,47 @@ struct Loaded {
     endpoint_warned: AtomicBool,
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
+}
+
+/// The read restrictions of a `loadTable` answer, with the part of its metadata that says which columns they mean.
+struct Restricted {
+    read: ReadRestrictions,
+    /// `schemas` (`schema` in format version 1) of the table metadata.
+    schemas: serde_json::Value,
+}
+
+impl std::fmt::Debug for Restricted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Restricted").finish_non_exhaustive()
+    }
+}
+
+impl Restricted {
+    /// The restrictions of `found`; `None` when there are none.
+    ///
+    /// # Errors
+    /// [`Refused`] for restrictions Krishiv does not apply in full.
+    fn of(found: &LoadedTable) -> Result<Option<Self>, Refused> {
+        let read = found.restrictions.clone()?;
+        if read.is_empty() {
+            // The two readings of the field must agree: never drop what one of them flags.
+            return if found.restricted {
+                Err(Refused("read restrictions that read as none"))
+            } else {
+                Ok(None)
+            };
+        }
+        let mut schemas = serde_json::Map::new();
+        for key in ["schemas", "schema"] {
+            if let Some(v) = found.metadata.get(key) {
+                schemas.insert(key.to_owned(), v.clone());
+            }
+        }
+        Ok(Some(Self {
+            read,
+            schemas: serde_json::Value::Object(schemas),
+        }))
+    }
 }
 
 mod create;
@@ -239,7 +286,7 @@ impl RestCatalog {
         selector: Option<Selector>,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let Some((meta, spec)) = describe(
+        let Some((mut meta, spec, schema_id)) = describe(
             &self.name,
             namespace,
             name,
@@ -252,6 +299,11 @@ impl RestCatalog {
             return Ok(None);
         };
         let relation = self.relation(namespace, name);
+        if let Some(r) = &loaded.restrictions {
+            let policy = restrictions::bind(&r.read, &r.schemas, schema_id, &meta.columns)
+                .map_err(|why| self.refused_restrictions(namespace, name, why))?;
+            meta.restrictions = Some(TableRestrictions::new(policy));
+        }
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
         let branch = write_branch(&meta, read);
@@ -337,7 +389,7 @@ impl RestCatalog {
         let drops = self.vended.drops();
         let epoch_before = self.epoch.load(Ordering::SeqCst);
         let Some(found) = self
-            .blocking(move |c| c.load_table_as(&who, &ns, &table))
+            .blocking(move |c| c.load_restricted_table_as(&who, &ns, &table, None))
             .await?
         else {
             return Ok(None);
@@ -379,6 +431,8 @@ impl RestCatalog {
         let Some(metadata_location) = found.metadata_location.clone() else {
             return Err(self.fault(&what, "a table without a metadata location (staged)"));
         };
+        let restrictions = Restricted::of(&found)
+            .map_err(|why| self.refused_restrictions(namespace, name, why))?;
         let signing = asks_for_signing(&found);
         let config = |key| found.config.get(key).map(|v| v.expose_secret().to_owned());
         let signer = (config("s3.signer.uri"), config("s3.signer.endpoint"));
@@ -393,6 +447,7 @@ impl RestCatalog {
             })?;
         Ok(Loaded {
             metadata,
+            restrictions,
             metadata_location,
             signing,
             signer,
@@ -471,6 +526,16 @@ impl RestCatalog {
             .map(quoted)
             .collect::<Vec<_>>()
             .join(".")
+    }
+
+    /// The refusal of `name`, whose restrictions are not applied in full; `why` is fixed text.
+    fn refused_restrictions(&self, namespace: &[String], name: &str, why: Refused) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: self.relation(namespace, name),
+            feature: format!("Iceberg REST read restrictions ({why})"),
+        }
+        .into()
     }
 
     /// A catalog fault for `what`: `detail` is Krishiv's own fixed text, in the log and in the error's reason
@@ -861,6 +926,12 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
+        // A procedure or `ALTER TABLE` reads and rewrites rows and statistics the caller may not see.
+        if loaded.restrictions.is_some() {
+            return Err(unsupported(format!(
+                "an Iceberg procedure or ALTER TABLE on the table {relation}, whose reads the catalog restricts"
+            )));
+        }
         if loaded.signing {
             return Err(unsupported(format!(
                 "an Iceberg procedure or ALTER TABLE on the REST table {relation} with remote signing"
@@ -1471,7 +1542,7 @@ impl RestCommitTransport for RestCommitter {
             Snapshots::Refs
         };
         let loaded = off_workers(move || {
-            client.load_table_snapshots_as(&caller, &ns, &table, Some(snapshots))
+            client.load_restricted_table_as(&caller, &ns, &table, Some(snapshots))
         })
         .await
         .map_err(|_| {
@@ -1566,6 +1637,7 @@ mod endpoint_tests {
                 config: map(credentials),
             }],
             restricted: false,
+            restrictions: Ok(crate::iceberg_rest::restrictions::ReadRestrictions::default()),
         }
     }
 

@@ -644,6 +644,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<DeclaredTarget, KrishivError> {
         let target = self.load_declared_target(parts, env).await?;
+        crate::access::refuse_restricted_target(self, &target.meta)?;
         let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
         if settings != TableRead::Current {
             let audited = self.load_declared_as(parts, &settings, env).await?;
@@ -682,6 +683,7 @@ impl Session {
     ) -> Result<MvTarget, KrishivError> {
         let env = self.query_env();
         let loaded = self.load_declared_target(parts, &env).await?;
+        crate::access::refuse_restricted_target(self, &loaded.meta)?;
         let key = DeclaredKey::of(&loaded.meta);
         env.catalog.open_write_target(&key).await?;
         let provider = env
@@ -767,6 +769,9 @@ impl Session {
                 &analysis.env,
             )
             .await?;
+        if !matches!(insert, DeclaredMode::Append) {
+            crate::access::refuse_restricted_target(self, &loaded.meta)?;
+        }
         // The rows follow the columns of `target`; a table whose columns changed since then
         // (a concurrent schema change) would take them in another order.
         refuse_changed_columns(

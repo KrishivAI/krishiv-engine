@@ -145,6 +145,36 @@ pub struct TableMeta {
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+    /// What the catalog itself lets this reader see of it (Iceberg REST `read-restrictions`);
+    /// `None` when it restricts nothing. Resolve applies it to every read, together with the
+    /// session policy's answer; it is part of the table so that no caller can take one without
+    /// the other.
+    pub restrictions: Option<TableRestrictions>,
+}
+
+/// The row filter and column masks a catalog answered with a table, for the reader it was loaded
+/// for. Its `Debug` text shows neither, as an error or a log may print a [`TableMeta`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct TableRestrictions(Arc<RowColumnPolicy>);
+
+impl TableRestrictions {
+    /// `policy`, over the columns of the table it comes with.
+    #[must_use]
+    pub fn new(policy: RowColumnPolicy) -> Self {
+        Self(Arc::new(policy))
+    }
+
+    /// The filter and the masks.
+    #[must_use]
+    pub fn policy(&self) -> &RowColumnPolicy {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for TableRestrictions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TableRestrictions").finish_non_exhaustive()
+    }
 }
 
 impl TableMeta {
@@ -577,6 +607,32 @@ pub struct RowColumnPolicy {
     pub column_masks: BTreeMap<String, Arc<Expr>>,
 }
 
+impl RowColumnPolicy {
+    /// This policy narrowed by `next`: filters combined with AND (this one first), masks merged;
+    /// `None` when one column gets two different masks, which is a denial of the read.
+    #[must_use]
+    pub fn narrowed(mut self, next: Self) -> Option<Self> {
+        self.row_filter = match (self.row_filter.take(), next.row_filter) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            (Some(a), Some(b)) => Some(Arc::new(Expr::function(
+                "and",
+                vec![(*a).clone(), (*b).clone()],
+            ))),
+            (a, b) => a.or(b),
+        };
+        for (column, mask) in next.column_masks {
+            match self.column_masks.get(&column) {
+                Some(m) if *m != mask => return None,
+                Some(_) => {}
+                None => {
+                    self.column_masks.insert(column, mask);
+                }
+            }
+        }
+        Some(self)
+    }
+}
+
 /// An access decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -923,6 +979,7 @@ impl MemoryCatalog {
             canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
+            restrictions: None,
             column_comments: BTreeMap::new(),
         };
         self.tables.insert((namespace, ident.name), meta);

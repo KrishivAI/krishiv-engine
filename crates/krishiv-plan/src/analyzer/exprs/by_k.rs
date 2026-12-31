@@ -19,7 +19,7 @@ impl Resolver<'_> {
             return None;
         };
         if !(f.unqualified().is_some()
-            || super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
+            || super::super::bind::is_builtin_qualifier(&f.qualifier, self.qualifier_profile()))
             || f.distinct
         {
             return None;

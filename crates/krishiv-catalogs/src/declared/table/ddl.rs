@@ -211,7 +211,9 @@ impl CallerWrite for RestCatalog {
                 // Spark looks for the table before it looks at what the statement asks for.
                 Err(error) if mode == CreateMode::IgnoreIfExists => {
                     let found = self
-                        .blocking(move |c| c.load_table_as(&who, &namespace, &table))
+                        .blocking(move |c| {
+                            c.load_restricted_table_as(&who, &namespace, &table, None)
+                        })
                         .await?;
                     return found.map_or(Err(error), |_| Ok(false));
                 }

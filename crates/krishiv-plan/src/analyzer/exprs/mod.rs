@@ -585,7 +585,10 @@ impl Resolver<'_> {
                     // ...) runs the UDF.
                     let hof = |f: &FunctionCall| {
                         (f.unqualified().is_some()
-                            || super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
+                            || super::bind::is_builtin_qualifier(
+                                &f.qualifier,
+                                self.qualifier_profile(),
+                            ))
                         .then(|| super::hof::Hof::of(&f.name))
                         .flatten()
                     };
@@ -730,8 +733,10 @@ impl Resolver<'_> {
                 let name;
                 let lookup: &[String] = if super::bind::is_session_qualifier(&f.qualifier)
                     || (!f.qualifier.is_empty()
-                        && !super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
-                {
+                        && !super::bind::is_builtin_qualifier(
+                            &f.qualifier,
+                            self.qualifier_profile(),
+                        )) {
                     let mut parts = f.qualifier.clone();
                     parts.push(f.name.clone());
                     name = parts;

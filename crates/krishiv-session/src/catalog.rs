@@ -1147,6 +1147,7 @@ impl QueryCatalog {
             canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: file_metadata(&table.provider),
+            restrictions: None,
             column_comments: table
                 .columns
                 .iter()
@@ -1230,6 +1231,7 @@ impl QueryCatalog {
                 canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
+                restrictions: None,
                 column_comments: BTreeMap::new(),
             }));
         }
@@ -1315,6 +1317,7 @@ impl QueryCatalog {
             canonical: Canonical::Current,
             kind,
             file_metadata,
+            restrictions: None,
             column_comments: BTreeMap::new(),
         }))
     }

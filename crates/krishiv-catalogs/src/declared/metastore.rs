@@ -789,6 +789,7 @@ mod tests {
                     canonical: krishiv_plan::Canonical::Current,
                     kind: TableKind::Table,
                     file_metadata: FileMetadata::None,
+                    restrictions: None,
                     column_comments: BTreeMap::new(),
                 },
                 format: MetastoreFormat::Parquet,

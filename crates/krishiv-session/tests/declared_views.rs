@@ -87,6 +87,7 @@ impl Catalog for Lake {
                     canonical: Canonical::Current,
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
+                    restrictions: None,
                     column_comments: Default::default(),
                 }),
             )

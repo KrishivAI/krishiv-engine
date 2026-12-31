@@ -488,6 +488,7 @@ fn convert(
             canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
+            restrictions: None,
             column_comments: comments,
         },
         format,

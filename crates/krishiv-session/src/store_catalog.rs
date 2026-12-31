@@ -201,6 +201,7 @@ impl StoreCatalog {
                 TableKind::Table
             },
             file_metadata: crate::catalog::file_metadata(&table.provider),
+            restrictions: None,
             column_comments: table
                 .columns
                 .iter()

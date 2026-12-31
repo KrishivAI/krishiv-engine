@@ -26,6 +26,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
 - `src/sigv4.rs` AWS SigV4 signing for Glue and Iceberg REST
 - `src/glue/` the AWS Glue Data Catalog read-only client
+- `src/iceberg_rest/restrictions.rs` `ReadRestrictions`, a `loadTable` answer's `read-restrictions`; `src/declared/restrictions.rs` `bind`, from them to the row filter and masks of one read
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory

@@ -15,6 +15,8 @@ use krishiv_common::secret::SecretString;
 use serde_json::{Map, Value};
 
 use super::error::RestError;
+#[cfg(feature = "session")]
+use super::restrictions::{ReadRestrictions, Refused};
 
 fn protocol(what: &str) -> RestError {
     RestError::Protocol(what.to_owned())
@@ -266,6 +268,10 @@ pub struct LoadedTable {
     pub storage_credentials: Vec<StorageCredential>,
     /// Whether `read-restrictions` is present and imposes something (a row filter, or column projections).
     pub restricted: bool,
+    /// Those restrictions, or what in them Krishiv does not apply. `restricted` is the wider test: a table it does
+    /// not flag has none here.
+    #[cfg(feature = "session")]
+    pub(crate) restrictions: Result<ReadRestrictions, Refused>,
 }
 
 /// Whether a `ReadRestrictions` value imposes anything. Per the spec, a missing or empty object, no projections
@@ -290,6 +296,8 @@ impl LoadedTable {
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
         let mut m = object(v, "the load-table result")?;
         let restricted = restricts(m.get("read-restrictions"));
+        #[cfg(feature = "session")]
+        let restrictions = ReadRestrictions::from_json(m.get("read-restrictions"));
         let metadata = m
             .remove("metadata")
             .ok_or_else(|| protocol("the load-table result has no metadata"))?;
@@ -313,6 +321,8 @@ impl LoadedTable {
             storage_credentials: storage_credentials(m.remove("storage-credentials"))?,
             metadata,
             restricted,
+            #[cfg(feature = "session")]
+            restrictions,
         })
     }
 }

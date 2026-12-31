@@ -98,6 +98,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
+- `src/access/guarded_write.rs` the write guards of filtered reads and of tables whose catalog restricts reads
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`

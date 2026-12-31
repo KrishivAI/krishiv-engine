@@ -1592,7 +1592,7 @@ async fn load(
             }
             // A scan resolved before this analysis carries no barrier: a filtered or masked
             // reader must read the table by name, which Resolve guards (E14). Fail closed.
-            if b.policies.contains_key(&securable) {
+            if b.policies.contains_key(&securable) || meta.restrictions.is_some() {
                 let (refused, privilege) = &b.securables[securable];
                 return Err(AnalysisError::new(
                     super::access::insufficient_permissions(&ctx.principal, refused, *privilege),

@@ -190,7 +190,7 @@ pub use catalog::{
     Inputs, MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion, Principal, PrincipalKind,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta, pin_without_time_travel,
+    TableMeta, TableRestrictions, pin_without_time_travel,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_views::{

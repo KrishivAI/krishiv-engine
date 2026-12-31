@@ -16,7 +16,7 @@ use krishiv_common::PrincipalKey;
 use krishiv_types::DataType;
 
 use super::AnalysisError;
-use super::catalog::RowColumnPolicy;
+use super::catalog::{RowColumnPolicy, TableRestrictions};
 use super::exprs::Bound;
 use super::ops::col_expr;
 use super::resolve::{Env, Rel, Resolver};
@@ -28,21 +28,28 @@ use crate::{BoundColumn, PlanNode};
 
 impl Resolver<'_> {
     /// `rel`, the read of [`super::bind::Bindings::securables`] entry `securable`, under its row
-    /// filter and column masks if the policy answered any; `rel` itself otherwise.
+    /// filter and column masks if the policy answered any, or the catalog did with the table
+    /// (`restrictions`); `rel` itself otherwise. With both, a row passes both filters, and a column
+    /// both mask differently is a denial.
     pub(super) fn guard(
         &mut self,
         origin: Origin,
         rel: Rel,
         securable: usize,
+        restrictions: Option<&TableRestrictions>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
-        let Some(policy) = self.b.policies.get(&securable).cloned() else {
-            return Ok(rel);
+        let policy = match (self.b.policies.get(&securable), restrictions) {
+            (None, None) => return Ok(rel),
+            (Some(p), None) => Some((**p).clone()),
+            (None, Some(r)) => Some(r.policy().clone()),
+            (Some(p), Some(r)) => (**p).clone().narrowed(r.policy().clone()),
         };
         let (table, privilege) = self.b.securables[securable].clone();
         // Any failure, the expressions' own errors included, is the same refusal: an error
         // naming a column or a value of the policy would show its text to the reader.
-        let guarded = self.apply_policy(origin, &rel, &policy, env).ok().flatten();
+        let guarded =
+            policy.and_then(|policy| self.apply_policy(origin, &rel, &policy, env).ok().flatten());
         let Some(inner) = guarded else {
             self.ctx
                 .policy
@@ -74,9 +81,6 @@ impl Resolver<'_> {
         securable: usize,
         options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
     ) -> Result<(), AnalysisError> {
-        if !self.b.policies.contains_key(&securable) {
-            return Ok(());
-        }
         let feed = options.iter().any(|(k, v)| {
             (k.eq_ignore_ascii_case("readChangeFeed") || k.eq_ignore_ascii_case("readChangeData"))
                 && !v
@@ -158,6 +162,17 @@ impl Resolver<'_> {
         Ok(Some(self.projection(origin, &cur, exprs, out)))
     }
 
+    /// The profile that says what `builtin` qualifies: the session's, but 4.2 at least inside a
+    /// policy expression, whose calls all carry the qualifier so that only a built-in answers.
+    /// Which built-ins there are is still the session's profile's to say.
+    pub(super) fn qualifier_profile(&self) -> super::SparkProfile {
+        if self.in_policy {
+            self.ctx.profile.max(super::SparkProfile::V4_2)
+        } else {
+            self.ctx.profile
+        }
+    }
+
     /// `e` resolved over `rel`'s columns alone, every call a built-in's.
     fn policy_expr(
         &mut self,
@@ -203,8 +218,8 @@ impl Resolver<'_> {
 /// `e` with every call qualified `system.builtin`, so no temporary, session or catalog
 /// function of the reader's session can answer a name the policy calls (a SQL function's body
 /// is inlined and would leave no call to refuse after resolution); `None` if a call names
-/// another qualifier or `e` holds a subquery. On a profile before Spark 4.2 a qualified call
-/// does not resolve, so the read is refused (fail closed).
+/// another qualifier or `e` holds a subquery. The qualifier reaches the built-ins on every profile
+/// here, also before Spark 4.2, where a query's does not ([`Resolver::qualifier_profile`]).
 fn builtin_calls_only(e: &Arc<Expr>) -> Option<Arc<Expr>> {
     Arc::clone(e)
         .transform_up(&mut |x: Arc<Expr>| match &x.node {

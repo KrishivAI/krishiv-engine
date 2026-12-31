@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/suggest.rs` the edit-distance ranking of `UNRESOLVED_COLUMN` proposals
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
+- `src/analyzer/row_policy.rs` puts a read's row filter and masks (the access policy's and `TableMeta::restrictions`, both apply) under a `SecurityBarrier`
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
 - `src/analyzer/field_transform.rs` `FieldTransform`, `TransformArg`, `WriteOrderField`: the transforms of partition field and write order changes
@@ -113,7 +114,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `semantic_key` (Spark's `semanticEquals`: commutative operands sorted, `a > b` as `b < a`); a memo keyed by
   address must never see an expression that is dropped (`group_substitute` keys probes with a fresh memo).
 - `src/order.rs` `order_insensitive` (an expression gives the same value for every order of its input rows) and `Scan::repeatability` (`Pinned`, `IfUnchanged`, `NotRepeatable`): the inputs to re-running one lost task. Nothing reads them yet.
-- Security barrier (E14, design `P3-E14-security-barrier.md`): `PlanNode::SecurityBarrier { input, policy }` has its input's rows and attribute ids; `PolicyRef` (`barrier.rs`) is the securable, the `PrincipalKey` and the policy version, and two barriers are equal only with equal references and inputs. `leakproof(e, ansi)` (`raises.rs`) is `runs_on_any_row` and every call declared (`Builtin::leakproof`, the registry's `FunctionDef::leakproof`): a declaration is a security decision, separate from the never-raises list. Nothing places a barrier yet (`AllowWith` stays refused until P5-T045).
+- Security barrier (E14, design `P3-E14-security-barrier.md`): `PlanNode::SecurityBarrier { input, policy }` has its input's rows and attribute ids; `PolicyRef` (`barrier.rs`) is the securable, the `PrincipalKey` and the policy version, and two barriers are equal only with equal references and inputs. `leakproof(e, ansi)` (`raises.rs`) is `runs_on_any_row` and every call declared (`Builtin::leakproof`, the registry's `FunctionDef::leakproof`): a declaration is a security decision, separate from the never-raises list. `analyzer/row_policy.rs` places one over each read with a row filter or masks.
 - `serde_json` is a normal dependency (ADR 0028), used only by `analyzer/table_change_json.rs`; every artifact already links it.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.

@@ -44,7 +44,7 @@ pub(crate) use write_target::WriteTargetPolicy;
 pub use analysis_stage::{AnalysisStage, StageWatch};
 use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
-pub(crate) use guarded_write::refuse_guarded_write;
+pub(crate) use guarded_write::{refuse_guarded_write, refuse_restricted_target};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::same_place;

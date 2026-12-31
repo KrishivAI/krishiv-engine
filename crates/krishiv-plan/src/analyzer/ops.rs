@@ -176,7 +176,11 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
-        self.refuse_guarded_change_feed(p.origin, *securable, options)?;
+        let restrictions = meta.restrictions.clone();
+        let guarded = restrictions.is_some() || self.b.policies.contains_key(securable);
+        if guarded {
+            self.refuse_guarded_change_feed(p.origin, *securable, options)?;
+        }
         let mut parts = meta.ident.parts();
         // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
         // catalog's identifier folds them: the scan keeps the spelling written.
@@ -235,11 +239,11 @@ impl Resolver<'_> {
         let mut rel = self.make(p.origin, node, out, &[]);
         let securable = *securable;
         // A guarded read has no hidden `_metadata`: nothing below a barrier is reachable by name.
-        if !self.b.policies.contains_key(&securable) {
+        if !guarded {
             self.with_metadata_column(&mut rel, meta.file_metadata, &qual);
         }
         let rel = self.pad_char_columns(rel, p.origin)?;
-        self.guard(p.origin, rel, securable, env)
+        self.guard(p.origin, rel, securable, restrictions.as_ref(), env)
     }
 
     /// `rel`, a scan of a file source, with the hidden `_metadata` column of

@@ -762,6 +762,72 @@ impl RestClient {
         snapshots: Option<Snapshots>,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, &mut None, namespace, table, snapshots)
+            .and_then(|loaded| self.unrestricted(namespace, table, loaded))
+    }
+
+    /// `loaded`, unless the catalog restricts what the caller may read of it: whoever asked does not apply that.
+    fn unrestricted(
+        &self,
+        namespace: &[String],
+        table: &str,
+        loaded: Option<LoadedTable>,
+    ) -> Result<Option<LoadedTable>, KrishivError> {
+        match loaded {
+            Some(t) if t.restricted => Err(self.unsupported_table(
+                &relation(namespace, Some(table)),
+                "Iceberg REST read restrictions",
+            )),
+            other => Ok(other),
+        }
+    }
+
+    /// `KRISHIV_CATALOG_TABLE_UNSUPPORTED` for the table `what`, in Krishiv's own text (the analyzer shows it, unlike
+    /// a provider's failure).
+    fn unsupported_table(&self, what: &str, feature: &str) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: what.to_owned(),
+            feature: feature.to_owned(),
+        }
+        .into()
+    }
+
+    /// [`load_table_snapshots_as`](Self::load_table_snapshots_as) for a caller that applies the answer's
+    /// [`LoadedTable::restrictions`], or that shows nothing of the table (a commit, a credential). Restrictions
+    /// Krishiv does not apply in full are refused here.
+    ///
+    /// # Errors
+    /// As [`load_table_as`](Self::load_table_as).
+    #[cfg(feature = "session")]
+    pub(crate) fn load_restricted_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        snapshots: Option<Snapshots>,
+    ) -> Result<Option<LoadedTable>, KrishivError> {
+        self.load_table_with(caller, &mut None, namespace, table, snapshots)
+            .and_then(|loaded| self.understood(namespace, table, loaded))
+    }
+
+    /// `loaded`, unless its restrictions are not all understood.
+    #[cfg(feature = "session")]
+    fn understood(
+        &self,
+        namespace: &[String],
+        table: &str,
+        loaded: Option<LoadedTable>,
+    ) -> Result<Option<LoadedTable>, KrishivError> {
+        match &loaded {
+            Some(LoadedTable {
+                restrictions: Err(why),
+                ..
+            }) => Err(self.unsupported_table(
+                &relation(namespace, Some(table)),
+                &format!("Iceberg REST read restrictions ({why})"),
+            )),
+            _ => Ok(loaded),
+        }
     }
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
@@ -775,9 +841,11 @@ impl RestClient {
         table: &str,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, table_token, namespace, table, None)
+            .and_then(|loaded| self.understood(namespace, table, loaded))
     }
 
-    /// The one `loadTable` request: `table_token` as [`load_table_for`](Self::load_table_for), `snapshots` as
+    /// The one `loadTable` request. It does not look at the read restrictions: each caller does.
+    /// `table_token` as [`load_table_for`](Self::load_table_for), `snapshots` as
     /// [`load_table_snapshots_as`](Self::load_table_snapshots_as).
     fn load_table_with(
         &self,
@@ -815,24 +883,12 @@ impl RestClient {
         let Some(loaded) = run().map_err(self.fail(&what))? else {
             return Ok(None);
         };
-        // Krishiv's own text (the analyzer shows it, unlike a provider's failure).
-        let unsupported = |feature: &str| -> KrishivError {
-            KrishivCatalogTableUnsupported {
-                catalog: quoted(&self.name),
-                relation_name: what.clone(),
-                feature: feature.to_owned(),
-            }
-            .into()
-        };
-        if loaded.restricted {
-            return Err(unsupported("Iceberg REST read restrictions"));
-        }
         if loaded
             .config
             .get("scan-planning-mode")
             .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
         {
-            return Err(unsupported("Iceberg REST server-side scan planning"));
+            return Err(self.unsupported_table(&what, "Iceberg REST server-side scan planning"));
         }
         self.check_locations(&what, &loaded)?;
         Ok(Some(loaded))

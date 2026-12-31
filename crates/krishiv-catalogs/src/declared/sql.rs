@@ -601,7 +601,7 @@ impl CallerCatalog for SqlCatalog {
                     LastPart::Selector(s) => (found, parent.to_vec(), table.to_owned(), Some(s)),
                 }
             };
-            let Some((meta, spec)) = describe(
+            let Some((meta, spec, _)) = describe(
                 &self.inner.name,
                 &namespace,
                 &name,
