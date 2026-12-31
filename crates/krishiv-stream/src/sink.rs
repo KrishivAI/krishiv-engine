@@ -13,6 +13,7 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::marked::MarkedSink;
 
 /// Which staged objects of a sink a recovery deletes: those of a writer in `writers`, of a
 /// generation before `generation`, in an epoch above `committed_through`, that are neither in
@@ -21,6 +22,8 @@ use crate::context::StreamTaskContext;
 pub struct StagedCleanup<'a> {
     /// The generation that recovers.
     pub generation: u32,
+    /// Its writer id, which a sink that fences older runs stores in its target.
+    pub writer: WriterId,
     /// The newest epoch the sink is known to have committed.
     pub committed_through: Option<EpochId>,
     /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.
@@ -59,6 +62,12 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
     /// # Errors
     /// When the writer cannot be built.
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>>;
+
+    /// The sink's transactional side, when it is exactly-once by committing in its tasks: its
+    /// tasks then write through [`MarkedSink::task_writer`], never through [`Self::writer`].
+    fn marks(&self) -> Option<&dyn MarkedSink> {
+        None
+    }
 
     /// Commits lake-commit group `key.c` as one table commit, merged by output mode. Idempotent by
     /// the stored mark of (query id, sink id): a no-op when it is `>= c`, otherwise only the txns

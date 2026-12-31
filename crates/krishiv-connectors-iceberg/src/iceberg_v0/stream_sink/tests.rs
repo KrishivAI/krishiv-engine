@@ -143,6 +143,7 @@ impl Fixture {
         let sink_id = SinkId::default_single();
         let cleanup = StagedCleanup {
             generation,
+            writer: WRITER,
             committed_through: committed_through.map(EpochId),
             floor: None,
             keep,

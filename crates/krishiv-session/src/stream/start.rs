@@ -7,15 +7,19 @@ use std::sync::{Arc, OnceLock};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
+use krishiv_common::config::STREAM_DELIVERY;
+use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
+use krishiv_stream::delivery::{SINK_DELIVERY_OPTION, requested_delivery, requested_delivery_key};
+use krishiv_stream::guarantee::{Guarantee, effective, resolve, source_may_lose};
 use krishiv_stream::lower::{SourceBinding, lower};
+use krishiv_stream::sink::Delivery;
 use krishiv_stream::sinks::console::ConsoleSink;
 use krishiv_stream::sinks::foreach::{
     ForeachBatchFn, ForeachBatchSink, ForeachFactory, ForeachSink, ForeachWriter,
@@ -27,6 +31,7 @@ use krishiv_stream::sources::socket::SocketSource;
 use krishiv_stream::trigger::StreamTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, StreamSource, WriterId};
 use krishiv_types::stream::{SinkId, SourceId};
+use krishiv_types::{DataType, StructType};
 
 use super::StreamingQuery;
 use super::env::Reported;
@@ -34,11 +39,11 @@ use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
+use crate::stream_sinks::StreamSinkFactory;
 use crate::stream_target::StreamWrite;
-use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
-/// Where a query writes. Each of these takes a temporary checkpoint folder when the query names none.
+/// Where a query writes. All but a connector's sink take a temporary checkpoint folder when the query names none.
 #[derive(Clone)]
 pub(crate) enum Target {
     Memory,
@@ -48,6 +53,11 @@ pub(crate) enum Target {
     ForeachBatch(BatchFunction),
     /// `to_table`, resolved when the query starts.
     Table(String),
+    /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
+    #[cfg(feature = "jdbc")]
+    Postgres,
+    /// The sink of a registered connector.
+    Connector(Arc<dyn StreamSinkFactory>),
 }
 
 /// The caller's `foreach_batch` function.
@@ -56,7 +66,7 @@ pub(crate) type BatchFunction =
 
 impl Target {
     /// Spark's name of the sink.
-    pub(crate) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Memory => "memory",
             Self::Console => "console",
@@ -64,6 +74,9 @@ impl Target {
             Self::Foreach(_) => "foreach",
             Self::ForeachBatch(_) => "foreachBatch",
             Self::Table(_) => "table",
+            #[cfg(feature = "jdbc")]
+            Self::Postgres => crate::jdbc_stream::POSTGRESQL,
+            Self::Connector(factory) => factory.name(),
         }
     }
 }
@@ -87,6 +100,8 @@ pub(crate) struct Request {
 
 /// Starts the query of `df`. Runs on the session's executor.
 pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
+    #[cfg(feature = "jdbc")]
+    let mut request = request;
     let session = df.session.clone();
     let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
@@ -105,10 +120,17 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     }
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
+    let (requested, asked_by) = requested(&session, &request.options)?;
+    let exactly_once = requested == Some(Guarantee::ExactlyOnce);
+    if exactly_once {
+        check_exactly_once(&analysis.analyzed.plan, &request.trigger, asked_by)?;
+    }
     let mut facts = None;
+    let mut may_lose = false;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
         let (binding, found, description) = source(&session, scan)?;
         facts = Some((found, description));
+        may_lose = source_may_lose(&*binding.source);
         Ok(binding)
     })?;
     let (facts, described) =
@@ -133,19 +155,34 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
+    #[cfg(feature = "jdbc")]
+    if matches!(request.target, Target::Postgres) {
+        let root = match &checkpoint {
+            Checkpoint::At(root) => Some(root),
+            Checkpoint::Temporary => None,
+        };
+        let (target, used) =
+            crate::jdbc_stream::prepare(&session, &analysis, request.mode, &request.options, root)
+                .await?;
+        request.target = target;
+        uses.extend(used);
+    }
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
     let (sink_name, sink_counts) = described_sink(&request.target);
     let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
-    // A replayed epoch finds its mark in the table; the other sinks write it again.
-    let guarantee = if table.is_some() {
-        DeliveryGuarantee::ExactlyOnce
-    } else {
-        DeliveryGuarantee::AtLeastOnce
+    let (sink, delivery) = match table {
+        // A replayed epoch finds its mark in the table.
+        Some(table) => (table_sink(table), Delivery::ExactlyOnce),
+        None => sink(&session, &request, &schema, exactly_once, restoring)?,
     };
-    let sink = match table {
-        Some(table) => table_sink(table),
-        None => sink(&session, &request, &schema, restoring)?,
+    let guarantee = resolve(requested, &effective([may_lose], delivery))
+        .map_err(|unmet| unmet.into_error(asked_by))?;
+    let plan_identity = match &request.target {
+        // A replay writes the same rows only from the same plan.
+        Target::Connector(_) => krishiv_plan_codec::identity(&plan)
+            .map_err(|e| crate::partitions::internal(e.to_string()))?,
+        _ => Vec::new(),
     };
     let query = run::start(
         &session.state,
@@ -155,9 +192,10 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             source: facts,
             limit: ReadLimit::SourceDefault,
             sink,
-            guarantee,
+            guarantee: guarantee.into(),
             trigger: request.trigger,
             plan: plan.to_string(),
+            plan_identity,
             checkpoint,
             rights,
             reported,
@@ -171,6 +209,62 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         session.state.cache.forget_view(&name, case_sensitive);
     }
     Ok(query)
+}
+
+/// The query's columns, as a connector's sink checks them.
+fn struct_type(schema: &SchemaRef) -> Result<StructType, KrishivError> {
+    match DataType::from_arrow(&arrow_schema::DataType::Struct(schema.fields().clone()))? {
+        DataType::Struct(columns) => Ok(columns),
+        other => Err(crate::partitions::internal(format!(
+            "a query's columns read as the type {other}"
+        ))),
+    }
+}
+
+/// The guarantee the query is asked for (none is `auto`), and the option or key that asks.
+fn requested(
+    session: &Session,
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<(Option<Guarantee>, &'static str), KrishivError> {
+    let option: BTreeMap<String, OptionValue> = options
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(SINK_DELIVERY_OPTION))
+        .map(|(_, value)| (SINK_DELIVERY_OPTION.to_owned(), value.clone()))
+        .collect();
+    let option = plain(&option)?;
+    let conf: BTreeMap<String, String> = session
+        .conf()
+        .get(STREAM_DELIVERY.key)
+        .map(|value| (STREAM_DELIVERY.key.to_owned(), value))
+        .into_iter()
+        .collect();
+    Ok((
+        requested_delivery(&conf, &option)?.map(Guarantee::from),
+        requested_delivery_key(&conf, &option),
+    ))
+}
+
+/// A plan or trigger whose replay may write other rows cannot be exactly once. `asked_by` is the option or key that
+/// asks for it.
+fn check_exactly_once(
+    plan: &Plan,
+    trigger: &StreamTrigger,
+    asked_by: &str,
+) -> Result<(), KrishivError> {
+    let cause = if matches!(trigger, StreamTrigger::Continuous { .. }) {
+        "a continuous trigger commits rows before the epoch's end is recorded"
+    } else if !plan_is_deterministic(plan.root()) {
+        "the query has a nondeterministic expression, so a replay can give other rows"
+    } else {
+        return Ok(());
+    };
+    Err(KrishivStreamDeliveryUnsupported {
+        effective: format!("`{}`", Guarantee::AtLeastOnce.name()),
+        expected: format!("`{}`", Guarantee::ExactlyOnce.name()),
+        reason: format!("`{asked_by}` asks for it; {cause}"),
+        fix: format!("Change the query, or set `{asked_by}` to `at_least_once`."),
+    }
+    .into())
 }
 
 /// The temporary view a memory query's rows are read by, with every refusal
@@ -364,7 +458,7 @@ fn columns(
 }
 
 /// Spark's name for the sink of a request, and whether progress reports count its rows.
-fn described_sink(target: &Target) -> (&'static str, bool) {
+fn described_sink(target: &Target) -> (&str, bool) {
     match target {
         Target::Memory => ("MemorySink", true),
         // Spark prints these two with a JVM object hash or the writer, which have no meaning here.
@@ -373,6 +467,9 @@ fn described_sink(target: &Target) -> (&'static str, bool) {
         Target::Noop => ("NoopTable", true),
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
         Target::Table { .. } => ("Table", true),
+        #[cfg(feature = "jdbc")]
+        Target::Postgres => (target.name(), true),
+        Target::Connector(factory) => (factory.description(), true),
     }
 }
 
@@ -381,10 +478,13 @@ fn sink(
     session: &Session,
     request: &Request,
     schema: &SchemaRef,
+    exactly_once: bool,
     restoring: Option<String>,
-) -> Result<SinkFactory, KrishivError> {
+) -> Result<(SinkFactory, Delivery), KrishivError> {
     let id = SinkId::default_single();
-    Ok(match request.target.clone() {
+    // The built-in sinks have a temporary checkpoint, so none promises more than this.
+    let mut delivery = Delivery::AtLeastOnceBatch;
+    let factory: SinkFactory = match request.target.clone() {
         Target::Memory => {
             let tables = Arc::clone(&session.state.streams.tables);
             let name = request.name.clone().unwrap_or_default();
@@ -432,7 +532,27 @@ fn sink(
                 "the table `{name}` of a streaming query was not opened"
             )));
         }
-    })
+        #[cfg(feature = "jdbc")]
+        Target::Postgres => {
+            return Err(crate::partitions::internal(
+                "the postgresql sink was not checked before it was made".into(),
+            ));
+        }
+        Target::Connector(factory) => {
+            let mut options = request.options.clone();
+            options.retain(|key, _| {
+                !key.eq_ignore_ascii_case("checkpointLocation")
+                    && !key.eq_ignore_ascii_case(SINK_DELIVERY_OPTION)
+            });
+            let columns = struct_type(schema)?;
+            factory.check(&options, &columns)?;
+            let deps = session.runtime().stream_sinks.deps();
+            let sink = factory.build(id, &options, &columns, exactly_once, deps)?;
+            delivery = sink.delivery();
+            Box::new(move |_, _| Ok(sink))
+        }
+    };
+    Ok((factory, delivery))
 }
 
 /// The sink of an opened table, for the run that has its id and its writer token.

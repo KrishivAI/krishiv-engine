@@ -117,13 +117,15 @@ fn data_files(dir: &Path) -> BTreeSet<PathBuf> {
     found
 }
 
-/// The error a query ended with.
-fn ended(query: &StreamingQuery) -> KrishivError {
+/// Waits for `query` to end with `STREAM_FAILED`, which quotes its cause: a text with `cause` in it.
+fn assert_ended_by(query: &StreamingQuery, cause: &str) {
     let done = block_on(query.await_termination_timeout(Duration::from_secs(60)));
-    match done {
+    let e = match done {
         Err(e) => e,
         Ok(ended) => panic!("ended: {ended}, without an error"),
-    }
+    };
+    assert_eq!(e.error_class().name(), "STREAM_FAILED", "{e}");
+    assert!(e.to_string().contains(cause), "{e}");
 }
 
 #[test]
@@ -157,11 +159,7 @@ fn a_run_that_ends_between_prepare_and_commit_loses_and_repeats_nothing() {
     let (server, _state) = catalog(&table, &[Fault::Answer, Fault::RefusedWithClass]);
     let s = session(&server, true);
     let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
-    let e = ended(&query);
-    assert!(
-        e.to_string().contains("lease") || e.error_class().name() == LEASE_LOST,
-        "{e}"
-    );
+    assert_ended_by(&query, LEASE_LOST);
     let committed = added(&s, None, 1);
     assert_evens(&committed);
     // The refused commit's files stay: the checkpoint names them.
@@ -212,10 +210,9 @@ fn a_deployment_with_an_older_token_is_refused_by_the_table() {
 
     let s = deployed("4");
     let query = start(&evens(&s), older.path(), "lake.db.t", &[]).unwrap();
-    let e = ended(&query);
-    assert_eq!(
-        e.error_class().name(),
-        "KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN"
+    assert_ended_by(
+        &query,
+        "it has the writer token 4, and the table has already seen 5",
     );
     assert_eq!(added(&s, None, 3), written);
 }

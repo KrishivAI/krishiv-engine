@@ -552,6 +552,7 @@ fn config() -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
         destructive_hold_back: false,
         released: crate::ReleasedThrough::default(),
     }

@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_common::secret::OptionValue;
+use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     AggregatePlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
@@ -51,11 +51,33 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     Ok(to_message(plan)?.encode_to_vec())
 }
 
+/// Bytes that tell two plans apart and are never decoded: [`encode`], but a
+/// plan it refuses because it cannot travel still has them. A connector
+/// read counts its name, options and declared schema. An inline secret counts
+/// as present only and a URL with credentials as its redacted form, so a
+/// changed password keeps the bytes and a changed location does not. The
+/// query's start time is left out.
+///
+/// # Errors
+/// As [`encode`], without the refusals above.
+pub fn identity(plan: &PhysicalPlan) -> Result<Vec<u8>> {
+    use prost::Message as _;
+    let e = Encoder {
+        identity: true,
+        ..Encoder::default()
+    };
+    Ok(message(plan, e)?.encode_to_vec())
+}
+
 /// [`encode`] without the final serialization.
 ///
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    message(plan, Encoder::default())
+}
+
+fn message(plan: &PhysicalPlan, mut e: Encoder) -> Result<pb::PhysicalPlan> {
     // Transfer steps never leave the process that planned them, nor do the scan filters only they
     // fill.
     let stripped;
@@ -66,7 +88,6 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         &stripped
     };
     let features = plan_features(plan);
-    let mut e = Encoder::default();
     for tree in plan.roots() {
         let order = post_order(tree, |n| {
             let mut v = n.children();
@@ -106,6 +127,13 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         ));
     }
     let (explain, explain_root) = explain_table(plan.explain())?;
+    // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+    // session keeps their seconds, the one case the flag is written true.
+    let mut env = env(plan.env(), features.contains(&Feature::SecondOffsets))?;
+    if e.identity {
+        // The clock of this run: a restarted query is the same plan.
+        env.query_start_micros = 0;
+    }
     Ok(pb::PhysicalPlan {
         format_version: FORMAT_VERSION,
         min_reader_version: legacy_level(&features),
@@ -115,9 +143,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
-        // session keeps their seconds, the one case the flag is written true.
-        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
+        env: Some(env),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -184,6 +210,8 @@ pub(crate) struct Encoder {
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
     pub(crate) nested: Cell<bool>,
+    /// Whether the bytes are for [`identity`] only.
+    identity: bool,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -195,6 +223,10 @@ pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
 }
 
 impl Encoder {
+    pub(crate) fn source(&self, source: &ReadSource) -> Result<pb::ReadSource> {
+        read_source_as(source, &self.nested, self.identity)
+    }
+
     pub(crate) fn node_index(&self, node: &PhysNode) -> Result<u32> {
         let at = self.nodes.get(&std::ptr::from_ref(node)).copied();
         at.ok_or_else(|| CodecError::Unsupported("a node written out of order".to_owned()))
@@ -868,7 +900,7 @@ impl Encoder {
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
-                source: Some(read_source(source, &self.nested)?),
+                source: Some(self.source(source)?),
                 output: bound_columns(output, &self.nested)?,
                 version: version.map(|v| v.0),
             }),
@@ -901,7 +933,7 @@ impl Encoder {
             .transpose()?;
         Ok(pb::ScanNode {
             id: node.id.0,
-            source: Some(read_source(source, &self.nested)?),
+            source: Some(self.source(source)?),
             output: output
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
@@ -1244,8 +1276,26 @@ pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<
     schema_bytes(schema)
 }
 
-pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+fn read_source_as(
+    source: &ReadSource,
+    nested: &Cell<bool>,
+    identity: bool,
+) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
+    let option = |key: &str, value: &OptionValue| match value {
+        // No kind: never a value an encoded plan holds. A rotated credential is the same source.
+        OptionValue::Secret(SecretValue::Inline(_)) if identity => {
+            Ok(pb::OptionValue { kind: None })
+        }
+        // `Display` keeps the location and redacts the credentials.
+        OptionValue::Url(url) if identity => option(key, &OptionValue::Plain(url.to_string())),
+        _ => option(key, value),
+    };
+    let schema_type = |s: &Option<krishiv_types::StructType>| {
+        s.as_ref()
+            .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
+            .transpose()
+    };
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
             .iter()
@@ -1296,10 +1346,7 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
                 .collect::<Result<_>>()?,
             options: options(o)?,
             // Written only when declared: a plan that infers keeps its bytes.
-            schema: schema
-                .as_ref()
-                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
-                .transpose()?,
+            schema: schema_type(schema)?,
         }),
         ReadSource::Local(l) => Kind::Local(pb::LocalSource {
             hash: l.relation().hash.as_bytes().to_vec(),
@@ -1307,6 +1354,18 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
             rows: l.rows(),
             batches: l.batches() as u64,
             bytes: l.bytes(),
+        }),
+        ReadSource::Connector {
+            name,
+            options: o,
+            user_schema,
+            ..
+        } if identity => Kind::Files(pb::FilesSource {
+            // `:` keeps it apart from a file format of the same name.
+            format: format!("connector:{name}"),
+            paths: Vec::new(),
+            options: options(o)?,
+            schema: schema_type(user_schema)?,
         }),
         ReadSource::Connector { name, .. } => {
             return Err(CodecError::ConnectorUnavailable {

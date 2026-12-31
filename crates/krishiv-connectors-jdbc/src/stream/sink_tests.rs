@@ -236,6 +236,7 @@ fn start(server: &Server, more: &[(&'static str, &'static str)]) -> Start {
 fn cleanup(writers: &BTreeSet<WriterId>) -> StagedCleanup<'_> {
     StagedCleanup {
         generation: 1,
+        writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],

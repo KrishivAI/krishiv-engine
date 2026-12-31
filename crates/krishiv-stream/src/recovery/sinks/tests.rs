@@ -212,6 +212,7 @@ fn restored(epoch: u64, groups: &[(u64, &[u64])], open: &[u64]) -> Started {
         verify: VerifyDepth::Full,
         b_max: Some(epoch),
         restored: Some(m),
+        txn_ids: Vec::new(),
         fall_back: None,
         failed_starts: FailedStarts {
             count: 0,

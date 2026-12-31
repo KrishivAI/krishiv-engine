@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
+use krishiv_connectors_jdbc::connect::Target;
 use krishiv_connectors_jdbc::dialect::{self, ColumnType, Database, Dialect, TypeRules};
 use krishiv_connectors_jdbc::mysql;
 use krishiv_connectors_jdbc::options::Release;
@@ -355,26 +357,12 @@ impl Session {
             .scope(std::iter::empty::<&str>());
         match database {
             Database::PostgreSql => {
-                let local = crate::jdbc_read::is_local_user(&self.state.principal);
-                let user = crate::jdbc_read::os_user(local);
-                let resolved = url::resolve(address, properties, &user)
-                    .map_err(|e| invalid("url", &e.to_string()))?;
-                if resolved.get("user").is_none_or(str::is_empty) {
-                    return Err(invalid("user", "it is required"));
-                }
-                // It would make the engine read a file of its own machine for the caller.
-                if root_file(&resolved).is_some() {
-                    return Err(unsupported("the JDBC connection property sslrootcert"));
-                }
-                let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
-                let target =
-                    target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
-                let host = target.host.clone();
+                let address = self.postgres_address(address, properties, invalid)?;
                 let server = Server {
-                    target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    target: Arc::new(address.target),
+                    allowed: address.allowed,
                 };
-                Ok((Arc::new(server), place))
+                Ok((Arc::new(server), address.place))
             }
             Database::MySql => {
                 let target = mysql::url::resolve(address, properties).map_err(|e| match e {
@@ -405,6 +393,39 @@ impl Session {
             }
             Database::Oracle => Err(unsupported(OTHER_URL)),
         }
+    }
+
+    /// The PostgreSQL server `address` names, not dialled yet. `invalid` makes the error of a refused option.
+    pub(crate) fn postgres_address(
+        &self,
+        address: &str,
+        properties: &url::Properties,
+        invalid: fn(&str, &str) -> KrishivError,
+    ) -> Result<PostgresAddress, KrishivError> {
+        let local = crate::jdbc_read::is_local_user(&self.state.principal);
+        let user = crate::jdbc_read::os_user(local);
+        let resolved =
+            url::resolve(address, properties, &user).map_err(|e| invalid("url", &e.to_string()))?;
+        if resolved.get("user").is_none_or(str::is_empty) {
+            return Err(invalid("user", "it is required"));
+        }
+        // It would make the engine read a file of its own machine for the caller.
+        if root_file(&resolved).is_some() {
+            return Err(unsupported("the JDBC connection property sslrootcert"));
+        }
+        let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
+        let target = target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
+        let scope = self
+            .state
+            .runtime
+            .egress_policy()
+            .scope(std::iter::empty::<&str>());
+        let host = target.host.clone();
+        Ok(PostgresAddress {
+            target,
+            place,
+            allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+        })
     }
 
     /// `createTableColumnTypes`: a column list whose `CHAR` and `VARCHAR` lengths reach the server.
@@ -538,6 +559,15 @@ impl Session {
     }
 }
 
+/// A PostgreSQL server that was not dialled yet.
+pub(crate) struct PostgresAddress {
+    pub(crate) target: Target,
+    /// The secret-free text its access is granted on.
+    pub(crate) place: String,
+    /// Whether the egress policy lets an address be dialled.
+    pub(crate) allowed: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
+}
+
 /// What [`Session::prepare_jdbc`] needs.
 struct Prepare {
     dial: Arc<dyn Dial>,
@@ -605,7 +635,7 @@ fn character(spec: &DataTypeSpec) -> Option<ColumnType> {
 }
 
 /// The connector's name for an engine type, or nothing for a type no server column stores.
-fn column_type(data_type: &DataType) -> Option<ColumnType> {
+pub(crate) fn column_type(data_type: &DataType) -> Option<ColumnType> {
     Some(match data_type {
         DataType::Boolean => ColumnType::Boolean,
         DataType::Byte => ColumnType::Byte,

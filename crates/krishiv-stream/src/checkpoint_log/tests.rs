@@ -49,6 +49,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        txn_ids: Vec::new(),
     }
 }
 
@@ -449,6 +450,7 @@ fn epoch_record(epoch: u64) -> EpochRecord {
         static_versions: BTreeMap::new(),
         checkpoint: true,
         conf: BTreeMap::new(),
+        replay: None,
     }
 }
 

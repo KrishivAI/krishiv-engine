@@ -4706,6 +4706,64 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
     }
 }
 
+/// Identity bytes exist for a connector read, follow its options, and do not
+/// follow (or hold) an inline secret.
+#[test]
+fn identity_covers_a_connector_read_without_its_secret() {
+    let of = |name: &str, topic: &str, token: &str| {
+        let mut root = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap()
+            .1
+            .root()
+            .clone();
+        let PhysNode::TableWrite { table, .. } = &mut root else {
+            panic!("not a table write");
+        };
+        let options = [("topic", topic), ("token", token)]
+            .map(|(k, v)| {
+                let value = krishiv_common::secret::OptionValue::from_user(k, v);
+                (k.to_owned(), value)
+            })
+            .into();
+        table.source = krishiv_plan::ReadSource::connector(name, options);
+        krishiv_plan_codec::identity(&plan_of(root)).unwrap()
+    };
+    let bytes = of("range", "a", "canary-value");
+    assert_eq!(bytes, of("range", "a", "canary-value"));
+    assert_eq!(bytes, of("range", "a", "rotated"));
+    assert_ne!(bytes, of("range", "b", "canary-value"));
+    assert_ne!(bytes, of("other", "a", "canary-value"));
+    assert!(!bytes.windows(12).any(|w| w == b"canary-value"));
+}
+
+/// A URL with credentials keeps its location in identity bytes and loses its
+/// password.
+#[test]
+fn identity_follows_a_credential_url_but_not_its_password() {
+    let of = |url: &str| {
+        let mut root = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap()
+            .1
+            .root()
+            .clone();
+        let PhysNode::TableWrite { table, .. } = &mut root else {
+            panic!("not a table write");
+        };
+        let value = krishiv_common::secret::OptionValue::from_user("url", url);
+        table.source =
+            krishiv_plan::ReadSource::connector("range", [("url".to_owned(), value)].into());
+        krishiv_plan_codec::identity(&plan_of(root)).unwrap()
+    };
+    let bytes = of("kafka://user:canary-value@one:9092/t");
+    assert_eq!(bytes, of("kafka://user:rotated@one:9092/t"));
+    assert_ne!(bytes, of("kafka://user:canary-value@two:9092/t"));
+    assert!(!bytes.windows(12).any(|w| w == b"canary-value"));
+}
+
 #[test]
 fn an_unknown_binary_output_style_is_refused_at_encode() {
     for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {

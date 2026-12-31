@@ -82,6 +82,8 @@ mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
 mod jdbc_read;
+#[cfg(all(feature = "jdbc", feature = "streaming"))]
+mod jdbc_stream;
 #[cfg(feature = "jdbc")]
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
@@ -151,6 +153,8 @@ mod store;
 mod store_catalog;
 #[cfg(feature = "streaming")]
 pub mod stream;
+#[cfg(feature = "streaming")]
+pub mod stream_sinks;
 #[cfg(feature = "streaming")]
 pub mod stream_sources;
 #[cfg(feature = "streaming")]

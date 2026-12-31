@@ -44,7 +44,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
-| Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch`; `toTable` into [an Iceberg table](#write-an-iceberg-table) | files, every other table, and any sink with `partitionBy` |
+| Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch`; `toTable` into [an Iceberg table](#write-an-iceberg-table); in a build with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 

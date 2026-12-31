@@ -20,6 +20,9 @@ use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
 
+/// The engine's own streaming sink into PostgreSQL (`jdbc_stream.rs`).
+const POSTGRESQL: &str = "postgresql";
+
 /// Writes a streaming query ([`DataFrame::write_stream`]; PySpark's `DataStreamWriter`).
 #[derive(Debug, Clone)]
 #[must_use]
@@ -317,7 +320,12 @@ impl DataStreamWriter {
         }
         let sink = match &self.function {
             Some(function) => function.name().to_owned(),
+            None if self.format.eq_ignore_ascii_case(POSTGRESQL) => POSTGRESQL.to_owned(),
             None => super::provider(&self.format),
+        };
+        let connector = match &self.function {
+            Some(_) => None,
+            None => session.runtime().stream_sinks.get(&sink).cloned(),
         };
         let partitioned = !self.partition_by.is_empty();
         if partitioned && ["memory", "foreach", "foreachBatch"].contains(&sink.as_str()) {
@@ -331,7 +339,8 @@ impl DataStreamWriter {
         if sink == "memory" && self.query_name.is_none() {
             return Err(LegacyErrorTemp1194 {}.into());
         }
-        if self.function.is_none() && !is_known(&sink) {
+        if self.function.is_none() && connector.is_none() && !is_known(&sink) && sink != POSTGRESQL
+        {
             return Err(DataSourceNotFound {
                 provider: self.format,
             }
@@ -396,7 +405,19 @@ impl DataStreamWriter {
             (None, "memory") => Target::Memory,
             (None, "console") => Target::Console,
             (None, "noop") => Target::Noop,
-            _ => return Err(refused(&sink, partitioned)),
+            #[cfg(feature = "jdbc")]
+            (None, POSTGRESQL) => Target::Postgres,
+            #[cfg(not(feature = "jdbc"))]
+            (None, POSTGRESQL) => {
+                return Err(super::unsupported(
+                    "the `postgresql` streaming sink in a build without the feature `jdbc`"
+                        .to_owned(),
+                ));
+            }
+            _ => match connector {
+                Some(factory) => Target::Connector(factory),
+                None => return Err(refused(&sink, partitioned)),
+            },
         };
         // The caller's own code, and a view in the session: neither is for a session with limits.
         if session.state.mode.restricted()
@@ -424,15 +445,6 @@ impl DataStreamWriter {
     }
 }
 
-fn refused(sink: &str, partitioned: bool) -> KrishivError {
-    let with = if partitioned {
-        " with partition columns"
-    } else {
-        ""
-    };
-    super::unsupported(format!("running a streaming query into `{sink}`{with}"))
-}
-
 /// The query's checkpoint folder: the option, or a folder of the query's name (a random one without a name) below
 /// the configured location, as Spark's `resolveCheckpointLocation`.
 fn checkpoint(
@@ -452,4 +464,13 @@ fn checkpoint(
         let folder = name.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
         format!("{}/{folder}", root.trim_end_matches('/'))
     }))
+}
+
+fn refused(sink: &str, partitioned: bool) -> KrishivError {
+    let with = if partitioned {
+        " with partition columns"
+    } else {
+        ""
+    };
+    super::unsupported(format!("running a streaming query into `{sink}`{with}"))
 }
