@@ -275,7 +275,10 @@ pub(super) async fn start(
         });
         let sink = sink(&launch)?;
         let flow = flow
-            .map(|flow| flow.begin(metadata.query_id.to_string(), root.location()))
+            .map(|flow| {
+                let begun = flow.begin(metadata.query_id.to_string(), root.location());
+                executor.io_handle().block_on(begun)
+            })
             .transpose()?;
         let observer: &dyn StartObserver = match &flow {
             Some(flow) => flow,

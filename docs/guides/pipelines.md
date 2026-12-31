@@ -143,7 +143,8 @@ krishiv.pipeline.catalogLocation  s3://my-bucket/krishiv/pipelines
 - Runs that were open when a server stopped are closed as failed, with `KRISHIV_PIPELINE_RUN_ABANDONED`, by the next
   start.
 - While the store cannot be written, deploys and starts fail with `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` and change
-  nothing.
+  nothing. A run that is under way goes on, and what it refreshed is recorded once the store is back. When the store is
+  still down at the end of the run, the run fails with the same error, and the next run refreshes those datasets again.
 - A missing, damaged or newer file stops the start, and the error names the file. Restore it from a backup; the files
   are not meant to be edited.
 - The files hold the pipelines' definitions as written. Give only the server access to them.

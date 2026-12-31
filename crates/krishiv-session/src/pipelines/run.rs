@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
@@ -43,9 +43,10 @@ use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::work::RunWork;
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
 };
 use crate::Session;
+use crate::store::InMemoryCatalogStore;
 
 /// The run locks of one engine process, and who waits for which run.
 #[derive(Debug)]
@@ -53,7 +54,7 @@ pub(crate) struct RunLocks {
     /// Names this process in the run records it writes.
     pub(super) instance: String,
     locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Callers per open run. Taken inside the catalog's lock, never around it.
+    /// Callers per open run. May be taken while the catalog changes, never held around a change.
     waiters: Mutex<BTreeMap<String, usize>>,
     /// What each run has at work.
     pub(super) work: RunWork,
@@ -67,6 +68,35 @@ impl RunLocks {
             waiters: Mutex::default(),
             work: RunWork::default(),
         }
+    }
+
+    /// Names this process in what it writes.
+    pub(crate) fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// Changes the run's record for a caller that cannot wait, and forgets the run once nothing is left to remember.
+    /// `write` may be made again (see [`InMemoryCatalogStore::hand_over`]); `done` runs once after it.
+    pub(super) fn hand_over(
+        self: &Arc<Self>,
+        store: &Arc<InMemoryCatalogStore>,
+        pipeline: &str,
+        run_id: &str,
+        write: impl Fn(&Self, &mut PipelineCatalog) + Send + 'static,
+        done: impl FnOnce(&Self, &str) + Send + 'static,
+    ) {
+        let (runs, shown) = (Arc::clone(self), Arc::downgrade(store));
+        let (pipeline, run_id) = (pipeline.to_owned(), run_id.to_owned());
+        let written = Arc::clone(self);
+        store.hand_over(
+            move |catalog| write(&runs, catalog),
+            move || {
+                done(&written, &run_id);
+                if let Some(store) = shown.upgrade() {
+                    store.pipelines(|shown| written.work.forget(shown, &pipeline, &run_id));
+                }
+            },
+        );
     }
 
     fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -304,32 +334,44 @@ impl Slot<'_> {
 /// One caller's hold on a run. Dropped before the run ended, it cancels the run when this caller
 /// drives it or nobody else waits for it.
 struct Waiter {
-    session: Session,
+    locks: Arc<RunLocks>,
+    store: Weak<InMemoryCatalogStore>,
     pipeline: String,
     run: String,
+    /// Whether this caller starts the run, and then drives it.
     driving: bool,
 }
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        let runtime = &self.session.state.runtime;
-        runtime.catalog_store.change_pipelines(|catalog| {
-            let mut waiters = runtime.pipeline_runs.waiters();
+        {
+            let mut waiters = self.locks.waiters();
             let left = waiters.get(&self.run).map_or(0, |n| n.saturating_sub(1));
             if left == 0 {
                 waiters.remove(&self.run);
             } else {
                 waiters.insert(self.run.clone(), left);
             }
-            let open = catalog
-                .run(&self.pipeline, &self.run)
-                .is_some_and(RunRecord::is_open);
-            if open && (self.driving || left == 0) {
-                let end = ended(RunStatus::Cancelled);
-                let work = &runtime.pipeline_runs.work;
-                work.finish(catalog, &self.pipeline, &self.run, end);
-            }
-        });
+        }
+        // Without the store nobody is left to ask.
+        let Some(store) = self.store.upgrade() else {
+            return;
+        };
+        let (pipeline, run, driving) = (self.pipeline.clone(), self.run.clone(), self.driving);
+        let end = ended(RunStatus::Cancelled);
+        self.locks.hand_over(
+            &store,
+            &self.pipeline,
+            &self.run,
+            move |locks, catalog| {
+                // Another caller may have joined since.
+                let waited = locks.waiters().contains_key(&run);
+                if !waited || (driving && catalog.is_running(&pipeline, &run)) {
+                    locks.work.finish(catalog, &pipeline, &run, end.clone());
+                }
+            },
+            |_, _| {},
+        );
     }
 }
 
@@ -435,22 +477,28 @@ async fn execute(
         ended_by: None,
     };
     let keep = history_retention(session, &deployment);
-    let run_id = store
-        .change_pipelines(|catalog| {
-            let mut waiters = locks.waiters();
-            let id = catalog.queue_run(record, keep, |id| {
-                waiters.contains_key(id) || locks.work.is_open(id)
+    let (joined, shown) = (Arc::clone(locks), Arc::downgrade(store));
+    // The hold is made with the change: when the change is not written, or this caller is gone by then, it is dropped.
+    let queued = store
+        .commit_pipelines(move |catalog| {
+            let mut waiters = joined.waiters();
+            let pipeline = record.pipeline_id.clone();
+            let run = catalog.queue_run(record, keep, |id| {
+                waiters.contains_key(id) || joined.work.is_open(id)
             })?;
-            *waiters.entry(id.clone()).or_default() += 1;
-            Ok(id)
+            *waiters.entry(run.clone()).or_default() += 1;
+            drop(waiters);
+            Ok(Waiter {
+                locks: joined,
+                store: shown,
+                pipeline,
+                run,
+                driving: false,
+            })
         })
+        .await?
         .map_err(refused)?;
-    let queued = Waiter {
-        session: session.clone(),
-        pipeline: target.id.clone(),
-        run: run_id.clone(),
-        driving: false,
-    };
+    let run_id = queued.run.clone();
     if let Some(queued_id) = queued_id {
         // The caller may have stopped waiting for the id; the run goes on.
         let _ = queued_id.send(run_id.clone());
@@ -459,16 +507,20 @@ async fn execute(
     // Declared after the lock, so an abandoned run is closed before the next one starts.
     let mut waiter = queued;
 
+    // Before the start is written: a caller that goes away meanwhile leaves nobody to drive the run.
+    waiter.driving = true;
+    let (pipeline, starting) = (target.id.clone(), run_id.clone());
     let begun = store
-        .change_pipelines(|catalog| {
+        .commit_pipelines(move |catalog| {
             let now = crate::table_commands::now_ms();
-            match catalog.start_run(&target.id, &run_id, now)? {
+            match catalog.start_run(&pipeline, &starting, now)? {
                 None => Ok(None),
                 Some(run) => Snapshot::take(catalog, run)
                     .map(Some)
                     .ok_or(LifecycleRefused::NotFound),
             }
         })
+        .await?
         .map_err(refused)?;
     let Some(mut snapshot) = begun else {
         // Another caller of the same run drove it, or a stop cancelled it while it waited.
@@ -476,29 +528,49 @@ async fn execute(
             .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
         return Ok(Ran { run, failed: None });
     };
-    waiter.driving = true;
 
     // A deploy since the run was queued may have dropped a dataset it selected.
     let driven = match snapshot.reselect(session) {
         Ok(()) => drive(session, &snapshot, events, refresher).await,
         Err(err) => Err(err),
     };
-    store.change_pipelines(|catalog| {
-        let mut end = match &driven {
-            Ok(Driven::Finished) => ended(RunStatus::Succeeded),
-            Ok(Driven::Stopped) => ended(RunStatus::Cancelled),
-            Err(_) => ended(RunStatus::Failed),
-        };
-        end.error = driven.as_ref().err().map(run_error);
-        if matches!(driven, Ok(Driven::Finished)) {
-            end.epoch = Some(
-                catalog
-                    .last_epoch(&target.id)
-                    .map_or(1, |last| last.saturating_add(1)),
-            );
+    let mut end = match &driven {
+        Ok(Driven::Finished) => ended(RunStatus::Succeeded),
+        Ok(Driven::Stopped) => ended(RunStatus::Cancelled),
+        Err(_) => ended(RunStatus::Failed),
+    };
+    end.error = driven.as_ref().err().map(run_error);
+    let written = {
+        let (locks, pipeline, run_id) = (Arc::clone(locks), target.id.clone(), run_id.clone());
+        let mut end = end.clone();
+        store.commit_pipelines(move |catalog| {
+            if end.status == RunStatus::Succeeded {
+                let last = catalog.last_epoch(&pipeline);
+                end.epoch = Some(last.map_or(1, |last| last.saturating_add(1)));
+            }
+            locks.work.finish(catalog, &pipeline, &run_id, end);
+        })
+    };
+    if let Err(unwritten) = written.await {
+        // The caller is told of no success that a restart would not know of; the record says the same once it can.
+        if end.status == RunStatus::Succeeded {
+            end.status = RunStatus::Failed;
+            end.error = Some(run_error(&unwritten));
         }
-        locks.work.finish(catalog, &target.id, &run_id, end);
-    });
+        let status = end.status;
+        let (pipeline, run) = (target.id.clone(), run_id.clone());
+        locks.hand_over(
+            store,
+            &target.id,
+            &run_id,
+            move |locks, catalog| locks.work.finish(catalog, &pipeline, &run, end.clone()),
+            |_, _| {},
+        );
+        return Ok(Ran {
+            run: PipelineRun { run_id, status },
+            failed: Some(driven.err().unwrap_or(unwritten)),
+        });
+    }
     let run =
         outcome(session, &target.id, run_id).ok_or_else(|| refused(LifecycleRefused::NotFound))?;
     Ok(Ran {
@@ -687,6 +759,31 @@ impl Snapshot {
     }
 }
 
+/// A member's end that the catalog has not taken yet, with the definition a finished refresh brought it to.
+type Unwritten = (MemberOutcome, Option<DefFp>);
+
+/// Records `ends` in order. They stay when the catalog could not be written.
+async fn record_members(
+    store: &InMemoryCatalogStore,
+    run: &RunRecord,
+    ends: &mut Vec<Unwritten>,
+) -> Result<(), KrishivError> {
+    let (pipeline, run_id, version) = (run.pipeline_id.clone(), run.run_id.clone(), run.version);
+    let members = ends.clone();
+    store
+        .commit_pipelines(move |catalog| {
+            for (end, refreshed) in members {
+                if let Some(def) = refreshed {
+                    catalog.mark_refreshed(&pipeline, &end.member, version, def);
+                }
+                catalog.record_member(&pipeline, &run_id, end);
+            }
+        })
+        .await?;
+    ends.clear();
+    Ok(())
+}
+
 enum Driven {
     Finished,
     /// A `stop` recorded a cancel before the next member.
@@ -698,6 +795,27 @@ async fn drive(
     snapshot: &Snapshot,
     events: &Events,
     refresher: &dyn Refresher,
+) -> Result<Driven, KrishivError> {
+    let mut unwritten = Vec::new();
+    let driven = refresh_members(session, snapshot, events, refresher, &mut unwritten).await;
+    if unwritten.is_empty() {
+        return driven;
+    }
+    // The tables are committed. A run that cannot record them fails, and the next one refreshes them again.
+    let store = &session.state.runtime.catalog_store;
+    match record_members(store, &snapshot.run, &mut unwritten).await {
+        Ok(()) => driven,
+        Err(error) => driven.and(Err(error)),
+    }
+}
+
+/// Refreshes the run's members in order. What the catalog did not take of their ends is left in `unwritten`.
+async fn refresh_members(
+    session: &Session,
+    snapshot: &Snapshot,
+    events: &Events,
+    refresher: &dyn Refresher,
+    unwritten: &mut Vec<Unwritten>,
 ) -> Result<Driven, KrishivError> {
     let state = &session.state;
     let run = &snapshot.run;
@@ -765,12 +883,12 @@ async fn drive(
             kind: Some(kind),
             reasons: reasons.clone(),
         };
-        store.change_pipelines(|catalog| {
-            catalog.record_member(&run.pipeline_id, &run.run_id, done);
-            if refreshed.is_ok() {
-                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version, def);
-            }
-        });
+        unwritten.push((done, refreshed.is_ok().then_some(def)));
+        if let Err(error) = record_members(store, run, unwritten).await {
+            let class = error.error_class();
+            let class = class.name();
+            tracing::warn!("the end of a pipeline member's refresh is not recorded yet: {class}");
+        }
         let ending = if refreshed.is_ok() {
             "finished"
         } else {
@@ -806,7 +924,8 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
         return Err(KrishivPipelineStorageNotEmpty {}.into());
     }
     let marker = at.path.clone().join(deploy::MARKER);
-    let id = snapshot.run.pipeline_id.as_bytes();
+    let catalog_id = owner.state.runtime.catalog_store.pipeline_catalog_id();
+    let id = &*marker::content(catalog_id, &snapshot.run.pipeline_id);
     let write = || id.to_vec().into();
     let found = env.io.get_object(&at.store, &marker).await?;
     if found.as_deref() == Some(id) {
@@ -822,7 +941,7 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     match found {
         Some(found) => {
             let adopted = snapshot.adopted_marker.as_deref();
-            if adopted.is_none_or(|adopted| found.as_ref() != adopted.as_bytes()) {
+            if adopted.is_none() || marker::pipeline_of(&found, catalog_id).as_deref() != adopted {
                 return Err(KrishivPipelineStorageNotEmpty {}.into());
             }
             env.io.put_object(&at.store, &marker, write()).await?;

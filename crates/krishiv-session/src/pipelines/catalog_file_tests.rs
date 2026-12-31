@@ -22,15 +22,30 @@ struct Fault {
     after: usize,
     /// The file is written and only the answer is lost.
     written: bool,
+    /// Every later create fails too, until [`Faults::clear`].
+    lasting: bool,
 }
 
 impl Faults {
     pub(in crate::pipelines) fn set(&self, after: usize, written: bool) {
-        *self.0.lock().unwrap() = Some(Fault { after, written });
+        *self.0.lock().unwrap() = Some(Fault {
+            after,
+            written,
+            lasting: false,
+        });
+    }
+
+    /// Nothing can be created from now on, until [`clear`](Self::clear).
+    pub(in crate::pipelines) fn down(&self) {
+        *self.0.lock().unwrap() = Some(Fault {
+            after: 0,
+            written: false,
+            lasting: true,
+        });
     }
 
     /// Whether the fault was still to come.
-    fn clear(&self) -> bool {
+    pub(in crate::pipelines) fn clear(&self) -> bool {
         self.0.lock().unwrap().take().is_some()
     }
 
@@ -47,7 +62,9 @@ impl Faults {
         match &mut *fault {
             Some(next) if next.written == written => {
                 if next.after == 0 {
-                    *fault = None;
+                    if !next.lasting {
+                        *fault = None;
+                    }
                     return Err(krishiv_common::error::KrishivPipelineCatalogUnavailable {
                         reason: format!("test: {path}"),
                     }

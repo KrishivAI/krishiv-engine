@@ -41,7 +41,7 @@ use super::store::{
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
-    Surface,
+    Surface, marker,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -474,11 +474,12 @@ async fn attempt(
     if conflict {
         return Err(identity_conflict());
     }
-    if existing.is_none()
-        && let Some(uri) = &prepared.storage
-    {
-        check_location(session, &located(uri), request.adopt).await?;
-    }
+    let adopted_marker = match &prepared.storage {
+        Some(uri) if existing.is_none() => {
+            check_location(session, &located(uri), request.adopt, chosen.as_deref()).await?
+        }
+        _ => None,
+    };
 
     let owner = existing
         .as_ref()
@@ -631,7 +632,7 @@ async fn attempt(
         storage: match (&existing, &prepared.storage) {
             (None, Some(uri)) => Some(StorageClaim {
                 uri: uri.clone(),
-                adopted_marker: None,
+                adopted_marker,
                 read_at,
             }),
             _ => None,
@@ -805,11 +806,18 @@ async fn authorize_pipeline(
     }
 }
 
-/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
+/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none. Returns the pipeline that the
+/// marker at the location names, when the deploy may take it over.
 ///
-/// The catalog has no lasting id yet, so a marker cannot be told from another catalog's: it is
-/// refused with `adopt` too, which takes a `checkpoints/` tree only.
-async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
+/// That is a marker this durable catalog wrote (its record was lost, or an older state restored): with `adopt`, or
+/// when it names `chosen`, the id the caller's writer picked, whose own data this is then. Every other marker is
+/// refused with `adopt` too, which otherwise takes a `checkpoints/` tree only.
+async fn check_location(
+    session: &Session,
+    uri: &str,
+    adopt: bool,
+    chosen: Option<&str>,
+) -> Result<Option<String>, KrishivError> {
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();
     let at = object_paths(session, &env.config).locate(uri)?;
@@ -817,16 +825,26 @@ async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(),
         return Err(refused());
     }
     let Some(objects) = env.io.list_directory(&at.store, &at.path).await? else {
-        return Ok(());
+        return Ok(None);
     };
-    let checkpoints = at.path.clone().join("checkpoints");
-    for object in objects {
-        let marker = object.location.filename() == Some(MARKER);
-        if marker || (!adopt && object.location.prefix_matches(&checkpoints)) {
-            return Err(refused());
-        }
+    let own = at.path.clone().join(MARKER);
+    let mut marked = None;
+    if objects.iter().any(|object| object.location == own) {
+        let catalog_id = session.state.runtime.catalog_store.pipeline_catalog_id();
+        let found = env.io.get_object(&at.store, &own).await?;
+        let pipeline = found.and_then(|found| marker::pipeline_of(&found, catalog_id));
+        marked = Some(pipeline.ok_or_else(refused)?);
     }
-    Ok(())
+    let adopt = adopt || (marked.is_some() && marked.as_deref() == chosen);
+    let checkpoints = at.path.clone().join("checkpoints");
+    let foreign = objects.iter().any(|object| {
+        let below = object.location != own && object.location.filename() == Some(MARKER);
+        below || (!adopt && object.location.prefix_matches(&checkpoints))
+    });
+    if foreign || (marked.is_some() && !adopt) {
+        return Err(refused());
+    }
+    Ok(marked)
 }
 
 /// How a query of `session` places paths.

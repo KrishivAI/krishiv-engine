@@ -10,6 +10,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::Privilege;
 use tokio::sync::Semaphore;
 
+#[path = "run_durable_tests.rs"]
+mod durable;
+
 use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};

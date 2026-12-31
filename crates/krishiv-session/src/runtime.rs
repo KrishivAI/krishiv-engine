@@ -60,7 +60,7 @@ pub struct RunningStatements {
 /// ```
 pub struct EngineRuntime {
     /// The run lock of each pipeline.
-    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
+    pub(crate) pipeline_runs: Arc<crate::pipelines::run::RunLocks>,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -613,12 +613,12 @@ impl EngineRuntime {
         let work = Arc::new(crate::work_clock::WorkClock::default());
         let config = Arc::new(config);
         let catalog_store = Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation)));
-        let pipeline_runs = crate::pipelines::run::RunLocks::new();
+        let pipeline_runs = Arc::new(crate::pipelines::run::RunLocks::new());
         // Last of what can refuse the start: from here on an older server's pipeline changes fail.
         let formats = Arc::new(crate::vortex::formats()?);
-        let instance = crate::session::job_uuid();
         let mut catalog_place = None;
-        if let Some(opened) = crate::pipelines::durable::open(&config, &io, &*executor, &instance)?
+        if let Some(opened) =
+            crate::pipelines::durable::open(&config, &io, &*executor, pipeline_runs.instance())?
         {
             catalog_place = Some(opened.place()?);
             catalog_store.keep_pipelines(opened, &*executor);

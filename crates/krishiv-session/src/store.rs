@@ -629,6 +629,9 @@ pub(crate) struct InMemoryCatalogStore {
 struct DurablePipelines {
     catalog_id: String,
     writer: Writer,
+    /// The writer's files, whose creates a test can make fail.
+    #[cfg(test)]
+    files: crate::pipelines::catalog_file::files::Files,
 }
 
 #[derive(Debug)]
@@ -741,6 +744,8 @@ impl InMemoryCatalogStore {
         let catalog_id = opened.catalog_id().to_owned();
         self.durable.get_or_init(|| DurablePipelines {
             catalog_id,
+            #[cfg(test)]
+            files: opened.files(),
             writer: opened.start(Arc::downgrade(self), executor),
         });
     }
@@ -748,6 +753,12 @@ impl InMemoryCatalogStore {
     /// The id of the durable pipeline catalog, `None` when pipelines are in memory only.
     pub(crate) fn pipeline_catalog_id(&self) -> Option<&str> {
         Some(&self.durable.get()?.catalog_id)
+    }
+
+    /// The files of the durable pipeline catalog.
+    #[cfg(test)]
+    pub(crate) fn pipeline_files(&self) -> &crate::pipelines::catalog_file::files::Files {
+        &self.durable.get().unwrap().files
     }
 
     /// Refuses every pipeline call once another server took the durable pipelines over.
@@ -821,16 +832,26 @@ impl InMemoryCatalogStore {
         }
     }
 
-    /// [`commit_pipelines`](Self::commit_pipelines) for a caller that cannot wait, such as a `Drop`.
-    pub(crate) fn hand_over(&self, write: impl FnOnce(&mut PipelineCatalog) + Send + 'static) {
-        match self.durable.get() {
-            Some(durable) => drop(durable.writer.send(write, |()| false)),
-            None => write(&mut self.lock().pipelines),
+    /// [`commit_pipelines`](Self::commit_pipelines) for a caller that cannot wait, such as a `Drop`. While the durable
+    /// catalog cannot be written, `write` is made again to its newest state, so it only changes the catalog. `done`
+    /// runs once, after the change shows.
+    pub(crate) fn hand_over(
+        &self,
+        write: impl Fn(&mut PipelineCatalog) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        if let Some(durable) = self.durable.get() {
+            durable.writer.owe(write, done);
+        } else {
+            write(&mut self.lock().pipelines);
+            done();
         }
     }
 
-    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    /// Changes the pipelines of a server that keeps them in memory.
+    #[cfg(test)]
     pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        assert!(self.durable.get().is_none(), "only the writer changes them");
         write(&mut self.lock().pipelines)
     }
 

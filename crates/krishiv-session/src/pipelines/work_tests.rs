@@ -79,6 +79,26 @@ fn an_ended_run_begins_no_work() {
     assert_eq!(at_work(&session), AtWork::No);
 }
 
+/// Between an end that is on its way to the record and the record itself.
+#[test]
+fn a_run_that_is_about_to_end_begins_no_work() {
+    let session = Session::new().unwrap();
+    let run = run_in(&session, None);
+    let runtime = &session.state.runtime;
+    let end = RunEnd {
+        status: RunStatus::Cancelled,
+        error: None,
+        epoch: None,
+        at: 9,
+    };
+    let mut next = runtime.catalog_store.pipelines(Clone::clone);
+    let work = &runtime.pipeline_runs.work;
+    work.finish(&mut next, &run.pipeline_id, &run.run_id, end);
+    assert!(run_now(&session).is_open());
+    let error = OpenWork::begin(runtime, &run).unwrap_err();
+    assert_eq!(error.error_class().name(), "OPERATION_CANCELED");
+}
+
 #[test]
 fn an_abandoned_run_stays_unknown() {
     let session = Session::new().unwrap();

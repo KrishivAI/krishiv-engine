@@ -20,9 +20,7 @@ fn writer() -> RunWriter {
 
 fn begin(session: &Session) -> FlowRecorder {
     let start = FlowStart::new(session, &run_now(session), "f".to_owned()).unwrap();
-    start
-        .begin("query".to_owned(), "file:///c".to_owned())
-        .unwrap()
+    block_on(start.begin("query".to_owned(), "file:///c".to_owned())).unwrap()
 }
 
 fn tell(flow: &FlowRecorder, entry: StartEntry) -> Result<(), KrishivError> {
@@ -110,9 +108,8 @@ fn a_flow_whose_run_has_ended_does_not_go_on() {
     assert_eq!(error.error_class(), ErrorClass::OperationCanceled);
     // The entry is there all the same.
     assert_eq!(run_now(&session).flows[0].entry, EntryWrite::Written);
-    let error = not_begun
-        .begin("query".to_owned(), "file:///g".to_owned())
-        .unwrap_err();
+    let begun = not_begun.begin("query".to_owned(), "file:///g".to_owned());
+    let error = block_on(begun).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::OperationCanceled);
     // The run is over once the flow that did start has ended.
     assert_eq!(run_now(&session).ended_by, None);

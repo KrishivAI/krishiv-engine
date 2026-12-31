@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Runs of a server with a durable pipeline catalog: what a restart keeps, a store that is down in the middle of a run,
+//! and whose data the marker at a storage says it is.
+
+use std::path::Path;
+
+use super::*;
+use crate::pipelines::catalog_file::tests::Faults;
+use crate::pipelines::durable::tests::{build, request};
+use crate::pipelines::{lifecycle, marker};
+
+const UNAVAILABLE: &str = "KRISHIV_PIPELINE_CATALOG_UNAVAILABLE";
+const NOT_EMPTY: &str = "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY";
+const CHOSEN: &str = "0b9f1c52-7d3e-4a86-9c11-5e2f60718293";
+
+/// A server on `dir` with the pipeline `p` of the materialized views `p` and `q`.
+async fn served(dir: &Path) -> (Session, PipelineKey) {
+    let session = build(dir).unwrap();
+    let mut both = request(dir, "p", 0, "a");
+    let more = mv("q", "SELECT k FROM range(3) AS t(k)");
+    both.graph.members.push(more);
+    let key = both.key.clone();
+    deploy(&session, both).await;
+    (session, key)
+}
+
+async fn runs(session: &Session, key: &PipelineKey) -> Vec<lifecycle::RunRecord> {
+    session.pipelines().runs(key, 10).await.unwrap()
+}
+
+fn faults(session: &Session) -> Arc<Faults> {
+    let store = &session.state.runtime.catalog_store;
+    Arc::clone(&store.pipeline_files().faults)
+}
+
+fn sorted(recorder: &Recorder) -> Vec<(String, RefreshKind)> {
+    let mut jobs = recorder.take();
+    jobs.sort_by(|a, b| a.0.cmp(&b.0));
+    jobs
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_runs_and_the_next_run_goes_on_from_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, key) = served(dir.path()).await;
+    let recorder = Arc::new(Recorder::default());
+    let ran = start(&old, everything(&key), &recorder).await.unwrap();
+    assert_eq!(sorted(&recorder), [first("p"), first("q")]);
+    let before = runs(&old, &key).await;
+
+    let new = build(dir.path()).unwrap();
+    let kept = runs(&new, &key).await;
+    assert_eq!(format!("{kept:?}"), format!("{before:?}"));
+    assert_eq!(kept[0].run_id, ran.run_id);
+    // The same pipeline: its marker is its own, and its data is brought forward.
+    let status = new.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.last_epoch, Some(1));
+    start(&new, everything(&key), &recorder).await.unwrap();
+    assert_eq!(sorted(&recorder), [again("p"), again("q")]);
+    let status = new.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.last_epoch, Some(2));
+}
+
+#[tokio::test]
+async fn a_run_whose_server_was_replaced_fails_and_is_closed_by_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, key) = served(dir.path()).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&old, everything(&key), &recorder);
+    recorder.began().await;
+    let new = build(dir.path()).unwrap();
+    let closed = runs(&new, &key).await;
+    assert_eq!(closed[0].status, RunStatus::Failed);
+
+    recorder.release(8);
+    fails_with(running.await.unwrap(), "KRISHIV_PIPELINE_CATALOG_REPLACED");
+    assert_eq!(recorder.take().len(), 1, "nothing is refreshed after it");
+    assert_eq!(runs(&new, &key).await[0].status, RunStatus::Failed);
+}
+
+#[tokio::test]
+async fn the_end_of_a_member_is_recorded_when_the_store_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, key) = served(dir.path()).await;
+    // At the first member's end, and at the last one's.
+    for member in [1, 2] {
+        let recorder = Arc::new(Recorder::gated());
+        let running = spawn(&session, everything(&key), &recorder);
+        for _ in 1..member {
+            recorder.began().await;
+            recorder.release(1);
+        }
+        recorder.began().await;
+        faults(&session).set(0, false);
+        recorder.release(2);
+        running.await.unwrap().unwrap();
+        assert!(!faults(&session).clear(), "one write failed");
+        let run = &runs(&session, &key).await[0];
+        assert_eq!(run.status, RunStatus::Succeeded);
+        let ends: Vec<_> = run.members.iter().map(|member| member.status).collect();
+        assert_eq!(ends, [RunStatus::Succeeded; 2]);
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_record_its_end_fails_and_is_closed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, key) = served(dir.path()).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&session, everything(&key), &recorder);
+    recorder.began().await;
+    faults(&session).down();
+    recorder.release(2);
+    fails_with(running.await.unwrap(), UNAVAILABLE);
+    assert_eq!(sorted(&recorder), [first("p"), first("q")]);
+
+    // No start while the store is down, and none is left behind.
+    let next = Arc::new(Recorder::default());
+    let refused = start(&session, everything(&key), &next).await;
+    fails_with(refused, UNAVAILABLE);
+    assert!(next.take().is_empty());
+
+    faults(&session).clear();
+    start(&session, everything(&key), &next).await.unwrap();
+    // No record says that the members were refreshed, so they are refreshed as new again.
+    assert_eq!(sorted(&next), [first("p"), first("q")]);
+    let runs = runs(&session, &key).await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].status, RunStatus::Succeeded);
+    assert_eq!(runs[1].status, RunStatus::Failed);
+    assert_eq!(runs[1].error_class.as_deref(), Some(UNAVAILABLE));
+}
+
+#[tokio::test]
+async fn a_run_dropped_while_the_store_is_down_is_cancelled_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, key) = served(dir.path()).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&session, everything(&key), &recorder);
+    recorder.began().await;
+    faults(&session).down();
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    assert_eq!(runs(&session, &key).await[0].status, RunStatus::Running);
+    faults(&session).clear();
+    // Without another change.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while runs(&session, &key).await[0].status != RunStatus::Cancelled {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cancel is tried again");
+}
+
+fn write_marker(dir: &Path, content: &[u8]) {
+    std::fs::create_dir_all(dir.join("p")).unwrap();
+    std::fs::write(dir.join("p/_krishiv_pipeline"), content).unwrap();
+}
+
+fn read_marker(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join("p/_krishiv_pipeline")).unwrap()
+}
+
+#[tokio::test]
+async fn the_storage_of_a_lost_pipeline_of_this_catalog_is_adopted_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let session = build(dir).unwrap();
+    let store = &session.state.runtime.catalog_store;
+    let catalog = store.pipeline_catalog_id().map(str::to_owned);
+    assert!(catalog.is_some());
+    write_marker(dir, &marker::content(catalog.as_deref(), "lost"));
+
+    let mut asked = request(dir, "p", 0, "a");
+    let refused = session.pipelines().deploy(asked.clone()).await;
+    fails_with(refused, NOT_EMPTY);
+    asked.adopt = true;
+    let id = deploy(&session, asked.clone()).await.pipeline_id.unwrap();
+    // The run takes it over also after a restart.
+    let session = build(dir).unwrap();
+    let recorder = Arc::new(Recorder::default());
+    start(&session, everything(&asked.key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(read_marker(dir), marker::content(catalog.as_deref(), &id));
+}
+
+#[tokio::test]
+async fn a_first_start_finds_its_own_marker_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let session = build(dir).unwrap();
+    let store = &session.state.runtime.catalog_store;
+    let catalog = store.pipeline_catalog_id();
+    let mut asked = request(dir, "p", 0, "a");
+    asked.writer = Some(RunWriter {
+        token: 1,
+        scope: CHOSEN.to_owned(),
+        request_id: "q1".to_owned(),
+    });
+    write_marker(dir, &marker::content(catalog, "another"));
+    let refused = session.pipelines().deploy(asked.clone()).await;
+    fails_with(refused, NOT_EMPTY);
+
+    let own = marker::content(catalog, CHOSEN);
+    write_marker(dir, &own);
+    let plan = deploy(&session, asked.clone()).await;
+    assert_eq!(plan.pipeline_id.as_deref(), Some(CHOSEN));
+    let recorder = Arc::new(Recorder::default());
+    start(&session, everything(&asked.key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(read_marker(dir), own);
+}
+
+#[tokio::test]
+async fn a_marker_of_another_catalog_is_refused_even_when_adopting() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let session = build(dir).unwrap();
+    for content in [marker::content(Some("another"), CHOSEN), CHOSEN.into()] {
+        write_marker(dir, &content);
+        let mut asked = request(dir, "p", 0, "a");
+        asked.adopt = true;
+        fails_with(session.pipelines().deploy(asked).await, NOT_EMPTY);
+        assert_eq!(read_marker(dir), content);
+    }
+}

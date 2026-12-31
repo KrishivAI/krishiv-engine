@@ -2,13 +2,16 @@
 //! The one task that writes a server's durable pipeline catalog (design `0.4-C0-durable-pipeline-catalog.md` §3, §4).
 //!
 //! A change is applied to a copy of the catalog, written, and only then shown to readers, so that nobody sees a state
-//! a crash can take back. The changes that arrive while a head is written go into the next head together.
+//! a crash can take back. The changes that arrive while a head is written go into the next head together. A caller that
+//! waits is told of a failed write and nothing changed; what a caller cannot wait for is owed and tried again.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use futures::future::{Either, select};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivPipelineCatalogUnavailable, KrishivPipelineRunAbandoned,
@@ -29,6 +32,9 @@ use super::store::image::PipelineImage;
 use crate::access::pipeline_catalog::CatalogPlace;
 use crate::store::InMemoryCatalogStore;
 
+/// How long owed changes wait for the store before they are tried again without another change.
+const OWED_RETRY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
+
 const CLEANING_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What a change did, to be told once it is written or could not be.
@@ -40,8 +46,17 @@ struct Applied {
 
 type Change = Box<dyn FnOnce(&mut PipelineCatalog) -> Applied + Send>;
 
+/// A change nobody waits for, which must not be lost when the store is down.
+struct Owed {
+    /// Made again to the newest state after a failed write.
+    change: Box<dyn Fn(&mut PipelineCatalog) + Send>,
+    /// Called once the change is written and shown.
+    done: Box<dyn FnOnce() + Send>,
+}
+
 enum Message {
     Change(Change),
+    Owed(Owed),
     /// Asks which files of a listing can go.
     Stale(Listing, oneshot::Sender<Vec<String>>),
 }
@@ -77,6 +92,20 @@ impl Writer {
         // After the writer ended, the answer's channel is closed, which `wait` reports.
         let _ = self.messages.send(Message::Change(change));
         Answer(answer)
+    }
+
+    /// Hands over a change that is tried until it is written or another server takes the catalog over. It is made
+    /// before every change sent later. A server that ends first leaves it to the next one, which closes its runs.
+    pub(crate) fn owe(
+        &self,
+        change: impl Fn(&mut PipelineCatalog) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let owed = Owed {
+            change: Box::new(change),
+            done: Box::new(done),
+        };
+        let _ = self.messages.send(Message::Owed(owed));
     }
 }
 
@@ -210,6 +239,12 @@ impl Opened {
         })
     }
 
+    /// The files, whose creates a test can make fail.
+    #[cfg(test)]
+    pub(crate) fn files(&self) -> Files {
+        self.files.clone()
+    }
+
     /// The id of the catalog, which it keeps for good.
     pub(crate) fn catalog_id(&self) -> &str {
         self.file.catalog_id()
@@ -243,11 +278,21 @@ impl Opened {
             files: _,
             location: _,
         } = self;
-        while let Some(first) = messages.recv().await {
+        let mut owed: Vec<Owed> = Vec::new();
+        let mut ended = false;
+        while !ended {
+            let first = next_message(&mut messages, !owed.is_empty()).await;
+            ended = matches!(first, Waited::Ended);
             let mut next = current.clone();
+            for owed in &owed {
+                (owed.change)(&mut next);
+            }
             let mut answers = Vec::new();
             let mut deployed = false;
-            let mut message = Some(first);
+            let mut message = match first {
+                Waited::Message(message) => Some(message),
+                Waited::Retry | Waited::Ended => None,
+            };
             while let Some(now) = message {
                 match now {
                     Message::Change(change) => {
@@ -255,13 +300,17 @@ impl Opened {
                         deployed |= applied.deployed;
                         answers.push(applied.tell);
                     }
+                    Message::Owed(new) => {
+                        (new.change)(&mut next);
+                        owed.push(new);
+                    }
                     Message::Stale(listing, answer) => {
                         let _ = answer.send(file.stale(listing));
                     }
                 }
                 message = messages.try_recv().ok();
             }
-            if answers.is_empty() {
+            if answers.is_empty() && owed.is_empty() {
                 continue;
             }
             // Fails for a server that was replaced also when nothing changed.
@@ -272,10 +321,14 @@ impl Opened {
                     if let Some(store) = store.upgrade() {
                         store.show_pipelines(current.clone(), deployed);
                     }
+                    for owed in owed.drain(..) {
+                        (owed.done)();
+                    }
                 }
                 Err(e) if e.error_class() == ErrorClass::KrishivPipelineCatalogReplaced => {
                     // For good: this server's runs end at their next member, and it takes no pipeline call.
                     current.stop_runs();
+                    owed.clear();
                     if let Some(store) = store.upgrade() {
                         store.lose_pipelines(current.clone(), e.clone());
                     }
@@ -287,6 +340,31 @@ impl Opened {
             }
         }
         drop((cleaning, stores));
+    }
+}
+
+enum Waited {
+    Message(Message),
+    /// The owed changes are due again.
+    Retry,
+    /// Every sender is gone.
+    Ended,
+}
+
+async fn next_message(messages: &mut mpsc::UnboundedReceiver<Message>, owed: bool) -> Waited {
+    let next = async {
+        let message = messages.recv().await;
+        message.map_or(Waited::Ended, Waited::Message)
+    };
+    if !owed {
+        return next.await;
+    }
+    let Ok(sleep) = TokioClock.sleep_until(TokioClock.now() + OWED_RETRY) else {
+        return next.await;
+    };
+    match select(pin!(next), sleep).await {
+        Either::Left((next, _)) => next,
+        Either::Right(((), _)) => Waited::Retry,
     }
 }
 
@@ -327,4 +405,4 @@ async fn clean_once(
 
 #[cfg(test)]
 #[path = "durable_tests.rs"]
-mod tests;
+pub(super) mod tests;

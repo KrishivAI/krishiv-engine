@@ -17,7 +17,7 @@ const UNAVAILABLE: &str = "KRISHIV_PIPELINE_CATALOG_UNAVAILABLE";
 const REPLACED: &str = "KRISHIV_PIPELINE_CATALOG_REPLACED";
 
 /// A server whose pipelines are kept in `<dir>/catalog`.
-fn build(dir: &Path) -> Result<Session, KrishivError> {
+pub(in crate::pipelines) fn build(dir: &Path) -> Result<Session, KrishivError> {
     let warehouse = dir.join("warehouse");
     std::fs::create_dir_all(&warehouse).unwrap();
     Session::builder()
@@ -31,7 +31,12 @@ fn build(dir: &Path) -> Result<Session, KrishivError> {
 }
 
 /// A deploy of one materialized view filtered by `filter`, with the request id `id`.
-fn request(dir: &Path, storage: &str, filter: u32, id: &str) -> DeployRequest {
+pub(in crate::pipelines) fn request(
+    dir: &Path,
+    storage: &str,
+    filter: u32,
+    id: &str,
+) -> DeployRequest {
     let sql = format!("SELECT k FROM range(9) AS t(k) WHERE k > {filter}");
     let key = PipelineKey::Storage(format!("file://{}/{storage}", dir.display()));
     let members = vec![mv(storage, &sql)];
@@ -219,10 +224,12 @@ async fn changes_that_wait_share_one_head_and_none_is_lost() {
 
     // The first change holds the writer until the others wait behind it.
     let (go, wait) = std::sync::mpsc::channel::<()>();
-    server.store.hand_over(move |_| wait.recv().unwrap());
+    server.store.hand_over(move |_| wait.recv().unwrap(), || {});
     for _ in 0..10 {
         // Nobody waits for these, as in the drop of a run's waiter.
-        server.store.hand_over(|c| c.row_mut("p").created_at += 1);
+        server
+            .store
+            .hand_over(|c| c.row_mut("p").created_at += 1, || {});
     }
     let last = server.store.commit_pipelines(|c| created_at(c));
     let release = async { go.send(()).unwrap() };
@@ -232,6 +239,61 @@ async fn changes_that_wait_share_one_head_and_none_is_lost() {
 
     let next = parts(dir.path(), "two").await;
     assert_eq!(next.store.pipelines(created_at), 17);
+}
+
+#[tokio::test]
+async fn a_change_nobody_waits_for_is_made_once_the_store_is_back() {
+    for (after, written) in [(0, false), (1, false), (1, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        with_pipeline(dir.path(), |_| {}).await;
+        let server = parts(dir.path(), "one").await;
+        server.files.faults.set(after, written);
+        let (told, done) = oneshot::channel();
+        let add = |c: &mut PipelineCatalog| c.row_mut("p").created_at += 1;
+        server.store.hand_over(add, || told.send(()).unwrap());
+        let done = tokio::time::timeout(Duration::from_secs(60), done).await;
+        done.expect("the change is tried again").unwrap();
+        assert_eq!(server.store.pipelines(created_at), 8);
+        let next = parts(dir.path(), "two").await;
+        assert_eq!(next.store.pipelines(created_at), 8);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_loses_the_change_of_a_caller_that_was_told_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    with_pipeline(dir.path(), |_| {}).await;
+    let server = parts(dir.path(), "one").await;
+    server.files.faults.down();
+    let add = |by| move |c: &mut PipelineCatalog| c.row_mut("p").created_at += by;
+    server.store.hand_over(add(1), || {});
+    for _ in 0..2 {
+        let error = server.store.commit_pipelines(add(10)).await.unwrap_err();
+        assert_eq!(class(&error), UNAVAILABLE);
+        assert_eq!(server.store.pipelines(created_at), 7);
+    }
+    server.files.faults.clear();
+    server.store.commit_pipelines(add(100)).await.unwrap();
+    assert_eq!(server.store.pipelines(created_at), 108);
+}
+
+#[tokio::test]
+async fn racing_first_deploys_of_nested_storages_make_one_pipeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = build(dir.path()).unwrap();
+    let mut inner = request(dir.path(), "q", 0, "b");
+    inner.key = PipelineKey::Storage(format!("file://{}/p/inner", dir.path().display()));
+    let (outer, inner) = tokio::join!(
+        deploy(&session, request(dir.path(), "p", 0, "a")),
+        deploy(&session, inner)
+    );
+    let refused = match (outer, inner) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
+        both => panic!("one of the two must be refused: {both:?}"),
+    };
+    assert_eq!(class(&refused), "KRISHIV_PIPELINE_IDENTITY_CONFLICT");
+    let next = build(dir.path()).unwrap();
+    assert_eq!(next.pipelines().list().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
