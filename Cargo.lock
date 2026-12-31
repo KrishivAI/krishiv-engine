@@ -3547,8 +3547,7 @@ dependencies = [
 [[package]]
 name = "iceberg"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25dd5d1aa2fa92d2c9bc426f72bc16717a27eb73255805beb8845afcca31e58d"
+source = "git+https://github.com/KrishivAI/iceberg-rust?rev=d59c91432c2431e0fa2583d4b210443a638760f9#d59c91432c2431e0fa2583d4b210443a638760f9"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -3607,8 +3606,7 @@ dependencies = [
 [[package]]
 name = "iceberg-property-macro"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6de7eea6577fed2290867f7604483e3649297514b873cdac108e0cc7f783c9e1"
+source = "git+https://github.com/KrishivAI/iceberg-rust?rev=d59c91432c2431e0fa2583d4b210443a638760f9#d59c91432c2431e0fa2583d4b210443a638760f9"
 dependencies = [
  "proc-macro2",
  "quote",
