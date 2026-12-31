@@ -112,6 +112,8 @@ can be broken by mistake, so the files are asked too, in the read-only half of t
   they name (the last two), and compares them with the versions that the SlateDB in this build reads.
 - `verify` makes the same comparison **before** it lets SlateDB decode a file, and never calls an unknown version
   damage.
+- A data file that is shorter than the parts its manifest lists has lost its end. Its last two bytes are then not a
+  version, so the length is compared first and the file counts as damaged.
 - SlateDB's checksums do not cover these fields. A flipped bit in an SST's field is therefore reported as an unknown
   version, and the start is refused where it could have fallen back. That is the safe side. For a kept
   manifest, length and checksum are compared first, so there a flipped bit is damage.
