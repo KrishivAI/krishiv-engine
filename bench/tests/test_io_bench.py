@@ -953,12 +953,25 @@ def test_a_setup_failure_ends_the_engine_s_session(monkeypatch, tmp_path):
 def test_the_date_and_shared_string_cells_of_an_engines_workbook_are_read(tmp_path):
     path = tmp_path / "a.xlsx"
     sheet = '<worksheet xmlns="{}"><sheetData>{}</sheetData></worksheet>'
-    rows = (
-        '<row><c r="A1" t="s"><v>0</v></c></row><row><c r="A2" s="1"><v>44265</v></c><c r="B2" t="s"><v>1</v></c></row>'
-    )
+    header = '<row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c></row>'
+    rows = header + '<row><c r="A2" s="1"><v>44265</v></c><c r="B2" t="s"><v>1</v></c></row>'
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("xl/worksheets/sheet1.xml", sheet.format(io_formats._NS, rows))
-        strings = "<si><t>day</t></si><si><t>seen</t></si>"
+        strings = "<si><t>day</t></si><si><t>seen</t></si><si><t>note</t></si>"
         z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{io_formats._NS}">{strings}</sst>')
     found = io_formats.read_xlsx(path, pa.schema([("day", pa.date32()), ("note", pa.string())]))
     assert found.to_pylist() == [{"day": datetime.date(2021, 3, 10), "note": "seen"}]
+
+
+def test_every_sheet_of_a_workbook_is_read_and_its_header_checked(tmp_path):
+    path = tmp_path / "a.xlsx"
+    sheet = '<worksheet xmlns="{}"><sheetData>{}</sheetData></worksheet>'
+    cell = '<row><c r="A{}" t="str"><v>{}</v></c></row>'
+    with zipfile.ZipFile(path, "w") as z:
+        for number, text in ((10, "c"), (2, "b"), (1, "a")):
+            rows = cell.format(1, "note") + cell.format(2, text)
+            z.writestr(f"xl/worksheets/sheet{number}.xml", sheet.format(io_formats._NS, rows))
+    found = io_formats.read_xlsx(path, pa.schema([("note", pa.string())]))
+    assert found.column("note").to_pylist() == ["a", "b", "c"]
+    with pytest.raises(ValueError, match="header"):
+        io_formats.read_xlsx(path, pa.schema([("day", pa.string())]))

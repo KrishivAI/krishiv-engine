@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import datetime as dt
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 from functools import cache
@@ -74,23 +75,30 @@ def _date_text(value: str | None) -> str | None:
 
 def read_xlsx(path: Path, schema: pa.Schema) -> pa.Table:
     """A workbook of ``write_xlsx``, or one an engine wrote, back as ``schema``. A date cell of an engine holds Excel's
-    day number."""
+    day number. Rows past a sheet's limit are on further sheets, each with the header again."""
     with zipfile.ZipFile(path) as z:
-        root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        names = [n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]
+        names.sort(key=lambda n: int(re.sub(r"\D", "", n)))
+        sheets = [ET.fromstring(z.read(n)) for n in names]
         shared = []  # the strings an engine keeps once, which its cells name by their number
         if "xl/sharedStrings.xml" in z.namelist():
             items = ET.fromstring(z.read("xl/sharedStrings.xml")).iter(f"{{{_NS}}}si")
             shared = ["".join(item.itertext()) for item in items]
     rows = []
-    for row in root.iter(f"{{{_NS}}}row"):
-        cells = {}
-        for c in row:
-            text = "".join(c.itertext())
-            cells[c.get("r", "").rstrip("0123456789")] = shared[int(text)] if c.get("t") == "s" else text
-        rows.append([cells.get(column) for column in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(schema.names)]])
+    for sheet in sheets:
+        found = []
+        for row in sheet.iter(f"{{{_NS}}}row"):
+            cells = {}
+            for c in row:
+                text = "".join(c.itertext())
+                cells[c.get("r", "").rstrip("0123456789")] = shared[int(text)] if c.get("t") == "s" else text
+            found.append([cells.get(column) for column in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(schema.names)]])
+        if not found or found[0] != schema.names:
+            raise ValueError(f"the header of a sheet of {path.name} is {found[:1]}, not {schema.names}")
+        rows += found[1:]
     columns = []
     for i, field in enumerate(schema):
-        values = [r[i] for r in rows[1:]]
+        values = [r[i] for r in rows]
         if pa.types.is_date(field.type):
             values = [_date_text(v) for v in values]
         columns.append(pa.array(values, pa.string()))

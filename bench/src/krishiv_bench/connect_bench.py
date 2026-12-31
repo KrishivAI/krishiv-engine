@@ -246,11 +246,20 @@ def wait_for(done, seconds: float, what: str, pause: float = 0.2) -> None:
 
 
 def committed(spark: Any, sink: str) -> int:
-    """Rows in the sink so far; 0 while it has no committed file."""
+    """Rows in the sink so far. A read that fails raises: a count of 0 would pass old rows off as new ones."""
+    return spark.read.parquet(f"{sink}/out").count()
+
+
+def has_output(spark: Any, sink: str) -> bool:
     try:
-        return spark.read.parquet(f"{sink}/out").count()
+        return committed(spark, sink) > 0
     except Exception:  # no metadata log yet
-        return 0
+        return False
+
+
+def stop(query: Any) -> None:
+    """``query.stop()``, which gives up after a minute: a server that does not answer must not hold the run."""
+    wait_for(lambda: query.stop() or True, 60, "the query did not stop")
 
 
 def written_after(spark: Any, sink: str, since: float) -> float | None:
@@ -282,7 +291,7 @@ def kill_and_restart(driver: SparkDriver) -> float:
 
     wait_for(up, 600, "the server did not come back", pause=1)
     with contextlib.suppress(Exception):
-        old.stop()  # or PySpark keeps the dead session as its default, which getOrCreate hands out
+        stop(old)  # or PySpark keeps the dead session as its default, which getOrCreate hands out
     if proc := getattr(driver.engine, "_p", None):
         proc.check()  # the restarted server is another process: measure that one
     return killed
@@ -300,7 +309,7 @@ def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: floa
     finally:
         for query in queries:
             with contextlib.suppress(Exception):  # stopped already, or gone with the server
-                query.stop()
+                stop(query)
         for clean in (lambda: drop_topic(topic), lambda: remove(driver.engine.container, sink)):
             try:
                 clean()
@@ -334,14 +343,16 @@ def stream_case(
     start()
     extra: dict[str, Any] = {}
     began = time.monotonic()
-    wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
+    wait_for(lambda: has_output(driver.engine.spark, sink), 120, "no output")
     first, early = produced(queries[0], rate), committed(driver.engine.spark, sink)
     time.sleep(seconds)
     check_running(queries)
     late = committed(driver.engine.spark, sink)  # before the drain, which writes what a stalled consumer left
     resumed = True
+    moved = []  # rows the producer and the consumer moved in each window before the last one
     if op == "recovery":
         acked = produced(queries[0], rate)
+        moved = [acked - first, late - early]
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
@@ -359,9 +370,9 @@ def stream_case(
         time.sleep(seconds)
         check_running(queries)
         late = committed(driver.engine.spark, sink)
-    queries[0].stop()  # first: no batch of the producer ends after its progress is read
+    stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
-    queries[1].stop()
+    stop(queries[1])
     spark = driver.engine.spark
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     finish(queries[-1])
@@ -375,7 +386,7 @@ def stream_case(
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
     # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
     least = max(1, int(seconds) // 2) * rate
-    ok = ok and min(completed - first, late - early) >= least
+    ok = ok and min(*moved, completed - first, late - early) >= least
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":

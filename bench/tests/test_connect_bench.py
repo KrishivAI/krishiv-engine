@@ -51,7 +51,10 @@ class Chain:
     @property
     def lastProgress(self):
         # A batch that ends while the producer stops is in the progress only afterwards.
-        return {"sources": [{"endOffset": str(self.spark.killed + self.spark.ended)}]}
+        # One batch ends between the first look at the progress and the next one.
+        moved = self.spark.looks > 0
+        self.spark.looks += 1
+        return {"sources": [{"endOffset": str(moved + self.spark.killed + self.spark.ended)}]}
 
     def exceptAll(self, other):
         return SimpleNamespace(count=lambda: self.spark.changed)
@@ -82,6 +85,8 @@ class Chain:
                 self.spark.running += 1
                 self.spark.started += 1
                 self.spark.ended = False
+                if not self.spark.killed:  # a new case: its producer has not moved yet
+                    self.spark.looks = 0
             if name == "awaitTermination":
                 assert args, "a wait without a limit"
             if name in ("stop", "awaitTermination"):
@@ -122,7 +127,7 @@ class FakeSpark(Chain):
         self.missing, self.bound = missing, 0
         self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
-        self.ended, self.stuck, self.killed = False, False, False
+        self.ended, self.stuck, self.killed, self.looks = False, False, False, 0
         super().__init__(self)
 
     def answer(self, sql, source, unique):
@@ -137,7 +142,7 @@ class FakeSpark(Chain):
 
     def records(self, source):
         if source == "produced":
-            return min(self.bound, self.rows) - self.missing
+            return self.bound - self.missing
         if source == "altered":
             return self.altered
         if source == "topic":
@@ -228,9 +233,9 @@ def test_a_consumer_that_stalls_after_its_first_batch_is_not_a_delay(servers, mo
     assert connect_bench.kafka_case(driver(spark=fake), "delay", 20, 10, 0.01, "s")["status"] == "wrong"
 
 
-@pytest.mark.parametrize(("end", "status"), [(4, "wrong"), (6, "ok")])
-def test_a_restart_that_only_replays_and_stalls_is_not_a_recovery(servers, monkeypatch, end, status):
-    read = iter((1, 3, 4, 4, end))  # first output, before the kill, recovered, after that, at the stop
+@pytest.mark.parametrize(("acked", "end", "status"), [(3, 4, "wrong"), (3, 6, "ok"), (1, 6, "wrong")])
+def test_a_stall_before_or_after_the_restart_is_not_a_recovery(servers, monkeypatch, acked, end, status):
+    read = iter((1, acked, 4, 4, end))  # first output, before the kill, recovered, after that, at the stop
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))
@@ -260,8 +265,12 @@ def test_a_stream_is_compared_with_its_topic(servers, spark, status):
 
 
 def test_a_failed_stream_stops_its_queries_and_removes_what_it_made(servers, monkeypatch, capsys):
-    def never(*_, **__):
-        raise TimeoutError("no output")
+    real = connect_bench.wait_for
+
+    def never(done, seconds, what, **kwargs):
+        if what != "no output":
+            return real(done, seconds, what, **kwargs)
+        raise TimeoutError(what)
 
     monkeypatch.setattr(connect_bench, "wait_for", never)
     spark = FakeSpark()
@@ -395,7 +404,18 @@ def test_waiting_gives_up():
     with pytest.raises(TimeoutError, match="no output"):
         connect_bench.wait_for(lambda: False, 0, "no output", pause=0)
     broken = SimpleNamespace(read=None)
-    assert connect_bench.committed(broken, "/x") == 0
+    assert not connect_bench.has_output(broken, "/x")
+    with pytest.raises(AttributeError):
+        connect_bench.committed(broken, "/x")
+
+
+def test_a_query_that_does_not_stop_is_left_after_a_minute(monkeypatch):
+    waits = []
+    monkeypatch.setattr(connect_bench, "wait_for", lambda done, seconds, what: waits.append((done(), seconds, what)))
+    stopped = []
+    connect_bench.stop(SimpleNamespace(stop=lambda: stopped.append(True)))
+    assert stopped == [True]
+    assert waits == [(True, 60, "the query did not stop")]
 
 
 def test_main_writes_the_report(monkeypatch, capsys, servers):
