@@ -304,7 +304,9 @@ fn tumbling_time(mut e: &Expr) -> Option<&Expr> {
 fn expr_hash(e: &Expr, columns: &HashMap<AttrId, u128>) -> Result<u128, KrishivError> {
     if let Some(time) = tumbling_time(e) {
         let time = expr_hash(time, columns)?;
-        return Ok(DefinitionHasher::new("tumbling-windows").hash(time).finish());
+        return Ok(DefinitionHasher::new("tumbling-windows")
+            .hash(time)
+            .finish());
     }
     DefinitionHasher::expr(e, columns)
         .ok_or_else(|| internal("an expression over a column its input lacks"))

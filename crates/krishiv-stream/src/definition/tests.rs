@@ -316,12 +316,15 @@ fn tumbling_windows_of_another_size_keep_the_hashes() {
         id: 0,
     };
     let count = |id: FunctionId, (size, slide, start)| {
-        let mut node = generate(GeneratorKind::Explode, false, &[0, 1], 0, longs());
-        if let PhysNode::Generate { arg, .. } = &mut node {
-            *arg = windows(id, size, slide, start);
-        }
+        // As the analyzer plans it: a projection computes the array and the generator reads its column.
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id, size, slide, start),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
         // The window is the last column.
-        let above = rows.above(&node).unwrap();
+        let above = rows.above(&array).unwrap().above(&explode).unwrap();
         let by_window = by(vec![2], vec![call(AggregateFunction::Sum, 1)]);
         let hashes = above.aggregate(&by_window).unwrap().0;
         (hashes.lineage, hashes.detail)
