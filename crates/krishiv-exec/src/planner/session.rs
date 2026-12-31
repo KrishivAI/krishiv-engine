@@ -141,10 +141,16 @@ fn renamed_from(mut id: AttrId, passed: &[&Arc<LogicalPlan>]) -> AttrId {
     id
 }
 
+/// The input, the calls, the partition keys and the order of a window step.
+type WindowParts<'a> = (
+    &'a Arc<LogicalPlan>,
+    &'a [Arc<Expr>],
+    &'a [Arc<Expr>],
+    &'a [SortOrder],
+);
+
 /// The parts of a window step.
-fn window_of(
-    p: &LogicalPlan,
-) -> Option<(&Arc<LogicalPlan>, &[Arc<Expr>], &[Arc<Expr>], &[SortOrder])> {
+fn window_of(p: &LogicalPlan) -> Option<WindowParts<'_>> {
     match &p.node {
         PlanNode::Window {
             input,

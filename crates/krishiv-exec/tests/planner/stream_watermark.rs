@@ -38,8 +38,8 @@ fn stream(env: &Env, next: &mut u64) -> Arc<LogicalPlan> {
     panic!("no scan of t:\n{}", table.plan)
 }
 
-/// `sql` over the stream `t`, analyzed with a watermark of `delay_ms` on the column `ts` of each aliased
-/// subquery. The table is a stream before the analysis: over a batch input the analyzer drops the watermark.
+/// `sql` over the stream `t`, analyzed with a watermark of `delay_ms` on the column `ts` of each subquery
+/// with an alias. The table is a stream before the analysis: over a batch input the analyzer drops the watermark.
 pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
     let mut next = 9_000;
     let root = Arc::clone(lowered(sql).root())
@@ -47,9 +47,11 @@ pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
             if let PlanNode::Read(ReadSource::Table { .. }) = &p.node {
                 return Ok(stream(env, &mut next));
             }
-            let PlanNode::SubqueryAlias { .. } = &p.node else {
+            // A subquery without an alias has a generated one.
+            let marks = matches!(&p.node, PlanNode::SubqueryAlias { alias, .. } if !alias.starts_with("__"));
+            if !marks {
                 return Ok::<_, Infallible>(p);
-            };
+            }
             p.map_children(&mut |input| {
                 Ok(Arc::new(LogicalPlan::new(PlanNode::EventTimeWatermark {
                     input,
