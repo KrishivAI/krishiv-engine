@@ -463,6 +463,43 @@ fn a_foreach_batch_query_does_not_keep_its_session() {
     assert!(!query.is_active());
 }
 
+/// Waits until `query` has ended by itself.
+fn ended(query: &StreamingQuery) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while query.is_active() {
+        assert!(std::time::Instant::now() < deadline, "still active");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_session_dropped_during_a_batch_ends_the_query_after_that_batch() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let query = block_on(
+        ticks(&s)
+            .write_stream()
+            .foreach_batch(move |_, id| {
+                let _ = tell.send(id);
+                let _ = held.lock().unwrap().recv();
+                Ok(())
+            })
+            .start(),
+    )
+    .unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(60)).unwrap(), 0);
+    // The batch holds the session, so this neither ends the query nor waits for it.
+    drop(s);
+    assert!(query.is_active());
+    release.send(()).unwrap();
+    // The last hold goes on the query's own thread, which must not wait for itself.
+    ended(&query);
+    assert!(query.exception().is_none());
+    assert!(told.try_recv().is_err(), "another batch ran");
+}
+
 struct Rows(std::sync::mpsc::Sender<u64>);
 
 impl ForeachWriter for Rows {

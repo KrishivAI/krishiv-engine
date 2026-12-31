@@ -365,11 +365,16 @@ fn many_declarations_and_defaults_do_not_take_quadratic_time() {
     let attlist: String = (0..200_000).map(|i| format!(" a{i} CDATA \"\"")).collect();
     let doc = format!("<!DOCTYPE r [<!ATTLIST r{attlist}>]><r/>");
     assert_eq!(text_of(&doc, "count(/r/@*)").unwrap(), "200000");
-    // Declarations that undeclare (`xmlns:p=""`) hold no entry, so the scope code is not quadratic either:
-    // the `namespace` axis builds a scope per element.
-    let empties: String = (0..100_000).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
-    let doc = format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(100_000));
-    assert_eq!(text_of(&doc, "count(//a/namespace::*)").unwrap(), "100000");
+    // An empty declaration (`xmlns:p=""`) is a namespace node in Spark, so every child holds each one of its
+    // parent: the budget refuses the large form early.
+    let doc = |n: usize| {
+        let empties: String = (0..n).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
+        format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(n))
+    };
+    // `xml`, `q` and the hundred of `r`, on each of a hundred elements.
+    let count = "count(//a/namespace::*)";
+    assert_eq!(text_of(&doc(100), count).unwrap(), "10200");
+    assert!(text_of(&doc(100_000), count).is_err());
 }
 
 #[test]
@@ -652,4 +657,34 @@ fn a_string_literal_in_a_predicate_is_charged_to_the_copy_bound() {
         text_of(&doc, &format!("count(//a['{lit}'])")).unwrap_err(),
         ErrorClass::KrishivXpathFailed
     );
+}
+
+#[test]
+fn a_predicate_xalan_may_treat_as_positional_keeps_the_local_name_match() {
+    let doc = "<r><p:x xmlns:p=\"u\"><y/></p:x></r>";
+    assert_eq!(text_of(doc, "count(//x[y or false()])").unwrap(), "1");
+}
+
+/// Spark 4.2.1 runs: parentheses make a predicate maybe positional, a filtered or continued path does not.
+#[test]
+fn parentheses_keep_the_local_name_match_and_a_path_with_a_base_does_not() {
+    let doc = "<r><p:x xmlns:p=\"u\"><y><w>q</w></y></p:x></r>";
+    for (predicate, count) in [
+        ("(y)", "1"),
+        ("(y|z)", "1"),
+        ("y|z", "1"),
+        ("(y) = \"q\"", "1"),
+        ("y = (\"q\")", "1"),
+        ("boolean((y))", "1"),
+        ("count((y)) > 0", "1"),
+        ("y = \"q\"", "0"),
+        ("(y)[1]", "0"),
+        ("(y)/w", "0"),
+        ("(y|z)/w = \"q\"", "0"),
+        ("string((y)[1]//w) = \"q\"", "0"),
+        ("(//w)[1]", "0"),
+    ] {
+        let expr = format!("count(//x[{predicate}])");
+        assert_eq!(text_of(doc, &expr).unwrap(), count, "{expr}");
+    }
 }

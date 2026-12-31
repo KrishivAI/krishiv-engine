@@ -303,6 +303,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_FLUSS_CLIENT_ERROR" : {
+    "message" : [
+      "The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_GRANTS_STORE_FAILURE" : {
     "message" : [
       "The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store."

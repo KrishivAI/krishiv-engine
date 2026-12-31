@@ -7,10 +7,10 @@ use super::*;
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameReader {
-    session: Session,
+    pub(super) session: Session,
     format: String,
-    options: BTreeMap<String, OptionValue>,
-    schema: Option<krishiv_types::StructType>,
+    pub(super) options: BTreeMap<String, OptionValue>,
+    pub(super) schema: Option<krishiv_types::StructType>,
 }
 
 impl DataFrameReader {
