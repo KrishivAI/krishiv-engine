@@ -376,6 +376,7 @@ fn delegated_unity(server: &Server, endpoint: Option<&str>) -> UnityConfig {
         token_endpoint: endpoint.map(|p| url::Url::parse(&format!("{}{p}", server.base)).unwrap()),
         scope: None,
         actor: None,
+        client: None,
         limits: crate::auth::delegated::DelegationLimits {
             max_exchanges_per_minute: 100,
             max_distinct_exchanges_per_minute: 100,

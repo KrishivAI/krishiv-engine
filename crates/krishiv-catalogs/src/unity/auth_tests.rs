@@ -303,6 +303,7 @@ fn delegated(token_endpoint: Option<Url>) -> RestAuth {
         token_endpoint,
         scope: None,
         actor: None,
+        client: None,
         limits: DelegationLimits::default(),
     }
 }

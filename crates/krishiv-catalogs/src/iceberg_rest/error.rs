@@ -45,6 +45,14 @@ pub enum RestError {
         /// The `ErrorModel.message`, when the body had one (log only).
         message: Option<String>,
     },
+    /// `/v1/config` answered 404: the catalog has no such warehouse, or does not say so to this caller. `kind`
+    /// and `message` are the `ErrorModel`'s, for the log.
+    NoConfig {
+        /// The `ErrorModel.type`, when the body had one.
+        kind: Option<String>,
+        /// The `ErrorModel.message`, when the body had one (log only).
+        message: Option<String>,
+    },
     /// The token endpoint refused the client credentials; `error` is the OAuth `error` code only.
     TokenRefused {
         /// The HTTP status.
@@ -178,6 +186,11 @@ impl RestError {
                 kind.as_deref().unwrap_or("(no error type)"),
                 shortened(message.as_deref().unwrap_or(""))
             ),
+            Self::NoConfig { kind, message } => format!(
+                "no catalog configuration: HTTP 404 {}: {}",
+                kind.as_deref().unwrap_or("(no error type)"),
+                shortened(message.as_deref().unwrap_or(""))
+            ),
             Self::TokenRefused { status, error } => format!(
                 "the token endpoint refused the client credentials: HTTP {status} {}",
                 error.as_deref().unwrap_or("(no error code)")
@@ -209,6 +222,10 @@ impl RestError {
                     None => format!("the catalog answered HTTP {status}"),
                 }
             }
+            Self::NoConfig { .. } => "the catalog answered HTTP 404: it has no such warehouse, or this \
+                                      user has no right to it (check `uri` and `warehouse`, and the \
+                                      user's rights in the catalog)"
+                .to_owned(),
             Self::TokenRefused { status, .. } => {
                 format!("the token endpoint refused the client credentials (HTTP {status})")
             }

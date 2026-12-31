@@ -37,7 +37,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |
 | `clientId`, `tokenEndpoint`, `scope`, `audience` | none | `client-credentials` needs `clientId`, `clientSecret`, `tokenEndpoint` |
 | `delegation` | `exchange` | with `auth = delegated`: `exchange` (RFC 8693, needs `tokenEndpoint` and `audience`) or `forward` (the caller's own token; needs `audience`) |
-| `actorToken` | `client-credentials` | for `exchange`: how the server authenticates as the actor |
+| `actorToken` | `client-credentials` | for `exchange`: `client-credentials` sends a token of the server's own client (`clientId`, `clientSecret`) as the actor; `none` sends no actor token. With `none`, `clientId` and `clientSecret` are optional, and when set the server logs in as that client on the exchange request itself, which [Keycloak needs](#exchange-tokens-with-keycloak) |
 | `storage` | `vended` | `vended`: reads use the credentials the catalog hands out; a table the catalog gives no vended credential for, and a file outside the vended prefixes, are refused |
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
@@ -49,6 +49,23 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 `krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
+
+### Exchange tokens with Keycloak
+
+Keycloak exchanges a token only for a client that logs in on the same request, and takes no actor token:
+
+```text
+krishiv.catalog.lake.auth          = delegated
+krishiv.catalog.lake.delegation    = exchange
+krishiv.catalog.lake.actorToken    = none
+krishiv.catalog.lake.tokenEndpoint = https://keycloak.example.com/realms/lake/protocol/openid-connect/token
+krishiv.catalog.lake.audience      = lakekeeper
+krishiv.catalog.lake.clientId      = krishiv
+krishiv.catalog.lake.clientSecret  = env:KRISHIV_CLIENT_SECRET
+```
+
+In Keycloak, turn on "Standard token exchange" for the client `krishiv`, and make sure that the users' tokens name
+`krishiv` in their audience and that the client may ask for the catalog's audience.
 
 ## Schemas and tables
 
