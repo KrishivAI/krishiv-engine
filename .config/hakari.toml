@@ -29,7 +29,7 @@ platforms = [
 # The hack crate is a dev-dependency (path only) of the members, so it unifies features for test, clippy
 # and bench builds and changes neither a shipped artifact nor a released manifest.
 # pyo3 stays out: it would link libpython into every test binary. anyhow stays out: `deny.toml` bans it as a direct
-# dependency of our crates.
+# dependency of our crates. Sarathi stays out: deny.toml allows it in krishiv-assistant only.
 [final-excludes]
 third-party = [
     { name = "anyhow" },
@@ -38,4 +38,10 @@ third-party = [
     { name = "pyo3-ffi" },
     { name = "pyo3-macros" },
     { name = "pyo3-macros-backend" },
+    { name = "sarathi", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
+    { name = "sarathi-core", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
+    { name = "sarathi-context", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
+    { name = "sarathi-log", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
+    { name = "sarathi-provider", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
+    { name = "sarathi-tools", git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0" },
 ]

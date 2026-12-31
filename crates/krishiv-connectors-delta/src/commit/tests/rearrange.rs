@@ -113,6 +113,12 @@ fn a_rewrite_conflicts_with_a_metadata_change() {
 
 #[test]
 fn a_clustered_file_is_tagged_with_its_cube() {
+    for own_commit in [false, true] {
+        clustered_file_is_tagged(on_path(own_commit));
+    }
+}
+
+fn clustered_file_is_tagged(limits: RetryLimits) {
     let env = Env::new();
     let s = env.snapshot();
     let cube = Cube {
@@ -125,7 +131,7 @@ fn a_clustered_file_is_tagged_with_its_cube() {
         cubes: [("b.parquet".to_owned(), cube)].into(),
         ..TableActions::default()
     };
-    let version = env.commit(&s, staged).unwrap().version;
+    let version = env.commit_with(&s, staged, limits).unwrap().version;
     let log = env.log(version);
     let add_of = |path: &str| {
         log.iter()
@@ -147,4 +153,33 @@ fn a_clustered_file_is_tagged_with_its_cube() {
     );
     // The kernel still reads the table.
     assert_eq!(env.snapshot().version(), version);
+}
+
+/// Delta writes these parameters of `OPTIMIZE` as JSON booleans and the others as strings.
+#[test]
+fn flag_parameters_are_booleans_on_both_paths() {
+    for own_commit in [false, true] {
+        let env = Env::new();
+        let s = env.snapshot();
+        let mut staged = rewrite(&env, &s, CommitOperation::Optimize);
+        staged.operation_parameters = [
+            ("predicate", Some("[]")),
+            ("auto", Some("false")),
+            ("isFull", Some("true")),
+            ("zOrderBy", None),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.map(str::to_owned)))
+        .into();
+        let c = env.commit_with(&s, staged, on_path(own_commit)).unwrap();
+        let info = env.log(c.version)[0]["commitInfo"].clone();
+        let mut parameters = info["operationParameters"].clone();
+        // A null is left out or written as null: readers see the same.
+        let map = parameters.as_object_mut().unwrap();
+        map.retain(|_, v| !v.is_null());
+        assert_eq!(
+            parameters,
+            json!({"predicate": "[]", "auto": false, "isFull": true}),
+            "own path: {own_commit}"
+        );
+    }
 }
