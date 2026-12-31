@@ -361,16 +361,25 @@ async fn a_replica_that_catches_up_is_not_lost_data() {
 #[tokio::test]
 async fn a_stream_created_again_that_reaches_the_offset_during_the_grace_is_lost_data() {
     let replica = [ORDERS, ("advertisedAddresses", "false")];
-    // The same messages again are a replica that caught up; other ones are another stream.
-    for (again, lost) in [(1, false), (9, true)] {
+    // The same messages again are a replica that caught up; other ones are another stream. A restarted query has the
+    // checkpoint only.
+    for (again, lost, restart) in [
+        (1, false, false),
+        (9, true, false),
+        (1, false, true),
+        (9, true, true),
+    ] {
         let fake = orders().await;
         add(&fake, "orders", 1, &["a", "b"]);
-        let source = source(&fake, &replica);
-        assert_eq!(of(&cut(&source, &at(0)).await, "orders"), 2);
+        let mut reading = source(&fake, &replica);
+        let start = cut(&reading, &at(0)).await;
+        assert_eq!(of(&start, "orders"), 2);
+        if restart {
+            reading = source(&fake, &replica);
+        }
         fake.delete("orders");
         fake.stream("orders");
-        let start = at(2);
-        let (end, ()) = tokio::join!(source.latest_offset(&start, &ReadLimit::All), async {
+        let (end, ()) = tokio::join!(reading.latest_offset(&start, &ReadLimit::All), async {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             add(&fake, "orders", again, &["a", "b"]);
         });

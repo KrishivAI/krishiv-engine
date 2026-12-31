@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep};
 
 use crate::broker::Broker;
 use crate::connect::pause;
-use crate::offset::{Position, unit};
+use crate::offset::{Position, Seen, unit};
 use crate::options::{
     FORMAT, Start, Starting, StreamOptions, Streams, client_error, internal, invalid,
 };
@@ -67,8 +67,8 @@ pub(crate) struct Shared {
     listed: Mutex<Vec<String>>,
     /// Since when a stream has ended before the offset the query has read up to.
     behind: Mutex<BTreeMap<String, Instant>>,
-    /// For each stream, the last end returned and the time of the message before it. Not kept over a restart.
-    seen: Mutex<BTreeMap<String, (u64, i64)>>,
+    /// For each stream, the last end returned and the time of the message before it. The checkpoint keeps it too.
+    seen: Mutex<BTreeMap<String, Seen>>,
 }
 
 impl Shared {
@@ -174,11 +174,12 @@ impl Shared {
             .map_err(|e| client_error("find the offset of a time", &e))
     }
 
-    /// The end of the stream `split`, of which the query has read up to `from`.
-    async fn end(&self, split: &str, from: Position) -> Result<u64> {
+    /// The end of the stream `split`, of which the query has read up to `from`. `restored` is what the checkpoint says
+    /// the query had seen.
+    async fn end(&self, split: &str, from: Position, restored: Option<Seen>) -> Result<u64> {
         let (_, mut end, mut time) = self.bounds(split).await?;
         let replica = !self.options.advertised;
-        let seen = lock(&self.seen).get(split).copied();
+        let seen = lock(&self.seen).get(split).copied().or(restored);
         // Offsets only grow, so the stream must reach the position and, on a replica, the end returned before.
         let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
         // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
@@ -356,7 +357,13 @@ impl RabbitmqStreamSource {
             .shared
             .resolve("startingOffsets", split.as_str(), start)
             .await?;
-        Ok(position.encode())
+        let mut seen = None;
+        // At offset 0 a stream that was created again is read whole.
+        if position.0 > 0 {
+            let (_, end, time) = self.shared.bounds(split.as_str()).await?;
+            seen = time.map(|time| (end, time));
+        }
+        Ok(position.encode_seen(seen))
     }
 
     async fn latest(
@@ -369,11 +376,11 @@ impl RabbitmqStreamSource {
         for some in all.chunks(PARALLEL) {
             let mut ends: Vec<BoxFuture<'_, Result<(SplitId, u64, u64)>>> = Vec::new();
             for &(split, from) in some {
-                let from = Position::decode(from)?;
+                let (position, seen) = Position::decode_seen(from)?;
                 ends.push(
                     async move {
-                        let end = self.shared.end(split.as_str(), from).await?;
-                        Ok((split.clone(), from.0, end))
+                        let end = self.shared.end(split.as_str(), position, seen).await?;
+                        Ok((split.clone(), position.0, end))
                     }
                     .boxed(),
                 );
@@ -395,7 +402,15 @@ impl RabbitmqStreamSource {
                 let most = shares
                     .as_ref()
                     .map_or(u64::MAX, |shares| from.saturating_add(shares[i]));
-                (split, Position(end.min(most)).encode())
+                let to = end.min(most);
+                // A split that does not move keeps its bytes, so that it is not taken for new data.
+                let offset = if to == from {
+                    start[&split].clone()
+                } else {
+                    let seen = lock(&self.shared.seen).get(split.as_str()).copied();
+                    Position(to).encode_seen(seen)
+                };
+                (split, offset)
             })
             .collect();
         Ok(ends)

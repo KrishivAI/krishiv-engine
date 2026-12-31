@@ -92,14 +92,11 @@ Set `stream` or `superStream`. Each stream, and each partition of a super stream
 - **Stream:** each message is read once, in the order of its stream. If the retention deleted messages that were not read, the query
   fails with `KRISHIV_STREAM_SOURCE_DATA_LOSS`, or goes on at the earliest one left with `failOnDataLoss = false`.
 - A stream that was deleted and made again is noticed while it is shorter than the position of the query or than an
-  end the query has seen since it started. With
-  `failOnDataLoss = false` the query then goes on at the new end and skips the messages already there. With
-  `advertisedAddresses = false` a replica that is behind looks the same, so the query first waits up to
-  `reconnectTimeoutMs` for the stream to reach its position and the end the query saw before; a replica that stays
-  behind longer counts as a new stream. A new stream that reaches both in that time is told from a replica by the time
-  of the last message the query saw. The checkpoint holds only the position, so after a restart the query has seen
-  none: a new stream that reaches the position before the query first looks, or while it waits for it, is read from
-  the position on, and its messages below the position are skipped.
+  end the query has seen. With `failOnDataLoss = false` the query then goes on at the new end and skips the messages
+  already there. With `advertisedAddresses = false` a replica that is behind looks the same, so the query first waits
+  up to `reconnectTimeoutMs` for the stream to reach its position and the end the query saw before; a replica that
+  stays behind longer counts as a new stream. A new stream that reaches both in that time is told from a replica by the
+  time of the last message the query saw. The checkpoint keeps that end and time, so this holds after a restart too.
 
 ### Speed
 

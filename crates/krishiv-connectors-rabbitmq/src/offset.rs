@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The position of a query in one stream: the offset of the next message, as eight bytes in big endian.
+//! The position of a query in one stream: the offset of the next message, as eight bytes in big endian. A checkpoint
+//! can have sixteen more bytes, the [`Seen`] of the stream.
 
 use std::sync::Arc;
 
@@ -12,26 +13,56 @@ use crate::options::internal;
 /// The version of the bytes below. A checkpoint with another version is refused.
 const VERSION: u16 = 1;
 
+/// The last chunk a query saw of a stream: the offset where it ends and when it was written. With it a restarted
+/// query tells a stream that was created again from the one it read.
+pub(crate) type Seen = (u64, i64);
+
 /// The offset of the next message to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Position(pub(crate) u64);
 
 impl Position {
     pub(crate) fn encode(self) -> SourceOffset {
-        SourceOffset::new(VERSION, &self.0.to_be_bytes())
+        self.encode_seen(None)
+    }
+
+    /// The bytes of a checkpoint.
+    pub(crate) fn encode_seen(self, seen: Option<Seen>) -> SourceOffset {
+        let mut bytes = self.0.to_be_bytes().to_vec();
+        if let Some((end, time)) = seen {
+            bytes.extend(end.to_be_bytes());
+            bytes.extend(time.to_be_bytes());
+        }
+        SourceOffset::new(VERSION, &bytes)
     }
 
     pub(crate) fn decode(offset: &SourceOffset) -> Result<Self> {
+        Ok(Self::decode_seen(offset)?.0)
+    }
+
+    /// The position of a checkpoint and what its query had seen.
+    pub(crate) fn decode_seen(offset: &SourceOffset) -> Result<(Self, Option<Seen>)> {
         check_version(offset.version)?;
-        Self::from_bytes(&offset.bytes)
+        let (position, rest) = offset.bytes.split_at(offset.bytes.len().min(8));
+        let seen = match rest.split_first_chunk() {
+            None if rest.is_empty() => None,
+            Some((end, time)) => {
+                let time = time.try_into().map_err(|_| length())?;
+                Some((u64::from_be_bytes(*end), i64::from_be_bytes(time)))
+            }
+            None => return Err(length()),
+        };
+        Ok((Self::from_bytes(position)?, seen))
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let bytes = bytes
-            .try_into()
-            .map_err(|_| internal("a RabbitMQ stream offset does not have eight bytes"))?;
+        let bytes = bytes.try_into().map_err(|_| length())?;
         Ok(Self(u64::from_be_bytes(bytes)))
     }
+}
+
+fn length() -> krishiv_common::error::KrishivError {
+    internal("a RabbitMQ stream offset does not have 8 or 24 bytes")
 }
 
 fn check_version(version: u16) -> Result<()> {
@@ -87,12 +118,24 @@ mod tests {
         assert_eq!(offset.version, 1);
         assert_eq!(offset.bytes[..], [0, 0, 0, 0, 0, 0, 1, 2]);
         assert_eq!(Position::decode(&offset).unwrap(), Position(258));
+        let seen = Position(258).encode_seen(Some((259, 3)));
+        assert_eq!(seen.bytes.len(), 24);
+        assert_eq!(
+            seen.bytes[8..],
+            [0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 3]
+        );
+        assert_eq!(
+            Position::decode_seen(&seen).unwrap(),
+            (Position(258), Some((259, 3)))
+        );
     }
 
     #[test]
     fn other_versions_and_lengths_are_refused() {
         assert!(Position::decode(&SourceOffset::new(2, &[0; 8])).is_err());
-        assert!(Position::decode(&SourceOffset::new(1, &[0; 7])).is_err());
+        for length in [7, 9, 16, 23, 25] {
+            assert!(Position::decode(&SourceOffset::new(1, &vec![0; length])).is_err());
+        }
     }
 
     #[test]
