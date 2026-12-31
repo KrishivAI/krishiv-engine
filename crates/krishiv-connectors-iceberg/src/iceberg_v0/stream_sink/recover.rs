@@ -9,6 +9,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_stream::{LeftStaged, PreparedTxn, StagedCleanup};
 
 use super::super::data_file::DataLocations;
+use super::super::dynamic::staged::StagedFile;
 use super::super::storage::delete_or_warn;
 use super::commit::Committer;
 use super::names::{Staged, Sweep, hex_ids};
@@ -76,7 +77,7 @@ pub(super) async fn sweep(
         floor: cleanup.floor,
         keep: kept
             .iter()
-            .flat_map(|p| p.files.files.iter().map(|f| f.location()))
+            .flat_map(|p| p.files.files.iter().map(StagedFile::location))
             .collect(),
         writers: hex_ids(cleanup.writers),
     };
@@ -133,7 +134,7 @@ pub(super) async fn discard(
         .collect::<Result<Vec<_>, _>>()?;
     let files: BTreeSet<&str> = payloads
         .iter()
-        .flat_map(|p| p.files.files.iter().map(|f| f.location()))
+        .flat_map(|p| p.files.files.iter().map(StagedFile::location))
         .collect();
     for file in files {
         delete_or_warn(&committer.file_io, file).await;

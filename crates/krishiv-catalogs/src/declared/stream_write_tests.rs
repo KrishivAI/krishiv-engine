@@ -3,6 +3,13 @@
 //! catalog of `write_tests`: every row once through a refused commit, a lost answer and a restart, an older
 //! deployment refused by the table, and the refusals of a start.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helpers"
+)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -217,32 +224,40 @@ fn a_deployment_with_an_older_token_is_refused_by_the_table() {
     assert_eq!(added(&s, None, 3), written);
 }
 
+/// The query's columns, the table, the writer's options and the error class.
+type Refused = (
+    &'static [&'static str],
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
 #[test]
 fn a_start_that_cannot_write_the_table_is_refused_and_writes_nothing() {
+    const ID: &str = FITTING[1];
     let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let table = write_table(lake.path()).unwrap();
     let before = data_files(lake.path());
     let (server, _state) = catalog(&table, &[]);
     let s = session(&server, true);
     let unsupported = "KRISHIV_UNSUPPORTED_FEATURE";
-    let id = FITTING[1];
-    let cases: [(&[&str], &str, &[(&str, &str)], &str); 9] = [
+    let cases: [Refused; 9] = [
         (&FITTING, "lake.db.missing", &[], "TABLE_OR_VIEW_NOT_FOUND"),
         (&FITTING, "undeclared", &[], unsupported),
         (
-            &[id],
+            &[ID],
             "lake.db.t",
             &[],
             "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA",
         ),
         (
-            &[FITTING[0], id, "value AS more"],
+            &[FITTING[0], ID, "value AS more"],
             "lake.db.t",
             &[],
             "INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS",
         ),
         (
-            &[id, "value AS name"],
+            &[ID, "value AS name"],
             "lake.db.t",
             &[],
             "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
