@@ -9,6 +9,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -25,7 +26,7 @@ use crate::coordinator::retention::{Inherited, Retention};
 use crate::coordinator::run::{EpochOutcome, LoopConfig, Resume};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
 use crate::coordinator::watermark::WatermarkTracker;
-use crate::log_entry::{EntryHeader, LOG_DIR, decode_entry, entry_path, entry_slot};
+use crate::log_entry::{EntryBody, EntryHeader, LOG_DIR, decode_entry, entry_path, entry_slot};
 use crate::manifest::Manifest;
 use crate::manifest::tests::sample;
 use crate::marker::marker_path;
@@ -184,10 +185,13 @@ type Read = (SourceSplit, SourceOffset, Option<SourceOffset>);
 /// One ack a fake manifest got: its task partition and its positions' splits.
 type ManifestAck = (u32, Vec<SourceSplit>);
 
-/// The sinks' commit takes `commit_takes` on the paused clock.
+/// The sinks' commit takes `commit_takes` and a seal `seal_takes` on the paused clock.
 struct FakeWriter {
     log: Log,
     commit_takes: Duration,
+    seal_takes: Duration,
+    /// The epoch whose seal fails.
+    seal_fails: Option<EpochId>,
     /// Per manifest built: its epoch and, per ack, the task partition and its positions' splits.
     manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
     /// Per manifest built, by epoch: the ended splits it was given (S0 §5.5).
@@ -214,10 +218,35 @@ impl CheckpointWriter for FakeWriter {
                 .collect();
             manifests.push((epoch.0, tasks));
         }
+        let mut ended: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
+        for split in ended_splits {
+            let splits = ended.entry(split.source).or_default();
+            splits.push(split.split.clone());
+        }
         Ok(Manifest {
             epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
+            ended_splits: ended,
             ..sample()
+        })
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async move {
+            note(&self.log, format!("seal start {}", epoch.0));
+            tokio::time::sleep(self.seal_takes).await;
+            if self.seal_fails == Some(epoch) {
+                return Err(InternalError {
+                    message: "the seal failed".to_owned(),
+                }
+                .into());
+            }
+            note(&self.log, format!("seal end {}", epoch.0));
+            Ok(snapshots)
         })
     }
 
@@ -311,6 +340,8 @@ impl FakeIo {
             writer: FakeWriter {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
+                seal_takes: Duration::ZERO,
+                seal_fails: None,
                 manifests: Mutex::new(Vec::new()),
                 ended: Mutex::new(BTreeMap::new()),
             },
@@ -1090,6 +1121,105 @@ async fn a_split_ended_in_an_epoch_only_epoch_is_in_every_later_manifest() {
     assert!(ended.len() >= 2, "{ended:?}");
     for (epoch, splits) in &ended {
         assert_eq!(splits, &BTreeSet::from([split(0)]), "manifest {epoch}");
+    }
+}
+
+/// The manifest of checkpoint `epoch` in `store`.
+fn stored_manifest(store: &LogStore, epoch: EpochId) -> Manifest {
+    let slot = checkpoints(store)[&epoch];
+    let entry = decode_entry(&store.inner.get(&entry_path(slot)).unwrap()).unwrap();
+    let Ok(EntryBody::Checkpoint(manifest)) = entry.body else {
+        panic!("slot {slot} holds no checkpoint");
+    };
+    *manifest
+}
+
+/// A checkpoint's facts are fixed when its epoch aligns: s0 ends in e2, which aligns while e1 still
+/// waits in its seal. A crash right after e1's checkpoint must restore s0 as a live split, or e2's
+/// input of it is never read again.
+#[tokio::test(start_paused = true)]
+async fn a_split_that_ends_while_a_seal_waits_is_not_in_that_checkpoint() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.seal_takes = Duration::from_millis(2_500);
+    let store = LogStore::new(Arc::clone(&log));
+    if let Ok(mut ends) = io.split_ends.lock() {
+        let _e2 = ends.insert(2, split(0));
+    }
+    let cadence = cadence(Duration::from_secs(1), 4, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(9_500)).await;
+
+    let lines = lines(&log);
+    let (sealing, sealed) = (
+        index_of(&lines, "seal start 1"),
+        index_of(&lines, "seal end 1"),
+    );
+    let aligned = lines[sealing..sealed]
+        .iter()
+        .any(|l| l.starts_with("request 2 Checkpoint"));
+    assert!(aligned, "e2's barrier while e1 is sealed: {lines:?}");
+    assert!(
+        io.writer.ended.lock().unwrap()[&2].contains(&split(0)),
+        "e2 is told of the end"
+    );
+    let ended = |epoch| stored_manifest(&store, EpochId(epoch)).ended_splits;
+    assert_eq!(ended(1), BTreeMap::new());
+    assert_eq!(
+        ended(2),
+        BTreeMap::from([(SourceId(0), vec![split(0).split])])
+    );
+}
+
+/// Checkpoints are sealed one at a time in epoch order, each before its entry is made.
+#[tokio::test(start_paused = true)]
+async fn a_checkpoint_is_sealed_before_its_entry_and_after_the_one_before_it() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.seal_takes = Duration::from_millis(1_500);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 4, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(8_500)).await;
+    let slots = checkpoints(&store);
+    let lines = lines(&log);
+    let mut wanted = Vec::new();
+    for epoch in 1..=3 {
+        wanted.extend([
+            index_of(&lines, &format!("seal start {epoch}")),
+            index_of(&lines, &format!("seal end {epoch}")),
+            index_of(
+                &lines,
+                &format!("put {}", entry_path(slots[&EpochId(epoch)])),
+            ),
+        ]);
+    }
+    assert!(wanted.is_sorted(), "{wanted:?} in {lines:?}");
+}
+
+/// A failed seal ends the run with its error: no entry, no sink commit and no later checkpoint.
+#[tokio::test(start_paused = true)]
+async fn a_failed_seal_ends_the_run_without_its_checkpoint() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.seal_takes = Duration::from_millis(1_500);
+    io.writer.seal_fails = Some(EpochId(2));
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 4, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let ended = tokio::time::timeout(Duration::from_secs(60), lp.run()).await;
+    let error = ended
+        .expect("the run goes on past a failed seal")
+        .unwrap_err();
+    assert!(error.to_string().contains("the seal failed"), "{error}");
+    let made: Vec<EpochId> = checkpoints(&store).into_keys().collect();
+    assert_eq!(made, [EpochId(1)]);
+    let lines = lines(&log);
+    for line in ["commit start 2", "seal start 3"] {
+        assert!(!lines.iter().any(|l| l == line), "{lines:?}");
     }
 }
 

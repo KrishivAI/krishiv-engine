@@ -162,6 +162,26 @@ impl QueryState {
         }
     }
 
+    /// Seals checkpoint `epoch` in the backend ([`StateBackend::seal`]): what a query's
+    /// [`CheckpointWriter::seal`](crate::coordinator::io::CheckpointWriter::seal) calls.
+    ///
+    /// # Errors
+    /// The backend's; an internal error when a stateless query has snapshots.
+    pub async fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> Result<Vec<StateSnapshot>, KrishivError> {
+        match self.backend() {
+            Some(backend) => backend.seal(epoch, snapshots).await,
+            None if snapshots.is_empty() => Ok(snapshots),
+            None => Err(InternalError {
+                message: format!("a stateless query has state in checkpoint {}", epoch.0),
+            }
+            .into()),
+        }
+    }
+
     /// The backend names whose snapshots it reads
     /// ([`StartConfig::state_backends`](super::StartConfig::state_backends)).
     #[must_use]

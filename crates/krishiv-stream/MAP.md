@@ -225,6 +225,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
 - `sources/time_string.rs`: `time_string_ms`, Spark's `timeStringAsMs`; it accepts negative values, so a caller that needs a positive one checks.
 - `coordinator/io.rs` `CoordinatorIo::read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch (Kafka's `minPartitions`).
+- `coordinator/write.rs` seals a checkpoint before it encodes it: `CheckpointWriter::seal` (`coordinator/io.rs`) hands the snapshots of all tasks to
+  `QueryState::seal`, one checkpoint at a time and in epoch order. A snapshot that a later checkpoint names again (a task that ended) goes in as it was sealed.
+- `join/overlay.rs` `flush_when_full`: whoever hands a state handle many writes calls it after each, so that at most 1 MiB waits in the handle.
 - `ReadLimit::SourceDefault` (`source.rs`) lets the source apply its own limits; `ReadLimit::All` reads everything available whatever they are (Trigger.Once).
 - `key_load.rs` (+ `key_load/tests.rs`): `KeyLoad`, the hot and wide keys of one stateful operator in one epoch (S8 D6):
   taken from `StreamStateOp::take_key_load` at the barrier, after the operator emitted, into `BarrierAck::key_load`;

@@ -94,6 +94,7 @@ struct Io {
     trap: Trap,
     generation: u32,
     store: Arc<KillStore>,
+    state: QueryState,
     sink: Arc<FileSink>,
     ledger: SinkLedger,
     worker: tokio::sync::Mutex<Worker>,
@@ -335,6 +336,14 @@ impl CheckpointWriter for Io {
         })
     }
 
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
+    }
+
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(self.ledger.commit(epoch))
     }
@@ -443,6 +452,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         trap: job.trap,
         generation,
         store: Arc::clone(&store),
+        state,
         sink,
         ledger,
         worker: tokio::sync::Mutex::new(Worker {
@@ -490,7 +500,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         }
     }
     // The state of killed generations goes too, and what is left still restores (the next process checks that).
-    let backend = state.backend().unwrap();
+    let backend = io.state.backend().unwrap();
     let sweeper = Sweeper::new(
         Arc::new(Files(store)),
         backend,

@@ -46,7 +46,7 @@ use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
-use crate::join::overlay::Overlay;
+use crate::join::overlay::{Overlay, flush_when_full};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 
@@ -59,9 +59,6 @@ const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
 /// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
 const NO_TTL: u8 = 0x00;
-
-/// Deletes waiting in the state handle before they are written out ahead of the commit.
-const FLUSH_BYTES: usize = 8 << 20;
 
 /// One column of the key. NULL equals NULL.
 ///
@@ -269,9 +266,7 @@ impl DedupTask {
                     let (key, _) = entry?;
                     found = true;
                     self.entries.handle.delete(entry_of(group, &key)?);
-                    if self.entries.handle.buffered_bytes() >= FLUSH_BYTES {
-                        self.entries.handle.flush().await?;
-                    }
+                    flush_when_full(self.entries.handle.as_mut()).await?;
                 }
             }
             if found {
@@ -619,7 +614,7 @@ impl StreamDedup {
         // After the deletes: a key that came back after its entry expired is stored again.
         let mut snapshots = Vec::with_capacity(2);
         for table in std::iter::once(&mut task.entries).chain(&mut task.index) {
-            table.overlay.drain_into(table.handle.as_mut());
+            table.overlay.drain_into(table.handle.as_mut()).await?;
             let commit = task.released.commit(table.handle.as_mut(), frame.epoch);
             snapshots.push(commit.await?);
         }

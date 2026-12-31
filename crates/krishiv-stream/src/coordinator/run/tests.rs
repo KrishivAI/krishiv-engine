@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
     TaskId, WatermarkId,
@@ -150,6 +151,14 @@ impl CheckpointWriter for FakeWriter {
             engine_version: acks_note(acks.len()),
             ..sample()
         })
+    }
+
+    fn seal(
+        &self,
+        _epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async { Ok(snapshots) })
     }
 
     fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
