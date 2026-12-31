@@ -48,7 +48,7 @@ use krishiv_io::{
 use krishiv_memory::{ConsumerHandle, Reservation};
 
 use super::read_format;
-use crate::plan::{DeleteFileEntry, FileFormatKind, SchemaField};
+use crate::plan::{DeleteFileEntry, SchemaField};
 
 /// The per-file constant column holding the data file's index in the scan.
 pub(super) const FILE_ORDINAL: &str = "_krishiv_iceberg_file";

@@ -30,7 +30,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field, Schema};
 use futures::{StreamExt, TryStreamExt};
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::FileSelections;
 use krishiv_io::{
     ByteRange, ColumnPath, FieldMapping, FileRef, IoContext, PushdownExpr, RowSelection,
@@ -41,9 +41,7 @@ use roaring::RoaringTreemap;
 
 use super::read_format;
 use crate::plan::deletes::invalid;
-use crate::plan::{
-    ContentFile, DataFileEntry, DeleteFileEntry, FileFormatKind, TaskDeletes, decode_dv,
-};
+use crate::plan::{ContentFile, DataFileEntry, DeleteFileEntry, TaskDeletes, decode_dv};
 
 /// Delete files read at once.
 pub(super) const DELETE_FILE_CONCURRENCY: usize = 8;

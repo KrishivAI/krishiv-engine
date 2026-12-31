@@ -70,8 +70,8 @@ use super::types::scan_schema;
 use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan,
-    TableSnapshot, Transform, VersionSpec, WriterMetrics, decode,
+    DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
+    Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
