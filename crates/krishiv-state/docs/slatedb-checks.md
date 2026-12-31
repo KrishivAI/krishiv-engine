@@ -43,8 +43,8 @@ ranges do not overlap.
 So for each source, with its part of the key groups (the whole source if it was not cut):
 
 - **Nothing foreign.** Every SST that the clone names is in the kept manifest of exactly the sources whose part it
-  serves, with the same id, owner and size. The range in which the clone reads it is not wider than the source's own
-  range for it, cut to the part. It may be narrower where the next file of the run begins.
+  serves, with the same id, owner and size. The clone reads it in **exactly** the source's own range for it, cut to
+  the part. In a sorted run that is cut, a file ends where the next one begins; a key that both hold counts to both.
 - **Nothing missing.** An SST of the source that the clone does not name can have no key in the part, by the bounds in
   the source's manifest: its range there does not meet the part, or its first key lies behind the part, or its last key
   before it. In a sorted run the first key of the next file is such a bound too: a file is out if the next one begins
@@ -53,6 +53,7 @@ So for each source, with its part of the key groups (the whole source if it was 
   each is still in the same kind of place. Numbers of runs and views may change; a join gives new ones.
 - **The ancestors.** The clone's list of ancestors holds, for each SST of another instance that it names, that instance
   with that id and a pin.
+- **The newest sequence number** is the highest one of the sources, because the clone's own writes continue from it.
 
 If one of these fails, the open fails before a row is read. This is an error of the restore and not damage of the
 checkpoint, because the sources were just checked. The clone's own directory is garbage for the next sweep.
@@ -97,7 +98,8 @@ limit and the sweep rule (`own-store.md` 5.2, 5.4), not of this set.
 
 **Cost.** One small read for each kept manifest that this process has not written or read before. The result is kept in
 memory as long as the snapshot is retained: only paths and SST ids of ancestors. A sweep without an old instance reads
-nothing.
+nothing. If a child lets go of its last checkpoint between these reads and the look at the pins, one sweep can report
+an ancestor as damaged that is not; the next sweep reads again.
 
 ## 4. Unknown versions are not damage
 
