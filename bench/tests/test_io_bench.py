@@ -3,9 +3,11 @@ import subprocess
 import sys
 import time
 
+import pyarrow as pa
+import pyarrow.parquet as papq
 import pytest
 
-from krishiv_bench import io_bench, io_data, io_tables
+from krishiv_bench import io_bench, io_clickbench, io_data, io_formats, io_objects, io_tables
 from krishiv_bench.adapters.proc_mem import LocalProc
 
 
@@ -19,12 +21,13 @@ def test_table_is_deterministic_and_typed():
     assert io_data.make_table(0).schema == io_data.make_table(200).schema
 
 
-@pytest.mark.parametrize("fmt", io_data.FORMATS)
+# Vortex's neutral writer is a DuckDB extension that is downloaded, so it is not tested offline.
+@pytest.mark.parametrize("fmt", [f for f in io_data.FORMATS if f != "vortex"])
 def test_every_neutral_input_reads_back_as_the_source(fmt):
-    root = io_data.generate(200)
+    io_data.generate(200, [fmt])
     source = "text" if fmt == "text" else "parquet"
-    expected = io_data.neutral_summary(source, root / f"input.{source}")
-    assert io_data.neutral_summary(fmt, root / f"input.{fmt}") == expected
+    expected = io_data.neutral_summary(source, io_data.input_path(200, source))
+    assert io_data.neutral_summary(fmt, io_data.input_path(200, fmt)) == expected
 
 
 def test_data_files_skip_markers_and_commit_logs(tmp_path):
@@ -37,7 +40,7 @@ def test_data_files_skip_markers_and_commit_logs(tmp_path):
 
 @pytest.mark.parametrize("engine", ["duckdb", "polars"])
 def test_local_engines_give_the_expected_answer(engine):
-    root = io_data.generate(200)
+    root = io_data.generate(200, ["parquet", "csv", "json", "orc"])
     driver = io_bench.make_driver(engine)
     driver.setup(root)
     try:
@@ -119,20 +122,39 @@ def test_each_table_step_counts_its_own_rows():
     assert rows["compaction"] == want["compaction"][0]
 
 
-def test_generation_leaves_no_partial_directory_and_keeps_a_finished_one(monkeypatch):
-    real = io_data._write
-    other = io_data.root_dir(200)
-
-    def beside(table, fmt, path):
-        real(table, fmt, path)
-        other.mkdir(exist_ok=True)  # another run publishes first
-        (other / "theirs").touch()
-
-    monkeypatch.setattr(io_data, "_write", beside)
-    assert io_data.generate(200) == other
-    assert [p.name for p in other.parent.iterdir()] == ["200"]
-    assert (other / "theirs").exists()
+def test_generation_writes_only_what_is_missing_and_leaves_no_partial_file():
+    out = io_data.generate(200, ["csv"])
+    assert sorted(p.name for p in out.iterdir()) == ["input.csv", "input.parquet", "input.text"]
+    before = (out / "input.parquet").stat().st_mtime_ns
+    io_data.generate(200, ["json"])
+    assert (out / "input.parquet").stat().st_mtime_ns == before
+    assert not list(out.glob(".tmp-*"))
 
 
 def test_two_reports_in_one_second_have_their_own_names():
     assert io_bench.report_stem(1) != io_bench.report_stem(1)
+
+
+def test_a_sheet_takes_no_more_than_its_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(io_formats, "EXCEL_MAX_ROWS", 3)
+    with pytest.raises(SystemExit):
+        io_formats.write_xlsx(io_data.make_table(4), tmp_path / "t.xlsx")
+
+
+def test_small_files_hold_the_whole_source():
+    io_data.generate(200, ["parquet"])
+    parts = io_objects.split(200, 7)
+    assert len(parts) == 7
+    assert sum(papq.read_metadata(p).num_rows for p in parts) == 200
+
+
+def test_clickbench_rows_get_iceberg_types(tmp_path):
+    source = tmp_path / "hits.parquet"
+    papq.write_table(
+        pa.table({"EventDate": pa.array([15887, 15888, 15889], pa.uint16()), "URL": pa.array([b"a"] * 3, pa.binary())}),
+        source,
+    )
+    out = papq.read_table(io_clickbench.prepare(source, 2))
+    assert out.num_rows == 2
+    assert out.schema.field("EventDate").type == pa.int32()
+    assert out.schema.field("URL").type == pa.string()

@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ClickBench over an Iceberg table, for ``krishiv-io-bench --clickbench-rows``.
+
+Each engine loads the first rows of ``hits.parquet`` into its own Iceberg table and runs the 43 queries on it. Each
+answer is compared with DuckDB's over the same Parquet rows.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from . import clickbench_queries, compare, io_data, io_tables
+from .paths import data_root
+
+
+def default_source() -> Path:
+    return data_root() / "clickbench" / "hits.parquet"
+
+
+def prepare(source: Path, rows: int) -> Path:
+    """The first ``rows`` rows of ``source`` with types Iceberg holds: text as strings (the file has binary) and
+    ``EventDate`` (unsigned days since 1970) as ``INT``, which the queries compare with day numbers. Written once."""
+    import duckdb
+
+    out = data_root() / "io-bench" / io_data.VERSION / f"clickbench-{rows}" / "hits.parquet"
+    if out.exists():
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp, duckdb.connect() as con:
+        read = "read_parquet('{}', binary_as_string=true)".format(str(source).replace("'", "''"))
+        part = Path(tmp) / out.name
+        con.execute(
+            f"COPY (SELECT * REPLACE (CAST(EventDate AS INTEGER) AS EventDate) FROM {read} LIMIT {int(rows)}) "
+            "TO '{}' (FORMAT parquet)".format(str(part).replace("'", "''"))
+        )
+        out.parent.chmod(0o755)
+        part.replace(out)
+    return out
+
+
+def reference(path: Path, queries: dict[str, str]) -> dict[str, list[tuple]]:
+    """DuckDB's answers, with Spark's NULL order (first ascending, last descending)."""
+    import duckdb
+
+    with duckdb.connect() as con:
+        con.execute("SET default_null_order='nulls_first_on_asc_last_on_desc'")
+        con.execute("CREATE VIEW hits AS SELECT * FROM read_parquet('{}')".format(str(path).replace("'", "''")))
+        return {q: con.execute(sql).fetchall() for q, sql in queries.items()}
+
+
+def load(spark, source: str, namespace: str) -> None:
+    """``namespace.hits`` from the Parquet at ``source``, made the session's current namespace."""
+    catalog = io_tables.CATALOG
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{namespace}").collect()
+    frame = spark.read.parquet(source)
+    # CREATE TABLE then append, as the table steps do: Krishiv has no writeTo(...).create() on a catalog table yet.
+    columns = ", ".join(f"`{f.name}` {f.dataType.simpleString()}" for f in frame.schema.fields)
+    spark.sql(f"CREATE TABLE {catalog}.{namespace}.hits ({columns}) USING iceberg").collect()
+    frame.writeTo(f"{catalog}.{namespace}.hits").append()
+    spark.sql(f"USE {catalog}.{namespace}").collect()
+
+
+def check(rows: list[tuple], want: list[tuple], sql: str) -> tuple[bool, str]:
+    return compare.rows_match(rows, want, compare.has_top_level_order_by(sql), sql=sql)
+
+
+def queries(engine: str) -> dict[str, str]:
+    """The pinned upstream queries as ``engine`` (``duckdb`` or a Spark engine) reads them."""
+    return clickbench_queries.load(engine)

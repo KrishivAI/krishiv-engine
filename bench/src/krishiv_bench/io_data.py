@@ -21,10 +21,11 @@ import pyarrow.csv as pacsv
 import pyarrow.orc as paorc
 import pyarrow.parquet as papq
 
+from . import io_formats
 from .paths import data_root
 
 VERSION = "v1"
-FORMATS = ("parquet", "orc", "csv", "json", "xml", "text", "avro")
+FORMATS = ("parquet", "orc", "csv", "json", "xml", "text", "avro", "excel", "protobuf", "vortex")
 SCHEMA_DDL = "id BIGINT, category STRING, amount DOUBLE, qty INT, day DATE, note STRING"
 COLUMNS = ("id", "category", "amount", "qty", "day", "note")
 
@@ -78,7 +79,8 @@ def root_dir(rows: int) -> Path:
 
 
 def input_path(rows: int, fmt: str) -> Path:
-    return root_dir(rows) / f"input.{fmt}"
+    # The Excel readers choose the workbook's kind by its extension.
+    return root_dir(rows) / f"input.{'xlsx' if fmt == 'excel' else fmt}"
 
 
 def _write(table: pa.Table, fmt: str, path: Path) -> None:
@@ -108,28 +110,42 @@ def _write(table: pa.Table, fmt: str, path: Path) -> None:
                 cells = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in row.items() if v is not None)
                 f.write(f"<ROW>{cells}</ROW>\n")
             f.write("</ROWS>\n")
+    elif fmt == "excel":
+        io_formats.write_xlsx(table, path)
+    elif fmt == "protobuf":
+        io_formats.write_protobuf(table, path)
+    elif fmt == "vortex":
+        with vortex_connection() as con:
+            con.register("t", table)
+            con.execute("COPY t TO '{}' (FORMAT vortex)".format(str(path).replace("'", "''")))
     else:
         raise ValueError(f"unknown format {fmt!r}")
 
 
-def generate(rows: int) -> Path:
-    """Writes every format's input once; an existing version directory is never rewritten."""
+def vortex_connection() -> duckdb.DuckDBPyConnection:
+    """A DuckDB connection with its Vortex extension (downloaded from DuckDB's repository the first time)."""
+    con = duckdb.connect()
+    con.execute("INSTALL vortex")
+    con.execute("LOAD vortex")
+    return con
+
+
+def generate(rows: int, formats: tuple[str, ...] | list[str] = FORMATS) -> Path:
+    """Writes the inputs of ``formats`` that are not there yet, and the Parquet and text ones every check reads; an
+    existing input is never rewritten."""
     out = root_dir(rows)
-    if out.is_dir():
+    wanted = [f for f in FORMATS if f in {"parquet", "text", *formats} and not input_path(rows, f).exists()]
+    if not wanted:
         return out
-    out.parent.mkdir(parents=True, exist_ok=True)
-    # A directory of this call's own, so a run beside it cannot remove or publish a half-written one.
-    tmp = Path(tempfile.mkdtemp(prefix=f"{out.name}.tmp-", dir=out.parent))
+    out.mkdir(parents=True, exist_ok=True)
+    # A directory of this call's own, so a run beside it cannot remove or publish a half-written file.
+    tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=out))
     try:
-        tmp.chmod(0o755)  # mkdtemp's 0700 would hide the files from a Spark container's user
         table = make_table(rows)
-        for fmt in FORMATS:
-            _write(table, fmt, tmp / f"input.{fmt}")
-        try:
-            tmp.rename(out)
-        except OSError:
-            if not out.is_dir():  # not another run's finished directory
-                raise
+        for fmt in wanted:
+            path = input_path(rows, fmt)
+            _write(table, fmt, tmp / path.name)
+            (tmp / path.name).replace(path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return out
@@ -160,6 +176,13 @@ def _read_one(fmt: str, path: Path) -> pa.Table:
         import polars as pl
 
         return pl.read_avro(path).to_arrow()
+    if fmt == "excel":
+        return io_formats.read_xlsx(path, schema)
+    if fmt == "protobuf":
+        return io_formats.read_protobuf(path, schema)
+    if fmt == "vortex":
+        with vortex_connection() as con:
+            return con.sql("SELECT * FROM read_vortex('{}')".format(str(path).replace("'", "''"))).to_arrow_table()
     if fmt == "text":
         return pa.table({"value": path.read_text(encoding="utf-8").split("\n")[:-1]})
     if fmt in ("json", "xml"):

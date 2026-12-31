@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Object-storage cases of ``krishiv-io-bench``: a scan of many small Parquet files on MinIO, cold and warm.
+
+``scan-cold`` is an engine's first read of a prefix uploaded just before it, so none of its caches can hold it;
+``scan-warm`` reads the same prefix again. MinIO and its page cache are warm in both.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+import pyarrow.parquet as papq
+
+from . import io_data, io_tables
+
+STEPS = ("scan-cold", "scan-warm")
+
+
+def split(rows: int, files: int) -> list[Path]:
+    """The source table as ``files`` Parquet files, written once."""
+    out = io_data.root_dir(rows) / f"objects-{files}"
+    if not out.is_dir():
+        table = papq.read_table(io_data.input_path(rows, "parquet"))
+        tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=out.parent))
+        step = -(-rows // files)
+        for i, start in enumerate(range(0, rows, step)):
+            papq.write_table(table.slice(start, step), tmp / f"part-{i:05d}.parquet")
+        tmp.chmod(0o755)
+        try:
+            tmp.rename(out)
+        except OSError:
+            if not out.is_dir():  # not another run's finished directory
+                raise
+    return sorted(out.glob("*.parquet"))
+
+
+def filesystem():
+    from pyarrow import fs
+
+    return fs.S3FileSystem(
+        endpoint_override=io_tables.MINIO["endpoint"],
+        access_key=io_tables.MINIO["access_key"],
+        secret_key=io_tables.MINIO["secret_key"],
+        scheme="http",
+        allow_bucket_creation=True,
+    )
+
+
+def upload(parts: list[Path], prefix: str) -> None:
+    s3 = filesystem()
+    for part in parts:
+        with s3.open_output_stream(f"{io_tables.BUCKET}/{prefix}/{part.name}") as out:
+            out.write(part.read_bytes())
+
+
+def remove(prefix: str) -> None:
+    filesystem().delete_dir(f"{io_tables.BUCKET}/{prefix}")
+
+
+def prefix(engine: str, iteration: int) -> str:
+    return f"objects/{os.getpid()}/{engine}-{iteration}"

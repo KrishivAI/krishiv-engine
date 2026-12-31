@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
-from . import io_data, io_tables
+from . import io_clickbench, io_data, io_formats, io_objects, io_tables
 from .adapters import Dataset, make_engine
 from .adapters.base import Measure
 from .adapters.proc_mem import LocalProc
@@ -31,6 +31,9 @@ from .paths import data_root, results_dir
 OPS = ("scan", "write")
 SPARK_ENGINES = ("krishiv-connect", "spark-connect")
 ENGINES = (*SPARK_ENGINES, "duckdb", "polars")
+
+
+NOT_MEASURED = "Hudi (its connector is not merged), Paimon and Lance (no connector)"
 
 
 class Unsupported(Exception):
@@ -65,6 +68,13 @@ class Driver:
     def source(self, path: Path) -> str:
         return str(path)
 
+    def object_path(self, prefix: str) -> str:
+        return f"s3://{io_tables.BUCKET}/{prefix}"
+
+    def scan_objects(self, path: str) -> list:
+        """The summary of the Parquet files under ``path``."""
+        raise Unsupported
+
     def teardown(self) -> None:
         self.engine.teardown()
         shutil.rmtree(self.out, ignore_errors=True)
@@ -78,6 +88,9 @@ class SparkDriver(Driver):
         super().setup(root)
         self.scratch = f"/tmp/krishiv-io-bench-{os.getpid()}" if self.engine.container else None
 
+    def object_path(self, prefix: str) -> str:
+        return f"s3a://{io_tables.BUCKET}/{prefix}"
+
     def source(self, path: Path) -> str:
         if not self.engine.container:
             return str(path)
@@ -90,19 +103,50 @@ class SparkDriver(Driver):
 
     def _options(self, fmt: str) -> dict[str, str]:
         # Spark's CSV escapes a quote with a backslash by default; the neutral files double it (RFC 4180).
-        return {"csv": {"header": "true", "escape": '"'}, "xml": {"rowTag": "ROW", "rootTag": "ROWS"}}.get(fmt, {})
+        return {
+            "csv": {"header": "true", "escape": '"'},
+            "xml": {"rowTag": "ROW", "rootTag": "ROWS"},
+            "excel": {"headerRows": "1"},
+        }.get(fmt, {})
+
+    def _check_has(self, fmt: str) -> None:
+        if fmt == "excel" and self.name != "krishiv-connect":  # Apache Spark has no Excel source
+            raise Unsupported
+
+    def scan_objects(self, path: str) -> list:
+        return self.scan("parquet", path)
 
     def scan(self, fmt: str, path: str) -> list:
-        reader = self.engine.spark.read.format(fmt).options(**self._options(fmt))
-        if fmt in ("csv", "json", "xml"):
-            reader = reader.schema(io_data.SCHEMA_DDL)
-        row = reader.load(path).selectExpr(*io_data.summary_exprs(fmt)).collect()[0]
+        self._check_has(fmt)
+        if fmt == "protobuf":
+            from pyspark.sql.protobuf.functions import from_protobuf
+
+            frame = self.engine.spark.read.parquet(path)
+            frame = frame.select(
+                from_protobuf("value", io_formats.MESSAGE, binaryDescriptorSet=io_formats.descriptor()).alias("r")
+            ).select("r.*")
+        else:
+            reader = self.engine.spark.read.format(fmt).options(**self._options(fmt))
+            if fmt in ("csv", "json", "xml", "excel"):
+                reader = reader.schema(io_data.SCHEMA_DDL)
+            frame = reader.load(path)
+        row = frame.selectExpr(*io_data.summary_exprs(fmt)).collect()[0]
         return io_data.normalise(tuple(row))
 
     def write(self, fmt: str, source: str, target: str) -> None:
+        if fmt == "excel":  # read only, on the one engine that reads it
+            raise Unsupported
         frame = self.engine.spark.read.parquet(source)
         if fmt == "text":
             frame = frame.selectExpr("note AS value")
+        if fmt == "protobuf":
+            from pyspark.sql.functions import col, struct
+            from pyspark.sql.protobuf.functions import to_protobuf
+
+            fields = [col(c).cast("string").alias(c) if c == "day" else col(c) for c in io_data.COLUMNS]
+            message = to_protobuf(struct(*fields), io_formats.MESSAGE, binaryDescriptorSet=io_formats.descriptor())
+            frame.select(message.alias("value")).write.mode("overwrite").parquet(target)
+            return
         frame.write.format(fmt).options(**self._options(fmt)).mode("overwrite").save(target)
 
     def teardown(self) -> None:
@@ -136,19 +180,37 @@ class DuckDBDriver(Driver):
         "parquet": "read_parquet({p})",
         "csv": "read_csv({p}, header=true, columns={cols})",
         "json": "read_json({p}, columns={cols})",
+        "vortex": "read_vortex({p})",
     }
     _COLUMNS = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
 
-    def scan(self, fmt: str, path: str) -> list:
+    def _load(self, fmt: str) -> None:
         if fmt not in self._READ:
             raise Unsupported
+        if fmt == "vortex":
+            self.engine.con.execute("INSTALL vortex")
+            self.engine.con.execute("LOAD vortex")
+
+    def scan(self, fmt: str, path: str) -> list:
+        self._load(fmt)
         src = self._READ[fmt].format(p=_quoted(path), cols=self._COLUMNS)
         select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs(fmt))
         return io_data.normalise(self.engine.con.execute(f"SELECT {select} FROM {src}").fetchone())
 
+    def scan_objects(self, path: str) -> list:
+        con = self.engine.con
+        con.execute("INSTALL httpfs")
+        con.execute("LOAD httpfs")
+        con.execute(
+            "CREATE OR REPLACE SECRET io_bench (TYPE s3, KEY_ID {}, SECRET {}, ENDPOINT {}, URL_STYLE 'path', "
+            "USE_SSL false)".format(*(_quoted(io_tables.MINIO[k]) for k in ("access_key", "secret_key", "endpoint")))
+        )
+        select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs("parquet"))
+        src = f"read_parquet({_quoted(path + '/*.parquet')})"
+        return io_data.normalise(con.execute(f"SELECT {select} FROM {src}").fetchone())
+
     def write(self, fmt: str, source: str, target: str) -> None:
-        if fmt not in self._READ:
-            raise Unsupported
+        self._load(fmt)
         options = "FORMAT csv, HEADER true" if fmt == "csv" else f"FORMAT {fmt}"
         self.engine.con.execute(f"COPY (FROM read_parquet({_quoted(source)})) TO {_quoted(target)} ({options})")
 
@@ -184,13 +246,27 @@ class PolarsDriver(Driver):
             return pl.scan_ndjson(path, schema=schema)
         return pl.read_avro(path).lazy()
 
+    def scan_objects(self, path: str) -> list:
+        import polars as pl
+
+        options = {
+            "aws_access_key_id": io_tables.MINIO["access_key"],
+            "aws_secret_access_key": io_tables.MINIO["secret_key"],
+            "aws_endpoint_url": f"http://{io_tables.MINIO['endpoint']}",
+            "aws_region": "us-east-1",
+            "aws_allow_http": "true",
+        }
+        return self._summary(pl.scan_parquet(f"{path}/*.parquet", storage_options=options))
+
     def scan(self, fmt: str, path: str) -> list:
+        return self._summary(self._frame(fmt, path))
+
+    def _summary(self, frame) -> list:
         import polars as pl
 
         day = pl.col("day").cast(pl.String)
         row = (
-            self._frame(fmt, path)
-            .select(
+            frame.select(
                 pl.len().alias("rows"),
                 pl.col("amount").count().alias("amounts"),
                 pl.col("id").cast(pl.Int64).sum().alias("ids"),
@@ -362,6 +438,97 @@ def run_table_cases(
     return out
 
 
+def _timed(driver: Driver, call) -> tuple[Any, dict[str, Any]]:
+    """``call``'s result and the sample of its run."""
+    driver.engine.begin_measure()
+    t0 = time.perf_counter()
+    try:
+        result = call()
+        seconds = time.perf_counter() - t0
+    finally:
+        measure = driver.engine.end_measure()
+    sample = {"seconds": seconds, "cpu_seconds": measure.cpu_seconds, "peak_rss_bytes": measure.peak_rss_bytes}
+    return result, sample
+
+
+def _failed(e: Exception) -> dict[str, Any]:
+    return {"status": "failed", "error": f"{type(e).__name__}: {e}"[:500]}
+
+
+def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: int, warmup: int = 0) -> list[dict]:
+    parts = io_objects.split(rows, files)
+    size = sum(p.stat().st_size for p in parts)
+    want = io_data.neutral_summary("parquet", io_data.input_path(rows, "parquet"))
+    samples: dict[str, dict[str, list[dict]]] = {d.name: {s: [] for s in io_objects.STEPS} for d in drivers}
+    for i in range(warmup + iterations):
+        for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:
+            prefix = io_objects.prefix(driver.name, i)
+            io_objects.upload(parts, prefix)
+            try:
+                for step in io_objects.STEPS:
+                    try:
+                        answer, sample = _timed(driver, lambda d=driver, p=prefix: d.scan_objects(d.object_path(p)))
+                        status = "ok" if answer == want else "wrong"
+                        sample |= {"status": status, "answer": answer, "bytes": size}
+                    except Unsupported:
+                        sample = {"status": "unsupported"}
+                    except Exception as e:  # an engine's error is a result of the case
+                        sample = _failed(e)
+                    samples[driver.name][step].append(sample)
+            finally:
+                io_objects.remove(prefix)
+    out = []
+    for step in io_objects.STEPS:
+        for driver in drivers:
+            result = combine(samples[driver.name][step], rows, want, warmup)
+            out.append({"format": f"{files} objects", "op": step, "engine": driver.name, **result})
+            print(f"objects  {step:10} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
+    return out
+
+
+def run_clickbench_cases(
+    drivers: list[Driver], source: Path, rows: int, iterations: int, warmup: int = 0
+) -> list[dict]:
+    """The 43 queries over each Spark engine's own Iceberg table; the other engines are not run."""
+    path = io_clickbench.prepare(source, rows)
+    want = io_clickbench.reference(path, io_clickbench.queries("duckdb"))
+    out = []
+    for driver in drivers:
+        if not isinstance(driver, SparkDriver):
+            continue
+        sql = io_clickbench.queries(driver.name)
+        spark = driver.engine.spark
+        namespace = f"clickbench_{driver.name.replace('-', '_')}_{os.getpid()}"
+        loaded = None
+        try:
+            _, sample = _timed(driver, lambda s=spark, d=driver, n=namespace: io_clickbench.load(s, d.source(path), n))
+            sample |= {"status": "ok", "bytes": path.stat().st_size, "answer": None}
+        except Exception as e:  # an engine's error is a result of the case
+            sample = loaded = _failed(e)
+        out.append({"format": "clickbench", "op": "load", "engine": driver.name, **combine([sample], rows, [])})
+        for q, text in sql.items():
+            samples = []
+            try:
+                if loaded:
+                    raise RuntimeError("not run: the table was not loaded")
+                frame = spark.sql(text.rstrip().rstrip(";"))
+                answer = [tuple(r) for r in frame.collect()]
+                ok, why = io_clickbench.check(answer, want[q], text)
+                if not ok:
+                    samples.append({"status": "wrong", "answer": why})
+                else:
+                    for i in range(warmup + iterations):
+                        _, sample = _timed(driver, frame.toArrow)
+                        if i >= warmup:
+                            samples.append(sample | {"status": "ok", "bytes": None, "answer": None})
+            except Exception as e:  # an engine's error is a result of the case
+                samples = [_failed(e)]
+            result = combine(samples, rows, [])
+            out.append({"format": "clickbench", "op": q, "engine": driver.name, **result})
+            print(f"clickbench {q} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
+    return out
+
+
 def markdown(cases: list[dict[str, Any]], rows: int) -> str:
     def cell(value, scale=1.0, digits=2) -> str:
         return "-" if value is None else f"{value / scale:.{digits}f}"
@@ -378,6 +545,7 @@ def markdown(cases: list[dict[str, Any]], rows: int) -> str:
             f"| {cell(c.get('rows_per_s'), 1, 0)} | {cell(c.get('mb_per_s'), 1, 1)} "
             f"| {cell(c.get('cpu_seconds'))} | {cell(c.get('peak_rss_bytes'), 1e6, 0)} |"
         )
+    lines += ["", f"Not measured: {NOT_MEASURED}."]
     errors = [c for c in cases if "error" in c]
     if errors:
         lines += ["", "## Errors", ""]
@@ -409,27 +577,38 @@ def main(argv: list[str] | None = None) -> None:
         default=[],
         help="table formats to run; Spark needs the packages of the compose override (bench/README.md)",
     )
+    ap.add_argument("--object-files", type=int, default=0, help="small files to scan on MinIO, cold and warm")
+    ap.add_argument("--clickbench-rows", type=int, default=0, help="rows of ClickBench to query as an Iceberg table")
+    ap.add_argument("--clickbench", type=Path, default=None, help="hits.parquet (default: under $KRISHIV_DATA)")
     ap.add_argument("--rows", type=int, default=1_000_000)
     ap.add_argument("--iterations", type=int, default=3)
     ap.add_argument("--warmup", type=int, default=1, help="untimed runs of each case before the timed ones")
     a = ap.parse_args(argv)
-    if a.rows < 1 or a.iterations < 1 or a.warmup < 0:
-        ap.error("--rows and --iterations must be at least 1, --warmup at least 0")
-    root = io_data.generate(a.rows)
-    if "iceberg" in a.tables and any(name in SPARK_ENGINES for name in a.engines):
+    if a.rows < 1 or a.iterations < 1 or a.warmup < 0 or a.object_files < 0 or a.clickbench_rows < 0:
+        ap.error("--rows and --iterations must be at least 1, the other numbers at least 0")
+    hits = a.clickbench or io_clickbench.default_source()
+    if a.clickbench_rows and not hits.exists():
+        ap.error(f"--clickbench-rows needs ClickBench's hits.parquet: {hits} is not there")
+    root = io_data.generate(a.rows, a.formats)
+    iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
+    if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
         io_tables.make_bucket()
     drivers: list[Driver] = []
     started: dict[str, Any] = {}
     try:
         for name in a.engines:
             driver = make_driver(name)
-            if "iceberg" in a.tables and name == "krishiv-connect":
+            if (iceberg or a.object_files) and name == "krishiv-connect":
                 driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF  # read when setup starts the server
             driver.setup(root)
             drivers.append(driver)
             started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
         cases = run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
         cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
+        if a.object_files:
+            cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)
+        if a.clickbench_rows:
+            cases += run_clickbench_cases(drivers, hits, a.clickbench_rows, a.iterations, a.warmup)
     finally:
         for driver in drivers:
             with contextlib.suppress(Exception):
