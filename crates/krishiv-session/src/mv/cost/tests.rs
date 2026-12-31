@@ -71,6 +71,29 @@ fn the_threshold_is_a_setting() {
     assert_eq!(w.last().cost.unwrap().threshold_permille, Some(100));
 }
 
+/// A refresh in which the largest table did not change has a limit of its own.
+#[test]
+fn changes_of_the_smaller_tables_have_their_own_threshold() {
+    let query = "SELECT s.v, d.name FROM s JOIN d ON s.k = d.k";
+    let w = World::new();
+    w.ok("INSERT INTO s VALUES (1, 13), (1, 14), (2, 23), (2, 24), (2, 25)");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO d VALUES (3, 'three')");
+    assert_eq!(w.refresh(query), [""; 0]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(800));
+
+    w.ok("SET krishiv.ivm.recomputeThreshold.dimensionPercent = 5");
+    w.ok("INSERT INTO d VALUES (4, 'four')");
+    assert_eq!(w.refresh(query), ["cost_model_full"]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(50));
+
+    // The largest table changed too: the other limit holds.
+    w.ok("INSERT INTO d VALUES (5, 'five')");
+    w.ok("INSERT INTO s VALUES (1, 15)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(300));
+}
+
 /// A commit without file statistics does not say how many rows it added: the refresh stays incremental.
 #[test]
 fn an_unknown_number_of_changed_rows_is_no_reason_to_recompute() {
