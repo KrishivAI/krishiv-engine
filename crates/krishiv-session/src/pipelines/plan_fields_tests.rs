@@ -84,6 +84,11 @@ async fn a_read_by_path_is_reported_also_through_views() {
         mv("through_stored", "SELECT k FROM stored"),
         view("temporary", &format!("SELECT k FROM parquet.`{files}`")),
         mv("through_temporary", "SELECT k FROM temporary"),
+        // A view that is the read and nothing more is kept as a file table, not as a query.
+        view("whole", &format!("FROM parquet.`{files}`")),
+        mv("through_whole", "SELECT k FROM whole"),
+        view("over_whole", "SELECT k FROM whole"),
+        mv("through_two", "SELECT k FROM over_whole"),
         mv(
             "in_subquery",
             &format!("SELECT k FROM src WHERE k IN (SELECT k FROM parquet.`{files}`)"),
@@ -98,6 +103,10 @@ async fn a_read_by_path_is_reported_also_through_views() {
         "through_stored",
         "temporary",
         "through_temporary",
+        "whole",
+        "through_whole",
+        "over_whole",
+        "through_two",
         "in_subquery",
     ] {
         assert_eq!(member(&plan, name).connections, ["parquet"], "{name}");
@@ -133,7 +142,7 @@ fn a_secret_is_reported_by_its_scope_only() {
         ),
         ("topic".to_owned(), OptionValue::from_user("topic", "t")),
     ]);
-    let read = |source| connections(&LogicalPlan::new(PlanNode::Read(source)));
+    let read = |source| connections(&LogicalPlan::new(PlanNode::Read(source)), &[]);
     let set = |names: &[&str]| -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
     };
@@ -141,12 +150,16 @@ fn a_secret_is_reported_by_its_scope_only() {
         read(ReadSource::table(vec!["t".to_owned()], options.clone())),
         set(&["vault"])
     );
+    let files = ReadSource::files(
+        "JDBC".to_owned(),
+        vec![OptionValue::reference("paths", "the_key")],
+        options,
+    );
+    assert_eq!(read(files.clone()), set(&["jdbc", "paths", "vault"]));
+    // The same read behind a temporary view, which the plan names as a table.
+    let view = ReadSource::table(vec!["v".to_owned()], BTreeMap::new());
     assert_eq!(
-        read(ReadSource::files(
-            "JDBC".to_owned(),
-            vec![OptionValue::reference("paths", "the_key")],
-            options,
-        )),
+        connections(&LogicalPlan::new(PlanNode::Read(view)), &[files]),
         set(&["jdbc", "paths", "vault"])
     );
 }

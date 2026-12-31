@@ -433,7 +433,7 @@ async fn analyse(
         user_code: !definition.code.is_empty()
             || krishiv_plan::user_function(analyzed.plan.root()).is_some()
             || catalog.loaded_user_code(),
-        connections: connections(analyzed.plan.root()),
+        connections: connections(analyzed.plan.root(), &catalog.loaded_view_files()),
     })
 }
 

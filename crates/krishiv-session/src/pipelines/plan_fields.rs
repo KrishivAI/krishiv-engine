@@ -104,10 +104,11 @@ fn sink(kind: MemberKind, format: Option<&str>) -> BTreeSet<String> {
 
 /// What the analyzed `plan` reads outside the catalog: the format of each such source, and the
 /// scope of every secret an option of a read refers to. Views are part of an analyzed plan, so
-/// what they read is among them.
-pub(super) fn connections(plan: &LogicalPlan) -> BTreeSet<String> {
+/// what they read is among them, except for a temporary view that is a read by path and nothing
+/// more: the plan names it as a table, and `view_files` holds its read.
+pub(super) fn connections(plan: &LogicalPlan, view_files: &[ReadSource]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    plan.for_each_source(&mut |source| {
+    let mut add = |source: &ReadSource| {
         let (format, paths, options) = match source {
             ReadSource::Table { options, .. } => (None, &[][..], options),
             ReadSource::Files {
@@ -131,7 +132,9 @@ pub(super) fn connections(plan: &LogicalPlan) -> BTreeSet<String> {
                 out.insert(scope.clone());
             }
         }
-    });
+    };
+    plan.for_each_source(&mut add);
+    view_files.iter().for_each(add);
     out
 }
 

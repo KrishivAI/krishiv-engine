@@ -710,6 +710,7 @@ impl FunctionRegistry for WithUserFunction {
 /// Every member of a dry run says whether it runs user code, whether an Auto CDC flow writes it, which checks it
 /// declares and what it uses outside the catalog. A graph with an Auto CDC flow has no plan yet
 /// (`an_auto_cdc_flow_is_defined_and_its_run_is_refused`), so `auto_cdc` is false on every member.
+/// No flow of a client can write a sink yet either: what a sink reports is tested in `krishiv-session`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dry_run_says_what_each_member_runs_and_uses() {
     let run = start_with(|| {
@@ -728,28 +729,12 @@ async fn a_dry_run_says_what_each_member_runs_and_uses() {
          CREATE MATERIALIZED VIEW checked
            TBLPROPERTIES ('krishiv.check.known.expr' = 'a > 0', 'krishiv.check.known.action' = 'warn')
            AS SELECT 1 AS a;
-         CREATE MATERIALIZED VIEW loaded AS SELECT a FROM json.`{}`",
+         CREATE MATERIALIZED VIEW loaded AS SELECT a FROM json.`{0}`;
+         CREATE TEMPORARY VIEW whole AS FROM json.`{0}`;
+         CREATE MATERIALIZED VIEW through AS SELECT a FROM whole",
         file.display()
     );
     pipeline(&run, sql(&g, &text)).await.expect("sql");
-    let sink = wire::DefineOutput {
-        dataflow_graph_id: Some(g.clone()),
-        output_name: Some("out".to_owned()),
-        output_type: Some(pb::OutputType::Sink as i32),
-        details: Some(wire::define_output::Details::SinkDetails(
-            wire::define_output::SinkDetails {
-                options: BTreeMap::new(),
-                format: Some("kafka".to_owned()),
-            },
-        )),
-        ..Default::default()
-    };
-    pipeline(&run, CommandType::DefineOutput(Box::new(sink)))
-        .await
-        .expect("a sink");
-    pipeline(&run, define(flow(&g, "to_out", "out")))
-        .await
-        .expect("a flow");
     let plans = dry_run(&run, &g).await;
     let got: BTreeMap<_, _> = plans
         .iter()
@@ -760,7 +745,8 @@ async fn a_dry_run_says_what_each_member_runs_and_uses() {
         ("coded", serde_json::json!([true, false, [], []])),
         ("checked", serde_json::json!([false, false, ["warn"], []])),
         ("loaded", serde_json::json!([false, false, [], ["json"]])),
-        ("out", serde_json::json!([false, false, [], ["kafka"]])),
+        ("whole", serde_json::json!([false, false, [], ["json"]])),
+        ("through", serde_json::json!([false, false, [], ["json"]])),
     ]);
     assert_eq!(got, expected);
 }
