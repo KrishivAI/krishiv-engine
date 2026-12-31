@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use krishiv_common::config::{
     CHECKPOINT_DIR, COORDINATOR_DIR, Config, ConfigValue, EVENTS_FILE_PATH, HISTORY_PATH,
-    IO_CACHE_PATH, IO_LOCAL_ALLOWED_ROOTS, SPILL_DIR, STATEMENT_RESULT_DIR,
+    IO_CACHE_PATH, IO_LOCAL_ALLOWED_ROOTS, OPENLINEAGE_FILE_PATH, SPILL_DIR, STATEMENT_RESULT_DIR,
 };
 use krishiv_common::error::KrishivCoordinatorStartRefused;
 use krishiv_common::error::KrishivError;
@@ -90,6 +90,7 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
         &STATEMENT_RESULT_DIR,
         &HISTORY_PATH,
         &EVENTS_FILE_PATH,
+        &OPENLINEAGE_FILE_PATH,
         &CHECKPOINT_DIR,
     ]
     .into_iter()
@@ -248,6 +249,7 @@ mod tests {
             "krishiv.statement.resultDir",
             "krishiv.history.path",
             "krishiv.events.file.path",
+            "krishiv.openlineage.file.path",
             "krishiv.checkpoint.dir",
         ] {
             let c = config(&base, &[(key, &used)]);
@@ -269,6 +271,7 @@ mod tests {
             "krishiv.statement.resultDir",
             "krishiv.history.path",
             "krishiv.events.file.path",
+            "krishiv.openlineage.file.path",
             "krishiv.checkpoint.dir",
         ] {
             for used in ["file:/state/used", "s3://bucket/used"] {
