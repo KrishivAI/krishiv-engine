@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Plan nodes to window specs, and the plans that are refused.
 
+use std::collections::BTreeMap;
+
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::SortKey;
 use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupTime};
@@ -9,7 +11,6 @@ use krishiv_kernels::datetime::FixedOffset;
 use krishiv_state::MemoryBackend;
 use krishiv_types::DataType;
 
-use super::super::StreamWindow;
 use super::*;
 
 fn key(column: usize, field: Option<usize>, data_type: DataType) -> StreamDedupKey {
@@ -69,7 +70,9 @@ fn lower(plan: &StreamWindowPlan) -> Result<StreamWindowSpec> {
         spill: None,
     };
     let backend = Arc::new(MemoryBackend::new());
-    window_spec(plan, Arc::new(schema), session, backend, Vec::new())
+    let name = window_state_name(plan, &schema)?;
+    let layout = OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 6)?;
+    window_spec(plan, Arc::new(schema), session, backend, layout, Vec::new())
 }
 
 #[test]

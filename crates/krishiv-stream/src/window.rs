@@ -49,9 +49,7 @@ use krishiv_exec::{
 use krishiv_kernels::datetime::ZoneRef;
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_state::key::{encode_key, encode_window_key};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochId, WatermarkView};
@@ -60,9 +58,11 @@ use self::entry::{Entry, KEY_ROW, Stored, TAG_ROW, encode_result, result_copy, r
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
-use crate::join::layout::{NULL_TIME, expired_buckets};
+use crate::join::layout::NULL_TIME;
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, StatePlace, open_state};
 use crate::topn::order_key::OrderKeyEncoder;
 
 /// The state table's base name.
@@ -125,6 +125,8 @@ pub struct StreamWindowSpec {
     pub output: WindowOutput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The place of the state in the operator's instance.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
     pub restore: Vec<StateSnapshot>,
 }
@@ -135,6 +137,8 @@ pub struct StreamWindow {
     spec: StreamWindowSpec,
     partition: NormKeyEncoder,
     order: OrderKeyEncoder,
+    /// Where the operator's rows are in its state.
+    place: StatePlace,
     window: Window,
     /// The exec window's input: the operator's, and in a changelog the [`HIDDEN`] columns.
     feed_schema: SchemaRef,
@@ -244,6 +248,7 @@ struct WindowCounters {
 struct WindowTask {
     groups: Range<u32>,
     handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     overlay: Overlay,
     memory: Reservation,
     epoch: Option<EpochId>,
@@ -312,18 +317,18 @@ impl WindowTask {
     }
 
     /// Drops the closed partitions from the overlay.
-    fn forget_closed(&mut self) -> Result<()> {
+    fn forget_closed(&mut self, place: StatePlace) -> Result<()> {
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.closed_us);
+            let (from, to) = place.expired(key_group(group)?, self.closed_us);
             self.overlay.forget_range(&from, &to);
         }
         Ok(())
     }
 
     /// Deletes the closed partitions from the backend.
-    async fn delete_closed(&mut self) -> Result<()> {
+    async fn delete_closed(&mut self, place: StatePlace) -> Result<()> {
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.closed_us);
+            let (from, to) = place.expired(key_group(group)?, self.closed_us);
             self.handle.delete_range(KeyRef(&from), KeyRef(&to));
             if self.handle.buffered_bytes() >= FLUSH_BYTES {
                 self.handle.flush().await?;
@@ -355,6 +360,35 @@ fn columns_read(f: &WindowFunctionPlan) -> Vec<usize> {
         | WindowFunction::Ntile(_) => {}
     }
     columns
+}
+
+/// The encoders of the partition and of the order columns.
+fn encoders(
+    partition_by: &[DedupKeyPart],
+    order_by: &[SortKey],
+    schema: &Schema,
+) -> Result<(NormKeyEncoder, OrderKeyEncoder)> {
+    let types: Vec<DataType> = partition_by.iter().map(|p| p.data_type.clone()).collect();
+    let partition = NormKeyEncoder::new(&types)?;
+    let fields = schema.fields();
+    let types = order_by
+        .iter()
+        .map(|key| {
+            let field = fields.get(key.column).ok_or_else(|| {
+                internal(format!(
+                    "a stream window is ordered by column {} of {}",
+                    key.column,
+                    fields.len()
+                ))
+            })?;
+            DataType::from_arrow_field(field)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((partition, OrderKeyEncoder::new(order_by, &types)?))
+}
+
+fn name_of(partition: &NormKeyEncoder, order: &OrderKeyEncoder) -> String {
+    state_name(STATE_NAME, partition.collated() || order.collated())
 }
 
 impl StreamWindow {
@@ -419,27 +453,8 @@ impl StreamWindow {
                 fields.len()
             )));
         }
-        let types = spec
-            .partition_by
-            .iter()
-            .map(|p| p.data_type.clone())
-            .collect::<Vec<_>>();
-        let partition = NormKeyEncoder::new(&types)?;
-        let types = spec
-            .order_by
-            .iter()
-            .map(|key| {
-                let field = fields.get(key.column).ok_or_else(|| {
-                    internal(format!(
-                        "a stream window is ordered by column {} of {}",
-                        key.column,
-                        fields.len()
-                    ))
-                })?;
-                DataType::from_arrow_field(field)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let order = OrderKeyEncoder::new(&spec.order_by, &types)?;
+        let (partition, order) = encoders(&spec.partition_by, &spec.order_by, &spec.schema)?;
+        let place = spec.layout.place(&name_of(&partition, &order))?;
 
         let width = fields.len();
         let mut feed = fields.iter().cloned().collect::<Vec<_>>();
@@ -490,6 +505,7 @@ impl StreamWindow {
             spec,
             partition,
             order,
+            place,
             window,
             feed_schema,
             output,
@@ -497,11 +513,17 @@ impl StreamWindow {
         })
     }
 
-    fn state_name(&self) -> String {
-        state_name(
-            STATE_NAME,
-            self.partition.collated() || self.order.collated(),
-        )
+    /// The name of the operator's state, which its layout must place.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for an order column that does not exist; an order or partition type that has no key encoding.
+    pub fn state_name(
+        partition_by: &[DedupKeyPart],
+        order_by: &[SortKey],
+        schema: &Schema,
+    ) -> Result<String> {
+        let (partition, order) = encoders(partition_by, order_by, schema)?;
+        Ok(name_of(&partition, &order))
     }
 
     /// Partitions close, so rows can be late.
@@ -515,34 +537,14 @@ impl StreamWindow {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<WindowTask> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: self.state_name().into(),
-        };
+        let spec = &self.spec;
         let groups = ctx.key_groups.clone();
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the window state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
-        let handle = self
-            .spec
-            .backend
-            .open(
-                &namespace,
-                ctx.generation,
-                groups.clone(),
-                from.map_or(&[], std::slice::from_ref),
-            )
-            .await?;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(backend, ctx, spec.operator, &spec.layout, &spec.restore).await?;
         Ok(WindowTask {
             groups,
             handle,
+            released: ctx.released.clone(),
             overlay: Overlay::default(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
@@ -619,8 +621,10 @@ impl StreamWindow {
                     internal(format!("a row of key group {group} reached the wrong task"))
                 })?;
             let prefix = match time {
-                Some(us) => encode_window_key(group, us.unwrap_or(NULL_TIME), partition),
-                None => encode_key(group, partition),
+                Some(us) => {
+                    encode_window_key(group, self.place.slot, us.unwrap_or(NULL_TIME), partition)
+                }
+                None => encode_key(group, self.place.slot, partition),
             };
             let entry = Entry {
                 partition: length(prefix.len())?,
@@ -634,7 +638,11 @@ impl StreamWindow {
             encode_row(data.columns(), row, &mut key)
                 .map_err(|e| internal(format!("a row of a stream window has no encoding: {e}")))?;
             key.push(KEY_ROW);
-            check_state_key_len(key.len(), self.spec.operator.0, &self.state_name())?;
+            check_state_key_len(
+                key.len(),
+                self.spec.operator.0,
+                &name_of(&self.partition, &self.order),
+            )?;
             match changes.entry(Bytes::from(key)) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(entry);
@@ -671,7 +679,7 @@ impl StreamWindow {
         for (index, (key, entry)) in cursor.entries.iter_mut().enumerate() {
             match task.overlay.get(key) {
                 Some(Some(value)) => {
-                    cursor.were_negative += combine(entry, value)?;
+                    cursor.were_negative += combine(self.place, entry, value)?;
                 }
                 Some(None) => {}
                 None => unknown.push(index),
@@ -687,7 +695,7 @@ impl StreamWindow {
             let values = read.await?;
             for (index, value) in unknown.into_iter().zip(values) {
                 if let (Some((_, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
-                    cursor.were_negative += combine(entry, &value)?;
+                    cursor.were_negative += combine(self.place, entry, &value)?;
                 }
             }
         }
@@ -703,7 +711,7 @@ impl StreamWindow {
         let mut bytes = 0;
         let mut touched = Vec::<Bytes>::new();
         for (key, entry) in &cursor.entries {
-            bytes += Overlay::entry_bytes(key, &entry.encode());
+            bytes += Overlay::entry_bytes(key, &entry.encode(self.place));
             if self.tracks_partitions() {
                 let prefix = key.slice(..entry.partition as usize);
                 // The entries are in key order, so a partition's come together.
@@ -733,7 +741,7 @@ impl StreamWindow {
             if entry.copies == 0 && !self.tracks_partitions() {
                 task.overlay.delete(key);
             } else {
-                task.overlay.put(key, entry.encode());
+                task.overlay.put(key, entry.encode(self.place));
             }
         }
         task.settle_memory();
@@ -767,11 +775,11 @@ impl StreamWindow {
                     emission.phase = Phase::Closing(group + 1);
                     let group = key_group(group)?;
                     let from = if task.closed_us == i64::MIN {
-                        expired_buckets(group, emission.evict_us).0
+                        self.place.expired(group, emission.evict_us).0
                     } else {
-                        expired_buckets(group, task.closed_us).1
+                        self.place.expired(group, task.closed_us).1
                     };
-                    (from, expired_buckets(group, emission.evict_us).1)
+                    (from, self.place.expired(group, emission.evict_us).1)
                 }
                 Phase::Over => return Ok(None),
             };
@@ -926,7 +934,7 @@ impl StreamWindow {
                     && walk.current.as_mut().is_none_or(|c| feed.fill(c, c.copies));
                 return Ok(Some((feed, over)));
             };
-            match Stored::decode(value)? {
+            match Stored::decode(self.place, value)? {
                 Stored::Row(entry) => {
                     if let Some(current) = &mut walk.current
                         && !feed.fill(current, current.copies)
@@ -1064,8 +1072,12 @@ impl StreamWindow {
                 };
                 let row = Bytes::copy_from_slice(&base[u32::from_be_bytes(*start) as usize..]);
                 let key = result_key(base, copies.value(index));
-                check_state_key_len(key.len(), self.spec.operator.0, &self.state_name())?;
-                let value = encode_result(&result);
+                check_state_key_len(
+                    key.len(),
+                    self.spec.operator.0,
+                    &name_of(&self.partition, &self.order),
+                )?;
+                let value = encode_result(self.place, &result);
                 let new = (row.clone(), Bytes::from(result), 1);
                 let old = old.map(|old| (row, Bytes::copy_from_slice(old), -1));
                 let waiting = held_row(&new) + old.as_ref().map_or(0, held_row);
@@ -1167,26 +1179,29 @@ impl StreamWindow {
         let evict_us = task.emission.take().map_or(i64::MIN, |e| e.evict_us);
         if evict_us > task.closed_us {
             task.closed_us = evict_us;
-            task.forget_closed()?;
+            task.forget_closed(self.place)?;
         }
         if frame.kind == BarrierKind::EpochOnly {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
         if task.closed_us > task.deleted_us {
-            task.delete_closed().await?;
+            task.delete_closed(self.place).await?;
             task.deleted_us = task.closed_us;
         }
         task.overlay.drain_into(task.handle.as_mut());
-        let snapshot = task.handle.commit_epoch(frame.epoch).await?;
+        let snapshot = task
+            .released
+            .commit(task.handle.as_mut(), frame.epoch)
+            .await?;
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }
 }
 
 /// Adds what the state holds of a row to the batch's change of it. Returns 1 when the stored copies were below zero.
-fn combine(entry: &mut Entry, stored: &[u8]) -> Result<usize> {
-    let Stored::Row(stored) = Stored::decode(stored)? else {
+fn combine(place: StatePlace, entry: &mut Entry, stored: &[u8]) -> Result<usize> {
+    let Stored::Row(stored) = Stored::decode(place, stored)? else {
         return Err(corrupt(
             "a row of a stream window has the entry of a result",
         ));

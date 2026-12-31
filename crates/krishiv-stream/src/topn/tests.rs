@@ -7,11 +7,17 @@ use arrow_array::{Array, Float64Array, Int32Array, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, TimeUnit};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::key_group_range;
-use krishiv_state::MemoryBackend;
+use krishiv_state::{MemoryBackend, StateSlot, ValueSchemaId};
 use krishiv_types::stream::{EpochContext, TaskId};
 use proptest::prelude::*;
 
 use super::*;
+
+/// Where [`spec`] puts the rows.
+const PLACE: StatePlace = StatePlace {
+    slot: StateSlot(6),
+    value_schema: ValueSchemaId(0),
+};
 
 /// A row of the tests: partition, event time in microseconds, index into [`PALETTE`], value.
 type Row = (Option<i32>, Option<i64>, usize, i32);
@@ -136,6 +142,7 @@ fn spec(
         }),
         output: TopNOutput::Changelog,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout: OperatorLayout::assign([STATE_NAME], &BTreeMap::new(), &mut 6).expect("a slot"),
         restore: Vec::new(),
     }
 }
@@ -301,7 +308,7 @@ impl Run {
         for (groups, local) in &mut self.tasks {
             let task = task_of(local).expect("the task");
             for group in groups.clone() {
-                let from = group_start(KeyGroup::new(group).expect("a group"));
+                let from = slot_start(KeyGroup::new(group).expect("a group"), PLACE.slot);
                 let mut to = from.to_vec();
                 to.extend([0xff; 64]);
                 let mut at = from.clone();
@@ -317,7 +324,7 @@ impl Run {
                         .await
                         .expect("a chunk");
                     for (key, value) in &chunk.entries {
-                        let entry = Entry::decode(value).expect("an entry");
+                        let entry = Entry::decode(PLACE, value).expect("an entry");
                         if split_key(key, &entry).expect("a key").tag == TAG_ROW {
                             copies += entry.copies;
                         }

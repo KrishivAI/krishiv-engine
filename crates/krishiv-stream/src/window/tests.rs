@@ -14,11 +14,18 @@ use krishiv_kernels::datetime::FixedOffset;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{SpillConfig, SpillManager};
 use krishiv_state::MemoryBackend;
-use krishiv_state::key::group_start;
+use krishiv_state::key::slot_start;
+use krishiv_state::{StateSlot, ValueSchemaId};
 use krishiv_types::stream::{EpochContext, TaskId};
 use proptest::prelude::*;
 
 use super::*;
+
+/// Where [`spec`] puts the rows.
+const PLACE: StatePlace = StatePlace {
+    slot: StateSlot(6),
+    value_schema: ValueSchemaId(0),
+};
 
 /// A row of the tests: partition, event time in microseconds, index into [`PALETTE`], value.
 type Row = (Option<i32>, Option<i64>, usize, i32);
@@ -215,6 +222,7 @@ fn spec(backend: &Arc<MemoryBackend>, timed: bool) -> StreamWindowSpec {
         }),
         output: WindowOutput::Changelog,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout: OperatorLayout::assign([STATE_NAME], &BTreeMap::new(), &mut 6).expect("a slot"),
         restore: Vec::new(),
     }
 }
@@ -412,7 +420,7 @@ impl Run {
         for (ctx, local) in &mut self.tasks {
             let task = task_of(local).expect("the task");
             for group in ctx.key_groups.clone() {
-                let from = group_start(KeyGroup::new(group).expect("a group"));
+                let from = slot_start(KeyGroup::new(group).expect("a group"), PLACE.slot);
                 let mut to = from.to_vec();
                 to.extend([0xff; 64]);
                 let mut at = from.clone();
@@ -428,7 +436,7 @@ impl Run {
                         .await
                         .expect("a chunk");
                     for (_, value) in &chunk.entries {
-                        match Stored::decode(value).expect("an entry") {
+                        match Stored::decode(PLACE, value).expect("an entry") {
                             Stored::Row(entry) => {
                                 assert!(entry.copies > 0, "a row that is gone");
                                 copies += entry.copies;

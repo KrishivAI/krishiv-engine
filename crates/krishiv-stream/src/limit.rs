@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use bytes::Bytes;
+use bytes::{BufMut, Bytes};
 use futures::future::BoxFuture;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
@@ -20,13 +20,15 @@ use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
 use krishiv_state::key::encode_key;
 use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
+    KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, StateSlot, StateSnapshot,
 };
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, StatePlace, open_state};
 
 pub mod lower;
 #[cfg(test)]
@@ -35,11 +37,8 @@ mod tests;
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
-/// The flag byte of a value without a TTL stamp (S14); the count follows it as eight big-endian bytes.
-const NO_TTL: u8 = 0x00;
-
-/// The name of the state that holds the count.
-const STATE_NAME: &str = "limit_count";
+/// The name of the state that holds the count: eight big-endian bytes after the flag and the schema id.
+pub const STATE_NAME: &str = "limit_count";
 
 /// What a [`StreamLimit`] needs to know.
 #[derive(Debug, Clone)]
@@ -52,6 +51,8 @@ pub struct StreamLimitSpec {
     pub limit: u64,
     /// Where the count is kept.
     pub backend: Arc<dyn StateBackend>,
+    /// The place of the state in the operator's instance.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for new state.
     pub restore: Vec<StateSnapshot>,
 }
@@ -69,8 +70,9 @@ struct LimitTask {
     passed: u64,
     /// `passed` as the last checkpoint has it.
     saved: u64,
-    /// The state, on the task that owns the count.
-    handle: Option<Box<dyn StateHandle>>,
+    /// The state and the count's place in it, on the task that owns the count.
+    state: Option<(Box<dyn StateHandle>, StatePlace)>,
+    released: ReleasedThrough,
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {
@@ -90,25 +92,22 @@ fn task_of(local: &mut LocalState) -> Result<&mut LimitTask> {
         .ok_or_else(|| internal("a stream limit was given another operator's state"))
 }
 
-fn count_key() -> Result<Bytes> {
+fn count_key(slot: StateSlot) -> Result<Bytes> {
     let group = KeyGroup::new(EMPTY_KEY_GROUP)
         .ok_or_else(|| internal("the key group of the empty key is out of range"))?;
-    Ok(encode_key(group, &[]))
+    Ok(encode_key(group, slot, &[]))
 }
 
-fn count_value(count: u64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
-    value.extend(count.to_be_bytes());
-    value.into()
+fn count_value(place: StatePlace, count: u64) -> Bytes {
+    let mut value = place.start_value(8);
+    value.put_u64(count);
+    value.freeze()
 }
 
-fn count_of(value: &[u8]) -> Result<u64> {
-    match value.split_first() {
-        Some((&NO_TTL, count)) => count.try_into().ok().map(u64::from_be_bytes),
-        _ => None,
-    }
-    .ok_or_else(|| corrupt(format!("a stream limit's count of {} bytes", value.len())))
+fn count_of(place: StatePlace, value: &[u8]) -> Result<u64> {
+    let count = place.read_value(value)?;
+    let count = count.try_into().map(u64::from_be_bytes);
+    count.map_err(|_| corrupt(format!("a stream limit's count of {} bytes", value.len())))
 }
 
 impl StreamLimit {
@@ -123,43 +122,24 @@ impl StreamLimit {
             epoch: None,
             passed: 0,
             saved: 0,
-            handle: None,
+            state: None,
+            released: ctx.released.clone(),
         };
         let groups = &ctx.key_groups;
         if !groups.contains(&EMPTY_KEY_GROUP) {
             return Ok(task);
         }
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: STATE_NAME.into(),
-        };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the stream limit's count covers key groups {}..{}",
-                groups.start, groups.end
-            )));
-        }
-        let handle = self
-            .spec
-            .backend
-            .open(
-                &namespace,
-                ctx.generation,
-                groups.clone(),
-                from.map_or(&[], std::slice::from_ref),
-            )
-            .await?;
-        let key = count_key()?;
+        let spec = &self.spec;
+        let place = spec.layout.place(STATE_NAME)?;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(backend, ctx, spec.operator, &spec.layout, &spec.restore).await?;
+        let key = count_key(place.slot)?;
         let found = handle.multi_get(&[KeyRef(&key)], LAST_COMMIT).await?;
         if let Some(value) = found.into_iter().flatten().next() {
-            task.passed = count_of(&value)?;
+            task.passed = count_of(place, &value)?;
             task.saved = task.passed;
         }
-        task.handle = Some(handle);
+        task.state = Some((handle, place));
         Ok(task)
     }
 
@@ -174,7 +154,7 @@ impl StreamLimit {
         if rows == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        if task.handle.is_none() {
+        if task.state.is_none() {
             return Err(internal(
                 "rows reached a stream limit's task that does not own the count",
             ));
@@ -198,13 +178,14 @@ impl StreamLimit {
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
         }
-        let Some(handle) = &mut task.handle else {
+        let Some((handle, place)) = &mut task.state else {
             return Ok(EmitStep::Done(Some(Vec::new())));
         };
         if task.passed != task.saved {
-            handle.put(count_key()?, count_value(task.passed));
+            handle.put(count_key(place.slot)?, count_value(*place, task.passed));
         }
-        let snapshot = handle.commit_epoch(frame.epoch).await?;
+        let commit = task.released.commit(handle.as_mut(), frame.epoch);
+        let snapshot = commit.await?;
         task.saved = task.passed;
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }

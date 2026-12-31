@@ -8,14 +8,16 @@ use krishiv_exec::physical::StreamLimitPlan;
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 
 use super::StreamLimitSpec;
+use crate::state_layout::OperatorLayout;
 
-/// The spec of the operator that runs `plan`, whose input has the schema `schema`. Its state is in `backend` and starts
-/// from the snapshots `restore` (empty for new state).
+/// The spec of the operator that runs `plan`, whose input has the schema `schema`. Its state is in `backend` at
+/// `layout` and starts from the snapshots `restore` (empty for new state).
 #[must_use]
 pub fn limit_spec(
     plan: &StreamLimitPlan,
     schema: SchemaRef,
     backend: Arc<dyn StateBackend>,
+    layout: OperatorLayout,
     restore: Vec<StateSnapshot>,
 ) -> StreamLimitSpec {
     StreamLimitSpec {
@@ -23,6 +25,7 @@ pub fn limit_spec(
         schema,
         limit: plan.limit,
         backend,
+        layout,
         restore,
     }
 }

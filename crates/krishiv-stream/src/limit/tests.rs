@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The limit over batches, barriers, restores and more tasks.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use arrow_array::cast::AsArray;
@@ -36,6 +37,7 @@ fn spec(backend: &Arc<MemoryBackend>, limit: u64) -> StreamLimitSpec {
         schema: schema(),
         limit,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout: OperatorLayout::assign([STATE_NAME], &BTreeMap::new(), &mut 6).expect("a slot"),
         restore: Vec::new(),
     }
 }
@@ -144,15 +146,15 @@ impl Run {
 
     /// The count the last checkpoint wrote.
     async fn committed(&mut self) -> Option<u64> {
-        let key = count_key().expect("a key");
-        let handle = self.task().handle.as_ref().expect("the owner's state");
+        let (handle, place) = self.task().state.as_ref().expect("the owner's state");
+        let key = count_key(place.slot).expect("a key");
         let found = handle
             .multi_get(&[KeyRef(&key)], LAST_COMMIT)
             .await
             .expect("a read");
         found[0]
             .as_ref()
-            .map(|value| count_of(value).expect("a count"))
+            .map(|value| count_of(*place, value).expect("a count"))
     }
 }
 
@@ -274,10 +276,13 @@ async fn calls_out_of_order_are_errors() {
 #[test]
 fn a_count_reads_back_and_a_damaged_one_is_an_error() {
     for count in [0, 1, u64::MAX] {
-        assert_eq!(count_of(&count_value(count)).expect("a count"), count);
+        assert_eq!(
+            count_of(PLACE, &count_value(PLACE, count)).expect("a count"),
+            count
+        );
     }
     for damaged in [&[][..], &[NO_TTL], &[NO_TTL; 8], &[NO_TTL; 10], &[1; 9]] {
-        assert!(count_of(damaged).is_err(), "{damaged:?}");
+        assert!(count_of(PLACE, damaged).is_err(), "{damaged:?}");
     }
 }
 
