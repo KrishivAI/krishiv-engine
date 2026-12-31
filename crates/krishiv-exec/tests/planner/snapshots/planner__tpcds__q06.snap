@@ -1,0 +1,49 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Project [state#155, cnt#156]
++- TopN 100, [cnt#156 ASC NULLS FIRST, ca_state#8 ASC NULLS FIRST]
+   +- Exchange SinglePartition
+      +- LocalTopN 100, [cnt#156 ASC NULLS FIRST, ca_state#8 ASC NULLS FIRST]
+         +- Filter (cnt#156 >= 10L)
+            +- Project [ca_state#8 AS state#155, count(1)#4611686018427388018 AS cnt#156, ca_state#8]
+               +- HashAggregate keys=[ca_state#8], functions=[count(1)]
+                  +- Exchange hashpartitioning(ca_state#8)
+                     +- PartialHashAggregate keys=[ca_state#8], functions=[count(1)]
+                        +- Project [ca_state#8]
+                           +- HashJoin Inner, [ca_address_sk#0] = [c_current_addr_sk#17], RuntimeFilter #5: ca_address_sk#0 -> spark_catalog.default.customer_address.ca_address_sk
+                              :- Scan spark_catalog.default.customer_address [ca_address_sk#0, ca_state#8], PushedFilters: [isnotnull(ca_address_sk#0)]
+                              +- BroadcastExchange
+                                 +- Project [c_current_addr_sk#17]
+                                    +- HashJoin Inner, [c_customer_sk#13] = [ss_customer_sk#34], RuntimeFilter #4: c_customer_sk#13 -> spark_catalog.default.customer.c_customer_sk
+                                       :- Scan spark_catalog.default.customer [c_customer_sk#13, c_current_addr_sk#17], PushedFilters: [(isnotnull(c_current_addr_sk#17) and isnotnull(c_customer_sk#13))]
+                                       +- BroadcastExchange
+                                          +- Project [ss_customer_sk#34]
+                                             +- HashJoin Inner, [i_category#144] = [i_category#94], residual: (CAST(i_current_price#87 AS DECIMAL(14,7)) > (1.2 * avg(i_current_price)#154)), RuntimeFilter #3: i_category#144 -> spark_catalog.default.item.i_category
+                                                :- Project [avg(i_current_price#137)#4611686018427387951 AS avg(i_current_price)#154, i_category#144]
+                                                :  +- HashAggregate keys=[i_category#144], functions=[avg(i_current_price#137)]
+                                                :     +- Exchange hashpartitioning(i_category#144)
+                                                :        +- PartialHashAggregate keys=[i_category#144], functions=[avg(i_current_price#137)]
+                                                :           +- Project [i_current_price#137, i_category#144]
+                                                :              +- Scan spark_catalog.default.item [i_current_price#87, i_category#94], PushedFilters: [isnotnull(i_category#94)] (ids +50)
+                                                +- BroadcastExchange
+                                                   +- Project [i_current_price#87, i_category#94, ss_customer_sk#34]
+                                                      +- HashJoin Inner, [i_item_sk#82] = [ss_item_sk#33], RuntimeFilter #2: i_item_sk#82 -> spark_catalog.default.item.i_item_sk
+                                                         :- Scan spark_catalog.default.item [i_item_sk#82, i_current_price#87, i_category#94], PushedFilters: [(isnotnull(i_item_sk#82) and isnotnull(i_category#94))]
+                                                         +- BroadcastExchange
+                                                            +- Project [ss_item_sk#33, ss_customer_sk#34]
+                                                               +- HashJoin Inner, [ss_sold_date_sk#31] = [d_date_sk#54], RuntimeFilter #1: ss_sold_date_sk#31 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                                                                  :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#31, ss_item_sk#33, ss_customer_sk#34], PushedFilters: [((isnotnull(ss_customer_sk#34) and isnotnull(ss_sold_date_sk#31)) and isnotnull(ss_item_sk#33))]
+                                                                  +- BroadcastExchange
+                                                                     +- Project [d_date_sk#54]
+                                                                        +- Filter ((d_month_seq#57 == scalar-subquery) and isnotnull(d_date_sk#54))
+                                                                           :- Scan spark_catalog.default.date_dim [d_date_sk#54, d_month_seq#57, d_year#60, d_moy#62]
+                                                                           +- Subquery scalar
+                                                                              +- Exchange SinglePartition
+                                                                                 +- Project [d_month_seq#107]
+                                                                                    +- HashAggregate keys=[d_month_seq#107], functions=[], sorted runs candidate: [d_month_seq#107]
+                                                                                       +- Exchange hashpartitioning(d_month_seq#107)
+                                                                                          +- PartialHashAggregate keys=[d_month_seq#107], functions=[]
+                                                                                             +- Project [d_month_seq#107]
+                                                                                                +- Scan spark_catalog.default.date_dim [d_month_seq#57, d_year#60, d_moy#62], PushedFilters: [((d_year#60 == 2001) and (d_moy#62 == 1))] (ids +50)
