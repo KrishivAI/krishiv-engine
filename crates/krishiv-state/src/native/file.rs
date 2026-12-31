@@ -14,9 +14,9 @@
 //!
 //! The last 18 bytes keep their place and meaning in every version.
 
-mod block;
+pub(crate) mod block;
 mod cuts;
-mod filter;
+pub(crate) mod filter;
 mod index;
 pub(crate) mod reader;
 mod wire;

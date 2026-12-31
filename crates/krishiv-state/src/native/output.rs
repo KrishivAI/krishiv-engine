@@ -268,7 +268,7 @@ mod tests {
         let mut back = Vec::new();
         for entry in &entries {
             let file = block_on(DataFile::open(&files, entry)).unwrap();
-            for at in file.all_cuts_at() {
+            for at in file.cuts_at(|_, _| true) {
                 let stored = block_on(read(&files, &entry.name, at)).unwrap();
                 back.extend(file.cuts(entry, &stored).unwrap());
             }

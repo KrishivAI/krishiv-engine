@@ -103,6 +103,16 @@ impl DataFile {
         self.index.blocks.len()
     }
 
+    /// The first key of block `n`.
+    pub(crate) fn first_key(&self, n: usize) -> Option<&Bytes> {
+        self.index.blocks.get(n).map(|b| &b.first_key)
+    }
+
+    /// The last key; empty without rows.
+    pub(crate) const fn last_key(&self) -> &Bytes {
+        &self.index.last_key
+    }
+
     /// The block that has `key` if the file has it.
     pub(crate) fn block_of(&self, key: &[u8]) -> Option<usize> {
         self.index.block_of(key)
@@ -118,33 +128,25 @@ impl DataFile {
         self.index.blocks.get(n).map(|b| b.at.clone())
     }
 
+    /// Whether block `n` is a single large row, whose key is the block's first key.
+    pub(crate) fn is_large(&self, n: usize) -> bool {
+        self.index.blocks.get(n).is_some_and(|b| b.large)
+    }
+
     /// Where the filter part of block `n` is.
     pub(crate) fn filter_at(&self, n: usize) -> Option<Range<u64>> {
         let part = self.index.filters.get(self.index.filter_of(n)?)?;
         Some(part.at.clone())
     }
 
-    /// Where the pieces of the cut block are that may have a cut of `slot` in one of `groups`.
+    /// Where the pieces of the cut block are whose slots (first and last) and key groups are `wanted`.
     pub(crate) fn cuts_at(
         &self,
-        slot: StateSlot,
-        groups: &Range<u32>,
+        wanted: impl Fn((StateSlot, StateSlot), &Range<u32>) -> bool,
     ) -> impl Iterator<Item = Range<u64>> {
-        self.index
-            .cuts
-            .iter()
-            .filter(move |p| {
-                p.slots.0 <= slot
-                    && slot <= p.slots.1
-                    && p.groups.start < groups.end
-                    && groups.start < p.groups.end
-            })
+        (self.index.cuts.iter())
+            .filter(move |p: &&CutsAt| wanted(p.slots, &p.groups))
             .map(|p| p.at.clone())
-    }
-
-    /// Where all pieces of the cut block are.
-    pub(crate) fn all_cuts_at(&self) -> impl Iterator<Item = Range<u64>> {
-        self.index.cuts.iter().map(|p: &CutsAt| p.at.clone())
     }
 
     /// Checks and decodes the stored bytes of block `n`.
@@ -153,15 +155,17 @@ impl DataFile {
         let block = Block::open(stored, self.footer.largest_block).map_err(of)?;
         // An intact block in the wrong place would answer for keys it does not have.
         let first = self.index.blocks.get(n).map(|b| &b.first_key[..]);
-        let same = block.cursor().advance().map_err(of)?.map(|(key, _)| key) == first;
-        if same && first.is_some() {
-            Ok(block)
-        } else {
-            Err(of(FormatError::damaged(
-                "a block",
-                "its first key is not the one in the index",
-            )))
+        let mut cursor = block.cursor();
+        let same = cursor.advance().map_err(of)?.map(|(key, _)| key) == first;
+        if !same || first.is_none() {
+            let why = "its first key is not the one in the index";
+            return Err(of(FormatError::damaged("a block", why)));
         }
+        if self.is_large(n) && cursor.advance().map_err(of)?.is_some() {
+            let why = "it has more than the one row the index says";
+            return Err(of(FormatError::damaged("a block", why)));
+        }
+        Ok(block)
     }
 
     /// Checks the stored bytes of a filter part.
@@ -170,9 +174,14 @@ impl DataFile {
         Ok(Filter(stored.slice(..bits)))
     }
 
-    /// Checks and decodes a piece of the cut block. The cuts get their epoch from `entry`, the file's own.
+    /// Checks and decodes a piece of the cut block, the stamps as stored.
+    pub(crate) fn raw_cuts(&self, stored: &Bytes) -> Result<Vec<Cut>, StoreError> {
+        cuts::decode(stored).map_err(|e| e.of(&self.name))
+    }
+
+    /// Like [`raw_cuts`](Self::raw_cuts), but the cuts get their epoch from `entry`, the file's own.
     pub(crate) fn cuts(&self, entry: &FileEntry, stored: &Bytes) -> Result<Vec<Cut>, StoreError> {
-        let mut cuts = cuts::decode(stored).map_err(|e| e.of(&self.name))?;
+        let mut cuts = self.raw_cuts(stored)?;
         for cut in &mut cuts {
             cut.at = CutStamp::Fixed(cut.at.resolve(entry.at.epoch));
         }
@@ -346,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_file_reads_back_with_one_or_two_requests_for_its_end() {
-        for (rows, value, requests) in [(3_000, 40, 1), (16_000, 9_000, 2)] {
+        for (rows, value, requests) in [(3_000, 40, 1), (24_000, 9_000, 2)] {
             let (files, entry) = sample(rows, value);
             let file = block_on(DataFile::open(&files, &entry)).unwrap();
             assert_eq!(files.reads.lock().unwrap().len(), requests);
@@ -367,12 +376,14 @@ mod tests {
         // The seal decides the epoch after the file was written.
         entry.at.epoch = EpochId(41);
         let file = block_on(DataFile::open(&files, &entry)).unwrap();
-        let at: Vec<_> = file.cuts_at(StateSlot(2), &(2..3)).collect();
+        let at: Vec<_> = file
+            .cuts_at(|slots, groups| {
+                assert_eq!((slots, groups), ((StateSlot(2), StateSlot(2)), &(1..3)));
+                true
+            })
+            .collect();
         assert_eq!(at.len(), 1);
-        assert_eq!(file.all_cuts_at().count(), 1);
-        for (slot, groups) in [(1, 2..3), (3, 2..3), (2, 0..1), (2, 3..4)] {
-            assert_eq!(file.cuts_at(StateSlot(slot), &groups).count(), 0);
-        }
+        assert_eq!(file.cuts_at(|_, _| false).count(), 0);
         let stored = block_on(read(&files, &entry.name, at[0].clone())).unwrap();
         let fixed = |epoch, part| {
             CutStamp::Fixed(Stamp {

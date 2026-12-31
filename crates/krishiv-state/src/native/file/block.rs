@@ -158,9 +158,9 @@ impl Block {
     }
 
     /// A cursor before the first row.
-    pub(crate) const fn cursor(&self) -> BlockCursor<'_> {
+    pub(crate) fn cursor(&self) -> BlockCursor {
         BlockCursor {
-            block: self,
+            block: self.clone(),
             next: 0,
             key: Vec::new(),
             value: None,
@@ -168,13 +168,13 @@ impl Block {
     }
 
     /// A cursor whose [`advance`](BlockCursor::advance) gives the first row at or after `key`.
-    pub(crate) fn seek(&self, key: &[u8]) -> Result<BlockCursor<'_>, FormatError> {
+    pub(crate) fn seek(&self, key: &[u8]) -> Result<BlockCursor, FormatError> {
         // The last restart whose key is below `key`: the row looked for is not before it.
         let (mut low, mut high) = (0, self.restarts.len() / 4);
         while high - low > 1 {
             let mid = low.midpoint(high);
             let at = self.restart(mid)?;
-            if self.row(at)?.own < key {
+            if self.own_key(&self.row(at)?) < key {
                 low = mid;
             } else {
                 high = mid;
@@ -207,14 +207,19 @@ impl Block {
         usize::try_from(at.u32()?).map_err(|_| at.damaged("a restart is too large"))
     }
 
-    fn row(&self, at: usize) -> Result<Row<'_>, FormatError> {
+    fn own_key(&self, row: &Row) -> &[u8] {
+        self.rows.get(row.own.0..row.own.1).unwrap_or_default()
+    }
+
+    fn row(&self, at: usize) -> Result<Row, FormatError> {
         let rest = self
             .rows
             .get(at..)
             .ok_or_else(|| FormatError::damaged(WHAT, "a restart lies outside it"))?;
         let mut input = Input::new(rest, WHAT);
         let (shared, own, value) = (input.len()?, input.len()?, input.len()?);
-        let own = input.take(own)?;
+        let own_at = self.rows.len() - input.remaining();
+        input.take(own)?;
         let value = match value.checked_sub(1) {
             None => None,
             Some(len) => {
@@ -225,32 +230,32 @@ impl Block {
         };
         Ok(Row {
             shared,
-            own,
+            own: (own_at, own_at + own),
             value,
             next: self.rows.len() - input.remaining(),
         })
     }
 }
 
-/// One row as stored.
-#[derive(Debug)]
-struct Row<'a> {
+/// One row as stored; the pairs are places in the rows of its block.
+#[derive(Debug, Clone, Copy)]
+struct Row {
     shared: usize,
-    own: &'a [u8],
+    own: (usize, usize),
     value: Option<(usize, usize)>,
     next: usize,
 }
 
-/// Walks the rows of a block in key order.
-#[derive(Debug)]
-pub(crate) struct BlockCursor<'a> {
-    block: &'a Block,
+/// Walks the rows of a block in key order. It shares the block's memory and so can outlive the [`Block`].
+#[derive(Debug, Clone)]
+pub(crate) struct BlockCursor {
+    block: Block,
     next: usize,
     key: Vec<u8>,
     value: Option<(usize, usize)>,
 }
 
-impl BlockCursor<'_> {
+impl BlockCursor {
     /// The next row: its key, and its value or `None` for a delete mark.
     #[expect(
         clippy::type_complexity,
@@ -264,10 +269,8 @@ impl BlockCursor<'_> {
         let value = self.value.map(|(from, to)| self.block.rows.slice(from..to));
         Ok(Some((&self.key, value)))
     }
-}
 
-impl<'a> BlockCursor<'a> {
-    fn peek(&self) -> Result<Option<Row<'a>>, FormatError> {
+    fn peek(&self) -> Result<Option<Row>, FormatError> {
         if self.next >= self.block.rows.len() {
             return Ok(None);
         }
@@ -281,14 +284,14 @@ impl<'a> BlockCursor<'a> {
         Ok(Some(row))
     }
 
-    fn compare(&self, row: &Row<'_>, key: &[u8]) -> Ordering {
+    fn compare(&self, row: &Row, key: &[u8]) -> Ordering {
         let shared = self.key.get(..row.shared).unwrap_or_default();
-        shared.iter().chain(row.own).cmp(key)
+        shared.iter().chain(self.block.own_key(row)).cmp(key)
     }
 
-    fn take(&mut self, row: &Row<'_>) {
+    fn take(&mut self, row: &Row) {
         self.key.truncate(row.shared);
-        self.key.extend_from_slice(row.own);
+        self.key.extend_from_slice(self.block.own_key(row));
         self.value = row.value;
         self.next = row.next;
     }
@@ -312,7 +315,7 @@ mod tests {
         (Bytes::from(stored), len)
     }
 
-    fn read(mut cursor: BlockCursor<'_>) -> Rows {
+    fn read(mut cursor: BlockCursor) -> Rows {
         let mut rows = Vec::new();
         while let Some((k, v)) = cursor.advance().unwrap() {
             rows.push((k.to_vec(), v.map(|v| v.to_vec())));

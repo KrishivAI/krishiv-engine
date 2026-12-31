@@ -3,18 +3,36 @@
 //! through one store, whose data files hold the rows of many handles and whose one manifest an epoch makes the
 //! epoch durable. Under construction: no setting selects it yet.
 
-#[expect(
-    dead_code,
-    reason = "under construction: the reader and the merge will use the rest"
+#[expect(dead_code, reason = "under construction: `verify` will use the rest")]
+pub(crate) mod cache;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "under construction: `verify` will use the rest")
 )]
+mod cuts;
+#[expect(dead_code, reason = "under construction: lane C will use it")]
+pub(crate) mod data;
+#[expect(dead_code, reason = "under construction: `verify` will use the rest")]
 pub(crate) mod file;
 pub mod files;
-#[expect(
-    dead_code,
-    reason = "under construction: lane C and the merge will use it"
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "under construction: lane C will use it")
+)]
+pub(crate) mod merge;
+#[cfg(test)]
+mod model;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "under construction: lane C and the merge will use it"
+    )
 )]
 pub(crate) mod output;
 pub mod plain;
+pub(crate) mod read;
+mod rows;
 #[cfg(test)]
 mod testing;
 pub mod types;

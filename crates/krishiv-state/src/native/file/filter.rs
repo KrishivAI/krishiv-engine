@@ -15,7 +15,7 @@ const PROBES: u32 = 7;
 const MIN_BYTES: usize = 64;
 
 /// The hash of a full key that the filter parts are built from and asked with.
-pub(super) fn key_hash(key: &[u8]) -> u64 {
+pub(crate) fn key_hash(key: &[u8]) -> u64 {
     xxh64(key)
 }
 

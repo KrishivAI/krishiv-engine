@@ -2,7 +2,8 @@
 //! The index of a data file: where its blocks, filter parts and pieces of cuts are.
 //!
 //! ```text
-//! blocks    count; each: first key (bytes shared with the one before, own bytes), stored length
+//! blocks    count; each: first key (bytes shared with the one before, own bytes), 2 * stored length, + 1 if the
+//!           block is one large row
 //! last key  of the file; only if it has blocks
 //! filter    count; each: number of its first block, stored length
 //! cuts      count; each: stored length, slots [first, last], key groups [from, to)
@@ -26,6 +27,8 @@ const WHAT: &str = "the index";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BlockAt {
     pub(super) first_key: Bytes,
+    /// Whether it is one row over the block size: its key is known without reading it.
+    pub(super) large: bool,
     pub(super) at: Range<u64>,
 }
 
@@ -68,7 +71,7 @@ impl Index {
             let shared = shared_prefix(last, &block.first_key);
             put_len(&mut out, shared);
             put_bytes(&mut out, block.first_key.get(shared..).unwrap_or_default());
-            put_varint(&mut out, len_of(&block.at));
+            put_varint(&mut out, len_of(&block.at) * 2 + u64::from(block.large));
             last = &block.first_key;
         }
         if !self.blocks.is_empty() {
@@ -95,8 +98,8 @@ impl Index {
     pub(super) fn decode(framed: &[u8], index_at: u64) -> Result<Self, FormatError> {
         let mut input = Input::new(check_crc(framed, WHAT)?, WHAT);
         let mut next = HEADER_BYTES as u64;
-        let mut part = |input: &mut Input<'_>| {
-            let end = input.varint()?.checked_add(next).filter(|e| *e <= index_at);
+        let mut place = |input: &Input<'_>, len: u64| {
+            let end = len.checked_add(next).filter(|e| *e <= index_at);
             let end = end.ok_or_else(|| input.damaged("a part lies outside the file"))?;
             Ok::<_, FormatError>(std::mem::replace(&mut next, end)..end)
         };
@@ -111,9 +114,11 @@ impl Index {
             }
             last.truncate(shared);
             last.extend_from_slice(own);
+            let len = input.varint()?;
             index.blocks.push(BlockAt {
                 first_key: Bytes::copy_from_slice(&last),
-                at: part(&mut input)?,
+                large: len % 2 == 1,
+                at: place(&input, len / 2)?,
             });
         }
         if !index.blocks.is_empty() {
@@ -131,16 +136,18 @@ impl Index {
             {
                 return Err(input.damaged("its filter parts do not match its blocks"));
             }
+            let len = input.varint()?;
             index.filters.push(FilterAt {
                 first_block,
-                at: part(&mut input)?,
+                at: place(&input, len)?,
             });
         }
         if index.filters.is_empty() != index.blocks.is_empty() {
             return Err(input.damaged("it has blocks without a filter"));
         }
         for _ in 0..input.len()? {
-            let at = part(&mut input)?;
+            let len = input.varint()?;
+            let at = place(&input, len)?;
             let mut small = || {
                 let v = input.varint()?;
                 u32::try_from(v).map_err(|_| input.damaged("a slot or key group is too large"))
@@ -208,6 +215,7 @@ mod tests {
         let key = |k: &str| Bytes::from(k.to_owned());
         let block = |k, at| BlockAt {
             first_key: key(k),
+            large: k == "aab",
             at,
         };
         let index = Index {

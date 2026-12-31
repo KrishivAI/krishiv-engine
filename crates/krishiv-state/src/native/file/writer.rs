@@ -154,6 +154,7 @@ impl FileWriter {
             self.side_bytes += key.len() + INDEX_ENTRY_BYTES;
             self.index.blocks.push(BlockAt {
                 first_key: Bytes::copy_from_slice(key),
+                large: row > BLOCK_BYTES,
                 at: 0..0,
             });
         }
