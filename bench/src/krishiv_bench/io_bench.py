@@ -49,9 +49,10 @@ class Driver:
         self.engine: Any = make_engine(name)
 
     def setup(self, root: Path) -> None:
-        self.engine.setup(Dataset("io-bench", 0, root, []))
+        # Before the engine starts, so that a failure here leaves no server behind.
         self.out = data_root() / "tmp" / f"io-bench-{os.getpid()}" / self.name
         self.out.mkdir(parents=True, exist_ok=True)
+        self.engine.setup(Dataset("io-bench", 0, root, []))
 
     def load(self, fmt: str) -> None:
         """What ``fmt`` needs before its scan or write, outside the measured time."""
@@ -106,7 +107,10 @@ class SparkDriver(Driver):
     def target(self, fmt: str) -> tuple[str, Path | None]:
         if self.scratch is None:
             return super().target(fmt)
-        return f"{self.scratch}/{fmt}", None
+        path = f"{self.scratch}/{fmt}"
+        # A new target for each run: nothing to delete inside the measured time, and no old output to read back.
+        subprocess.run(["docker", "exec", self.engine.container, "rm", "-rf", path], check=True)
+        return path, None
 
     def _options(self, fmt: str) -> dict[str, str]:
         # Spark's CSV escapes a quote with a backslash by default; the neutral files double it (RFC 4180).
@@ -306,7 +310,7 @@ class PolarsDriver(Driver):
         elif fmt == "json":
             frame.sink_ndjson(target)
         else:
-            frame.collect().write_avro(target)
+            frame.collect().write_avro(target, name="row")  # without a name the header is not valid Avro
 
 
 def make_driver(name: str) -> Driver:
@@ -525,9 +529,9 @@ def run_clickbench_cases(
             try:
                 if loaded:
                     raise RuntimeError("not run: the table was not loaded")
-                frame = spark.sql(text.rstrip().rstrip(";"))
+                statement = text.rstrip().rstrip(";")
                 for i in range(warmup + iterations):
-                    table, sample = _timed(driver, frame.toArrow)
+                    table, sample = _timed(driver, lambda s=spark, t=statement: s.sql(t).toArrow())
                     whole = functools.partial(io_clickbench.uncut_rows, path, reference_sql[q])
                     ok, why = io_clickbench.check(io_clickbench.arrow_rows(table), want[q], text, whole)
                     if not ok:
@@ -568,6 +572,8 @@ def markdown(cases: list[dict[str, Any]], rows: int, clickbench_rows: int = 0) -
             f"| {cell(c.get('cpu_seconds'))} | {cell(c.get('peak_rss_bytes'), 1e6, 0)} |"
         )
     lines += ["", f"Not measured: {NOT_MEASURED}."]
+    if any(c["format"] == "vortex" and c["op"] == "write" for c in cases):
+        lines += ["", "Vortex output is read back with DuckDB's extension, also when DuckDB wrote it."]
     errors = [c for c in cases if "error" in c]
     if errors:
         lines += ["", "## Errors", ""]
@@ -618,7 +624,7 @@ def main(argv: list[str] | None = None) -> None:
             io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
         except ValueError as e:
             ap.error(str(e))
-    root = io_data.generate(a.rows, a.formats)
+    root = io_data.generate(a.rows, a.formats if "scan" in a.ops else [])
     iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
     if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
         io_tables.make_bucket()
@@ -662,8 +668,8 @@ def main(argv: list[str] | None = None) -> None:
     Path(f"{stem}.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
     Path(f"{stem}.md").write_text(markdown(cases, a.rows, a.clickbench_rows))
     print(f"report: {stem}.md")
-    if any(c["status"] == "wrong" for c in cases):
-        raise SystemExit("wrong results: see the report")
+    if any(c["status"] in ("wrong", "failed") for c in cases):
+        raise SystemExit("wrong or failed cases: see the report")
 
 
 if __name__ == "__main__":

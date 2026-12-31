@@ -8,6 +8,7 @@ where one exists (pyarrow, DuckDB, Polars, the standard library), so every engin
 from __future__ import annotations
 
 import datetime as dt
+import json
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -134,6 +135,9 @@ def generate(rows: int, formats: tuple[str, ...] | list[str] = FORMATS) -> Path:
     """Writes the inputs of ``formats`` that are not there yet, and the Parquet and text ones every check reads; an
     existing input is never rewritten."""
     out = root_dir(rows)
+    source = input_path(rows, "parquet")
+    if source.exists() and (found := papq.read_metadata(source).num_rows) != rows:
+        raise ValueError(f"{source} holds {found} rows, not {rows}: remove {out} to write the inputs again")
     wanted = [f for f in FORMATS if f in {"parquet", "text", *formats} and not input_path(rows, f).exists()]
     if not wanted:
         return out
@@ -172,10 +176,11 @@ def _read_one(fmt: str, path: Path) -> pa.Table:
     if fmt == "csv":
         opts = pacsv.ConvertOptions(column_types=schema, strings_can_be_null=True)
         return pacsv.read_csv(path, convert_options=opts)
-    if fmt == "avro":
-        import polars as pl
-
-        return pl.read_avro(path).to_arrow()
+    if fmt == "avro":  # not Polars, which is under test
+        with duckdb.connect() as con:
+            con.execute("INSTALL avro")
+            con.execute("LOAD avro")
+            return con.sql("SELECT * FROM read_avro('{}')".format(str(path).replace("'", "''"))).to_arrow_table()
     if fmt == "excel":
         return io_formats.read_xlsx(path, schema)
     if fmt == "protobuf":
@@ -186,15 +191,13 @@ def _read_one(fmt: str, path: Path) -> pa.Table:
     if fmt == "text":
         return pa.table({"value": path.read_text(encoding="utf-8").split("\n")[:-1]})
     if fmt in ("json", "xml"):
-        if fmt == "json":
-            con = duckdb.connect()
-            cols = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
-            quoted = str(path).replace("'", "''")
-            table = con.sql(f"SELECT * FROM read_json('{quoted}', columns={cols})").to_arrow_table()
-            con.close()
-            return table
-        records = [{c.tag: c.text for c in row} for row in ET.parse(path).getroot()]
-        return pa.table({c: pa.array([r.get(c) for r in records], pa.string()) for c in COLUMNS}).cast(schema)
+        if fmt == "json":  # not DuckDB, which is under test
+            with path.open(encoding="utf-8") as f:
+                records = [json.loads(line) for line in f if line.strip()]
+        else:
+            records = [{c.tag: c.text for c in row} for row in ET.parse(path).getroot()]
+        types = {f.name: pa.string() if fmt == "xml" or f.name == "day" else f.type for f in schema}
+        return pa.table({c: pa.array([r.get(c) for r in records], types[c]) for c in COLUMNS}).cast(schema)
     raise ValueError(f"unknown format {fmt!r}")
 
 

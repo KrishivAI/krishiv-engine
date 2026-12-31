@@ -65,7 +65,8 @@ def load(spark, source: str, namespace: str) -> None:
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{namespace}").collect()
     frame = spark.read.parquet(source)
     # CREATE TABLE then append, as the table steps do: Krishiv has no writeTo(...).create() on a catalog table yet.
-    columns = ", ".join(f"`{f.name}` {f.dataType.simpleString()}" for f in frame.schema.fields)
+    quoted = (f.name.replace("`", "``") for f in frame.schema.fields)
+    columns = ", ".join(f"`{n}` {f.dataType.simpleString()}" for n, f in zip(quoted, frame.schema.fields, strict=True))
     spark.sql(f"CREATE TABLE {catalog}.{namespace}.hits ({columns}) USING iceberg").collect()
     frame.writeTo(f"{catalog}.{namespace}.hits").append()
     spark.sql(f"USE {catalog}.{namespace}").collect()

@@ -997,13 +997,14 @@ docker compose -f baselines/docker-compose.yml stop spark
 
 - **Data:** one seeded table in `$KRISHIV_DATA/io-bench/v1/<rows>/`, one `input.<format>` each (`input.xlsx` for
   Excel), written by pyarrow, DuckDB, Polars, protobuf or the standard library, so every engine scans the same bytes.
-  A run writes only the inputs that are missing. Excel holds at most 1,048,575 rows. Vortex inputs use DuckDB's
+  A run writes only the inputs that are missing, and stops when `input.parquet` has another number of rows. Excel holds at most 1,048,575 rows. Vortex inputs use DuckDB's
   `vortex` extension, which DuckDB downloads on first use.
 - **Cases:** `scan` reads the input and computes one summary row over all columns; `write` reads the Parquet input and
   writes the format.
 - **Correctness:** every run is compared with the source's summary. A written output is read back by a library outside
   the engine under test; Spark in its container writes inside the container, so Spark reads its own output back and no
-  size is recorded. A case with a wrong answer is `wrong`, has no time, and the command exits non-zero.
+  size is recorded. Vortex output is read back with DuckDB's extension, also when DuckDB wrote it. A case with a wrong
+  answer is `wrong` and has no time. The command exits non-zero when a case is `wrong` or `failed`.
 - **Status:** `unsupported` (the harness has no API of the engine for the format) or `failed` with the engine's error.
   The plain `apache/spark:4.2.0` image has no Avro, protobuf, Vortex or S3 module; add
   `-f baselines/docker-compose.io-files.yml` to the `up` command for them.

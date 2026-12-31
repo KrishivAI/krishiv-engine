@@ -243,3 +243,10 @@ def test_the_report_names_the_clickbench_rows():
     both = io_bench.markdown([case, case | {"format": "csv"}], 100, 5000)
     assert both.startswith("# File formats, 100 rows")
     assert "ran on 5000 rows" in both
+
+
+def test_a_cached_input_with_other_rows_is_refused():
+    io_data.generate(30, ["parquet"])
+    papq.write_table(io_data.make_table(3), io_data.input_path(30, "parquet"))
+    with pytest.raises(ValueError, match="holds 3 rows, not 30"):
+        io_data.generate(30, ["parquet"])
