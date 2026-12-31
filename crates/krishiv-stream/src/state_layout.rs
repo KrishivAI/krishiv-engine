@@ -136,11 +136,11 @@ impl OperatorLayout {
 }
 
 /// Opens the one state instance of a task of `operator`, which holds every state of `layout` for the
-/// task's key groups: empty when `restore` is empty, else from the snapshots of the operator in it,
-/// which the backend checks to cover the key groups.
+/// task's key groups: empty when `restore` is empty, else from the operator's snapshots in it that hold some of
+/// those groups (several after a rescale). The backend checks that together they cover the groups.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when `restore` has snapshots but none of this operator; the errors of
+/// `INTERNAL_ERROR` when `restore` has snapshots but none of this operator for these key groups; the errors of
 /// [`StateBackend::open`].
 pub async fn open_state(
     backend: &dyn StateBackend,
@@ -153,20 +153,24 @@ pub async fn open_state(
         query: ctx.query,
         operator,
     };
+    let groups = ctx.key_groups.clone();
     let from: Vec<StateSnapshot> = (restore.iter())
-        .filter(|snapshot| snapshot.namespace == namespace)
+        .filter(|snapshot| {
+            snapshot.namespace == namespace
+                && snapshot.groups.start < groups.end
+                && snapshot.groups.end > groups.start
+        })
         .cloned()
         .collect();
     if from.is_empty() && !restore.is_empty() {
         return Err(InternalError {
             message: format!(
-                "no snapshot of the state of operator {} to restore",
-                operator.0
+                "no snapshot of the state of operator {} covers key groups {}..{}",
+                operator.0, groups.start, groups.end
             ),
         }
         .into());
     }
-    let groups = ctx.key_groups.clone();
     let slots = layout.slots();
     backend
         .open(&namespace, ctx.generation, groups, &slots, &from)

@@ -28,9 +28,11 @@ platforms = [
 
 # The hack crate is a dev-dependency (path only) of the members, so it unifies features for test, clippy
 # and bench builds and changes neither a shipped artifact nor a released manifest.
-# pyo3 stays out: it would link libpython into every test binary.
+# pyo3 stays out: it would link libpython into every test binary. anyhow stays out: `deny.toml` bans it as a direct
+# dependency of our crates.
 [final-excludes]
 third-party = [
+    { name = "anyhow" },
     { name = "pyo3" },
     { name = "pyo3-build-config" },
     { name = "pyo3-ffi" },
