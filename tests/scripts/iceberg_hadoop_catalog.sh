@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Spark 4.1.0 + Iceberg 1.12.0 and Krishiv write one Hadoop-catalog warehouse in turn: Spark makes tables, Krishiv
-# INSERTs through a declared `hadoop` catalog with `option.write = true`, Spark reads that and appends, Krishiv reads
-# Spark's commit and INSERTs on top. Needs Docker and network (the Iceberg runtime jar is fetched by Spark's
-# --packages). Run from the repository root; OUT defaults to a fresh temporary directory.
+# INSERT statements through a declared `hadoop` catalog with `option.write = true`, Spark reads that and appends,
+# Krishiv reads Spark's commit and runs INSERT statements on top. Needs Docker and network (the Iceberg runtime jar is
+# fetched by Spark's --packages). Run from the repository root; OUT defaults to a fresh temporary directory.
 set -euo pipefail
 OUT="${OUT:-$(mktemp -d)}"
 OUT="$(cd "$OUT" && pwd -P)"
