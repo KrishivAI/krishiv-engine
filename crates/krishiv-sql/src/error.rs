@@ -121,6 +121,10 @@ impl From<ParseError> for KrishivError {
 }
 
 /// `error` at `span`.
+pub(crate) fn at_error(error: impl Into<KrishivError>, span: Span) -> ParseError {
+    at(error, span)
+}
+
 pub(crate) fn at(error: impl Into<KrishivError>, span: Span) -> ParseError {
     ParseError {
         error: error.into(),

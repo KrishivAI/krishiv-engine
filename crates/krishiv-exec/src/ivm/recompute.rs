@@ -104,6 +104,34 @@ impl RecomputeGroups {
         self.out.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))
     }
 
+    /// The encoder of the group key.
+    #[must_use]
+    pub fn encoder(&self) -> &NormKeyEncoder {
+        &self.encoder
+    }
+
+    /// Loads a stored `groups` entry.
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.groups.load(state_key, weight);
+    }
+
+    /// Loads the stored `out` row of a group.
+    pub fn load_out(&mut self, norm_key: Vec<u8>, row: Vec<u8>) {
+        self.out.insert(norm_key, row);
+    }
+
+    /// The weight of a `groups` entry, zero when there is none.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.groups.weight(state_key)
+    }
+
+    /// The last emitted row of a group.
+    #[must_use]
+    pub fn out_row(&self, norm_key: &[u8]) -> Option<&[u8]> {
+        self.out.get(norm_key).map(Vec::as_slice)
+    }
+
     /// Consolidates a Δ batch (`group` the group-key columns, `args` the aggregate argument columns, one weight
     /// per row) and checks it against `groups` (check before emit). A NULL group key is a group.
     ///

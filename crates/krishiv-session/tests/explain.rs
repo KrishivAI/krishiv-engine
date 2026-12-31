@@ -409,8 +409,8 @@ fn explain_incremental_reasons() {
     // Every reason, in precedence order: a non-deterministic column beside an outer join.
     let both = explain_sql(
         &s,
-        "EXPLAIN INCREMENTAL SELECT n_name, rand() AS x FROM nation \
-         LEFT JOIN region ON n_regionkey = r_regionkey",
+        "EXPLAIN INCREMENTAL SELECT n_name, rand() AS x, \
+         (SELECT r_name FROM region WHERE r_regionkey = n_regionkey) AS r FROM nation",
     );
     let lines: Vec<&str> = section(&both, "Refresh-Level Reasons")
         .into_iter()

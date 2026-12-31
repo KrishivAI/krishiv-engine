@@ -19,7 +19,8 @@ The 4.3.0 run differs from the 4.2.0 run in these places only; `support_matrix` 
 - The window-key joins' `lw` and `rw` output columns are nullable, and so are the struct keys in their `join_plan`.
 - The `chain-join-join` error message carries the `[MULTIPLE_EVENT_TIME_COLUMNS]` prefix and its SQLSTATE.
 
-The rules below were written from the 4.2.0 run.
+The rules below were written from the 4.2.0 run. The runs `*-old-rows-*` and `*-held-back-*` (rules 19 to 21) are in
+`spark-4.2.0.json` only: the 4.3.0 run is older than they are.
 
 `--only <text>` runs only the scripted runs whose id contains the text and prints a summary (for debugging).
 

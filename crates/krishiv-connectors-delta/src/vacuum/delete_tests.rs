@@ -15,6 +15,7 @@ fn doomed(path: &str, is_dir: bool) -> Doomed {
         path: Path::from(path),
         is_dir,
         size: 0,
+        young: false,
     }
 }
 
@@ -57,6 +58,31 @@ async fn files_then_directories_deepest_first() {
     files.sort();
     assert_eq!(files, ["x.parquet", "y.parquet"]);
     assert_eq!(seen[2..], ["a/b/c", "a/b", "a"]);
+}
+
+#[tokio::test]
+async fn an_inventorys_files_go_after_its_directories() {
+    let set = DeleteSet {
+        origin: Origin::Inventory,
+        ..set_of(vec![
+            doomed("a/x.parquet", false),
+            doomed("a", true),
+            doomed("a/b", true),
+        ])
+    };
+    let seen = Mutex::new(Vec::new());
+    run_deletes(
+        &set,
+        4,
+        || Ok(()),
+        |d| {
+            seen.lock().unwrap().push(d.path.to_string());
+            async { Ok(true) }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(seen.into_inner().unwrap(), ["a/b", "a", "a/x.parquet"]);
 }
 
 #[tokio::test]
@@ -218,9 +244,14 @@ mod local {
             doomed("a", true),
             doomed("full", true),
         ]);
-        let n = run_deletes(&set, 3, || Ok(()), |d| remove_local(&listing, d))
-            .await
-            .unwrap();
+        let n = run_deletes(
+            &set,
+            3,
+            || Ok(()),
+            |d| remove_local(&listing, Origin::Listing, d),
+        )
+        .await
+        .unwrap();
         // old, link, a/b/c, a/b, a; a missing file and a non-empty directory are not counted.
         assert_eq!(n, 5);
         assert!(!t.join("old.parquet").exists());
@@ -230,6 +261,47 @@ mod local {
         assert!(t.join("link").symlink_metadata().is_err());
         assert!(base.join("outside").exists());
         assert!(t.join("_delta_log").is_dir());
+    }
+
+    /// An inventory may call a file a directory. Only a row past retention removes it: a new
+    /// file stays.
+    #[tokio::test]
+    async fn an_inventory_directory_row_within_retention_never_removes_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path().canonicalize().unwrap().join("t");
+        std::fs::create_dir_all(t.join("empty")).unwrap();
+        std::fs::write(t.join("new.parquet"), b"n").unwrap();
+        std::fs::write(t.join("old.parquet"), b"o").unwrap();
+        let listing = list_local(&t).await.unwrap();
+        let row = |path: &str, modified_ms| ListedEntry {
+            path: Path::from(path),
+            is_dir: true,
+            size: 0,
+            modified_ms,
+        };
+        let set = delete_set_of(
+            Origin::Inventory,
+            vec![
+                row("new.parquet", 20),
+                row("old.parquet", 1),
+                row("empty", 20),
+            ],
+            &HiddenNames::none(),
+            10,
+            &ValidSet::default(),
+        );
+        let n = run_deletes(
+            &set,
+            1,
+            || Ok(()),
+            |d| remove_local(&listing, Origin::Inventory, d),
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, 2);
+        assert!(t.join("new.parquet").exists());
+        assert!(!t.join("old.parquet").exists());
+        assert!(!t.join("empty").exists());
     }
 
     /// A removal that is refused (here a directory where a file was listed) is skipped, as
@@ -247,9 +319,14 @@ mod local {
             doomed("old.parquet", false),
             doomed("a_swapped/sub", true),
         ]);
-        let n = run_deletes(&set, 1, || Ok(()), |d| remove_local(&listing, d))
-            .await
-            .unwrap();
+        let n = run_deletes(
+            &set,
+            1,
+            || Ok(()),
+            |d| remove_local(&listing, Origin::Listing, d),
+        )
+        .await
+        .unwrap();
         assert_eq!(n, 2);
         assert!(t.join("a_swapped").is_dir());
         assert!(!t.join("old.parquet").exists());

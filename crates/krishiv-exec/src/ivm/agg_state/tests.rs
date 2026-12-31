@@ -684,6 +684,8 @@ fn an_invalid_update_is_a_late_retraction() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIvmLateRetraction);
     assert_eq!(e.sql_state(), Some("22000"));
     let e = AggStateError::Overflow("pos").into_error(4, "agg", 9);
+    assert_eq!(e.error_class(), ErrorClass::KrishivIvmWeightOverflow);
+    let e = AggStateError::Truncated.into_error(4, "agg", 9);
     assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
 }
 
@@ -771,4 +773,28 @@ fn decode_refuses_bad_counts() {
             "a non-NULL count exceeds the row count"
         ))
     );
+}
+
+/// Review of #1799, finding 16: only the group a Δ leaves has to fit, not a prefix of the Δ.
+#[test]
+fn a_delta_is_netted_before_the_range_check() {
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(1)], i64::MAX).expect("insert");
+    let (one, two): ([Option<i128>; 1], [Option<i128>; 1]) = ([Some(1)], [Some(2)]);
+    g.apply_delta(&[(&two, 5), (&one, -5)]).expect("nets out");
+    assert_eq!(g.rows(), i64::MAX);
+    let before = g.clone();
+    assert_eq!(
+        g.apply_delta(&[(&two, 5), (&one, -4)]),
+        Err(AggStateError::Overflow("row count"))
+    );
+    assert_eq!(g, before);
+}
+
+/// Review of #1799, finding 4: a `NullArray` has no validity buffer, yet each of its values is NULL.
+#[test]
+fn a_void_argument_is_null() {
+    let count = spec(F::Count, DataType::Null, true);
+    let column: ArrayRef = Arc::new(arrow_array::NullArray::new(2));
+    assert_eq!(count.value_at(&column, 1).expect("void"), None);
 }
