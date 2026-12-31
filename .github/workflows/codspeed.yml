@@ -8,6 +8,7 @@ on:
   # other change still shows up on the next main run and is fixed forward.
   # A pull request runs them only when it carries the label `perf` or its branch starts with
   # `p3/perf` or `fix/perf` (a draft never does); adding the label starts the run (`labeled`).
+  # A pull request into a `dev/*` branch runs them without the label: no push there measures a regression later.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
     paths:
@@ -18,6 +19,12 @@ on:
       - "crates/krishiv-alloc/**"
       - "crates/krishiv-types/**"
       - "crates/krishiv-common/**"
+      - "crates/krishiv-optimizer/**"
+      - "crates/krishiv-plan/**"
+      - "crates/krishiv-session/**"
+      - "crates/krishiv-sql/**"
+      - "crates/krishiv-scheduler/**"
+      - "crates/krishiv-shuffle/**"
       - "crates/*/benches/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -50,7 +57,7 @@ jobs:
   # duplicate variation).
   plan:
     name: Plan the benchmark shards
-    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft != true && (github.event.action != 'labeled' || github.event.label.name == 'perf') && (contains(github.event.pull_request.labels.*.name, 'perf') || startsWith(github.event.pull_request.head.ref, 'p3/perf') || startsWith(github.event.pull_request.head.ref, 'fix/perf'))) }}
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft != true && (github.event.action != 'labeled' || github.event.label.name == 'perf') && (contains(github.event.pull_request.labels.*.name, 'perf') || startsWith(github.event.pull_request.head.ref, 'p3/perf') || startsWith(github.event.pull_request.head.ref, 'fix/perf') || startsWith(github.event.pull_request.base.ref, 'dev/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
