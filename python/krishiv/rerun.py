@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import importlib
 import os
-import stat
-import sys
 import tempfile
 from typing import Any
 
@@ -53,8 +51,8 @@ def to_rrd(
     ``latitude`` and ``longitude`` as ``GeoPoints``. The other fields of a struct are logged below it in the
     same way, and any other type as ``AnyValues``. A null is not logged.
 
-    An existing file at ``path`` is replaced once the export succeeds, keeping its permissions and group; if
-    the group cannot be kept, the group permissions are dropped. ``path`` must not be a symbolic link.
+    The recording is readable and writable by its owner only. An existing file at ``path`` is replaced once
+    the export succeeds; its permissions are not copied. ``path`` must not be a symbolic link.
     """
     rr = _require("rerun", "rerun-sdk")
     pa = _require("pyarrow", "pyarrow")
@@ -81,6 +79,8 @@ def to_rrd(
     # Written beside the target and renamed: a failed export leaves an existing recording as it was.
     with tempfile.TemporaryDirectory(dir=folder, prefix=".to_rrd-") as scratch:
         written = os.path.join(scratch, "recording.rrd")
+        # Created private, which Rerun keeps: copying an old file's permissions, group or ACL could widen access.
+        os.close(os.open(written, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         recording = rr.RecordingStream(application_id)
         recording.save(written)
         try:
@@ -96,26 +96,8 @@ def to_rrd(
             recording.flush()
         finally:
             recording.disconnect()
-        _keep_access(target, written)
         os.replace(written, target)
     return rows
-
-
-def _keep_access(old: str, new: str) -> None:
-    """Give ``new`` the permissions and group of ``old``, if there is one, and never more access than that."""
-    try:
-        found = os.lstat(old)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISREG(found.st_mode):
-        return
-    mode = found.st_mode & 0o777
-    if sys.platform != "win32":
-        try:
-            os.chown(new, -1, found.st_gid)
-        except OSError:
-            mode &= ~0o070
-    os.chmod(new, mode)
 
 
 def _parts(path: str) -> list[str]:

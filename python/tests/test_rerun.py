@@ -151,7 +151,7 @@ def test_an_image_without_a_format_is_typed_by_its_bytes(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symbolic links")
-def test_replaces_the_file_a_plain_write_would_keeping_its_permissions(tmp_path: Path) -> None:
+def test_replaces_the_file_a_plain_write_would(tmp_path: Path) -> None:
     real = tmp_path / "a" / "b"
     real.mkdir(parents=True)
     (tmp_path / "link").symlink_to(real)
@@ -159,10 +159,8 @@ def test_replaces_the_file_a_plain_write_would_keeping_its_permissions(tmp_path:
     unrelated.write_bytes(b"unrelated")
     target = tmp_path / "a" / "out.rrd"
     target.write_bytes(b"private")
-    target.chmod(0o600)
     to_rrd(pa.table({"v": [1]}), f"{tmp_path}/link/../out.rrd")
     assert unrelated.read_bytes() == b"unrelated"
-    assert target.stat().st_mode & 0o777 == 0o600
     assert list(_chunks(target)) == ["/v"]
 
 
@@ -177,17 +175,18 @@ def test_refuses_to_write_through_a_symbolic_link(tmp_path: Path) -> None:
     assert (tmp_path / "out.rrd").is_symlink()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX groups")
-def test_drops_group_permissions_when_the_group_cannot_be_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(*_: object) -> None:
-        raise PermissionError("not a member of the group")
-
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+@pytest.mark.parametrize("existing", [None, "file", "fifo"])
+def test_the_recording_is_private_to_its_owner(tmp_path: Path, existing: str | None) -> None:
     out = tmp_path / "out.rrd"
-    out.write_bytes(b"older")
-    out.chmod(0o640)
-    monkeypatch.setattr(os, "chown", refuse)
+    if existing == "file":
+        out.write_bytes(b"older")
+        out.chmod(0o644)
+    elif existing == "fifo":
+        os.mkfifo(out, 0o600)
     to_rrd(pa.table({"v": [1]}), out)
     assert out.stat().st_mode & 0o777 == 0o600
+    assert list(_chunks(out)) == ["/v"]
 
 
 @pytest.mark.parametrize(
