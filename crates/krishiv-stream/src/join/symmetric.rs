@@ -147,8 +147,8 @@ const SCAN_BYTES: usize = 256;
 /// The most reads of the other side's state in flight at once. Most of a read of a remote store is waiting.
 const PROBE_CONCURRENCY: usize = 16;
 
-/// The least budget a read gets when several run at once. Each may pass its share by one entry, so a slice with little
-/// budget left reads one range at a time.
+/// The least budget a read gets when several run at once. What does not fit a share is read again alone, so a slice with
+/// little budget left reads one range at a time.
 const PROBE_SHARE: usize = 4 << 10;
 
 /// How far the current batch got.
@@ -559,7 +559,8 @@ impl SymmetricJoin {
     }
 
     /// Reads the next slice. Ranges are read several at a time, each with an equal share of what is left of the budget;
-    /// the rest of one that passes its share is then read alone with all that is left, before any new range.
+    /// the rest of one that does not fit its share is then read alone with all that is left, before any new range.
+    /// Only a read alone may pass the budget, by one entry, so a slice does too.
     async fn fill(
         &self,
         cursor: &mut Cursor,
@@ -608,8 +609,12 @@ impl SymmetricJoin {
                         committed_from: if evicted { &probe.to } else { &probe.from },
                     };
                     let handle = state.handle.as_ref();
-                    let share = left / at_once;
-                    reads.push(state.overlay.read(handle, LAST_COMMIT, span, share));
+                    reads.push(if at_once == 1 {
+                        state.overlay.read(handle, LAST_COMMIT, span, left)
+                    } else {
+                        let share = left / at_once;
+                        state.overlay.read_within(handle, LAST_COMMIT, span, share)
+                    });
                 }
                 try_join_all(reads)
             };
