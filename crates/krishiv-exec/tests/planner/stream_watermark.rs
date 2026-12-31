@@ -154,6 +154,27 @@ fn an_aggregate_names_the_grouping_key_with_the_watermark() {
     assert_eq!(by_a[0].0, None, "the watermark is on no key");
 }
 
+/// The window of an aggregate's rows still has the watermark, itself and as `window_time`, so both aggregates are by
+/// event time.
+#[test]
+fn an_aggregate_over_the_windows_of_another_one_names_its_event_time() {
+    for time in ["window_time(win)", "win"] {
+        let sql = format!(
+            "SELECT window({time}, '20 seconds'), sum(c) FROM (\
+             SELECT window(ts, '10 seconds') AS win, count(*) AS c \
+             FROM (SELECT timestamp_seconds(b) AS ts FROM t) AS w GROUP BY window(ts, '10 seconds')) \
+             GROUP BY window({time}, '20 seconds')"
+        );
+        let found = times(&sql);
+        assert_eq!(found.len(), 2, "{sql}: {found:?}");
+        for (time, keys) in found {
+            let time = time.expect("both have an event time");
+            assert!(time.window, "{sql}");
+            assert_eq!(keys, [time.column], "{sql}");
+        }
+    }
+}
+
 #[test]
 fn an_aggregate_by_two_event_times_is_refused() {
     let env = env();

@@ -13,7 +13,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp3076,
+};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
@@ -166,12 +168,14 @@ impl fmt::Debug for TaskRun {
 }
 
 /// Lowers `plan`: filters, projections, watermarks and deduplications over one streaming source, with
-/// at most one streaming aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's
-/// leaf.
+/// streaming aggregates among them, whose rows follow `mode`: any number in append mode, else at most one. `bind`
+/// answers the source of the plan's leaf.
 ///
 /// # Errors
 /// Those of `bind`; `UNSUPPORTED_FEATURE` for any other node, naming it, for an aggregate in
-/// append mode, and for an expression a stream cannot evaluate (see [`stream_operators_over`]);
+/// append mode without a watermark on a grouping key, and for an expression a stream cannot evaluate (see
+/// [`stream_operators_over`]); `_LEGACY_ERROR_TEMP_3076` for a watermark on the rows of an aggregate that read
+/// another one, below a second aggregate;
 /// `INTERNAL_ERROR` when a bound column is not in the source's schema.
 pub fn lower(
     plan: &PhysicalPlan,
@@ -192,7 +196,7 @@ pub fn lower(
 }
 
 /// The stages from `node` down to the source. `mode` is the output mode of an aggregate among them,
-/// `None` below one, where a second aggregate is refused.
+/// `None` below one in update and complete mode, where a second aggregate is refused.
 fn lower_chain<B>(
     plan: &PhysicalPlan,
     node: &PhysNode,
@@ -207,7 +211,10 @@ where
     let chain = stream_operators_over(node, plan.env(), worker, |node| {
         let lowered = match (node, mode) {
             (PhysNode::StreamIncAggregate(aggregate), Some(mode)) => {
-                let input = lower_chain(plan, &aggregate.input, worker, None, bind)?;
+                // Its rows are final only in append mode, so only then can another aggregate read them.
+                let below = Some(mode).filter(|mode| *mode == OutputMode::Append);
+                let input = lower_chain(plan, &aggregate.input, worker, below, bind)?;
+                input.one_watermark()?;
                 let (stage, schema, definition) =
                     aggregate_stage(plan, aggregate, worker, mode, &input)?;
                 LoweredQuery {
@@ -428,6 +435,22 @@ impl LoweredQuery {
             }
             .into()
         })
+    }
+
+    /// Refuses these rows as an aggregate's input when a watermark was set above another aggregate that has one
+    /// below it. Spark refuses it too, once its watermark first advances: neither one says which rows are late.
+    fn one_watermark(&self) -> Result<(), KrishivError> {
+        let aggregate = (self.stages.iter()).position(
+            |stage| matches!(stage, StagePlan::Stateful(s) if s.name == "StreamIncAggregate"),
+        );
+        let above = |at: usize| self.guards.iter().any(|(guard, _)| *guard > at);
+        if self.delays_ms.len() > 1 && aggregate.is_some_and(above) {
+            return Err(LegacyErrorTemp3076 {
+                config: "spark.sql.streaming.statefulOperator.allowMultiple".to_owned(),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// The delay of every watermark of the query, in milliseconds.

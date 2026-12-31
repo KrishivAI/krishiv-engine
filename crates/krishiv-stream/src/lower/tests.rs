@@ -477,6 +477,53 @@ fn an_aggregate_by_event_time_runs_in_append_mode() {
     assert!(error.contains("without a watermark in append"), "{error}");
 }
 
+/// Append mode emits only final rows, so an aggregate can read those of another one, by the same watermark. In the other
+/// modes a row comes again, and a second watermark would say something else about what is late.
+#[test]
+fn an_aggregate_reads_another_one_in_append_mode_only() {
+    let count = |input: PhysNode| {
+        PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time: Some(StreamDedupTime {
+                column: 0,
+                window: false,
+            }),
+        })
+    };
+    let run = |root: PhysNode, mode| {
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, mode, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+    };
+    let first = || count(watermark(0, leaf(), 5));
+    let both = run(count(first()), OutputMode::Append).unwrap();
+    let stateful = both.stateful();
+    assert_eq!(stateful.len(), 2);
+    assert_ne!(stateful[0].lineage, stateful[1].lineage);
+    assert_eq!(both.delays_ms().len(), 1);
+
+    for mode in [OutputMode::Update, OutputMode::Complete] {
+        let error = run(count(first()), mode).unwrap_err().to_string();
+        assert!(error.contains("StreamIncAggregate"), "{error}");
+    }
+    let again = run(count(watermark(1, first(), 5)), OutputMode::Append).unwrap_err();
+    assert_eq!(again.error_class().name(), "_LEGACY_ERROR_TEMP_3076");
+}
+
 /// A deduplication is a stage with its own state: a watermark below it is read from its input, and
 /// what is above it is a stage after it.
 #[test]
