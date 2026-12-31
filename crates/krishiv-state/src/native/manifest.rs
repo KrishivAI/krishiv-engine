@@ -369,10 +369,6 @@ impl Manifest {
     ///
     /// # Errors
     /// [`StoreError::Damaged`] and [`StoreError::Version`], never the one for the other.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a restore, the next step, is its first caller")
-    )]
     pub(crate) fn decode(name: &Arc<str>, bytes: &Bytes) -> Result<Self, StoreError> {
         let damaged = |cause: &str| StoreError::Damaged {
             file: Arc::clone(name),

@@ -105,6 +105,29 @@ fn a_newer_cut_from_the_start_replaces_the_older_ones_it_covers() {
 }
 
 #[test]
+fn a_newer_cut_replaces_an_older_one_that_starts_later() {
+    let files = [file(1, 0..9, b'a', b'z')];
+    let from = |epoch, from: &'static [u8], to| Cut {
+        from: Bytes::from_static(from),
+        ..cut(epoch, 0..9, to)
+    };
+    let newest = from(5, b"c", Some(b"m"));
+    let earlier = from(4, b"b", Some(b"m"));
+    let longer = from(4, b"d", Some(b"n"));
+    let left = needed(
+        vec![
+            from(4, b"d", Some(b"m")),
+            earlier.clone(),
+            longer.clone(),
+            newest.clone(),
+        ],
+        &files,
+    );
+    assert_eq!(left.len(), 3);
+    assert!([newest, earlier, longer].iter().all(|c| left.contains(c)));
+}
+
+#[test]
 fn long_and_too_many_cuts_go_into_a_block_the_oldest_first() {
     let mut cuts: Vec<Cut> = (0..MAX_CUTS + 10)
         .map(|i| {

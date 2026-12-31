@@ -24,17 +24,16 @@ mod open;
 pub(crate) mod output;
 pub mod plain;
 pub(crate) mod read;
+mod release;
+mod restore;
 mod rows;
 mod seal;
 mod shared;
 mod spill;
+mod sweep;
 #[cfg(test)]
 mod testing;
 pub mod types;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "under construction: lane C will use it")
-)]
 pub(crate) mod verify;
 mod version;
 

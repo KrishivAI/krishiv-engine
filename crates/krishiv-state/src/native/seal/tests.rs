@@ -20,47 +20,58 @@ use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
 use crate::verify::VerifyDepth;
 
-const SLOTS: [StateSlot; 2] = [StateSlot(1), StateSlot(2)];
+pub(in crate::native) const SLOTS: [StateSlot; 2] = [StateSlot(1), StateSlot(2)];
 
-fn ns(operator: u32) -> StateNamespace {
+pub(in crate::native) fn ns(operator: u32) -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(operator),
     }
 }
 
-fn setup() -> (NativeBackend, Arc<dyn StateFiles>) {
+pub(in crate::native) fn setup() -> (NativeBackend, Arc<dyn StateFiles>) {
     let store = StateStore::for_tests(Arc::new(InMemory::new()));
     let files: Arc<dyn StateFiles> = Arc::new(PlainFiles::new(store, Path::from("root")));
-    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let backend = NativeBackend::new(Arc::clone(&files), pool, NativeOptions::default());
-    (backend, files)
+    (process(&files), files)
 }
 
-async fn open(backend: &NativeBackend, groups: Range<u32>) -> Box<dyn StateHandle> {
+/// The backend of a new process over `files`.
+pub(in crate::native) fn process(files: &Arc<dyn StateFiles>) -> NativeBackend {
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    NativeBackend::new(Arc::clone(files), pool, NativeOptions::default())
+}
+
+pub(in crate::native) async fn open(
+    backend: &NativeBackend,
+    groups: Range<u32>,
+) -> Box<dyn StateHandle> {
     let slots = StateSlots::new(SLOTS, []);
     (backend.open(&ns(1), 1, groups, &slots, None).await).unwrap()
 }
 
-fn key(group: u32, slot: StateSlot, user: &str) -> Bytes {
+pub(in crate::native) fn key(group: u32, slot: StateSlot, user: &str) -> Bytes {
     encode_key(KeyGroup::new(group).unwrap(), slot, user.as_bytes())
 }
 
-fn k(group: u32, user: &str) -> Bytes {
+pub(in crate::native) fn k(group: u32, user: &str) -> Bytes {
     key(group, SLOTS[0], user)
 }
 
-fn v(value: &str) -> Bytes {
+pub(in crate::native) fn v(value: &str) -> Bytes {
     Bytes::copy_from_slice(value.as_bytes())
 }
 
-async fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
+pub(in crate::native) async fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
     let found = h.multi_get(&[KeyRef(key)], EpochId(at)).await.unwrap();
     found.into_iter().next().unwrap()
 }
 
 /// Everything in the key groups `groups`.
-async fn all(h: &dyn StateHandle, groups: Range<u32>, at: u64) -> Vec<(Bytes, Bytes)> {
+pub(in crate::native) async fn all(
+    h: &dyn StateHandle,
+    groups: Range<u32>,
+    at: u64,
+) -> Vec<(Bytes, Bytes)> {
     let from = slot_start(KeyGroup::new(groups.start).unwrap(), SLOTS[0]);
     let to = slot_end(KeyGroup::new(groups.end - 1).unwrap(), SLOTS[1]);
     (h.scan_range(KeyRef(&from), KeyRef(&to), EpochId(at)))
@@ -69,12 +80,12 @@ async fn all(h: &dyn StateHandle, groups: Range<u32>, at: u64) -> Vec<(Bytes, By
         .unwrap()
 }
 
-async fn count(files: &Arc<dyn StateFiles>) -> usize {
+pub(in crate::native) async fn count(files: &Arc<dyn StateFiles>) -> usize {
     let listed: Vec<_> = files.list("state").try_collect().await.unwrap();
     listed.len()
 }
 
-async fn force_spill(backend: &NativeBackend) {
+pub(in crate::native) async fn force_spill(backend: &NativeBackend) {
     spill::now(&backend.shared().unwrap()).await.unwrap();
 }
 

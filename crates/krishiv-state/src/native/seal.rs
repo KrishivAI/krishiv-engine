@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `seal(n)`: the one durable step of a checkpoint for all handles (`docs/own-store.md`, 3.2 and 3.5). It writes what the
-//! handles handed over for *n* or before, then creates one manifest.
+//! `seal(n)`: the one durable step of a checkpoint for all handles (`docs/own-store.md`, 3.2 and 3.5). It writes what
+//! the handles handed over for *n* or before, then creates one manifest.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -14,7 +14,7 @@ use super::buffer::{Run, cuts_of, merge_runs};
 use super::files::StoreError;
 use super::handle::{self, ManifestRef, Target};
 use super::manifest::Manifest;
-use super::shared::{Held, Record, Shared, Spill, lock, sorted_rows, write_err};
+use super::shared::{Held, Kept, Record, Shared, Spill, lock, sorted_rows, write_err};
 use super::types::{Cut, FileEntry, Fragment, LAST_PART, Stamp, Valid, Version};
 use super::version::{hidden, needed, sort_files, split_for_manifest};
 use crate::backend::{Result, internal};
@@ -116,11 +116,15 @@ async fn run(
     }
     files.retain(|f| !hidden(f, &cuts));
     sort_files(&mut files);
-    let version = Arc::new(Version {
+    let version = shared.uses.version(Version {
         epoch,
         files,
         cuts: Arc::from(cuts),
     });
+    let names: HashSet<&Arc<str>> = version.files.iter().map(|f| &f.name).collect();
+    for (spill, _) in picked.taken.iter().flat_map(|t| &t.spilled) {
+        spill.name(&names);
+    }
     shared.count_entries(picked.base.files.len(), version.files.len())?;
     let manifest = store_manifest(shared, &version).await?;
     let sealed = (picked.listed.iter())
@@ -129,13 +133,13 @@ async fn run(
             handle::snapshot(&r.ns, &r.groups, epoch, &target)
         })
         .collect::<Vec<_>>();
-    publish(shared, epoch, &picked, Some((version, manifest, &sealed)));
+    publish(shared, epoch, &picked, Some((version, &sealed)));
     Ok(sealed)
 }
 
 /// Checks the list against the handles and marks what this seal takes.
 fn pick(shared: &Shared, epoch: EpochId, snapshots: &[StateSnapshot]) -> Result<Picked> {
-    let inner = lock(&shared.inner);
+    let mut inner = lock(&shared.inner);
     if let Some(last) = inner.sealed.filter(|l| epoch <= *l) {
         return Err(internal(format!(
             "seal of epoch {} after epoch {}",
@@ -214,7 +218,7 @@ fn pick(shared: &Shared, epoch: EpochId, snapshots: &[StateSnapshot]) -> Result<
     Ok(Picked {
         listed,
         taken,
-        base: Arc::clone(&inner.base),
+        base: inner.start_seal(&shared.uses, &shared.budget),
     })
 }
 
@@ -321,13 +325,14 @@ fn publish(
     shared: &Shared,
     epoch: EpochId,
     picked: &Picked,
-    new: Option<(Arc<Version>, ManifestRef, &Vec<StateSnapshot>)>,
+    new: Option<(Arc<Version>, &Vec<StateSnapshot>)>,
 ) {
     let mut inner = lock(&shared.inner);
     inner.sealed = Some(epoch);
-    if let Some((version, manifest, sealed)) = new {
-        inner.base = version;
-        inner.manifest = Some(manifest);
+    let started = picked.base.files.len();
+    inner.end_seal(new.as_ref().map(|(v, _)| Arc::clone(v)), started, shared);
+    if let Some((version, sealed)) = new {
+        inner.manifests.push(Kept { epoch, version });
         for (record, snapshot) in picked.listed.iter().zip(sealed) {
             lock(&record.state).sealed = Some(snapshot.clone());
         }
@@ -343,7 +348,8 @@ fn publish(
         let before = state.unsealed_bytes();
         state.layers.retain(|l| l.epoch > epoch);
         freed += before - state.unsealed_bytes();
-        state.rebase(&base, epoch, taken.get(id).copied().unwrap_or_default());
+        let taken = taken.get(id).copied().unwrap_or_default();
+        state.rebase(&base, epoch, taken, &shared.uses);
         !state.closed || !state.layers.is_empty() || listed.contains(id)
     });
     drop(inner);
@@ -352,4 +358,4 @@ fn publish(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

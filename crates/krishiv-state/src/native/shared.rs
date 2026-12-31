@@ -5,9 +5,9 @@
 //! Locks are taken in this order and never held across an await, except the first two: `sealing`, `spilling`,
 //! `inner`, the state of one record, the budget.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bytes::Bytes;
@@ -18,11 +18,14 @@ use tokio::sync::watch;
 
 use super::buffer::{OpenBuffer, Run, cuts_of};
 use super::files::StateFiles;
-use super::handle::{self, ManifestRef, Target};
-use super::manifest::StoreDir;
+use super::handle::{self, Target};
+use super::manifest::{MAX_FILES, StoreDir};
+use super::release::{InUse, Released};
+use super::restore::{Part, inherit};
 use super::types::{DataFiles, FileEntry, LAST_PART, NextName, Stamp, Version};
 use super::version::sort_files;
 use crate::backend::{Result, StateSlots, internal};
+use crate::key::StateSlot;
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// The committed epochs a handle can still read.
@@ -107,13 +110,46 @@ impl Budget {
     }
 }
 
-/// Rows of one or more handles that went to storage before their epoch was sealed.
+/// Files of this store that wait for their delete.
+pub(crate) type Doomed = Arc<Mutex<BTreeSet<Arc<str>>>>;
+
+/// Rows of one or more handles that went to storage before their epoch was sealed. When the last handle lets go of it,
+/// the files that no manifest took are given up.
 #[derive(Debug)]
 pub(crate) struct Spill {
     pub(crate) part: u32,
     pub(crate) files: Vec<FileEntry>,
     /// The handles with rows in the files. One that never commits them has none that count.
     pub(crate) owners: Vec<u64>,
+    /// The files that a manifest names, or may name: set before it is written.
+    named: Mutex<BTreeSet<Arc<str>>>,
+    doomed: Doomed,
+}
+
+impl Spill {
+    pub(crate) fn new(part: u32, files: Vec<FileEntry>, owners: Vec<u64>, doomed: &Doomed) -> Self {
+        Self {
+            part,
+            files,
+            owners,
+            named: Mutex::default(),
+            doomed: Arc::clone(doomed),
+        }
+    }
+
+    /// Notes which of its files are in `names`, those of the next manifest.
+    pub(crate) fn name(&self, names: &HashSet<&Arc<str>>) {
+        let files = self.files.iter().map(|f| &f.name);
+        lock(&self.named).extend(files.filter(|n| names.contains(n)).cloned());
+    }
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        let named = lock(&self.named);
+        let files = self.files.iter().map(|f| &f.name);
+        lock(&self.doomed).extend(files.filter(|n| !named.contains(*n)).cloned());
+    }
 }
 
 /// One piece of a handle's unsealed writes.
@@ -169,6 +205,8 @@ pub(crate) struct RecordState {
     pub(crate) sealed: Option<StateSnapshot>,
     /// Bytes written since the last flush.
     pub(crate) buffered: usize,
+    /// The checkpoints up to this one are gone, as far as this handle knows.
+    pub(crate) released: Option<EpochId>,
     /// The first write that was refused; no later flush or commit succeeds.
     pub(crate) refused: Option<KrishivError>,
     pub(crate) closed: bool,
@@ -176,7 +214,7 @@ pub(crate) struct RecordState {
 
 impl RecordState {
     /// What a read at `epoch` sees once everything the handle committed up to there lies over `base`.
-    fn view(&self, epoch: EpochId, base: &Arc<Version>) -> View {
+    fn view(&self, epoch: EpochId, base: &Arc<Version>, uses: &InUse) -> View {
         let mut runs = Vec::new();
         let mut files: Vec<Arc<FileEntry>> = Vec::new();
         let mut cuts = Vec::new();
@@ -210,7 +248,7 @@ impl RecordState {
             files.extend(base.files.iter().cloned());
             sort_files(&mut files);
             cuts.extend(base.cuts.iter().cloned());
-            Arc::new(Version {
+            uses.version(Version {
                 epoch: base.epoch,
                 files,
                 cuts: Arc::from(cuts),
@@ -224,11 +262,11 @@ impl RecordState {
     }
 
     /// Builds the views of unsealed epochs again after a spill moved some of their rows.
-    pub(crate) fn refresh(&mut self, base: &Arc<Version>, sealed: Option<EpochId>) {
+    pub(crate) fn refresh(&mut self, base: &Arc<Version>, sealed: Option<EpochId>, uses: &InUse) {
         let epochs: Vec<EpochId> = self.views.iter().map(|v| v.epoch).collect();
         for (i, epoch) in epochs.into_iter().enumerate() {
             if sealed.is_none_or(|s| epoch > s) {
-                let view = self.view(epoch, base);
+                let view = self.view(epoch, base, uses);
                 if let Some(slot) = self.views.get_mut(i) {
                     *slot = view;
                 }
@@ -237,8 +275,14 @@ impl RecordState {
     }
 
     /// Moves the views onto `base`, the state of epoch `sealed`, which holds the writes of the epochs `taken`.
-    pub(crate) fn rebase(&mut self, base: &Arc<Version>, sealed: EpochId, taken: &[EpochId]) {
-        self.refresh(base, sealed.0.checked_sub(1).map(EpochId));
+    pub(crate) fn rebase(
+        &mut self,
+        base: &Arc<Version>,
+        sealed: EpochId,
+        taken: &[EpochId],
+        uses: &InUse,
+    ) {
+        self.refresh(base, sealed.0.checked_sub(1).map(EpochId), uses);
         for view in self.views.iter_mut().filter(|v| v.epoch < sealed) {
             // A write between the two epochs makes them different states; the view then keeps what it had.
             if taken.iter().all(|t| *t <= view.epoch) {
@@ -285,16 +329,99 @@ pub(crate) struct Record {
     pub(crate) state: Mutex<RecordState>,
 }
 
+/// One manifest that a checkpoint may still name.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) epoch: EpochId,
+    pub(crate) version: Arc<Version>,
+}
+
+impl std::ops::Deref for Kept {
+    type Target = Version;
+
+    fn deref(&self) -> &Version {
+        &self.version
+    }
+}
+
+/// What a handle takes over from the checkpoint it starts from.
+#[derive(Debug)]
+pub(crate) struct Restored {
+    pub(crate) epoch: EpochId,
+    /// What it reads at that epoch.
+    pub(crate) version: Arc<Version>,
+    pub(crate) parts: Vec<Part>,
+}
+
+impl Record {
+    /// Whether a handle of `ns` over `groups` with `slots` would share keys or its place with this one.
+    fn meets(&self, ns: &StateNamespace, groups: &Range<u32>, slots: &StateSlots) -> bool {
+        let live = self.slots.live();
+        self.groups.start < groups.end
+            && groups.start < self.groups.end
+            && (self.ns == *ns || slots.live().iter().any(|s| live.contains(s)))
+    }
+}
+
 /// What only a seal changes, and the list of handles.
 #[derive(Debug)]
 pub(crate) struct Inner {
     pub(crate) records: BTreeMap<u64, Arc<Record>>,
-    /// The state of the last manifest.
+    /// The state of the last manifest, with everything that handles took over since.
     pub(crate) base: Arc<Version>,
+    /// What handles took over and `base` does not have yet.
+    waiting: Vec<Part>,
+    /// What `base` has and a running seal does not.
+    since_pick: Vec<Part>,
+    /// The names of all files that handles took over, and the versions they came from.
+    inherited: HashSet<Arc<str>>,
+    sources: Vec<std::sync::Weak<Version>>,
+    /// The slots and key groups for which a handle took rows over.
+    regions: Vec<(Arc<[StateSlot]>, Range<u32>)>,
     /// The last epoch a seal ended for, also without a manifest.
     pub(crate) sealed: Option<EpochId>,
-    /// The last manifest this store wrote.
-    pub(crate) manifest: Option<ManifestRef>,
+    /// The manifests this store wrote and has not dropped, oldest first.
+    pub(crate) manifests: Vec<Kept>,
+    /// How far the open handles have released.
+    pub(crate) released: Released,
+}
+
+impl Inner {
+    /// Puts what handles took over into `base`. All at once: every handle of a start opens before the first commit.
+    pub(crate) fn take_over(&mut self, uses: &InUse, budget: &Budget) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let base = inherit(&self.base, self.base.epoch, &self.waiting);
+        // Refused memory stays counted, so the next write reports it.
+        let more = base.files.len().saturating_sub(self.base.files.len());
+        let _ = budget.charge(more * ENTRY_BYTES);
+        self.base = uses.version(base);
+        self.since_pick.append(&mut self.waiting);
+    }
+
+    /// The version a seal starts from.
+    pub(crate) fn start_seal(&mut self, uses: &InUse, budget: &Budget) -> Arc<Version> {
+        self.take_over(uses, budget);
+        self.since_pick.clear();
+        Arc::clone(&self.base)
+    }
+
+    /// Puts `sealed` in the place of `base`, which has grown since the seal took it if handles came meanwhile.
+    pub(crate) fn end_seal(
+        &mut self,
+        sealed: Option<Arc<Version>>,
+        started: usize,
+        shared: &Shared,
+    ) {
+        if let Some(sealed) = sealed {
+            let grown = self.base.files.len() - started;
+            shared.budget.release(grown * ENTRY_BYTES);
+            self.base = sealed;
+            self.waiting.append(&mut self.since_pick);
+        }
+        self.take_over(&shared.uses, &shared.budget);
+    }
 }
 
 /// The store. See the module.
@@ -305,6 +432,7 @@ pub(crate) struct Shared {
     pub(crate) files: Arc<dyn StateFiles>,
     pub(crate) data: Arc<dyn DataFiles>,
     pub(crate) budget: Budget,
+    pub(crate) uses: Arc<InUse>,
     pub(crate) next_file: Arc<AtomicU64>,
     next_part: AtomicU32,
     next_id: AtomicU64,
@@ -314,6 +442,11 @@ pub(crate) struct Shared {
     /// One spill at a time, and none while a seal picks what it takes.
     pub(crate) spilling: tokio::sync::Mutex<()>,
     pub(crate) inner: Mutex<Inner>,
+    /// Files and manifests to delete once nothing in this process uses them.
+    pub(crate) doomed: Doomed,
+    /// One task at a time deletes them; `clean` asks it for another round.
+    pub(crate) cleaning: tokio::sync::Mutex<()>,
+    pub(crate) clean: AtomicBool,
     /// Goes up when a seal or a spill ends or the store breaks.
     changed: watch::Sender<u64>,
 }
@@ -326,13 +459,21 @@ impl Shared {
         files: Arc<dyn StateFiles>,
         data: Arc<dyn DataFiles>,
         budget: Budget,
+        uses: Arc<InUse>,
     ) -> Self {
+        let empty = Version {
+            epoch: EpochId(0),
+            files: Vec::new(),
+            cuts: Arc::from([]),
+        };
+        let base = uses.version(empty);
         Self {
             query,
             dir,
             files,
             data,
             budget,
+            uses,
             next_file: Arc::new(AtomicU64::new(0)),
             next_part: AtomicU32::new(0),
             next_id: AtomicU64::new(0),
@@ -341,14 +482,19 @@ impl Shared {
             spilling: tokio::sync::Mutex::new(()),
             inner: Mutex::new(Inner {
                 records: BTreeMap::new(),
-                base: Arc::new(Version {
-                    epoch: EpochId(0),
-                    files: Vec::new(),
-                    cuts: Arc::from([]),
-                }),
+                base,
+                waiting: Vec::new(),
+                since_pick: Vec::new(),
+                inherited: HashSet::new(),
+                sources: Vec::new(),
+                regions: Vec::new(),
                 sealed: None,
-                manifest: None,
+                manifests: Vec::new(),
+                released: Released::default(),
             }),
+            doomed: Doomed::default(),
+            cleaning: tokio::sync::Mutex::new(()),
+            clean: AtomicBool::new(false),
             changed: watch::Sender::new(0),
         }
     }
@@ -385,12 +531,45 @@ impl Shared {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Adds an empty handle.
+    /// Whether a handle that starts from epoch `from` needs a new store, because this one has gone on without it: it
+    /// has sealed a later epoch, or has rows of a closed handle in the same place. A running query never does that;
+    /// it starts again with a new generation.
+    pub(crate) fn outdated(
+        &self,
+        ns: &StateNamespace,
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        from: Option<EpochId>,
+    ) -> bool {
+        let inner = lock(&self.inner);
+        let mut met = false;
+        for other in inner
+            .records
+            .values()
+            .filter(|r| r.meets(ns, groups, slots))
+        {
+            if !lock(&other.state).closed {
+                return false;
+            }
+            met = true;
+        }
+        // Rows that an ended handle took over may be of another checkpoint. A handle without one hides them.
+        met |= from.is_some()
+            && (inner.regions.iter()).any(|(taken, g)| {
+                g.start < groups.end
+                    && groups.start < g.end
+                    && slots.live().iter().any(|s| taken.contains(s))
+            });
+        met || from.is_some_and(|from| inner.sealed > Some(from))
+    }
+
+    /// Adds a handle, empty or with the state `from`.
     pub(crate) fn add(
         &self,
         ns: &StateNamespace,
         groups: Range<u32>,
         slots: &StateSlots,
+        from: Option<Restored>,
     ) -> Result<Arc<Record>> {
         self.check()?;
         if ns.query != self.query {
@@ -402,23 +581,53 @@ impl Shared {
         slots.check(ns)?;
         let mut inner = lock(&self.inner);
         for other in inner.records.values() {
-            let meets = other.groups.start < groups.end && groups.start < other.groups.end;
-            if meets && !lock(&other.state).closed {
-                let shared = slots.live().iter().find(|s| other.slots.live().contains(s));
-                if other.ns == *ns || shared.is_some() {
-                    return Err(internal(format!(
-                        "state {ns:?} key groups {groups:?} slot {shared:?}: {:?} has key groups {:?} open",
-                        other.ns, other.groups
-                    )));
-                }
+            if other.meets(ns, &groups, slots) && !lock(&other.state).closed {
+                return Err(internal(format!(
+                    "state {ns:?} key groups {groups:?}: {:?} has key groups {:?} open with slots {:?}",
+                    other.ns,
+                    other.groups,
+                    other.slots.live()
+                )));
             }
         }
+        let mut state = RecordState::default();
+        if let Some(from) = from {
+            for part in &from.parts {
+                let source = Arc::downgrade(&part.version);
+                if !inner.sources.iter().any(|s| s.ptr_eq(&source)) {
+                    let names = part.version.files.iter().map(|f| Arc::clone(&f.name));
+                    inner.inherited.extend(names);
+                    inner.sources.push(source);
+                }
+            }
+            // Refused here, before anything is written.
+            let files = inner.inherited.len();
+            if files > MAX_FILES {
+                return Err(internal(format!(
+                    "the checkpoint's state has {files} files, more than the {MAX_FILES} that one store holds"
+                )));
+            }
+            state.committed = Some(from.epoch);
+            state.forgot = true;
+            state.views.push_front(View {
+                epoch: from.epoch,
+                runs: Vec::new(),
+                version: from.version,
+            });
+            let regions = from
+                .parts
+                .iter()
+                .map(|p| (Arc::clone(&p.slots), p.groups.clone()));
+            inner.regions.extend(regions);
+            inner.waiting.extend(from.parts);
+        }
+        inner.released.opened();
         let record = Arc::new(Record {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             ns: ns.clone(),
             groups,
             slots: slots.clone(),
-            state: Mutex::default(),
+            state: Mutex::new(state),
         });
         inner.records.insert(record.id, Arc::clone(&record));
         Ok(record)
@@ -441,7 +650,8 @@ impl Shared {
 
     /// `None` if it has to wait for a seal or a spill.
     fn try_commit(&self, record: &Record, epoch: EpochId) -> Result<Option<StateSnapshot>> {
-        let inner = lock(&self.inner);
+        let mut inner = lock(&self.inner);
+        inner.take_over(&self.uses, &self.budget);
         let mut state = lock(&record.state);
         if let Some(e) = &state.refused {
             return Err(e.clone());
@@ -471,7 +681,7 @@ impl Shared {
         });
         state.committed = Some(epoch);
         state.buffered = 0;
-        let view = state.view(epoch, &inner.base);
+        let view = state.view(epoch, &inner.base, &self.uses);
         state.views.push_front(view);
         if state.views.len() > READ_EPOCHS {
             state.views.truncate(READ_EPOCHS);
@@ -493,6 +703,9 @@ impl Shared {
         let mut inner = lock(&self.inner);
         let mut state = lock(&record.state);
         let before = state.unsealed_bytes();
+        if !state.closed {
+            inner.released.closed(state.released);
+        }
         state.closed = true;
         state.open = OpenBuffer::default();
         state.open_held = Vec::new();

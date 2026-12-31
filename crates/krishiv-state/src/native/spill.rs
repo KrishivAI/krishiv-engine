@@ -78,17 +78,14 @@ async fn spill(shared: &Shared, want: usize) -> Result<()> {
             let owners = runs.iter().map(|(r, _)| r.id).collect();
             Ok::<_, KrishivError>((
                 runs,
-                Arc::new(Spill {
-                    part,
-                    files,
-                    owners,
-                }),
+                Arc::new(Spill::new(part, files, owners, &shared.doomed)),
             ))
         });
     }
     // All of them move together: a run may never lie in memory below a spilled one.
     let written = try_join_all(writes).await?;
-    let inner = lock(&shared.inner);
+    let mut inner = lock(&shared.inner);
+    inner.take_over(&shared.uses, &shared.budget);
     let mut freed = 0;
     let mut touched = BTreeMap::new();
     for (runs, spill) in &written {
@@ -115,7 +112,7 @@ async fn spill(shared: &Shared, want: usize) -> Result<()> {
         }
     }
     for record in touched.values() {
-        lock(&record.state).refresh(&inner.base, inner.sealed);
+        lock(&record.state).refresh(&inner.base, inner.sealed, &shared.uses);
     }
     drop(inner);
     shared.budget.release(freed);

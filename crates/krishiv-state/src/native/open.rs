@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The backend and its handles: thin fronts of the one [`Shared`] store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures::future::{self, BoxFuture, FutureExt as _};
+use futures::future::{self, BoxFuture, FutureExt as _, try_join_all};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{MemoryPool, Reservation};
@@ -21,15 +21,17 @@ use super::files::{StateFiles, StoreError};
 use super::handle::{self, NATIVE_BACKEND, Target};
 use super::manifest::StoreDir;
 use super::output::OutputLimits;
+use super::release::{self, InUse};
+use super::restore::{Loads, Part, inherit};
 use super::seal;
-use super::shared::{Budget, Record, Shared, View, lock};
-use super::spill;
-use super::types::DataFiles;
+use super::shared::{Budget, Record, Restored, Shared, View, lock};
+use super::types::{DataFiles, Version};
+use super::{spill, sweep};
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal, load_err,
 };
 use crate::key::{KeyRef, in_groups, slot_end, slot_start};
-use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The least memory for waiting writes, so that a file and a manifest always fit.
@@ -55,10 +57,25 @@ impl Default for NativeOptions {
     }
 }
 
+/// The snapshots that were checked, by manifest. A start checks the snapshots of all handles one after the other,
+/// and most name the same manifest; its files are checked for the first one only. The same snapshot a second time is a
+/// new check.
+type Round = tokio::sync::Mutex<BTreeMap<Arc<str>, BTreeSet<(u32, u32)>>>;
+
+/// The running rounds, one for each depth, so that a long check of every byte holds up no start.
+#[derive(Debug, Default)]
+struct Checked {
+    structure: Round,
+    full: Round,
+}
+
 /// The shared store as a [`StateBackend`]. One serves one query in one process.
 pub struct NativeBackend {
     files: Arc<dyn StateFiles>,
-    data: Arc<dyn DataFiles>,
+    data: Arc<Data>,
+    loads: Arc<Loads>,
+    uses: Arc<InUse>,
+    checked: Checked,
     pool: Arc<dyn MemoryPool>,
     options: NativeOptions,
     new_uuid: Arc<dyn Fn() -> Uuid + Send + Sync>,
@@ -86,9 +103,14 @@ impl NativeBackend {
         let cache = Arc::new(Cache::new(Arc::clone(&pool), options.cache_bytes));
         let limits = OutputLimits::default();
         let data = Arc::new(Data::new(Arc::clone(&files), cache, limits));
+        let uses = Arc::<InUse>::default();
+        let loads = Loads::new(Arc::clone(&files), Arc::clone(&pool), Arc::clone(&uses));
         Self {
             files,
             data,
+            loads: Arc::new(loads),
+            uses,
+            checked: Checked::default(),
             pool,
             options,
             new_uuid: Arc::new(Uuid::new_v4),
@@ -103,11 +125,20 @@ impl NativeBackend {
         self
     }
 
-    /// The store of `generation`, a new one if the last is older.
-    fn store(&self, ns: &StateNamespace, generation: u32) -> Result<Arc<Shared>> {
+    /// The store of `generation`, a new one if the last is older or `outdated`.
+    fn store(
+        &self,
+        ns: &StateNamespace,
+        generation: u32,
+        outdated: impl FnOnce(&Shared) -> bool,
+    ) -> Result<Arc<Shared>> {
         let mut store = lock(&self.store);
         match &*store {
-            Some(s) if s.dir.generation == generation => return Ok(Arc::clone(s)),
+            Some(s) if s.dir.generation == generation => {
+                if !outdated(s) {
+                    return Ok(Arc::clone(s));
+                }
+            }
             Some(s) if s.dir.generation > generation => {
                 return Err(internal(format!(
                     "state of generation {generation} opened after generation {}",
@@ -137,11 +168,123 @@ impl NativeBackend {
             ns.query,
             dir,
             Arc::clone(&self.files),
-            Arc::clone(&self.data),
+            Arc::<Data>::clone(&self.data),
             Budget::new(bytes - BUILD_BYTES, base, excess),
+            Arc::clone(&self.uses),
         ));
+        self.uses.add_store(&new);
         *store = Some(Arc::clone(&new));
         Ok(new)
+    }
+
+    /// What a handle over `groups` with `slots` takes over from the checkpoint `from`.
+    async fn restore(
+        &self,
+        ns: &StateNamespace,
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        from: Restore<'_>,
+    ) -> Result<Restored> {
+        let fail = |why: &dyn fmt::Display| Err(load_err(&format!("state {ns:?}"), why));
+        let mut named = Vec::with_capacity(from.snapshots.len());
+        for s in from.snapshots {
+            let target = handle::target(s).map_err(read_err)?;
+            if s.namespace != *ns {
+                return fail(&format!("snapshot of another state, {:?}", s.namespace));
+            }
+            match target {
+                Target::Sealed(at) => named.push((s, at)),
+                Target::Provisional { .. } => return fail(&NEVER_SEALED),
+            }
+        }
+        let sources: Vec<_> = (from.snapshots.iter())
+            .map(|s| (s.epoch, s.groups.clone()))
+            .collect();
+        if let Err(why) = check_sources(groups, from.epoch, &sources) {
+            return fail(&why);
+        }
+        let live: Arc<[_]> = Arc::from(slots.live());
+        let parts = (named.iter())
+            .map(|(s, at)| (s, at, overlap(groups, &s.groups)))
+            .filter(|(_, _, groups)| !groups.is_empty())
+            .map(|(s, at, groups)| {
+                let slots = Arc::clone(&live);
+                async move {
+                    let loaded = self.loads.get(at).await.map_err(read_err)?;
+                    if loaded.query != ns.query || loaded.version.epoch != s.epoch {
+                        return Err(load_err(
+                            &at.name,
+                            &format!(
+                                "it is of query {:?} and epoch {}, the snapshot of epoch {}",
+                                loaded.query, loaded.version.epoch.0, s.epoch.0
+                            ),
+                        ));
+                    }
+                    let version = Arc::clone(&loaded.version);
+                    Ok(Part {
+                        version,
+                        slots,
+                        groups,
+                    })
+                }
+            });
+        let parts = try_join_all(parts).await?;
+        let version = match &parts[..] {
+            // It reads only its own part of a version anyway, so all handles share the one that was read.
+            [first, rest @ ..] if rest.iter().all(|p| Arc::ptr_eq(&p.version, &first.version)) => {
+                Arc::clone(&first.version)
+            }
+            _ => {
+                let none = Version {
+                    epoch: from.epoch,
+                    files: Vec::new(),
+                    cuts: Arc::from([]),
+                };
+                self.uses.version(inherit(&none, from.epoch, &parts))
+            }
+        };
+        Ok(Restored {
+            epoch: from.epoch,
+            version,
+            parts,
+        })
+    }
+
+    async fn check(&self, snapshot: &StateSnapshot, depth: VerifyDepth) -> Result<(), VerifyError> {
+        let Target::Sealed(at) = handle::target(snapshot)? else {
+            let what = format!("state {:?}", snapshot.namespace);
+            return Err(VerifyError::Store(load_err(&what, &NEVER_SEALED)));
+        };
+        let mut round = match depth {
+            VerifyDepth::Structure => &self.checked.structure,
+            VerifyDepth::Full => &self.checked.full,
+        }
+        .lock()
+        .await;
+        let id = (snapshot.namespace.operator.0, snapshot.groups.start);
+        let fresh = round.get_mut(&at.name).is_some_and(|ids| ids.insert(id));
+        let loaded = if fresh {
+            self.loads.get(&at).await?
+        } else {
+            round.remove(&at.name);
+            self.loads.read(&at).await?
+        };
+        if loaded.query != snapshot.namespace.query || loaded.version.epoch != snapshot.epoch {
+            return Err(VerifyError::Damaged {
+                file: at.name.to_string(),
+                cause: "it is not the manifest of the snapshot's query and epoch".to_owned(),
+            });
+        }
+        if fresh {
+            return Ok(());
+        }
+        let names = loaded.version.files.iter().map(|f| Arc::clone(&f.name));
+        let _pinned = self.uses.pins.pin(names.chain([Arc::clone(&at.name)]));
+        self.data
+            .verify(loaded.version.files.iter().cloned(), depth)
+            .await?;
+        round.insert(Arc::clone(&at.name), BTreeSet::from([id]));
+        Ok(())
     }
 
     #[cfg(test)]
@@ -159,42 +302,28 @@ impl StateBackend for NativeBackend {
         slots: &'a StateSlots,
         from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        let opened = (|| {
+        async move {
             if groups.start > groups.end || groups.end > KEY_GROUPS {
                 return Err(internal(format!("invalid key-group range {groups:?}")));
             }
-            if from.is_some() {
-                return Err(internal(
-                    "the shared state store cannot restore yet".to_owned(),
-                ));
-            }
-            let shared = self.store(ns, generation)?;
-            let record = shared.add(ns, groups, slots)?;
+            let restored = match from {
+                Some(from) => Some(self.restore(ns, &groups, slots, from).await?),
+                None => None,
+            };
+            let epoch = restored.as_ref().map(|r| r.epoch);
+            let shared = self.store(ns, generation, |s| s.outdated(ns, &groups, slots, epoch))?;
+            let record = shared.add(ns, groups, slots, restored)?;
             Ok(Box::new(NativeHandle { shared, record }) as Box<dyn StateHandle>)
-        })();
-        future::ready(opened).boxed()
+        }
+        .boxed()
     }
 
     fn verify<'a>(
         &'a self,
         snapshot: &'a StateSnapshot,
-        _depth: VerifyDepth,
+        depth: VerifyDepth,
     ) -> BoxFuture<'a, Result<(), VerifyError>> {
-        let checked = match handle::target(snapshot) {
-            Ok(Target::Provisional { .. }) => Err(VerifyError::Store(load_err(
-                &format!("state {:?}", snapshot.namespace),
-                &"its snapshot was never sealed",
-            ))),
-            Ok(Target::Sealed(_)) => Err(VerifyError::Store(internal(
-                "the shared state store cannot verify yet".to_owned(),
-            ))),
-            Err(StoreError::Damaged { file, cause }) => Err(VerifyError::Damaged {
-                file: file.to_string(),
-                cause,
-            }),
-            Err(e) => Err(VerifyError::Store(read_err(e))),
-        };
-        future::ready(checked).boxed()
+        self.check(snapshot, depth).boxed()
     }
 
     fn seal(
@@ -218,15 +347,19 @@ impl StateBackend for NativeBackend {
 
     fn sweep<'a>(
         &'a self,
-        _generation: u32,
-        _retained: &'a [StateSnapshot],
+        generation: u32,
+        retained: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<SweepReport>> {
-        future::ready(Err(internal(
-            "the shared state store cannot sweep yet".to_owned(),
-        )))
+        async move {
+            sweep::sweep(&*self.files, &self.loads, &self.uses, generation, retained)
+                .await
+                .map_err(read_err)
+        }
         .boxed()
     }
 }
+
+const NEVER_SEALED: &str = "its snapshot was never sealed";
 
 /// `e` as the error of a read.
 fn read_err(e: StoreError) -> krishiv_common::error::KrishivError {
@@ -464,7 +597,7 @@ impl StateHandle for NativeHandle {
         self.shared.commit(&self.record, epoch).boxed()
     }
 
-    fn release(&mut self, _through: EpochId) -> BoxFuture<'_, ()> {
-        future::ready(()).boxed()
+    fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
+        async move { release::release(&self.shared, &self.record, through) }.boxed()
     }
 }

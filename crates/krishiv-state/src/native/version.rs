@@ -82,28 +82,36 @@ pub(crate) fn hidden(file: &FileEntry, cuts: &[Cut]) -> bool {
     })
 }
 
-/// The cuts that are still needed out of `cuts`: joined, without those that a newer one from the start of the slot
-/// replaces, and without those that no file in `files` needs. `files` are all that rows can still be read from,
-/// inputs of running merges included.
+/// How many cuts before a cut are asked whether they replace it. A cut that stays needlessly costs only its space.
+const NEAR: usize = 32;
+
+/// The cuts that are still needed out of `cuts`: joined, without those that a newer one covers whole (as far as it is
+/// found), and without those that no file in `files` needs. `files` are all that rows can still be read from, inputs
+/// of running merges included.
 pub(crate) fn needed(cuts: Vec<Cut>, files: &[Arc<FileEntry>]) -> Vec<Cut> {
     let mut cuts = join(cuts);
+    let all = cuts.clone();
     let from_start: Vec<Cut> = cuts.iter().filter(|c| c.from.is_empty()).cloned().collect();
     let replaced = |cut: &Cut| {
-        // Sorted by slot, so only the cuts of this slot are looked at.
+        // Sorted by slot and lower bound: those from the start of the slot, and those that start here or just before.
         let first = from_start.partition_point(|c| c.slot < cut.slot);
-        (from_start.iter().skip(first))
-            .take_while(|c| c.slot == cut.slot)
-            .any(|newer| {
-                newer != cut
-                    && age(newer) >= age(cut)
-                    && newer.groups.start <= cut.groups.start
-                    && newer.groups.end >= cut.groups.end
-                    && match (&newer.to, &cut.to) {
-                        (None, _) => true,
-                        (Some(newer), Some(cut)) => newer >= cut,
-                        (Some(_), None) => false,
-                    }
-            })
+        let whole = from_start
+            .iter()
+            .skip(first)
+            .take_while(|c| c.slot == cut.slot);
+        let end = all.partition_point(|c| (c.slot, &c.from) <= (cut.slot, &cut.from));
+        let near = (all.iter().take(end).rev().take(NEAR)).take_while(|c| c.slot == cut.slot);
+        (whole.chain(near)).any(|newer| {
+            newer != cut
+                && age(newer) >= age(cut)
+                && newer.groups.start <= cut.groups.start
+                && newer.groups.end >= cut.groups.end
+                && match (&newer.to, &cut.to) {
+                    (None, _) => true,
+                    (Some(newer), Some(cut)) => newer >= cut,
+                    (Some(_), None) => false,
+                }
+        })
     };
     cuts.retain(|cut| {
         !replaced(cut) && files.iter().any(|f| f.at < age(cut) && may_overlap(f, cut))
