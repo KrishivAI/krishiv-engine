@@ -24,7 +24,7 @@
 mod compaction_store;
 mod handle_bytes;
 mod retention;
-#[cfg(feature = "test-store")]
+#[cfg(feature = "test-slatedb")]
 mod simulation;
 mod store;
 mod verify;
@@ -166,7 +166,7 @@ pub struct SlateDbBackend {
     /// Rows an instance holds before `apply` flushes ([`UNFLUSHED_BYTES_PER_ROW`]), lower in tests.
     max_unflushed_rows: usize,
     /// The clock and seed of a simulated run.
-    #[cfg(feature = "test-store")]
+    #[cfg(feature = "test-slatedb")]
     simulation: Option<simulation::Simulation>,
     /// What the sweep's collector passes have seen.
     passes: Arc<Mutex<retention::Passes>>,
@@ -202,7 +202,7 @@ impl SlateDbBackend {
             instance_ids: Arc::new(|| Uuid::new_v4().as_u128()),
             tune: None,
             max_unflushed_rows: to_usize(max_unflushed_bytes / UNFLUSHED_BYTES_PER_ROW),
-            #[cfg(feature = "test-store")]
+            #[cfg(feature = "test-slatedb")]
             simulation: None,
             passes: Arc::default(),
         }
@@ -229,7 +229,7 @@ impl SlateDbBackend {
     /// The backend with every SlateDB object on a clock that reads `start` after the Unix epoch now and moves with
     /// tokio's time, and with random numbers from `seed` (krishiv-sim). Call it inside the runtime that runs the
     /// backend.
-    #[cfg(feature = "test-store")]
+    #[cfg(feature = "test-slatedb")]
     #[must_use]
     pub fn with_simulation(mut self, seed: u64, start: std::time::Duration) -> Self {
         self.simulation = Some(simulation::Simulation::new(seed, start));
@@ -303,7 +303,7 @@ impl SlateDbBackend {
                 Arc::clone(&self.cache),
                 self.next_cache_id.fetch_add(1, Ordering::Relaxed),
             );
-        #[cfg(feature = "test-store")]
+        #[cfg(feature = "test-slatedb")]
         if let Some(sim) = &self.simulation {
             builder = builder
                 .with_system_clock(Arc::clone(&sim.clock))
@@ -322,7 +322,7 @@ impl SlateDbBackend {
     /// SlateDB's admin interface to the instance at the full path `path`.
     fn admin(&self, path: Path) -> Admin {
         let builder = Admin::builder(path, Arc::clone(&self.store));
-        #[cfg(feature = "test-store")]
+        #[cfg(feature = "test-slatedb")]
         let builder = match &self.simulation {
             Some(sim) => builder
                 .with_system_clock(Arc::clone(&sim.clock))
@@ -383,7 +383,7 @@ impl SlateDbBackend {
                 .admin(self.full(&rel))
                 .create_clone_builder_from_source(first);
             let clone = specs.fold(clone, CloneBuilder::with_source);
-            #[cfg(feature = "test-store")]
+            #[cfg(feature = "test-slatedb")]
             let clone = match &self.simulation {
                 Some(sim) => clone
                     .with_system_clock(Arc::clone(&sim.clock))
