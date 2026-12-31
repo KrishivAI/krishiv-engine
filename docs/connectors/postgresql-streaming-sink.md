@@ -4,12 +4,32 @@ description: "The streaming sink that upserts into a PostgreSQL table, each comm
 
 # PostgreSQL streaming sink
 
-**Source: no. Sink: not selectable yet. Streaming.** The sink is in the source tree (crate `krishiv-connectors-jdbc`, feature `postgres`), and no
-session, Python wheel, binary or Docker image can start it yet: `writeStream.format("postgresql")` has nothing behind it.
-This page describes what the sink does, so that a table and its rights can be prepared. For batch writes see [JDBC](jdbc.md).
+**Source: no. Sink: yes. Streaming.** It needs a build with the features `jdbc` and `streaming`. The published Python wheels, binaries and Docker
+images do not have `jdbc` yet: there, `writeStream.format("postgresql")` is refused with a message that names the feature.
+For batch writes see [JDBC](jdbc.md).
 
 The sink writes the rows of a streaming query to an existing PostgreSQL table, either inserting every row or, with a key, updating the row that has
 the same key. Spark has no such sink. `writeStream.format("jdbc")` fails, as in Spark.
+
+## Example
+
+```python
+query = (
+    events.select("id", "status", "changed_at")
+    .writeStream.format("postgresql")
+    .option("url", "jdbc:postgresql://db.example.com:5432/app")
+    .option("user", "writer")
+    .option("password", password)
+    .option("dbtable", "public.orders")
+    .option("upsertKey", "id")
+    .option("allowUnprovenKey", "true")  # this query does not prove that `id` is unique
+    .option("checkpointLocation", "s3://bucket/checkpoints/orders")
+    .start()
+)
+```
+
+The Rust `DataFrame::write_stream` takes the same format and options. `checkpointLocation` is required: a restart with the same folder goes on
+where the query stopped.
 
 ## How a commit works
 
@@ -22,7 +42,8 @@ So each commit is in the table exactly once, and readers see all of it or none. 
 
 - The sink needs no prepared transactions and keeps no state in the database session.
 - A large first commit is one long transaction. It holds its row locks, and holds back vacuum, until it ends.
-- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT` and commits nothing more.
+- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT`, or with
+  `CONCURRENT_STREAM_LOG_UPDATE` when it meets the newer run in the checkpoint first, and commits nothing more.
 
 ## Options
 
@@ -56,7 +77,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 
 `upsertKey` needs all of these, checked before the first row:
 
-- **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count. The columns must be
+- **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count.
   Without such an index the start fails with
   `KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE` and the statement that creates one. A deferrable constraint on the same columns is refused even beside a usable index.
 - **A key that holds no NULL, or an index that compares NULLs.** The columns must be `NOT NULL`, or the index `NULLS NOT DISTINCT` (PostgreSQL 15 and later).
@@ -96,6 +117,9 @@ The start also refuses: a view or foreign table (a partitioned table is fine), a
 default that the query does not write, and a column that the server computes.
 
 ## Rights and the mark table
+
+On a server with an access policy, the caller needs `MODIFY` and `CREATE` on the path `postgresql://host:port/database`. They are asked for before
+the database is dialled, and again while the query runs. The address must also be allowed by the egress policy.
 
 The user needs `INSERT` on the target; with `upsertKey` also `SELECT` on every written column and `UPDATE` on those outside the key, and with `deleteColumn` also `DELETE`.
 On the mark table the user needs `SELECT`, `INSERT` and `UPDATE`. It must be an ordinary, logged table with only the sink's columns. The sink creates the mark table at its

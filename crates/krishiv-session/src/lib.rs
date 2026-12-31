@@ -82,6 +82,8 @@ mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
 mod jdbc_read;
+#[cfg(all(feature = "jdbc", feature = "streaming"))]
+mod jdbc_stream;
 #[cfg(feature = "jdbc")]
 mod jdbc_write;
 #[cfg(test)]

@@ -27,7 +27,7 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, GenerationStart, VerifyDepth};
-use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts, commits_staged};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
 use crate::marked::{MarkStart, manifest_mark, open_marks};
@@ -40,7 +40,7 @@ use crate::recovery::{
     check_replay, check_sources, left_staged_warning, source_warning, start,
 };
 use crate::released::ReleasedThrough;
-use crate::sink::{StagedCleanup, StreamSink};
+use crate::sink::{PreparedTxn, StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 use crate::txn_mark::ProgressMark;
@@ -332,9 +332,20 @@ async fn run_generation(
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-    let start = local_start(restored, &run.sink_id);
-    // No task runs yet and no transaction of an older run is kept: this drops the rows that a
-    // failed run of the same sink object staged, before their epochs are replayed.
+    let staged = commits_staged(run.sink.as_ref());
+    // The marker of the restored group does not count then (S0 §5.4 step 4), and no surface rolls a
+    // query of this run back.
+    if staged && restored.is_some_and(|m| started.start_header.rollback_epoch == Some(m.epoch.0)) {
+        return Err(unsupported(
+            "a rolled back checkpoint with a sink that stages its rows",
+        ));
+    }
+    let keep = restored
+        .filter(|_| staged)
+        .map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
+    let start = local_start(restored, &run.sink_id, &keep, stored.committed);
+    // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
+    // their epochs are replayed.
     let writers = log.start_writers().await?;
     let left = run
         .sink
@@ -343,9 +354,10 @@ async fn run_generation(
             &run.sink_id,
             StagedCleanup {
                 generation: started.generation,
+                writer: log.writer(),
                 committed_through: start.committed_through,
                 floor: None,
-                keep: &[],
+                keep: &keep,
                 writers: &writers,
             },
         )
@@ -701,18 +713,44 @@ async fn newest_marker(
     Ok((None, damaged))
 }
 
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+/// `staged` are the transactions the manifest names ([`staged_txns`]), `marked` the newest group
+/// with a marker.
+fn local_start(
+    restored: Option<&Manifest>,
+    sink_id: &SinkId,
+    staged: &[PreparedTxn],
+    marked: Option<EpochId>,
+) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
+    // A manifest is written before its group commits, so the marker may know more than it says.
+    let (done, open): (Vec<_>, Vec<_>) = staged.iter().partition(|t| Some(t.epoch) <= marked);
+    // Not the marker's epoch: a group without rows gets a marker and leaves the sink's mark alone.
+    let held = done
+        .iter()
+        .filter(|t| t.has_file_actions)
+        .map(|t| t.epoch)
+        .max();
+    let committed_through = manifest
+        .sinks
+        .get(sink_id)
+        .and_then(|sink| sink.committed_through);
     LocalStart {
         offsets: manifest.source_offsets.clone(),
-        committed_through: manifest
-            .sinks
-            .get(sink_id)
-            .and_then(|sink| sink.committed_through),
+        committed_through: committed_through.max(held),
         restored: Some(manifest.epoch),
+        open: open.into_iter().cloned().collect(),
     }
+}
+
+/// The transactions `manifest` names for the sink: its open ones and those of the groups it lists.
+fn staged_txns(manifest: &Manifest, sink_id: &SinkId) -> Vec<PreparedTxn> {
+    let sink = manifest.sinks.get(sink_id).filter(|sink| !sink.removed);
+    sink.into_iter()
+        .flat_map(|s| s.groups.iter().flat_map(|g| &g.txns).chain(&s.open))
+        .cloned()
+        .collect()
 }
 
 fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {

@@ -16,7 +16,14 @@ use krishiv_types::stream::SinkId;
 use crate::stream_sources::StreamSourceDeps;
 
 /// Names the engine's own sinks answer to.
-const BUILT_IN: [&str; 5] = ["memory", "console", "noop", "foreach", "foreachbatch"];
+const BUILT_IN: [&str; 6] = [
+    "memory",
+    "console",
+    "noop",
+    "foreach",
+    "foreachbatch",
+    "postgresql",
+];
 
 /// Builds the streaming sink of one format.
 pub trait StreamSinkFactory: fmt::Debug + Send + Sync {

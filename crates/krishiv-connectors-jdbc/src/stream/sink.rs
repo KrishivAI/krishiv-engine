@@ -553,6 +553,11 @@ impl StreamSink for PostgresSink {
         Delivery::ExactlyOnce
     }
 
+    /// The start claims the mark row, and a commit of any other writer is refused there.
+    fn enforces_writer_token(&self) -> bool {
+        true
+    }
+
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>> {
         let shared = &self.shared;
         // The generation's id, for the sweep; then one of this attempt's own.

@@ -4,9 +4,11 @@
 //! manifest and the sink commit are made here. [`LocalQuery::start`] opens every task's sink writer
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
-//! Stateless chains over one source only: an ack with state, watermarks or staged sink output is
-//! refused, since this writer would leave them out of the manifest. A sink whose tasks commit
-//! themselves ([`crate::marked`]) acks its marks, which the manifest keeps.
+//! Stateless chains over one source only: an ack with state or watermarks is refused, since this
+//! writer would leave them out of the manifest. A sink whose tasks commit themselves
+//! ([`crate::marked`]) acks its marks, which the manifest keeps. Staged output is kept inline, and
+//! only of a sink that refuses an older run's commit ([`commits_staged`]): a start deletes what the
+//! runs before staged before this run has a manifest.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -105,6 +107,20 @@ pub struct LocalStart {
     /// The epoch of the manifest the run restored: a commit up to it is a recovered one (S0 §5.4
     /// step 4).
     pub restored: Option<EpochId>,
+    /// The staged transactions that manifest names and no group committed: the first commit of the
+    /// run, up to `restored`, gets them.
+    pub open: Vec<PreparedTxn>,
+}
+
+/// Whether a local run keeps the staged transactions of `sink`: its manifests name them until their
+/// group is committed, and a restart commits them again.
+///
+/// The sink must refuse the commit of an older run, since the start cleans up before its first
+/// manifest. A sink whose tasks commit has marks instead.
+pub(crate) fn commits_staged(sink: &dyn StreamSink) -> bool {
+    sink.delivery() == Delivery::ExactlyOnce
+        && sink.marks().is_none()
+        && sink.enforces_writer_token()
 }
 
 /// A query to run in this process.
@@ -227,6 +243,10 @@ impl LocalQuery {
                 events.clone(),
             ));
         }
+        let mut open: BTreeMap<EpochId, OpenEpoch> = BTreeMap::new();
+        for txn in self.start.open {
+            open.entry(txn.epoch).or_default().txns.push(txn);
+        }
         let class = self.query.class();
         let handles = ready
             .into_iter()
@@ -245,7 +265,7 @@ impl LocalQuery {
                     damaged_markers: BTreeSet::new(),
                     offsets: self.start.offsets,
                     committed_through: self.start.committed_through,
-                    open: BTreeMap::new(),
+                    open,
                     epoch_facts: None,
                 }),
             },
@@ -841,14 +861,14 @@ impl LocalWriter {
         committed_through: Option<EpochId>,
         txns: Vec<PreparedTxn>,
     ) -> Result<StreamCommitOutcome, KrishivError> {
+        let recovered = self.restored.is_some_and(|restored| epoch <= restored);
         let key = StreamCommit {
             query_id: self.facts.query_id,
             sink_id: self.sink_id.clone(),
             c: epoch,
             committed_through,
-            recovered: self.restored.is_some_and(|restored| epoch <= restored),
-            // `check_ack` refuses staged files, so no group holds any.
-            recovered_set_has_files: false,
+            recovered,
+            recovered_set_has_files: recovered && txns.iter().any(|t| t.has_file_actions),
         };
         self.sink.commit(key, txns).await
     }
@@ -872,15 +892,16 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose; `marked` when the sink's tasks ack their marks.
-fn check_ack(ack: &BarrierAck, marked: bool) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose; `inline` when it keeps the sink's inline payloads:
+/// the marks of its tasks, or staged output ([`commits_staged`]).
+fn check_ack(ack: &BarrierAck, inline: bool) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
     } else if ack.prepared.iter().any(|t| match t.payload {
         TxnPayload::None => false,
-        TxnPayload::Inline(_) => !marked,
+        TxnPayload::Inline(_) => !inline,
         TxnPayload::Staged(_) => true,
     }) {
         "a staged sink transaction"
@@ -900,9 +921,9 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
-        let marked = self.sink.marks().is_some();
+        let staged = commits_staged(self.sink.as_ref());
         for ack in acks {
-            check_ack(ack, marked)?;
+            check_ack(ack, staged || self.sink.marks().is_some())?;
         }
         // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
         let txns: Vec<PreparedTxn> = acks
@@ -923,6 +944,14 @@ impl CheckpointWriter for LocalWriter {
             .filter(|(of, _)| *of == epoch)
             .map(|(_, facts)| facts)
             .unwrap_or_default();
+        // A restart reads the newest manifest only, so it names the whole group that is still open.
+        let earlier = state.open.values().filter(|_| staged);
+        let open = earlier
+            .flat_map(|epoch| &epoch.txns)
+            .chain(&txns)
+            .filter(|t| t.payload != TxnPayload::None)
+            .cloned()
+            .collect();
         let source = self.source.id();
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
@@ -949,11 +978,7 @@ impl CheckpointWriter for LocalWriter {
                 self.sink_id.clone(),
                 SinkManifest {
                     committed_through: state.committed_through,
-                    open: txns
-                        .iter()
-                        .filter(|t| t.payload != TxnPayload::None)
-                        .cloned()
-                        .collect(),
+                    open,
                     ..SinkManifest::default()
                 },
             )]),

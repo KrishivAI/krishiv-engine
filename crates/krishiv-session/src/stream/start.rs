@@ -51,6 +51,9 @@ pub(crate) enum Target {
     ForeachBatch(BatchFunction),
     /// `to_table`, refused before the start.
     Table(String),
+    /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
+    #[cfg(feature = "jdbc")]
+    Postgres,
     /// The sink of a registered connector.
     Connector(Arc<dyn StreamSinkFactory>),
 }
@@ -69,6 +72,8 @@ impl Target {
             Self::Foreach(_) => "foreach",
             Self::ForeachBatch(_) => "foreachBatch",
             Self::Table(_) => "table",
+            #[cfg(feature = "jdbc")]
+            Self::Postgres => crate::jdbc_stream::POSTGRESQL,
             Self::Connector(factory) => factory.name(),
         }
     }
@@ -92,7 +97,10 @@ pub(crate) struct Request {
 }
 
 /// Starts the query of `df`. Runs on the session's executor.
-pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
+pub(crate) async fn start(
+    df: DataFrame,
+    mut request: Request,
+) -> Result<StreamingQuery, KrishivError> {
     let session = df.session.clone();
     let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
@@ -136,6 +144,18 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
+    #[cfg(feature = "jdbc")]
+    if matches!(request.target, Target::Postgres) {
+        let root = match &checkpoint {
+            Checkpoint::At(root) => Some(root),
+            Checkpoint::Temporary => None,
+        };
+        let (target, used) =
+            crate::jdbc_stream::prepare(&session, &analysis, request.mode, &request.options, root)
+                .await?;
+        request.target = target;
+        uses.extend(used);
+    }
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
     let (sink_name, sink_counts) = described_sink(&request.target);
@@ -432,6 +452,8 @@ fn described_sink(target: &Target) -> (&str, bool) {
         Target::Noop => ("NoopTable", true),
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
         Target::Table { .. } => ("Table", true),
+        #[cfg(feature = "jdbc")]
+        Target::Postgres => (target.name(), true),
         Target::Connector(factory) => (factory.description(), true),
     }
 }
@@ -494,6 +516,12 @@ fn sink(
             return Err(crate::streaming::unsupported(format!(
                 "running a streaming query into the table `{name}`"
             )));
+        }
+        #[cfg(feature = "jdbc")]
+        Target::Postgres => {
+            return Err(crate::partitions::internal(
+                "the postgresql sink was not checked before it was made".into(),
+            ));
         }
         Target::Connector(factory) => {
             let mut options = request.options.clone();

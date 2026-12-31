@@ -11,16 +11,21 @@ use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_memory::SystemClock;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
+use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, SourceId, SourceOffset, SplitId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
+use crate::context::StreamTaskContext;
 use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
 use crate::recovery::{VerifyError, WriterClaim};
+use crate::sink::{
+    Delivery, LeftStaged, StreamCommit, StreamCommitOutcome, StreamSinkWriter, TxnPayload,
+};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -678,4 +683,254 @@ fn a_removed_source_is_named_with_the_epochs_replayed_without_it() {
          epoch 5 is replayed without its rows"
     );
     assert!(line(&named, Some((5, 7))).ends_with("epochs 5 to 7 are replayed without its rows"));
+}
+
+/// An exactly-once sink that keeps the rows of a transaction in its payload, and what it was asked.
+#[derive(Debug, Default)]
+struct Staging {
+    fences: bool,
+    /// Commits to refuse before one is let through.
+    failing: AtomicUsize,
+    /// A failing commit has stored its rows: only its answer is lost.
+    stored_first: bool,
+    tables: Mutex<StagingTable>,
+    commits: Mutex<Vec<(StreamCommit, usize)>>,
+    /// The transactions each start had to keep.
+    kept: Mutex<Vec<Vec<PreparedTxn>>>,
+    /// Gets a row more after each one up to 3, so that every epoch has one row.
+    feed: Option<Arc<MemorySource>>,
+}
+
+#[derive(Debug, Default)]
+struct StagingTable {
+    mark: Option<EpochId>,
+    rows: Vec<i64>,
+}
+
+impl Staging {
+    fn new(failing: usize) -> Self {
+        Self {
+            fences: true,
+            failing: AtomicUsize::new(failing),
+            ..Self::default()
+        }
+    }
+
+    fn rows(&self) -> Vec<i64> {
+        let mut rows = self.tables.lock().unwrap().rows.clone();
+        rows.sort_unstable();
+        rows
+    }
+
+    fn store(&self, key: &StreamCommit, txns: &[PreparedTxn]) {
+        let mut table = self.tables.lock().unwrap();
+        let mark = table.mark;
+        for txn in txns.iter().filter(|t| Some(t.epoch) > mark) {
+            let TxnPayload::Inline(bytes) = &txn.payload else {
+                panic!("{txn:?} is not of this sink");
+            };
+            let rows = bytes
+                .chunks(8)
+                .map(|b| i64::from_le_bytes(b.try_into().unwrap()));
+            table.rows.extend(rows);
+        }
+        table.mark = table.mark.max(Some(key.c));
+    }
+}
+
+impl StreamSink for Staging {
+    fn delivery(&self) -> Delivery {
+        Delivery::ExactlyOnce
+    }
+
+    fn enforces_writer_token(&self) -> bool {
+        self.fences
+    }
+
+    fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
+        Ok(Box::new(StagingWriter {
+            generation: ctx.generation,
+            rows: Vec::new(),
+            feed: self.feed.clone(),
+        }))
+    }
+
+    fn commit(
+        &self,
+        key: StreamCommit,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
+        async move {
+            self.commits.lock().unwrap().push((key.clone(), txns.len()));
+            if !txns.iter().any(|t| t.has_file_actions) {
+                return Ok(StreamCommitOutcome::SkippedEmpty);
+            }
+            let fails = self
+                .failing
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            if !fails || self.stored_first {
+                self.store(&key, &txns);
+            }
+            if fails {
+                return Err(unsupported("this commit"));
+            }
+            Ok(StreamCommitOutcome::Committed)
+        }
+        .boxed()
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
+        self.kept.lock().unwrap().push(cleanup.keep.to_vec());
+        async { Ok(LeftStaged::default()) }.boxed()
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async { Ok(()) }.boxed()
+    }
+}
+
+struct StagingWriter {
+    generation: u32,
+    rows: Vec<u8>,
+    feed: Option<Arc<MemorySource>>,
+}
+
+impl StreamSinkWriter for StagingWriter {
+    fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<(), KrishivError>> {
+        for value in values(&[batch.data().clone()]) {
+            self.rows.extend(value.to_le_bytes());
+            if let Some(source) = self.feed.as_ref().filter(|_| value < 3) {
+                source.add(rows(&[value + 1])).unwrap();
+            }
+        }
+        async { Ok(()) }.boxed()
+    }
+
+    fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn, KrishivError>> {
+        let rows = std::mem::take(&mut self.rows);
+        let txn = PreparedTxn {
+            sink_id: sink_id(),
+            epoch,
+            generation: self.generation,
+            format_version: 1,
+            has_file_actions: !rows.is_empty(),
+            payload: TxnPayload::Inline(rows.into()),
+        };
+        async { Ok(txn) }.boxed()
+    }
+}
+
+/// The group's manifest is durable and its commit failed: the restart keeps its staged rows and
+/// commits them once, whether or not the failed commit had stored them.
+#[tokio::test]
+async fn a_group_whose_commit_failed_is_committed_by_the_restart() {
+    for stored_first in [false, true] {
+        let query = Query::new();
+        let sink = Arc::new(Staging {
+            stored_first,
+            ..Staging::new(1)
+        });
+        query.source.add(rows(&[1, 2])).unwrap();
+        let run = Arc::<Staging>::clone(&sink);
+        query.available_now(run).await.unwrap_err();
+        assert!(query.names("commits/").await.is_empty());
+
+        query.source.add(rows(&[3])).unwrap();
+        let run = Arc::<Staging>::clone(&sink);
+        query.available_now(run).await.unwrap();
+        assert_eq!(sink.rows(), vec![1, 2, 3], "stored first: {stored_first}");
+
+        let kept = sink.kept.lock().unwrap().clone();
+        assert!(kept[0].is_empty());
+        assert!(kept[1].iter().any(|t| t.has_file_actions), "{kept:?}");
+        let commits = sink.commits.lock().unwrap().clone();
+        let (again, txns) = &commits[1];
+        assert_eq!((again.c, *txns), (commits[0].0.c, commits[0].1));
+        assert!(again.recovered && again.recovered_set_has_files);
+        assert_eq!(again.committed_through, None);
+        let (fresh, _) = &commits[2];
+        assert!(!fresh.recovered && !fresh.recovered_set_has_files);
+        assert_eq!(fresh.committed_through, Some(again.c));
+    }
+}
+
+/// The marker says more than the manifest, which was written before the commit.
+#[tokio::test]
+async fn a_restart_knows_the_group_the_last_marker_closed() {
+    let query = Query::new();
+    let sink = Arc::new(Staging::new(0));
+    query.source.add(rows(&[1])).unwrap();
+    let run = Arc::<Staging>::clone(&sink);
+    query.available_now(run).await.unwrap();
+    let before = sink.commits.lock().unwrap().len();
+    let mark = sink.tables.lock().unwrap().mark;
+    assert!(mark.is_some());
+
+    query.source.add(rows(&[2])).unwrap();
+    let run = Arc::<Staging>::clone(&sink);
+    query.available_now(run).await.unwrap();
+    assert_eq!(sink.rows(), vec![1, 2]);
+    let (next, _) = sink.commits.lock().unwrap()[before].clone();
+    assert_eq!((next.committed_through, next.recovered), (mark, false));
+}
+
+/// With several epochs in a group, the newest manifest names the staged rows of all of them.
+#[tokio::test]
+async fn a_group_of_epochs_is_committed_whole_by_the_restart() {
+    let query = Query::new();
+    let sink = Arc::new(Staging {
+        feed: Some(Arc::clone(&query.source)),
+        ..Staging::new(1)
+    });
+    query.source.add(rows(&[1])).unwrap();
+    let mut run = query.run(
+        Arc::<Staging>::clone(&sink),
+        StreamTrigger::ProcessingTime { interval_ms: 0 },
+    );
+    run.settings.insert(
+        "krishiv.stream.commitEveryCheckpoints".to_owned(),
+        "3".to_owned(),
+    );
+    run_query(run, &Checks, &Env::default(), |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(sink.commits.lock().unwrap().len(), 1);
+    assert!(sink.rows().is_empty());
+
+    let again = Arc::<Staging>::clone(&sink);
+    query.available_now(again).await.unwrap();
+    assert_eq!(sink.rows(), vec![1, 2, 3]);
+    let kept = sink.kept.lock().unwrap()[1].clone();
+    let epochs: BTreeSet<EpochId> = kept
+        .iter()
+        .filter(|t| t.has_file_actions)
+        .map(|t| t.epoch)
+        .collect();
+    assert_eq!(epochs.len(), 3, "{kept:?}");
+}
+
+/// The start deletes staged rows before this run has a manifest, so an older run must be fenced.
+#[tokio::test]
+async fn staged_rows_of_a_sink_that_does_not_fence_are_refused() {
+    let query = Query::new();
+    let sink = Arc::new(Staging {
+        fences: false,
+        ..Staging::new(0)
+    });
+    query.source.add(rows(&[1])).unwrap();
+    let run = Arc::<Staging>::clone(&sink);
+    let error = query.available_now(run).await.unwrap_err().to_string();
+    assert!(error.contains("staged sink transaction"), "{error}");
+    assert!(sink.rows().is_empty());
 }

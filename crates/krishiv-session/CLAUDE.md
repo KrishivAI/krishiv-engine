@@ -61,6 +61,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/jdbc_read.rs` (feature `jdbc`) `spark.read.format("jdbc")`: the server is asked for the columns, the scan reads it
 - `tests/jdbc_read_live.rs` (feature `jdbc`, ignored) that read from a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`: PostgreSQL, MySQL, SQL Server
+- `src/jdbc_stream.rs` (features `jdbc`, `streaming`) `writeStream.format("postgresql")`: the checks at the start, the runs a run may follow
+- `tests/jdbc_stream_live.rs` (features `jdbc`, `streaming`, ignored) that stream into a running PostgreSQL server
 - `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
 - `src/carrier.rs` decimals and calendar intervals at the session's edges

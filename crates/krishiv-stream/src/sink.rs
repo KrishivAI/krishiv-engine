@@ -22,6 +22,8 @@ use crate::marked::MarkedSink;
 pub struct StagedCleanup<'a> {
     /// The generation that recovers.
     pub generation: u32,
+    /// Its writer id, which a sink that fences older runs stores in its target.
+    pub writer: WriterId,
     /// The newest epoch the sink is known to have committed.
     pub committed_through: Option<EpochId>,
     /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.

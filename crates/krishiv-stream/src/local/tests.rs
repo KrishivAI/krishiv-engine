@@ -564,9 +564,9 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    // Staged files are refused for every sink, a task's mark only when the sink keeps none.
-    for marked in [false, true] {
-        let error = check_ack(&ack, marked).unwrap_err().to_string();
+    // A file's path is refused for every sink, an inline payload only when the manifest keeps none.
+    for inline in [false, true] {
+        let error = check_ack(&ack, inline).unwrap_err().to_string();
         assert!(error.contains("staged sink transaction"), "{error}");
     }
     ack.prepared[0].payload = TxnPayload::Inline(vec![1].into());
