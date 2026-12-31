@@ -150,13 +150,16 @@ async fn late_groups(run: &mut Run, keys: usize) -> (u64, usize) {
 
 /// The watermark of a batch in microseconds: Spark's progress prints a time of day of 1970-01-01.
 fn watermark_us(batch: &Value) -> Option<i64> {
-    let text = batch["progress"]["watermark"].as_str()?;
+    batch["progress"]["watermark"].as_str().map(time_of_day_us)
+}
+
+fn time_of_day_us(text: &str) -> i64 {
     let time = text.strip_prefix("1970-01-01T").expect("the first day");
     let time = time.strip_suffix(".000Z").expect("whole seconds");
     let seconds = time.split(':').fold(0, |all, part| {
         all * 60 + part.parse::<i64>().expect("a number")
     });
-    Some(seconds * SECOND)
+    seconds * SECOND
 }
 
 async fn replay(name: &str, (size, slide): (i64, i64), case: &Value, checkpoint_every: u64) {
@@ -275,7 +278,10 @@ fn by_time(backend: &Arc<MemoryBackend>, output: StreamAggregateOutput) -> Strea
 }
 
 fn by_time_rows(input: &[(Option<i64>, String)]) -> RecordBatch {
-    let keys: Vec<Row<'_>> = input.iter().map(|(_, k)| (Some(k.as_str()), None)).collect();
+    let keys: Vec<Row<'_>> = input
+        .iter()
+        .map(|(_, k)| (Some(k.as_str()), None))
+        .collect();
     timed("t", timestamps(input.iter().map(|(t, _)| *t)), &keys)
 }
 
