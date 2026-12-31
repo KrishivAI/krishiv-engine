@@ -164,7 +164,10 @@ fn temporary(s: &Session) -> Vec<PathBuf> {
 
 fn at(dir: &tempfile::TempDir) -> Checkpoint {
     let store = LocalFileSystem::new_with_prefix(dir.path()).unwrap();
-    Checkpoint::At(CheckpointRoot::new(Arc::new(store), Path::default()))
+    Checkpoint::At {
+        root: CheckpointRoot::new(Arc::new(store), Path::default()),
+        location: format!("file:{}", dir.path().display()),
+    }
 }
 
 const EVERY_10_MS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 10 };

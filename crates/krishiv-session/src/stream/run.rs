@@ -56,7 +56,12 @@ pub(super) type SinkFactory =
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
     /// The location the user gave, already authorized.
-    At(CheckpointRoot),
+    At {
+        root: CheckpointRoot,
+        /// The whole location, with its scheme: a pipeline run records it, and `root` alone names only the path in its
+        /// store.
+        location: String,
+    },
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
 }
@@ -211,11 +216,12 @@ pub(super) async fn start(
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
 
-    let (temp, root) = match checkpoint {
-        Checkpoint::At(root) => (None, root),
+    let (temp, root, location) = match checkpoint {
+        Checkpoint::At { root, location } => (None, root, location),
         Checkpoint::Temporary => {
             let (temp, root) = TempCheckpoint::create(state, &run_id)?;
-            (Some(temp), root)
+            let location = format!("file:{}", temp.dir.display());
+            (Some(temp), root, location)
         }
     };
     // The checkpoint knows the query's id: a restart from it is the same query.
@@ -276,7 +282,7 @@ pub(super) async fn start(
         let sink = sink(&launch)?;
         let flow = flow
             .map(|flow| {
-                let begun = flow.begin(metadata.query_id.to_string(), root.location());
+                let begun = flow.begin(metadata.query_id.to_string(), location);
                 executor.io_handle().block_on(begun)
             })
             .transpose()?;
