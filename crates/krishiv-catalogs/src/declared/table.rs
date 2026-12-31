@@ -5,8 +5,11 @@
 //! - **Metadata.** The `metadata` document of the `loadTable` response is the table's (as Java's
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
 //!   the snapshot read becomes the version (the current snapshot, or the one a time travel names).
-//!   Read restrictions and server-side planning are refused by the client before anything is
-//!   returned.
+//!   Server-side planning is refused by the client before anything is returned.
+//! - **Read restrictions** (`iceberg_rest/restrictions.rs`) are checked against the schema each read uses and go
+//!   to the analyzer with the table's metadata ([`TableMeta::restriction`]), which puts them below a security
+//!   barrier; one that cannot be applied refuses the read. A restricted table takes no procedure and no
+//!   `ALTER TABLE`: both read or rewrite whole files.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
 //!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
@@ -75,11 +78,12 @@ use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
+use crate::iceberg_rest::restrictions;
 use crate::iceberg_rest::signer::RestSigner;
 use crate::iceberg_rest::types::error_model;
 use crate::iceberg_rest::{
-    CommitFailure, CommitReply, LoadedTable, RestCaller, RestClient, RestError, RestLimits,
-    Snapshots,
+    CommitFailure, CommitReply, LoadedTable, RawRestrictions, RestCaller, RestClient, RestError,
+    RestLimits, Snapshots,
 };
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
@@ -126,6 +130,8 @@ fn unsupported(feature: String) -> KrishivError {
 struct Loaded {
     metadata: IcebergMetadata,
     metadata_location: String,
+    /// What the caller may read of the table, as the catalog sent it: checked per read, by the schema it uses.
+    restrictions: Option<RawRestrictions>,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
     /// `s3.signer.uri` and `s3.signer.endpoint` of the answer, for a `signing` table.
@@ -238,6 +244,16 @@ impl RestCatalog {
         .into())
     }
 
+    /// The refusal of `feature` for the table `relation`.
+    fn not_supported(&self, relation: &str, feature: &str) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: relation.to_owned(),
+            feature: feature.to_owned(),
+        }
+        .into()
+    }
+
     /// Runs the blocking client call `call` off the compute workers (on the blocking pool inside
     /// a tokio runtime, else on the caller's thread, which is blocking already).
     pub(super) async fn blocking<T: Send + 'static>(
@@ -344,6 +360,7 @@ impl RestCatalog {
         Ok(Loaded {
             metadata,
             metadata_location,
+            restrictions: found.restrictions,
             signing,
             signer,
             store_endpoint,
@@ -470,6 +487,12 @@ impl CallerCatalog for RestCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    /// The catalog may change what a caller may read at any time, and tells no one: a frame kept longer than an
+    /// answer asks again.
+    fn answers_hold_for(&self) -> Option<Duration> {
+        Some(self.ttl)
+    }
+
     fn as_views(&self) -> Option<&dyn CallerViews> {
         self.client
             .keeps_metric_views()
@@ -510,6 +533,13 @@ impl CallerCatalog for RestCatalog {
             let time_travel = version.is_some();
             let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
             let snapshot = loaded.metadata.snapshot(&spec)?;
+            let relation = self.relation(&id.namespace, &id.name);
+            let restriction = match &loaded.restrictions {
+                None => None,
+                Some(raw) => restrictions::parse(raw, &loaded.metadata.fields(&spec)?)
+                    .map_err(|feature| self.not_supported(&relation, feature))
+                    .map(|r| (!r.is_empty()).then(|| Arc::new(r)))?,
+            };
             let mut columns = Vec::new();
             let mut column_comments = std::collections::BTreeMap::new();
             for f in snapshot.schema.fields() {
@@ -533,8 +563,8 @@ impl CallerCatalog for RestCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments,
+                restriction,
             };
-            let relation = self.relation(&id.namespace, &id.name);
             let vended =
                 self.vended_access(caller, &id.namespace, &id.name, &loaded, VendedOp::Read);
             // Only the current version writes: its commits are based on this answer's metadata.
@@ -705,6 +735,12 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
+        if loaded.restrictions.is_some() {
+            return Err(catalog.not_supported(
+                &relation,
+                "a procedure or ALTER TABLE on a table with Iceberg REST read restrictions",
+            ));
+        }
         if loaded.signing {
             return Err(unsupported(format!(
                 "an Iceberg procedure or ALTER TABLE on the REST table {relation} with remote signing"
@@ -1398,7 +1434,7 @@ mod endpoint_tests {
                 prefix: "s3://b/wh".to_owned(),
                 config: map(credentials),
             }],
-            restricted: false,
+            restrictions: None,
         }
     }
 

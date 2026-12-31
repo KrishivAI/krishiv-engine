@@ -444,6 +444,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         0
     }
 
+    /// As `Catalog::answers_hold_for`.
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// As `Catalog::load_table`, for `caller`.
     fn load_table<'a>(
         &'a self,
@@ -623,6 +628,10 @@ impl CallerSoftDelete for ServerIdentity {
 impl CallerCatalog for ServerIdentity {
     fn epoch(&self) -> u64 {
         self.0.epoch()
+    }
+
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.0.answers_hold_for()
     }
 
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
@@ -1049,6 +1058,15 @@ impl Catalog for DeclaredCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map_or(0, |c| c.epoch())
+    }
+
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.0
+            .built
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|c| c.answers_hold_for())
     }
 
     fn load_table<'a>(

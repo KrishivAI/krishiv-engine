@@ -23,6 +23,8 @@ mod fixture_tests;
 #[cfg(test)]
 pub(crate) use crate::http_test_server as test_server;
 #[cfg(feature = "session")]
+pub(crate) mod restrictions;
+#[cfg(feature = "session")]
 pub(crate) mod signer;
 #[cfg(test)]
 mod tests;
@@ -47,4 +49,4 @@ pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots}
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};
-pub use types::{CatalogConfig, LoadedTable, StorageCredential, TableIdent};
+pub use types::{CatalogConfig, LoadedTable, RawRestrictions, StorageCredential, TableIdent};

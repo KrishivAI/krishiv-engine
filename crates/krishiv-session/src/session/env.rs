@@ -363,12 +363,17 @@ impl QueryEnv {
     /// with that catalog's epoch, and a catalog no longer visible is absent here.
     ///
     /// [`ContextFingerprint::catalog_epochs`]: krishiv_plan::analyzer::ContextFingerprint::catalog_epochs
-    pub(crate) fn catalogs_at(&self, epochs: &BTreeMap<String, u64>) -> bool {
+    /// `age`: how long ago that analysis began, compared with `Catalog::answers_hold_for`.
+    pub(crate) fn catalogs_at(
+        &self,
+        epochs: &BTreeMap<String, u64>,
+        age: std::time::Duration,
+    ) -> bool {
         epochs.iter().all(|(name, &epoch)| {
             self.analysis
                 .catalogs
                 .catalog(name)
-                .is_some_and(|c| c.epoch() == epoch)
+                .is_some_and(|c| c.epoch() == epoch && c.answers_hold_for().is_none_or(|h| age < h))
         })
     }
 }

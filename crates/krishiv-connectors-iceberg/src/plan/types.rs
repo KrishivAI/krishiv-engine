@@ -52,6 +52,39 @@ pub enum IcebergType {
     Binary,
 }
 
+/// A field of a table's schema with its id, nested fields included ([`crate::IcebergMetadata::fields`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IcebergField {
+    /// The field id.
+    pub id: i32,
+    /// The name (`element`, `key` or `value` in a list or a map).
+    pub name: String,
+    /// Whether the field takes no NULL.
+    pub required: bool,
+    /// The type.
+    pub ty: IcebergFieldType,
+}
+
+/// The type of an [`IcebergField`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IcebergFieldType {
+    /// A primitive type.
+    Primitive(IcebergType),
+    /// A struct's fields.
+    Struct(Vec<IcebergField>),
+    /// A list's element.
+    List(Box<IcebergField>),
+    /// A map.
+    Map {
+        /// The key.
+        key: Box<IcebergField>,
+        /// The value.
+        value: Box<IcebergField>,
+    },
+    /// A variant.
+    Variant,
+}
+
 impl IcebergType {
     /// Whether values of the type are IEEE floats (bounds exclude NaN).
     #[must_use]

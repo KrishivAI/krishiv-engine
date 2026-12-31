@@ -138,6 +138,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod restriction;
 mod row_policy;
 mod setops;
 mod sqlfn;
@@ -201,6 +202,10 @@ pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
+pub use restriction::{
+    ColumnMask, FixedShape, MASK, MaskAction, PredicateOp, ReadRestriction, RowPredicate,
+    SALTED_MASK, needs_query_salt,
+};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use streaming::{
     OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,

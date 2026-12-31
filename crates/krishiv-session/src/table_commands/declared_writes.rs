@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use krishiv_common::error::{
-    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError,
-    KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
+    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivCatalogTableUnsupported,
+    KrishivError, KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::mv_table::MvTarget;
@@ -319,6 +319,28 @@ fn no_writes(target: &DeclaredTarget) -> KrishivError {
     ))
 }
 
+/// Refuses `operation` on a table whose catalog restricts what the caller reads of it: the operation reads,
+/// rewrites or drops rows the caller must not see. An append does not.
+///
+/// # Errors
+/// `KRISHIV_CATALOG_TABLE_UNSUPPORTED`.
+pub(super) fn refuse_restricted(
+    target: &DeclaredTarget,
+    operation: &str,
+) -> Result<(), KrishivError> {
+    if target.meta.restriction.is_none() {
+        return Ok(());
+    }
+    Err(KrishivCatalogTableUnsupported {
+        catalog: krishiv_common::names::quote_parts(std::slice::from_ref(
+            &target.meta.ident.catalog,
+        )),
+        relation_name: target.quoted(),
+        feature: format!("{operation} on a table with Iceberg REST read restrictions"),
+    }
+    .into())
+}
+
 /// Checks that `provider` takes a write of `mode`; a refusal logs the setting that allows it.
 fn check_mode(
     target: &DeclaredTarget,
@@ -485,6 +507,7 @@ impl Session {
     ) -> Result<MvTarget, KrishivError> {
         let env = self.query_env();
         let loaded = self.load_declared_target(parts, &env).await?;
+        refuse_restricted(&loaded, "a materialized view refresh")?;
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;
         env.catalog.open_write_target(&name, version).await?;
@@ -571,6 +594,9 @@ impl Session {
         let loaded = self
             .load_declared_target(&target.parts, &analysis.env)
             .await?;
+        if overwrite {
+            refuse_restricted(&loaded, "INSERT OVERWRITE")?;
+        }
         // The rows follow the columns of `target`; a table whose columns changed since then
         // (a concurrent schema change) would take them in another order.
         refuse_changed_columns(

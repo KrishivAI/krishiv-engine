@@ -65,6 +65,7 @@ use krishiv_plan::{AttrId, Expr, Scan};
 use krishiv_types::stream::EdgeId;
 
 pub use data::{PlanData, assert_plan_data};
+pub use krishiv_functions::scalar::QuerySalt;
 #[cfg(test)]
 mod shared_tests;
 
@@ -461,6 +462,10 @@ pub struct ExprEnv {
     /// so such a plan keeps its meaning. A plan that sets it needs the `spark_version` codec
     /// feature.
     pub spark_version: Option<Arc<str>>,
+    /// The query's salt for the `sha-256-query-local` column mask of an Iceberg REST catalog's read
+    /// restrictions. Only a plan with such a mask has one (codec feature `iceberg_column_masks`); it stays
+    /// inside the query and never prints.
+    pub query_salt: Option<QuerySalt>,
 }
 
 impl ExprEnv {

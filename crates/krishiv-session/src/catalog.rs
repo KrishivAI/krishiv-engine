@@ -1230,6 +1230,7 @@ impl QueryCatalog {
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
+            restriction: None,
         })
     }
 }
@@ -1290,6 +1291,7 @@ impl Catalog for QueryCatalog {
                     kind: TableKind::Table,
                     file_metadata: FileMetadata::None,
                     column_comments: BTreeMap::new(),
+                    restriction: None,
                 }));
             }
             // Temporary views resolve for unqualified names only: Spark
@@ -1384,6 +1386,7 @@ impl Catalog for QueryCatalog {
                 kind,
                 file_metadata,
                 column_comments: BTreeMap::new(),
+                restriction: None,
             }))
         })
     }

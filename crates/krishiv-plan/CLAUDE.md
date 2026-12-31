@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
+- `src/analyzer/restriction.rs` `ReadRestriction` (`TableMeta::restriction`): a catalog's row filter and column masks; `needs_query_salt`
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
 - `src/analyzer/field_transform.rs` `FieldTransform`, `TransformArg`, `WriteOrderField`: the transforms of partition field and write order changes
 - `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure

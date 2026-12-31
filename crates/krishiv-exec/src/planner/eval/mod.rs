@@ -262,6 +262,9 @@ pub(crate) struct EvalEnv {
     pub(crate) second_offsets: bool,
     /// `spark.sql.binaryOutputStyle`; plan data too (the `binary_output_style` codec feature).
     pub(crate) binary_style: krishiv_kernels::binary_style::BinaryStyle,
+    /// The salt of the query's `sha-256-query-local` column masks; plan data too (`ExprEnv::query_salt`), so
+    /// every task of the query digests alike.
+    pub(crate) query_salt: Option<krishiv_functions::scalar::QuerySalt>,
     /// Counts the unseeded random binds of one plan instantiation (see
     /// [`BindOptions::seed_salt`](krishiv_functions::scalar::BindOptions::seed_salt)).
     pub(crate) seed_salt: Arc<AtomicU64>,
@@ -355,6 +358,7 @@ impl EvalEnv {
             exception_time_parser,
             second_offsets,
             binary_style,
+            query_salt: None,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
             lazy: false,
@@ -397,6 +401,7 @@ impl EvalEnv {
                 .as_deref()
                 .and_then(krishiv_kernels::binary_style::BinaryStyle::from_name)
                 .unwrap_or_default(),
+            query_salt: env.query_salt.clone(),
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
             lazy: false,
@@ -426,6 +431,7 @@ impl EvalEnv {
             // Likewise only a version other than 4.2 (what an absent field means) is plan data.
             spark_version: (self.kernels.spark_version() != krishiv_kernels::SparkVersion::V4_2)
                 .then(|| Arc::from(self.kernels.spark_version().line())),
+            query_salt: self.query_salt.clone(),
         }
     }
 }
@@ -1795,6 +1801,7 @@ mod tests {
             legacy_time_parser: false,
             exception_time_parser: false,
             second_offsets: true,
+            query_salt: None,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,

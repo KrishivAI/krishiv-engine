@@ -265,6 +265,7 @@ impl SqliteCatalog {
                 .iter()
                 .filter_map(|c| Some((c.column.name.clone(), c.comment.clone()?)))
                 .collect(),
+            restriction: None,
         }
     }
 

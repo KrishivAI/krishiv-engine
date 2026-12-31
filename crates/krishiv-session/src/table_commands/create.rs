@@ -1437,6 +1437,7 @@ impl Session {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
+            super::declared_writes::refuse_restricted(&target, operation)?;
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
             return Ok(Ok((target.entry().0, target.quoted())));

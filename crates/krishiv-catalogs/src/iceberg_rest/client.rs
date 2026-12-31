@@ -11,9 +11,9 @@
 //!   exchanged token drops it and retries once.
 //! - **Locations.** `metadata-location`, the metadata's `location` and every storage credential's `prefix` pass
 //!   [`check_location`] before the table is returned.
-//! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_UNSUPPORTED_FEATURE`, T067
-//!   §4.1: Krishiv cannot apply them yet, and the spec says such a reader must fail), as is one whose `config` says
-//!   `scan-planning-mode=server`.
+//! - **Refusals.** A table whose `config` says `scan-planning-mode=server` is refused
+//!   (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`). `read-restrictions` that impose anything come back in
+//!   [`LoadedTable::restrictions`]: whoever reads the table's data applies them (`restrictions.rs`) or refuses.
 //! - **Limits.** Each call has one `request_timeout`, the first call's config fetch and every page of a listing
 //!   included; listings
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
@@ -721,8 +721,8 @@ impl RestClient {
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` for a failed call;
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_UNSUPPORTED_FEATURE` for read
-    /// restrictions or server-side scan planning.
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_CATALOG_TABLE_UNSUPPORTED` for
+    /// server-side scan planning. The answer's [`LoadedTable::restrictions`] are the caller's to apply.
     pub fn load_table(
         &self,
         namespace: &[String],
@@ -821,9 +821,6 @@ impl RestClient {
             }
             .into()
         };
-        if loaded.restricted {
-            return Err(unsupported("Iceberg REST read restrictions"));
-        }
         if loaded
             .config
             .get("scan-planning-mode")

@@ -54,6 +54,7 @@ fn env() -> EvalEnv {
         legacy_time_parser: false,
         exception_time_parser: false,
         second_offsets: true,
+        query_salt: None,
         binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
         seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         partition_shift: 0,

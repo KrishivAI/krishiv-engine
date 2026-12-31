@@ -70,6 +70,7 @@ impl Catalog for Views {
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
+                restriction: None,
             }))
         })
     }

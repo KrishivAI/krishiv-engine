@@ -466,7 +466,12 @@ pub(super) fn typed(e: &Expr) -> (Option<DataType>, bool) {
 }
 
 /// A resolved call of operator `op`.
-fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) -> Arc<Expr> {
+pub(super) fn call(
+    op: Builtin,
+    args: Vec<Arc<Expr>>,
+    data_type: DataType,
+    nullable: bool,
+) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id: FunctionId::Builtin(op),

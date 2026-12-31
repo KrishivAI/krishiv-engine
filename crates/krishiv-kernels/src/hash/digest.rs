@@ -50,6 +50,13 @@ fn hex(bytes: &[u8], out: &mut String) {
     }
 }
 
+/// `bytes` in lowercase hex.
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    hex(bytes, &mut out);
+    out
+}
+
 /// The output size after appending `add` bytes to `total`. The builder
 /// panics on an offset past `i32::MAX`, so the kernel checks first.
 fn next_offset(total: usize, add: usize) -> Result<usize, KernelError> {

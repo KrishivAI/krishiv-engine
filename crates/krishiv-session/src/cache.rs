@@ -1651,6 +1651,13 @@ impl Session {
                 return;
             }
         };
+        // Kept rows would carry one query's salt into the next: values masked with
+        // `sha-256-query-local` must not compare equal between queries.
+        if krishiv_plan::analyzer::needs_query_salt(analysis.analyzed.plan.root()) {
+            taken.item = None;
+            tracing::warn!(target: "krishiv::session", "Not cached: a column mask of the catalog holds for one query only");
+            return;
+        }
         let key = key_of(analysis.analyzed.plan.root(), &analysis.analyzed);
         let case_sensitive = analysis.env.analysis.conf.case_sensitive;
         let mut tables = read_tables(analysis.analyzed.plan.root(), case_sensitive);

@@ -610,6 +610,7 @@ mod datetime_format;
 mod element;
 mod families;
 mod hll;
+mod iceberg_mask;
 mod json;
 mod json_tuple;
 mod kll;

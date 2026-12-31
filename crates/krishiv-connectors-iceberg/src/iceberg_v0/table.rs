@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use futures::TryStreamExt;
 use iceberg::TableIdent;
-use iceberg::spec::TableMetadata;
+use iceberg::spec::{NestedField, TableMetadata, Type};
 use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
@@ -22,7 +22,8 @@ use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, VersionSpec, WriterMetrics,
+    IcebergField, IcebergFieldType, ManifestFilter, PruneOptions, ScanPlan, TableSnapshot,
+    VersionSpec, WriterMetrics,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -109,6 +110,21 @@ impl IcebergMetadata {
         scan::table_snapshot(&self.0, version)
     }
 
+    /// The columns of the schema `version` reads (as [`Self::snapshot`] picks it), with their field ids and Iceberg
+    /// types, which the Spark schema does not keep (`uuid` reads as a string).
+    ///
+    /// # Errors
+    /// As [`IcebergTable::snapshot`].
+    pub fn fields(&self, version: &VersionSpec) -> Result<Vec<IcebergField>, KrishivError> {
+        let id = self.snapshot(version)?.schema_id;
+        // `snapshot` read this schema, so it is there.
+        Ok(self
+            .0
+            .schema_by_id(id)
+            .map(|s| s.as_struct().fields().iter().map(|f| field(f)).collect())
+            .unwrap_or_default())
+    }
+
     /// The current snapshot's id; `None` for a table without one.
     #[must_use]
     pub fn current_snapshot_id(&self) -> Option<i64> {
@@ -119,6 +135,26 @@ impl IcebergMetadata {
     #[must_use]
     pub fn location(&self) -> &str {
         self.0.location()
+    }
+}
+
+fn field(f: &NestedField) -> IcebergField {
+    IcebergField {
+        id: f.id,
+        name: f.name.clone(),
+        required: f.required,
+        ty: match f.field_type.as_ref() {
+            Type::Primitive(p) => IcebergFieldType::Primitive(scan::iceberg_type(p)),
+            Type::Struct(s) => {
+                IcebergFieldType::Struct(s.fields().iter().map(|f| field(f)).collect())
+            }
+            Type::List(l) => IcebergFieldType::List(Box::new(field(&l.element_field))),
+            Type::Map(m) => IcebergFieldType::Map {
+                key: Box::new(field(&m.key_field)),
+                value: Box::new(field(&m.value_field)),
+            },
+            Type::Variant(_) => IcebergFieldType::Variant,
+        },
     }
 }
 

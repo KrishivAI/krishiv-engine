@@ -50,6 +50,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (pinned by `toolchain_unicode_is_pinned`), `encode`/`decode` take the legacy charset/coding switches as `CharsetOptions` (`encode_with`/`decode_with`; the SQL layer does not pass them yet), `base64` always chunks,
   `split_part`/`substring_index` with `Int.MIN` return the algorithm's value where the JVM raises, and `unbase64` of rejected text is
   `KRISHIV_INVALID_BASE64_INPUT`.
+- `iceberg_mask` (I7 R): the column masks of Iceberg REST read restrictions, value by value from the REST spec of Iceberg 1.12.0 (`mask`,
+  `MaskAction` with its text form, `FixedShape` for types read under another type). Only `mask-to-fixed-value` hides whether a value is NULL.
 - `hash` (P2-T027): `hash` (Murmur3 x86_32, seed 42; the tail bytes are mixed one sign-extended byte at a time, as Spark does), `xxhash64`
   (XXH64, seed 42; `hashInt`/`hashLong` written out), `md5`/`sha1`/`sha2`/`crc32` (`hash/digest.rs`; CRC table in-house, digests from
   RustCrypto). `hash`/`xxhash64` take any number of columns of any type and chain per row (NULL leaves the hash unchanged; arrays hash

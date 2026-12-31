@@ -126,6 +126,14 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "internal: the windows of a row, built by the analyzer for `window(ts, ...)`",
     ),
     Exclusion::all(
+        "__iceberg_mask",
+        "internal: a column mask of an Iceberg REST catalog's read restrictions",
+    ),
+    Exclusion::all(
+        "__iceberg_mask_salted",
+        "internal: `sha-256-query-local`, a column mask with the query's salt",
+    ),
+    Exclusion::all(
         "__collation_key",
         "internal: the comparison key of a collated value",
     ),

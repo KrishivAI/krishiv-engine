@@ -1614,8 +1614,9 @@ async fn load(
                 return Err(unsupported("a scan that does not match its table", origin));
             }
             // A scan resolved before this analysis carries no barrier: a filtered or masked
-            // reader must read the table by name, which Resolve guards (E14). Fail closed.
-            if b.policies.contains_key(&securable) {
+            // reader must read the table by name, which Resolve guards (E14, and the catalog's own
+            // restriction). Fail closed.
+            if meta.restriction.is_some() || b.policies.contains_key(&securable) {
                 let (refused, privilege) = &b.securables[securable];
                 return Err(AnalysisError::new(
                     super::access::insufficient_permissions(&ctx.principal, refused, *privilege),

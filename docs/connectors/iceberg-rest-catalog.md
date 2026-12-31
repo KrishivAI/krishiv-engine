@@ -58,5 +58,27 @@ With `option.write = true`: `CREATE SCHEMA`, `ALTER SCHEMA` (`SET PROPERTIES`, `
 `DROP SCHEMA` drops only an empty schema, with or without `CASCADE`. A DDL request the server may have received is not
 sent again: after an error, check the catalog before running the statement again.
 
+## Row filters and column masks
+
+A catalog may answer `loadTable` with `read-restrictions` (Iceberg REST specification, 1.12.0): the rows the caller may read and the
+columns it reads masked. Krishiv applies both to every read of the table, in any statement: the filter first, on the stored values,
+then the masks. All actions of the specification are applied: `replace-with-null`, `mask-to-fixed-value`, `mask-alphanum`,
+`show-first-4`, `show-last-4`, `truncate-to-year`, `truncate-to-month`, `sha-256-global` and `sha-256-query-local`. A `uuid` column reads
+as a string and a `fixed(n)` column as binary, masked or not.
+
+- A restriction Krishiv does not know, or that does not fit the table's schema, refuses the read
+  (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`). So does a filter or a mask on a nested field.
+- `INSERT INTO` a restricted table works when its query reads no restricted table. `INSERT OVERWRITE`, `UPDATE`, `DELETE`, `MERGE`,
+  `ALTER TABLE`, a procedure and a materialized view refresh into it are refused, and so are its metadata tables (`t.files`, `t.snapshots`).
+- `EXPLAIN` shows a `SecurityBarrier` in place of the scan, never the filter or the masks. `count(*)`, `min` and `max` read the rows; they are
+  not answered from the table's metadata.
+- `sha-256-query-local` digests with random bytes drawn for each query. Such a query is never answered from a cache, and `CACHE TABLE` does not keep it.
+- A `SQL SECURITY DEFINER` view reads with its definer's restrictions, any other view with the reader's.
+- To get restrictions per user, the catalog must know the user: use `auth = delegated`, or `option.actAsUser = true`. Otherwise every session
+  reads with the restrictions of the server's identity.
+- A changed restriction takes effect within 30 seconds, or at once after `REFRESH TABLE`; for a `DataFrame` the program keeps and runs
+  again, within a minute. A query that already runs ends with the restrictions it began with.
+- Restrictions hold for what Krishiv returns. Someone who holds the storage credentials of the server, or who may run code in it, can still read the files.
+
 **Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
 `KRISHIV_CATALOG_LOCATION_REFUSED`.

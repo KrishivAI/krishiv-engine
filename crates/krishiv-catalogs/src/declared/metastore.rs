@@ -718,6 +718,7 @@ mod tests {
                     kind: TableKind::Table,
                     file_metadata: FileMetadata::None,
                     column_comments: BTreeMap::new(),
+                    restriction: None,
                 },
                 format: MetastoreFormat::Parquet,
                 location: "file:///unused".to_owned(),
