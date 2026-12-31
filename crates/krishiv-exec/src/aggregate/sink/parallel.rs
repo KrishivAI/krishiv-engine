@@ -51,8 +51,8 @@ use super::super::rowtable::{FinalTask, Mode, RowTable, final_tasks};
 use super::super::table::Table;
 use super::parts::{Helper, MAX_WRITERS};
 use super::{
-    CHUNK, Final, Global, HEADROOM, HashAggregate, Output, Run, Spiller, bump, lend_headroom,
-    reserve_to, shrink_to, tasks_of, writer_panicked,
+    CHUNK, Final, Global, HEADROOM, HashAggregate, LentHeadroom, Output, Run, Spiller, bump,
+    lend_headroom, reserve_to, shrink_to, tasks_of, writer_panicked,
 };
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
@@ -509,8 +509,7 @@ impl HashAggregate {
             .run_blocking(move || {
                 let mut runs = Vec::with_capacity(inputs.len());
                 for (t, mut r) in inputs.into_iter().zip(held) {
-                    lend_headroom(&mut r);
-                    runs.push(s.write_run(&Table::Rows(t), 0, 0, u32::MAX)?);
+                    runs.push(s.write_run_lent(&Table::Rows(t), &mut r, 0, 0, u32::MAX)?);
                 }
                 Ok(runs)
             })
@@ -654,10 +653,13 @@ impl HashAggregate {
         let _writing = ctx.consumer().consumer().spilling();
         let runs = ctx
             .run_blocking(move || {
-                if let Some(r) = spare.as_mut() {
-                    lend_headroom(r);
-                }
-                let runs = s.write_task_runs(tasks)?;
+                let runs = match spare.as_mut() {
+                    Some(r) => {
+                        let (s, _lent) = LentHeadroom::lend(&s, r);
+                        s.write_task_runs(tasks)?
+                    }
+                    None => s.write_task_runs(tasks)?,
+                };
                 drop(spare);
                 Ok(runs)
             })
@@ -815,12 +817,7 @@ impl Spiller {
             stop: AtomicBool::new(false),
             live: AtomicUsize::new(0),
         };
-        let floor = || {
-            self.scope.writer(
-                Arc::clone(&self.core.state_schema),
-                self.consumer.reservation().for_spill_scratch(),
-            )
-        };
+        let floor = || self.floor_writer();
         let write_own = |mut pending: Pending| {
             let outcome = write_task(self, &pending.1, &mut pending.2, &floor, &shared.stop);
             shared.done(self, pending, outcome, false);

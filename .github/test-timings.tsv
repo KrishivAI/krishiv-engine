@@ -49,7 +49,7 @@
 27	krishiv-optimizer	join_cost::tpcds_bytes_plans_keep_the_invariants
 27	krishiv-exec	tpcds_merge::tpcds_default_plans_have_no_sort_merge_join
 26	krishiv-kernels	float_sum::tests::fold_grouped_equals_row_adds
-26	krishiv-connectors-iceberg	iceberg_v0::commit_tests::generated_schedules_keep_the_invariants
+26	krishiv-connectors-iceberg	iceberg_v0::commit_tests::sweep::generated_schedules_keep_the_invariants
 26	krishiv-types	variant::tests::values_nested_past_the_depth_cap_are_malformed
 25	krishiv-exec	aggregate::tests::spill_writers::final_phase_runs_are_written_at_once
 25	krishiv-session	partition_advice::tests::applying_the_advice_reads_at_least_half_the_bytes_less
@@ -104,7 +104,7 @@
 16	krishiv-functions	scalar::tests::xpath::node_set_equality_does_not_compare_every_pair
 16	krishiv-connectors-iceberg	iceberg_v0::rolling_tests::uneven_entries_roll_where_javas_loop_rolls
 16	krishiv-exec	asof::the_distance_raises_where_spark_raises
-16	krishiv-connectors-iceberg	iceberg_v0::commit_tests::generated_schedules_on_v1_keep_the_invariants
+16	krishiv-connectors-iceberg	iceberg_v0::commit_tests::sweep::generated_schedules_on_v1_keep_the_invariants
 16	krishiv-exec	aggregate::tests::disk::level_0_runs_at_6_bits_are_64_wide_and_give_the_unspilled_rows
 16	krishiv-exec	window::tests::part2::an_exact_percentile_on_disk_is_charged
 16	krishiv-session	metadata_answers_goldens::parquet_answers_only_what_spark_4_3_answers

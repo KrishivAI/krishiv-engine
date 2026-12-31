@@ -1,0 +1,9 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Project [count(1)#4611686018427387921 AS count(1)#18]
++- HashAggregate keys=[], functions=[count(1)]
+   +- Exchange SinglePartition
+      +- PartialHashAggregate keys=[], functions=[count(1)]
+         +- Scan spark_catalog.default.hits [Referer#8], PushedFilters: [(Referer#8 like '%example%')]
