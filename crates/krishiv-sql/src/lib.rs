@@ -116,6 +116,9 @@ pub struct ParserOptions {
     /// read as one quote character (`a'b`). Adjacent literals concatenate
     /// either way.
     pub consecutive_string_literals: bool,
+    /// Before Spark 4.1 a doubled quote ends one string literal and starts the next, so it joins
+    /// two literals where Spark reads several and is a syntax error where it reads one.
+    pub adjacent_quoted_literals: bool,
     /// `spark.sql.timestampType = TIMESTAMP_NTZ`: a `TIMESTAMP '...'`
     /// literal without a zone is a `TIMESTAMP_NTZ`.
     pub timestamp_ntz: bool,
@@ -196,7 +199,8 @@ pub struct ParserOptions {
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
     /// `joinRelation` is there whatever `asof_join` says, so `t ASOF JOIN q MATCH_CONDITION (t.a >= q.a)` is an
     /// as-of join (refused while `asof_join` is off) where Spark 4.2 reads `ASOF` as `t`'s alias, and `| ASOF`
-    /// starts a pipe operator.
+    /// starts a pipe operator. `CREATE STREAMING TABLE ... FLOW AUTO CDC` and `CREATE FLOW ... AS AUTO CDC INTO`
+    /// parse only with it.
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
@@ -230,10 +234,10 @@ impl Default for ParserOptions {
 
 impl ParserOptions {
     /// These options with the grammar of a Spark release, given as its code (`42` for Spark 4.2; a
-    /// session profile's `code()`). The seven fields that follow the release and no Spark config:
+    /// session profile's `code()`). The eight fields that follow the release and no Spark config:
     /// [`Self::spark_4_3`], [`Self::spark_4_3_grammar`], [`Self::spark_4_1_grammar`],
-    /// [`Self::spark_3_5_grammar`], [`Self::table_constraints`],
-    /// [`Self::qualified_temp_functions`] and [`Self::stream_relations`].
+    /// [`Self::spark_3_5_grammar`], [`Self::table_constraints`], [`Self::qualified_temp_functions`],
+    /// [`Self::adjacent_quoted_literals`] and [`Self::stream_relations`].
     #[must_use]
     pub const fn for_release(self, code: u8) -> Self {
         Self {
@@ -243,6 +247,9 @@ impl ParserOptions {
             spark_3_5_grammar: code < 40,
             table_constraints: code >= 41,
             qualified_temp_functions: code >= 42,
+            // `'it''s'` is one literal with a quote from Spark 4.1; before, always two joined
+            // literals.
+            adjacent_quoted_literals: code < 41,
             stream_relations: code >= 41,
             ..self
         }
@@ -265,6 +272,7 @@ impl ParserOptions {
             legacy_bang_equals_not: on("spark.sql.legacy.bangEqualsNot", false),
             legacy_identifier_clause: on("spark.sql.legacy.identifierClause", false),
             legacy_interval: on("spark.sql.legacy.interval.enabled", false),
+            adjacent_quoted_literals: false,
             consecutive_string_literals: on(
                 "spark.sql.legacy.consecutiveStringLiterals.enabled",
                 false,

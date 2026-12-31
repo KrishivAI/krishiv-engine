@@ -77,6 +77,7 @@ mod histogram;
 mod hll;
 mod hll_sketch;
 mod kept;
+pub mod keyed_state;
 mod kll_sketch;
 mod listagg;
 mod merge_index;
@@ -1325,7 +1326,11 @@ impl AggregateSpec {
             match self.output {
                 AggregateOutput::Final => {
                     let nullable = match &a.function {
-                        AggregateFunction::Count => false,
+                        // Spark's result of no rows is 0 or an empty array, never NULL.
+                        AggregateFunction::Count
+                        | AggregateFunction::ApproxCountDistinct { .. }
+                        | AggregateFunction::CollectList
+                        | AggregateFunction::CollectSet => false,
                         AggregateFunction::Udf(call) => call.nullable,
                         _ => true,
                     };

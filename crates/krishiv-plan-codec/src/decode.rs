@@ -770,6 +770,7 @@ impl Decoder<'_> {
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
@@ -781,6 +782,7 @@ impl Decoder<'_> {
             }
             Kind::StreamSource(s) => stream_source(s, &self.secrets)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
+            Kind::StreamLookupJoin(j) => self.stream_lookup_join(j)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,

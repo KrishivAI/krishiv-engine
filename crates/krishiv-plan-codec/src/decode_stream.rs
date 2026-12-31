@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
 //! §8), a stream join (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication
-//! (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window
-//! (`stream_window_v1`). Kept out of `decode.rs`, which is near the file-size cap.
+//! (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join
+//! (`lookup_join_v1`, 0.4 S18 part B) and a stream window (`stream_window_v1`). Kept out of `decode.rs`, which is
+//! near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey,
-    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
-    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
+    AggregatePlan, DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
+use crate::arrow::schema_from;
 use crate::decode::{
     Decoder, aggregate, bound_column, enum_map, required, sort_keys, spark_type, usizes,
 };
+use crate::decode_join::join_type;
 use crate::decode_window::{rank_like, window_function};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
@@ -46,6 +50,38 @@ fn stream_time(time: Option<&pb::StreamDedupTime>) -> Result<Option<StreamDedupT
         })
     })
     .transpose()
+}
+
+/// What no plan of a match-count join holds; the encoder refuses it and the decoder calls it corrupt.
+pub(crate) fn match_join_problem(j: &StreamMatchJoinPlan) -> Option<&'static str> {
+    if j.inputs.len() != 2 {
+        return Some("a match join of other than two inputs");
+    }
+    if j.inputs.iter().any(|i| i.keys.len() != j.null_safe.len()) {
+        return Some("a match join whose key lists differ in length");
+    }
+    if StreamMatchJoinPlan::preserves(j.join_type).is_none() {
+        return Some("a match join of a type that keeps no match count");
+    }
+    None
+}
+
+/// What makes a lookup join's settings invalid, if anything: no key column, a capacity of 0 or no attempt. The
+/// operator needs at least one of each, so the encoder and the decoder both refuse them.
+pub(crate) fn lookup_join_problem(
+    keys: usize,
+    capacity: u64,
+    max_attempts: u32,
+) -> Option<&'static str> {
+    if keys == 0 {
+        Some("no key column")
+    } else if capacity == 0 {
+        Some("a capacity of 0")
+    } else if max_attempts == 0 {
+        Some("no attempt")
+    } else {
+        None
+    }
 }
 
 /// The batch-only setting of a stream aggregate's [`AggregatePlan`], if it has one: partial output, unique keys
@@ -128,27 +164,44 @@ impl Decoder<'_> {
         if j.inputs.len() < 2 {
             return Err(corrupt("a delta join of fewer than two inputs"));
         }
-        let inputs = j
-            .inputs
-            .iter()
-            .map(|i| {
-                let keys = usizes(&i.keys)?;
-                if keys.len() != j.null_safe.len() {
-                    return Err(corrupt("a delta join whose key lists differ in length"));
-                }
-                Ok(DeltaJoinInput {
-                    input: *self.boxed(i.input)?,
-                    keys,
-                    projection: usizes(&i.projection)?,
-                })
-            })
-            .collect::<Result<_>>()?;
+        let inputs = self.arranged_inputs(&j.inputs)?;
+        if inputs.iter().any(|i| i.keys.len() != j.null_safe.len()) {
+            return Err(corrupt("a delta join whose key lists differ in length"));
+        }
         Ok(PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
             operator_id,
             inputs,
             null_safe: j.null_safe.clone(),
             residual: self.residual(j.residual.as_ref())?,
         }))
+    }
+
+    /// An outer, semi, anti or existence join of two change streams, unless [`match_join_problem`] finds a problem.
+    pub(crate) fn stream_match_join(&mut self, j: &pb::StreamMatchJoinNode) -> Result<PhysNode> {
+        let plan = StreamMatchJoinPlan {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            join_type: join_type(j.join_type)?,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        };
+        match match_join_problem(&plan) {
+            Some(problem) => Err(corrupt(problem)),
+            None => Ok(PhysNode::StreamMatchJoin(plan)),
+        }
+    }
+
+    fn arranged_inputs(&mut self, inputs: &[pb::DeltaJoinInput]) -> Result<Vec<DeltaJoinInput>> {
+        inputs
+            .iter()
+            .map(|i| {
+                Ok(DeltaJoinInput {
+                    input: *self.boxed(i.input)?,
+                    keys: usizes(&i.keys)?,
+                    projection: usizes(&i.projection)?,
+                })
+            })
+            .collect()
     }
 
     /// An incremental or recompute-per-group aggregate over the aggregate's input.
@@ -319,5 +372,51 @@ impl Decoder<'_> {
             time,
             predicate: self.residual(side.predicate.as_ref())?,
         })
+    }
+
+    /// A lookup join.
+    pub(crate) fn stream_lookup_join(&mut self, j: &pb::StreamLookupJoinNode) -> Result<PhysNode> {
+        if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
+            return Err(corrupt(format!("a lookup join with {problem}")));
+        }
+        if j.relation.is_empty() {
+            return Err(corrupt("a lookup join without a relation"));
+        }
+        let source_schema = schema_from(&j.source_schema)?;
+        if source_schema.fields().is_empty() {
+            return Err(corrupt("a lookup join whose source has no column"));
+        }
+        let join_type = match pb::LookupJoinType::try_from(j.join_type) {
+            Ok(pb::LookupJoinType::Inner) => LookupJoinType::Inner,
+            Ok(pb::LookupJoinType::LeftOuter) => LookupJoinType::LeftOuter,
+            Ok(pb::LookupJoinType::Unspecified) | Err(_) => {
+                return Err(corrupt("an unknown lookup join type"));
+            }
+        };
+        let output_mode = match pb::LookupOutputMode::try_from(j.output_mode) {
+            Ok(pb::LookupOutputMode::Ordered) => LookupOutputMode::Ordered,
+            Ok(pb::LookupOutputMode::Unordered) => LookupOutputMode::Unordered,
+            Ok(pb::LookupOutputMode::Unspecified) | Err(_) => {
+                return Err(corrupt("an unknown lookup output mode"));
+            }
+        };
+        Ok(PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+            input: self.boxed(j.input)?,
+            relation: j.relation.clone(),
+            join_type,
+            output_mode,
+            left_keys: usizes(&j.left_keys)?,
+            capacity: j.capacity,
+            timeout_ms: j.timeout_ms,
+            max_attempts: j.max_attempts,
+            retry_delay_ms: j.retry_delay_ms,
+            retry_on_miss: j.retry_on_miss,
+            cache: j.cache.as_ref().map(|c| LookupCachePlan {
+                ttl_ms: c.ttl_ms,
+                max_bytes: c.max_bytes,
+                missing_keys: c.missing_keys,
+            }),
+            source_schema,
+        })))
     }
 }

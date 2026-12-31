@@ -21,7 +21,10 @@ Paths are relative to this crate.
   same run; a result without rows takes `schema()`), then one chunk per batch, then the end-of-stream marker, then `null`; `Cancel`
   races every step against a cancel (dropping the step's future or the stream cancels the engine query); a failure
   or cancel ends the query
-- `src/exports.rs` the `#[napi]` methods of both classes: thin shells (panic guard, error to a JS `Error`) over
+- `src/pipelines.rs` the pipeline calls of `NativeSession` (`pipelineSpec`, `pipelineCall`, `pipelineStart`) and
+  `NativePipelineRun` (`next()`, `cancel()`): JSON requests, answers through the shared `to_json` of `krishiv-session`;
+  the run works only while a `next()` waits, its events come before its result; no deploy or status logic here
+- `src/exports.rs` the `#[napi]` methods of the three classes: thin shells (panic guard, error to a JS `Error`) over
   the Rust side; built only outside `cfg(test)`, since a `napi::Error` or `Buffer` drops through Node-API and a test
   binary cannot link it. The JS tests and the package smoke run it; keep logic out of it
 - `src/ipc.rs` `Encoder`: one Arrow IPC stream handed out a message at a time (`StreamWriter` over a drained `Vec`);

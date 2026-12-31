@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The wire forms of the stream nodes: an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), a stream join
 //! (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication (`stream_dedup_v1`), a
-//! stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window (`stream_window_v1`).
-//! Kept out of `encode.rs`, which is near the file-size cap.
+//! stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join (`lookup_join_v1`, 0.4 S18
+//! part B) and a stream window (`stream_window_v1`). Kept out of `encode.rs`, which is near the file-size cap.
 
-use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes, rank_like, sort_key, spark_type};
+use crate::decode_stream::{batch_only_setting, lookup_join_problem, match_join_problem};
+use crate::encode::{
+    Encoder, flagged_schema_bytes, indexes, join_type, rank_like, sort_key, spark_type,
+};
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 use crate::source::read_source;
 use crate::write_base::bound_column;
 use krishiv_exec::physical::{
-    OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
-    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide, StreamJoinType,
-    StreamLimitPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan,
+    StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
+    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
+    StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
+    StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
@@ -103,8 +106,34 @@ impl Encoder {
                 "a delta join whose key lists differ in length".to_owned(),
             ));
         }
-        let inputs = j
-            .inputs
+        Ok(pb::StreamDeltaJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    /// An outer, semi, anti or existence join of two change streams. What [`match_join_problem`] names is refused, on
+    /// both sides.
+    pub(crate) fn stream_match_join(
+        &mut self,
+        j: &StreamMatchJoinPlan,
+    ) -> Result<pb::StreamMatchJoinNode> {
+        if let Some(problem) = match_join_problem(j) {
+            return Err(CodecError::Unsupported(problem.to_owned()));
+        }
+        Ok(pb::StreamMatchJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            join_type: join_type(j.join_type) as i32,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    fn arranged_inputs(&self, inputs: &[DeltaJoinInput]) -> Result<Vec<pb::DeltaJoinInput>> {
+        inputs
             .iter()
             .map(|i| {
                 Ok(pb::DeltaJoinInput {
@@ -113,13 +142,7 @@ impl Encoder {
                     projection: indexes(&i.projection),
                 })
             })
-            .collect::<Result<_>>()?;
-        Ok(pb::StreamDeltaJoinNode {
-            operator_id: operator_id(j.operator_id)?,
-            inputs,
-            null_safe: j.null_safe.clone(),
-            residual: self.residual(j.residual.as_ref())?,
-        })
+            .collect()
     }
 
     /// An incremental or recompute-per-group aggregate: its operator id and the batch aggregate over its input. A
@@ -293,6 +316,50 @@ impl Encoder {
                 keep_null: t.keep_null,
             }),
             predicate: self.residual(side.predicate.as_ref())?,
+        })
+    }
+
+    /// A lookup join: its input, source, settings and the source's columns. Settings the decoder refuses
+    /// (no key, a capacity or attempt count of 0) are refused here too.
+    pub(crate) fn stream_lookup_join(
+        &self,
+        j: &StreamLookupJoinPlan,
+    ) -> Result<pb::StreamLookupJoinNode> {
+        if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
+            return Err(CodecError::Unsupported(format!(
+                "a lookup join with {problem}"
+            )));
+        }
+        if j.relation.is_empty() || j.source_schema.fields().is_empty() {
+            return Err(CodecError::Unsupported(
+                "a lookup join without a relation or a source column".to_owned(),
+            ));
+        }
+        Ok(pb::StreamLookupJoinNode {
+            input: self.node_index(&j.input)?,
+            relation: j.relation.clone(),
+            join_type: match j.join_type {
+                LookupJoinType::Inner => pb::LookupJoinType::Inner,
+                LookupJoinType::LeftOuter => pb::LookupJoinType::LeftOuter,
+            }
+            .into(),
+            output_mode: match j.output_mode {
+                LookupOutputMode::Ordered => pb::LookupOutputMode::Ordered,
+                LookupOutputMode::Unordered => pb::LookupOutputMode::Unordered,
+            }
+            .into(),
+            left_keys: indexes(&j.left_keys),
+            capacity: j.capacity,
+            timeout_ms: j.timeout_ms,
+            max_attempts: j.max_attempts,
+            retry_delay_ms: j.retry_delay_ms,
+            retry_on_miss: j.retry_on_miss,
+            cache: j.cache.as_ref().map(|c| pb::LookupCache {
+                ttl_ms: c.ttl_ms,
+                max_bytes: c.max_bytes,
+                missing_keys: c.missing_keys,
+            }),
+            source_schema: flagged_schema_bytes(&j.source_schema, &self.nested),
         })
     }
 }
