@@ -826,6 +826,30 @@
         }
       }
     },
+    "ListPipelineRootsRequest": {
+      "fields": {
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListPipelineRootsResponse": {
+      "fields": {
+        "roots": {
+          "jsonName": "roots",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRoot"
+        }
+      }
+    },
     "ListPipelineRunsRequest": {
       "fields": {
         "page_size": {
@@ -1379,6 +1403,82 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        }
+      }
+    },
+    "PipelineRoot": {
+      "fields": {
+        "checkpoint_root": {
+          "jsonName": "checkpointRoot",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "enforced": {
+          "jsonName": "enforced",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "error_class": {
+          "jsonName": "errorClass",
+          "label": "singular",
+          "number": 9,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "flow": {
+          "jsonName": "flow",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "max_token": {
+          "jsonName": "maxToken",
+          "label": "singular",
+          "number": 6,
+          "oneof": "_max_token",
+          "optional": true,
+          "type": "int64"
+        },
+        "newest_slot": {
+          "jsonName": "newestSlot",
+          "label": "singular",
+          "number": 5,
+          "oneof": "_newest_slot",
+          "optional": true,
+          "type": "int64"
+        },
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "sealed": {
+          "jsonName": "sealed",
+          "label": "singular",
+          "number": 7,
+          "oneof": "_sealed",
+          "optional": true,
+          "type": "bool"
         }
       }
     },
@@ -2906,6 +3006,17 @@
       "privilege": "authenticated",
       "request": "LiftRevocationRequest",
       "response": "LiftRevocationResponse",
+      "serverStreaming": false
+    },
+    "ListPipelineRoots": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/pipelines/{pipeline_id}/roots"
+      },
+      "privilege": "authenticated",
+      "request": "ListPipelineRootsRequest",
+      "response": "ListPipelineRootsResponse",
       "serverStreaming": false
     },
     "ListPipelineRuns": {

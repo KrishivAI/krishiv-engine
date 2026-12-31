@@ -3243,6 +3243,7 @@ pub async fn krishiv_session::pipelines::Pipelines<'_>::deploy(&self, krishiv_se
 pub async fn krishiv_session::pipelines::Pipelines<'_>::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::PipelineStatus>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::pause(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::resume(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::roots(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::RootState>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::run(&self, krishiv_session::pipelines::RunRequest, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<krishiv_session::pipelines::PipelineRun, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::run_state(&self, &krishiv_session::pipelines::PipelineKey, &krishiv_session::pipelines::RunRef) -> core::result::Result<core::option::Option<krishiv_session::pipelines::RunState>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::runs(&self, &krishiv_session::pipelines::PipelineKey, usize) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::RunRecord>, krishiv_common::error::KrishivError>
@@ -3266,6 +3267,24 @@ pub fn krishiv_session::pipelines::RunEvent::eq(&self, &krishiv_session::pipelin
 impl core::fmt::Debug for krishiv_session::pipelines::RunEvent
 pub fn krishiv_session::pipelines::RunEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunEvent
+#[non_exhaustive] pub struct krishiv_session::pipelines::RootState
+pub krishiv_session::pipelines::RootState::checkpoint_root: alloc::string::String
+pub krishiv_session::pipelines::RootState::enforced: bool
+pub krishiv_session::pipelines::RootState::error_class: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::RootState::flow: alloc::string::String
+pub krishiv_session::pipelines::RootState::max_token: core::option::Option<u64>
+pub krishiv_session::pipelines::RootState::newest_slot: core::option::Option<u64>
+pub krishiv_session::pipelines::RootState::query_id: alloc::string::String
+pub krishiv_session::pipelines::RootState::run_id: alloc::string::String
+pub krishiv_session::pipelines::RootState::sealed: core::option::Option<bool>
+impl core::clone::Clone for krishiv_session::pipelines::RootState
+pub fn krishiv_session::pipelines::RootState::clone(&self) -> krishiv_session::pipelines::RootState
+impl core::cmp::Eq for krishiv_session::pipelines::RootState
+impl core::cmp::PartialEq for krishiv_session::pipelines::RootState
+pub fn krishiv_session::pipelines::RootState::eq(&self, &krishiv_session::pipelines::RootState) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RootState
+pub fn krishiv_session::pipelines::RootState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RootState
 #[non_exhaustive] pub struct krishiv_session::pipelines::RunRecord
 pub krishiv_session::pipelines::RunRecord::ended_at: core::option::Option<i64>
 pub krishiv_session::pipelines::RunRecord::epoch: core::option::Option<u64>

@@ -10,8 +10,8 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_session::auth::{Authenticated, Role, RolePolicy};
 use krishiv_session::pipelines::{
-    FlowState, MemberRun, PipelineKey, PipelineStatus, RunRecord, RunRef, RunRequest, RunState,
-    RunTrigger,
+    FlowState, MemberRun, PipelineKey, PipelineStatus, RootState, RunRecord, RunRef, RunRequest,
+    RunState, RunTrigger,
 };
 use krishiv_session::{PolicyVersion, Privilege, Session};
 
@@ -20,12 +20,13 @@ use super::session_admin::{SessionAdmin, Who, timestamp};
 use super::session_admin_config::admin_error;
 use super::{
     AdminError, AdminResult, Call, ErrorKind, GetPipelineRequest, GetPipelineResponse,
-    GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
-    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, PipelineRunFlow,
-    PipelineRunSink, PipelineRunWriter, RefreshPipelineRequest, RefreshPipelineResponse,
-    ResumePipelineRequest, ResumePipelineResponse, RunPipelineRequest, RunPipelineResponse,
-    StopPipelineRequest, StopPipelineResponse,
+    GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRootsRequest,
+    ListPipelineRootsResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest, PausePipelineResponse,
+    Pipeline, PipelineMemberRun, PipelineRoot, PipelineRun, PipelineRunFlow, PipelineRunSink,
+    PipelineRunWriter, RefreshPipelineRequest, RefreshPipelineResponse, ResumePipelineRequest,
+    ResumePipelineResponse, RunPipelineRequest, RunPipelineResponse, StopPipelineRequest,
+    StopPipelineResponse,
 };
 
 fn signed(n: u64) -> i64 {
@@ -96,6 +97,20 @@ fn state_message(s: &RunState) -> GetPipelineRunResponse {
         ended_by: s.ended_by.map_or("", |by| by.as_str()).to_owned(),
         instance: s.instance.clone(),
         at_work: s.at_work.as_str().to_owned(),
+    }
+}
+
+fn root_message(r: &RootState) -> PipelineRoot {
+    PipelineRoot {
+        flow: r.flow.clone(),
+        query_id: r.query_id.clone(),
+        checkpoint_root: r.checkpoint_root.clone(),
+        run_id: r.run_id.clone(),
+        newest_slot: r.newest_slot.map(signed),
+        max_token: r.max_token.map(signed),
+        sealed: r.sealed,
+        enforced: r.enforced,
+        error_class: r.error_class.clone().unwrap_or_default(),
     }
 }
 
@@ -324,6 +339,24 @@ impl SessionAdmin {
             )
         })?;
         Ok(state_message(&state))
+    }
+
+    pub(super) async fn do_list_pipeline_roots(
+        &self,
+        call: &Call,
+        request: &ListPipelineRootsRequest,
+    ) -> AdminResult<ListPipelineRootsResponse> {
+        const RPC: &str = "ListPipelineRoots";
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let roots = session
+            .pipelines()
+            .roots(&PipelineKey::Id(id.clone()))
+            .await
+            .map_err(|e| self.pipeline_error(call, &who, RPC, id, &e))?;
+        Ok(ListPipelineRootsResponse {
+            roots: roots.iter().map(root_message).collect(),
+        })
     }
 
     pub(super) async fn do_run_pipeline(

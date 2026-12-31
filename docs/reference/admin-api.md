@@ -31,6 +31,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
 | `ListPipelines`, `GetPipeline` | `GET /pipelines`, `GET /pipelines/{pipeline_id}` | the deployed [pipelines](../guides/pipelines.md) that the caller owns, or all with `Manage` |
 | `ListPipelineRuns`, `GetPipelineRun` | `GET /pipelines/{pipeline_id}/runs`, `GET /pipelines/{pipeline_id}/runs/{run_id}` | the recorded runs of a pipeline, newest first; one run also has its writer and its streaming flows ([below](#one-pipeline-run)) |
+| `ListPipelineRoots` | `GET /pipelines/{pipeline_id}/roots` | the checkpoint of each streaming flow of a pipeline and what its log says now ([below](#checkpoints-of-a-pipeline)) |
 | `RunPipeline` | `POST /pipelines/{pipeline_id}:run` | queue a run and return its id |
 | `RefreshPipeline` | `POST /pipelines/{pipeline_id}:refresh` | run every member and answer when the run has ended |
 | `StopPipeline`, `PausePipeline`, `ResumePipeline` | `POST /pipelines/{pipeline_id}:stop`, `:pause`, `:resume` | end the current run and start no more, only start no more, allow runs again |
@@ -62,6 +63,26 @@ Next to `run`, the answer has:
 
 A run that the server does not know is an error, `KRISHIV_PIPELINE_NOT_FOUND`. It does not mean that the run ended: only
 the newest runs of a pipeline are kept.
+
+## Checkpoints of a pipeline
+
+`ListPipelineRoots` has one row in `roots` per streaming flow that a recorded run started, ordered by flow. It only reads,
+and it works while no run is active. A pipeline without such flows gives an empty list; a pipeline that does not exist, or
+that you may not see, is the error `KRISHIV_PIPELINE_NOT_FOUND`.
+
+| Field | Meaning |
+|---|---|
+| `flow`, `queryId`, `checkpointRoot` | the flow, its streaming query and where that keeps its checkpoint |
+| `runId` | the newest run that recorded a start of the flow; `checkpointRoot` and `enforced` are of that run |
+| `newestSlot` | the number of the newest entry in the checkpoint log |
+| `maxToken` | the highest writer token in the log; left out when no writer with a token wrote to it |
+| `sealed` | `true` when the log is sealed, so that no start follows |
+| `enforced` | `true` when the checkpoint and every sink of that start refuse an older writer |
+| `errorClass` | the class of the error that kept the log from being read |
+
+A checkpoint that cannot be read is listed with its `errorClass`, never left out. `sealed` and `maxToken` are then left
+out: treat them as unknown. `newestSlot` is there when only the newest entry could not be read. An empty or deleted
+checkpoint folder has no `newestSlot`, `sealed` is `false`, and there is no error.
 
 ## Cancel by tag and waiting for the end
 

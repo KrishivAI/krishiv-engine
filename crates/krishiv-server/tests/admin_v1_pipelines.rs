@@ -200,6 +200,7 @@ async fn a_hidden_pipeline_is_not_found() {
         ("GET", "/runs"),
         ("GET", "/runs/r-1"),
         ("GET", "/runs/-?writerRequestId=req-1"),
+        ("GET", "/roots"),
         ("POST", ":run"),
         ("POST", ":stop"),
         ("POST", ":pause"),
@@ -226,6 +227,18 @@ async fn a_hidden_pipeline_is_not_found() {
         .get(OWNER, &format!("/pipelines/{}", server.id))
         .await;
     assert_eq!(body["pipeline"]["state"], "active");
+}
+
+#[tokio::test]
+async fn a_pipeline_without_streaming_flows_has_no_checkpoint_roots() {
+    let server = Server::new().await;
+    for who in [OWNER, ADMIN] {
+        let (status, body) = server
+            .get(who, &format!("/pipelines/{}/roots", server.id))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        assert!(body["roots"].as_array().is_none_or(Vec::is_empty), "{body}");
+    }
 }
 
 /// The lifecycle calls share one path, told apart by their verb; any other verb is no route.

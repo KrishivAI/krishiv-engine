@@ -948,6 +948,46 @@ pub struct PipelineRunSink {
     pub enforced: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListPipelineRootsRequest {
+    #[prost(string, tag = "1")]
+    pub pipeline_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListPipelineRootsResponse {
+    /// One per flow that a recorded run started, ordered by flow.
+    #[prost(message, repeated, tag = "1")]
+    pub roots: ::prost::alloc::vec::Vec<PipelineRoot>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PipelineRoot {
+    #[prost(string, tag = "1")]
+    pub flow: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub query_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub checkpoint_root: ::prost::alloc::string::String,
+    /// The newest run that recorded a start of the flow; `checkpoint_root` and `enforced` are of that run.
+    #[prost(string, tag = "4")]
+    pub run_id: ::prost::alloc::string::String,
+    /// The number of the newest entry in the checkpoint log. Unset for a log without entries, and when the
+    /// log could not be listed.
+    #[prost(int64, optional, tag = "5")]
+    pub newest_slot: ::core::option::Option<i64>,
+    /// The highest writer token in the log. Unset when no writer with a token wrote to it, and when it
+    /// could not be read.
+    #[prost(int64, optional, tag = "6")]
+    pub max_token: ::core::option::Option<i64>,
+    /// Whether the log is sealed, so that no start follows. Unset when that could not be read.
+    #[prost(bool, optional, tag = "7")]
+    pub sealed: ::core::option::Option<bool>,
+    /// The checkpoint and every sink of that start refuse an older writer.
+    #[prost(bool, tag = "8")]
+    pub enforced: bool,
+    /// The class of the error that kept the log from being read; empty when it was read.
+    #[prost(string, tag = "9")]
+    pub error_class: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RunPipelineRequest {
     #[prost(string, tag = "1")]
     pub pipeline_id: ::prost::alloc::string::String,
@@ -1268,6 +1308,15 @@ pub mod admin_service_server {
             request: tonic::Request<super::GetPipelineRunRequest>,
         ) -> std::result::Result<
             tonic::Response<super::GetPipelineRunResponse>,
+            tonic::Status,
+        >;
+        /// The checkpoint of each streaming flow of a pipeline, with what its log says now, also while no run
+        /// is active. The pipeline's owner, or `Manage`.
+        async fn list_pipeline_roots(
+            &self,
+            request: tonic::Request<super::ListPipelineRootsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListPipelineRootsResponse>,
             tonic::Status,
         >;
         /// Queues a run of the deployed pipeline and returns its id at once; `GetPipelineRun` tells how it
@@ -2746,6 +2795,52 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetPipelineRunSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListPipelineRoots" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListPipelineRootsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListPipelineRootsRequest>
+                    for ListPipelineRootsSvc<T> {
+                        type Response = super::ListPipelineRootsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListPipelineRootsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_pipeline_roots(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListPipelineRootsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -30,6 +30,7 @@ pub(crate) use record::OwnerIdentity;
 pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use roots::RootState;
 pub use run::RefreshKind;
 pub use run_record::{EndedBy, EntryWrite};
 pub use run_state::{AtWork, FlowState, RunRef, RunState};
@@ -52,6 +53,7 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+mod roots;
 pub(crate) mod run;
 pub(crate) mod run_record;
 mod run_state;
@@ -801,6 +803,17 @@ impl Pipelines<'_> {
     ) -> Result<Option<RunState>, KrishivError> {
         self.session.runtime().catalog_store.check_pipelines()?;
         run_state::run_state(self.session, key, run).await
+    }
+
+    /// The checkpoint of each streaming flow that a kept run recorded, ordered by flow, with the newest slot, the
+    /// highest writer token and the seal its log has now. Works while no run is active. A checkpoint that cannot be
+    /// read is listed with its error class.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn roots(&self, key: &PipelineKey) -> Result<Vec<RootState>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
+        roots::roots(self.session, key).await
     }
 }
 

@@ -67,14 +67,15 @@ pub use pb::{
     GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
     GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
     GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListStreamsRequest, ListStreamsResponse, LoadHistogram, PausePipelineRequest,
-    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, PipelineRunFlow,
-    PipelineRunSink, PipelineRunWriter, Query, ReadinessCheck, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRootsRequest,
+    ListPipelineRootsResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
+    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
+    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
+    ListStreamsResponse, LoadHistogram, PausePipelineRequest, PausePipelineResponse, Pipeline,
+    PipelineMemberRun, PipelineRoot, PipelineRun, PipelineRunFlow, PipelineRunSink,
+    PipelineRunWriter, Query, ReadinessCheck, RefreshPipelineRequest, RefreshPipelineResponse,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
     Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
@@ -536,6 +537,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: GetPipelineRunRequest,
     ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
         unsupported("GetPipelineRun")
+    }
+
+    /// `ListPipelineRoots`.
+    fn list_pipeline_roots(
+        &self,
+        _call: &Call,
+        _request: ListPipelineRootsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRootsResponse>> {
+        unsupported("ListPipelineRoots")
     }
 
     /// `RunPipeline`.

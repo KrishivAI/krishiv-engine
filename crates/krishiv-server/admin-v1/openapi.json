@@ -508,6 +508,25 @@
         },
         "type": "object"
       },
+      "ListPipelineRootsRequest": {
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListPipelineRootsResponse": {
+        "properties": {
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineRoot"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ListPipelineRunsRequest": {
         "properties": {
           "pageSize": {
@@ -817,6 +836,40 @@
           },
           "status": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineRoot": {
+        "properties": {
+          "checkpointRoot": {
+            "type": "string"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "errorClass": {
+            "type": "string"
+          },
+          "flow": {
+            "type": "string"
+          },
+          "maxToken": {
+            "format": "int64",
+            "type": "string"
+          },
+          "newestSlot": {
+            "format": "int64",
+            "type": "string"
+          },
+          "queryId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "sealed": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1851,6 +1904,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GetPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}/roots": {
+      "get": {
+        "operationId": "ListPipelineRoots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPipelineRootsResponse"
                 }
               }
             },
