@@ -24,14 +24,15 @@ use iceberg::spec::{
     DataFile, Literal, ManifestContentType, ManifestStatus, Operation, PrimitiveLiteral,
     PrimitiveType, Snapshot, TableMetadata, Type,
 };
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 
 use super::refs::{RefChange, ancestors, change_refs, refused};
 use crate::iceberg_v0::append::{WriteIds, write_new_manifests};
 use crate::iceberg_v0::commit::{CommitContext, CommitTable, commit_validated};
 use crate::iceberg_v0::filter::{PartitionKey, Removals, partition_key};
 use crate::iceberg_v0::manifest_avro;
-use crate::iceberg_v0::scan::{content_file, partition_specs, read_capped, read_manifest_files};
+use crate::iceberg_v0::manifest_read::read_manifest;
+use crate::iceberg_v0::scan::{content_file, partition_specs, read_manifest_files};
 use crate::iceberg_v0::sink::{random_uuid, snapshot_id};
 use crate::iceberg_v0::storage::from_iceberg;
 use crate::iceberg_v0::validate::Validation;
@@ -41,6 +42,8 @@ const WAP_ID: &str = "wap.id";
 const PUBLISHED_WAP_ID: &str = "published-wap-id";
 const SOURCE_SNAPSHOT_ID: &str = "source-snapshot-id";
 const REPLACE_PARTITIONS: &str = "replace-partitions";
+/// What an encrypted manifest stops here.
+const ENCRYPTED: &str = "a cherry-pick of an Iceberg snapshot with encrypted manifests";
 
 /// A snapshot being copied to `main`: what its checks need on every base.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,14 +176,7 @@ async fn changed_files(
         if f.content != ManifestContentType::Data || f.added_snapshot_id != s.snapshot_id() {
             continue;
         }
-        if f.key_metadata.is_some() {
-            return Err(KrishivUnsupportedFeature {
-                feature: "a cherry-pick of an Iceberg snapshot with encrypted manifests".to_owned(),
-            }
-            .into());
-        }
-        let declared = u64::try_from(f.manifest_length).ok().filter(|n| *n > 0);
-        let bytes = read_capped(io, "manifest", &f.manifest_path, declared, max_bytes).await?;
+        let bytes = read_manifest(io, &f, ENCRYPTED, max_bytes).await?;
         let (entries, _) = manifest_avro::parse_avro(&bytes)
             .map_err(from_iceberg)?
             .into_parts();
@@ -387,8 +383,7 @@ async fn check_live(
             if f.content != ManifestContentType::Data {
                 continue;
             }
-            let declared = u64::try_from(f.manifest_length).ok().filter(|n| *n > 0);
-            let bytes = read_capped(cx.io, "manifest", &f.manifest_path, declared, max).await?;
+            let bytes = read_manifest(cx.io, &f, ENCRYPTED, max).await?;
             let (entries, _) = manifest_avro::parse_avro(&bytes)
                 .map_err(from_iceberg)?
                 .into_parts();
