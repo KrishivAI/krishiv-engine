@@ -370,7 +370,14 @@ fn multipart(st: &mut State, r: &Request, object: &str, query: &str) -> Option<A
             if r.header("if-none-match") == Some("*") && st.objects.contains_key(object) {
                 return Some(("412 Precondition Failed", Vec::new(), String::new()));
             }
-            let bytes: Vec<u8> = st.uploads.remove(id)?.into_values().flatten().collect();
+            let bytes = match completed(&st.uploads[id], &r.body) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    let body = format!("<Error><Code>{code}</Code><Message>no</Message></Error>");
+                    return Some(("400 Bad Request", xml(), body));
+                }
+            };
+            st.uploads.remove(id);
             let etag = format!("{:x}", fingerprint(&bytes));
             st.objects.insert(object.to_owned(), bytes);
             let body = format!(
@@ -384,6 +391,38 @@ fn multipart(st: &mut State, r: &Request, object: &str, query: &str) -> Option<A
         }
         _ => None,
     }
+}
+
+/// CompleteMultipartUpload: the bytes of the parts `request` lists, or S3's error code. The list is in ascending
+/// order, and each part in it was uploaded and has the ETag of its upload.
+fn completed(parts: &BTreeMap<u32, Vec<u8>>, request: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let request = String::from_utf8_lossy(request);
+    let mut bytes = Vec::new();
+    let mut last = 0;
+    for part in request.split("<Part>").skip(1) {
+        let field = |name: &str| {
+            let (_, rest) = part.split_once(&format!("<{name}>"))?;
+            Some(rest.split_once(&format!("</{name}>"))?.0)
+        };
+        let number = field("PartNumber").and_then(|n| n.trim().parse::<u32>().ok());
+        let (Some(number), Some(etag)) = (number, field("ETag")) else {
+            return Err("MalformedXML");
+        };
+        if number <= last {
+            return Err("InvalidPartOrder");
+        }
+        last = number;
+        let etag = etag.replace("&quot;", "\"");
+        let part = parts.get(&number).ok_or("InvalidPart")?;
+        if etag.trim().trim_matches('"') != format!("{:x}", fingerprint(part)) {
+            return Err("InvalidPart");
+        }
+        bytes.extend_from_slice(part);
+    }
+    if last == 0 {
+        return Err("MalformedXML");
+    }
+    Ok(bytes)
 }
 
 /// DeleteObjects: removes every `<Key>` of `request` from `bucket` and lists each as deleted. Keys with XML
@@ -524,6 +563,25 @@ pub fn write_s3_table(
         ))
     })
     .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn completion_takes_only_the_parts_it_lists() {
+    let parts = BTreeMap::from([(1, b"a".to_vec()), (2, b"b".to_vec()), (3, b"c".to_vec())]);
+    let complete = |listed: &[(u32, &[u8])]| {
+        let part = |(n, bytes): &(u32, &[u8])| {
+            let etag = format!("&quot;{:x}&quot;", fingerprint(bytes));
+            format!("<Part><ETag>{etag}</ETag><PartNumber>{n}</PartNumber></Part>")
+        };
+        let listed: String = listed.iter().map(part).collect();
+        completed(&parts, listed.as_bytes())
+    };
+    assert_eq!(complete(&[(1, b"a"), (3, b"c")]), Ok(b"ac".to_vec()));
+    assert_eq!(complete(&[(2, b"b"), (1, b"a")]), Err("InvalidPartOrder"));
+    assert_eq!(complete(&[(1, b"b")]), Err("InvalidPart"));
+    assert_eq!(complete(&[(4, b"d")]), Err("InvalidPart"));
+    assert_eq!(complete(&[]), Err("MalformedXML"));
 }
 
 #[cfg(test)]

@@ -40,6 +40,9 @@ const OWN_HEADERS: [&str; 10] = [
     super::client::ACT_AS_USER,
 ];
 
+/// Those it sets besides when it signs its requests to the catalog (SigV4).
+const SIGV4_HEADERS: [&str; 2] = [DATE_HEADER, "x-amz-security-token"];
+
 /// Method, region, URI and headers (without the date) of a signed request.
 type CacheKey = (String, String, String, BTreeMap<String, Vec<String>>);
 
@@ -77,11 +80,15 @@ pub(crate) struct SignerKeys {
 }
 
 impl SignerKeys {
-    /// The configured headers, a header's values joined as Iceberg Java sends them.
-    fn headers(&self) -> Result<Vec<(String, SecretString)>, RestError> {
+    /// The configured headers, a header's values joined as Iceberg Java sends them, for a client that
+    /// signs its own requests (`sigv4`) or not.
+    fn headers(&self, sigv4: bool) -> Result<Vec<(String, SecretString)>, RestError> {
         let mut out = Vec::with_capacity(self.config.headers.len());
         for (name, values) in &self.config.headers {
-            if OWN_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            let lower = name.to_ascii_lowercase();
+            if OWN_HEADERS.contains(&lower.as_str())
+                || (sigv4 && SIGV4_HEADERS.contains(&lower.as_str()))
+            {
                 return Err(RestError::Protocol(
                     "the signing configuration names a header of the client's own".to_owned(),
                 ));
@@ -138,7 +145,7 @@ impl RestSigner {
             .then(|| client.signer_url(keys.uri.as_deref(), keys.endpoint.as_deref()))
             .transpose();
         let (url, headers) = url
-            .and_then(|url| Ok((url, keys.headers()?)))
+            .and_then(|url| Ok((url, keys.headers(client.signs_requests())?)))
             .map_err(|e| client.signing_error(e, &relation))?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -214,7 +221,6 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let mut table_token = held.as_ref();
-        krishiv_store::signer_calls::count();
         let (body, private) = self.client.sign_storage(
             &self.caller,
             &mut table_token,

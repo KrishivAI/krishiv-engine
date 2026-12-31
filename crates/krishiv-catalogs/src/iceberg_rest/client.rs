@@ -1042,6 +1042,12 @@ impl RestClient {
             ))
         }
         .map_err(|_| RestError::Protocol("the signer URI is not a URL".to_owned()))?;
+        // An origin leaves these out, and they would go out as Basic credentials beside the caller's.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(RestError::Protocol(
+                "the signer URI holds a user name or password".to_owned(),
+            ));
+        }
         if url.origin() == self.config.uri.origin() {
             Ok(url)
         } else {
@@ -1049,6 +1055,12 @@ impl RestClient {
                 "the signer URI is not on the catalog's origin".to_owned(),
             ))
         }
+    }
+
+    #[cfg(feature = "session")]
+    /// Whether the client signs its own requests to the catalog (SigV4).
+    pub(crate) fn signs_requests(&self) -> bool {
+        matches!(self.config.auth, RestAuth::SigV4 { .. })
     }
 
     #[cfg(feature = "session")]
@@ -1076,7 +1088,7 @@ impl RestClient {
     /// Asks the signer at `url` to sign a storage request, as `caller`, with the table's own token
     /// when it has one; a token the signer refuses is cleared and the caller's used instead.
     /// `named` are the headers the table's signing configuration names.
-    /// Returns the answer's body and whether it may be cached.
+    /// Returns the answer's body and whether it may be cached. Each request sent is counted.
     pub(crate) fn sign_storage(
         &self,
         caller: &RestCaller,
@@ -1100,7 +1112,11 @@ impl RestClient {
             request.headers.clone_from(&headers);
             request.named_headers = named.to_vec();
             request.bearer.clone_from(&bearer);
-            let response = self.http.call(request, deadline)?;
+            let sent = self.http.call_tracked(request, deadline);
+            if sent.as_ref().map_or_else(|failure| failure.sent, |_| true) {
+                krishiv_store::signer_calls::count();
+            }
+            let response = sent.map_err(|failure| failure.error)?;
             // As `get_with`: an expired table token is answered 401 or 419.
             if matches!(response.status, 401 | 419) && table_token.is_some() {
                 *table_token = None;

@@ -17,6 +17,28 @@ use crate::error::Result;
 const PAYLOAD_HEADER: &str = "x-amz-content-sha256";
 const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const DATE_HEADER: &str = "x-amz-date";
+const SIGNATURE_PARAM: &str = "x-amz-signature";
+
+/// The headers a signer may add: those that authenticate a request. Any other `x-amz-*` header
+/// changes what the request does (`x-amz-acl` opens the object to others).
+const AUTH_HEADERS: [&str; 4] = [
+    "authorization",
+    DATE_HEADER,
+    PAYLOAD_HEADER,
+    "x-amz-security-token",
+];
+
+/// The query parameters a signer may add, lower case: those of a presigned URI.
+const AUTH_PARAMS: [&str; 8] = [
+    "x-amz-algorithm",
+    PAYLOAD_HEADER,
+    "x-amz-credential",
+    DATE_HEADER,
+    "x-amz-expires",
+    "x-amz-security-token",
+    SIGNATURE_PARAM,
+    "x-amz-signedheaders",
+];
 
 /// One S3 request to sign, in the shape of the Iceberg REST signer's request body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,13 +58,14 @@ pub struct SignRequest {
 /// The signer's answer: the URI to call and the headers to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRequest {
-    /// The URI to send the request to: the request's own, at most with added `x-amz-*` query
-    /// parameters. Any other answer refuses the request.
+    /// The URI to send the request to: the request's own, at most with the query parameters of
+    /// a presigned URI added. Any other answer refuses the request.
     pub uri: String,
     /// The signature headers. A header the request already carries keeps its own value, except
     /// `x-amz-date`: the signature covers the date the signer answers with. Only
-    /// `authorization` and `x-amz-*` headers are added; an echoed `host` of the request and
-    /// `cache-control` are dropped, and any other header refuses the request.
+    /// `authorization`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-security-token` are added;
+    /// an echoed `host` of the request and `cache-control` are dropped, and any other header refuses
+    /// the request. So does an answer with no signature, here or in the URI.
     pub headers: BTreeMap<String, Vec<String>>,
 }
 
@@ -106,10 +129,13 @@ fn query_params(uri: &http::Uri) -> Vec<&str> {
     query.filter(|p| !p.is_empty()).collect()
 }
 
-/// The URI the signer answered with, if it is `original` with at most `x-amz-*` query
-/// parameters added (a presigned form): the signature and the body go nowhere else, and a
-/// list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
-fn signed_uri(original: &http::Uri, signed: &str) -> std::result::Result<http::Uri, HttpError> {
+/// The URI the signer answered with, if it is `original` with at most [`AUTH_PARAMS`] added (a
+/// presigned form), and whether it holds a signature: the signature and the body go nowhere else,
+/// and a list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
+fn signed_uri(
+    original: &http::Uri,
+    signed: &str,
+) -> std::result::Result<(http::Uri, bool), HttpError> {
     let signed: http::Uri = signed.parse().map_err(failed)?;
     if signed.scheme() != original.scheme()
         || signed.authority() != original.authority()
@@ -123,13 +149,16 @@ fn signed_uri(original: &http::Uri, signed: &str) -> std::result::Result<http::U
         let at = at.ok_or_else(|| failed("the answer changes the query"))?;
         added.remove(at);
     }
-    if !added
-        .iter()
-        .all(|p| p.to_ascii_lowercase().starts_with("x-amz-"))
-    {
-        return Err(failed("the answer changes the query"));
+    let mut has_signature = false;
+    for param in added {
+        let (name, value) = param.split_once('=').unwrap_or((param, ""));
+        let name = name.to_ascii_lowercase();
+        if !AUTH_PARAMS.contains(&name.as_str()) {
+            return Err(failed("the answer changes the query"));
+        }
+        has_signature |= name == SIGNATURE_PARAM && !value.is_empty();
     }
-    Ok(signed)
+    Ok((signed, has_signature))
 }
 
 async fn sign(
@@ -174,7 +203,8 @@ async fn sign(
         })
         .await
         .map_err(failed)?;
-    parts.uri = signed_uri(&parts.uri, &signed.uri)?;
+    let (uri, mut has_signature) = signed_uri(&parts.uri, &signed.uri)?;
+    parts.uri = uri;
     for (name, values) in &signed.headers {
         let name: http::HeaderName = name.parse().map_err(failed)?;
         // The host is the request's own: an answer may only repeat it.
@@ -191,17 +221,23 @@ async fn sign(
             continue;
         }
         // The answer may add what signs the request, nothing that changes it otherwise.
-        if name != http::header::AUTHORIZATION && !name.as_str().starts_with("x-amz-") {
+        if !AUTH_HEADERS.contains(&name.as_str()) {
             return Err(failed(
                 "the answer has a header that does not sign the request",
             ));
         }
+        has_signature |=
+            name == http::header::AUTHORIZATION && values.iter().any(|v| !v.trim().is_empty());
         parts.headers.remove(&name);
         for value in values {
             let mut value = http::HeaderValue::from_str(value).map_err(failed)?;
             value.set_sensitive(true);
             parts.headers.append(name.clone(), value);
         }
+    }
+    // Nothing else signs the request, and a store open to anonymous writes would take it.
+    if !has_signature {
+        return Err(failed("the answer has no signature"));
     }
     Ok(HttpRequest::from_parts(parts, body))
 }
@@ -224,7 +260,7 @@ mod tests {
                 headers: BTreeMap::from([
                     ("authorization".to_owned(), header(&request.region)),
                     (
-                        "x-amz-meta-body".to_owned(),
+                        "x-amz-security-token".to_owned(),
                         header(request.body.as_deref().unwrap_or("-")),
                     ),
                     (PAYLOAD_HEADER.to_owned(), header("replaced")),
@@ -256,7 +292,7 @@ mod tests {
                 format!("http://s3.test/b?{query}&X-Amz-Signature=1")
             );
             assert_eq!(signed.headers()["authorization"], "eu-west-1");
-            assert_eq!(signed.headers()["x-amz-meta-body"], body);
+            assert_eq!(signed.headers()["x-amz-security-token"], body);
             assert_eq!(signed.headers()[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
             let dates: Vec<_> = signed.headers().get_all(DATE_HEADER).iter().collect();
             assert_eq!(dates, ["20150830T123600Z"]);
@@ -280,6 +316,9 @@ mod tests {
         }
     }
 
+    const SAME: &str = "http://s3.test/b?prefix=a";
+    const PRESIGNED: &str = "http://s3.test/b?prefix=a&X-Amz-Expires=60&X-Amz-Signature=1";
+
     async fn answered(signer: Fixed) -> bool {
         let req = http::Request::builder()
             .uri("http://s3.test/b?prefix=a")
@@ -291,7 +330,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_that_changes_more_than_the_signature_is_refused() {
-        const SAME: &str = "http://s3.test/b?prefix=a";
         for uri in [
             "http://other.test/b?prefix=a",
             "http://s3.test/c?prefix=a",
@@ -299,12 +337,38 @@ mod tests {
             "http://s3.test/b?prefix=z",
             "http://s3.test/b",
             "http://s3.test/b?prefix=a&acl",
+            "http://s3.test/b?prefix=a&X-Amz-Signature=1&x-amz-acl=public-read",
+            "http://s3.test/b?prefix=a&X-Amz-Signature=1&X-Amz-%41cl=public-read",
         ] {
-            assert!(!answered(Fixed(uri, None)).await, "{uri}");
+            let signed = Some(("authorization", "s"));
+            assert!(!answered(Fixed(uri, signed)).await, "{uri}");
         }
-        for header in [("host", "other.test"), ("x-forwarded-host", "s3.test")] {
-            assert!(!answered(Fixed(SAME, Some(header))).await, "{header:?}");
+        for header in [
+            ("host", "other.test"),
+            ("x-forwarded-host", "s3.test"),
+            ("x-amz-acl", "public-read"),
+            ("x-amz-tagging", "a=b"),
+        ] {
+            assert!(
+                !answered(Fixed(PRESIGNED, Some(header))).await,
+                "{header:?}"
+            );
         }
-        assert!(answered(Fixed(SAME, Some(("host", "s3.test")))).await);
+        assert!(answered(Fixed(PRESIGNED, Some(("host", "s3.test")))).await);
+        assert!(answered(Fixed(SAME, Some(("Authorization", "s")))).await);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_signature_is_refused() {
+        for (uri, header) in [
+            (SAME, None),
+            (SAME, Some(("authorization", ""))),
+            (SAME, Some((DATE_HEADER, "20150830T123600Z"))),
+            ("http://s3.test/b?prefix=a&X-Amz-Signature=", None),
+            ("http://s3.test/b?prefix=a&X-Amz-Expires=60", None),
+        ] {
+            assert!(!answered(Fixed(uri, header)).await, "{uri} {header:?}");
+        }
+        assert!(answered(Fixed(PRESIGNED, None)).await);
     }
 }

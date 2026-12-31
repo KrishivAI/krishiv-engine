@@ -24,6 +24,8 @@ mod fixture_tests;
 pub(crate) use crate::http_test_server as test_server;
 #[cfg(feature = "session")]
 pub(crate) mod signer;
+#[cfg(all(test, feature = "session"))]
+mod signer_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) use crate::http::transport;
