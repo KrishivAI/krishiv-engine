@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Recording oracle for partitioned Python data source reads, run against real Spark.
+
+Usage: python3 oracle.py classic|connect OUT_JSON
+
+Every source is a recording source: each lifecycle step appends one JSON line (event, pid, time) to a per-case
+log. Rows, errors and the log are written as they came; nothing is transcribed.
+"""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import threading
+import time
+
+mode, out_path = sys.argv[1], sys.argv[2]
+LOGDIR = "/tmp/pyds-logs"
+os.makedirs(LOGDIR, exist_ok=True)
+
+if mode == "classic":
+    from pyspark.sql import SparkSession
+
+    spark = (
+        SparkSession.builder.master("local[4]")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.shuffle.partitions", "2")
+        .getOrCreate()
+    )
+else:
+    from pyspark.sql.connect.session import SparkSession
+
+    spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+if mode == "classic":
+    from pyspark.sql import functions as F
+else:
+    from pyspark.sql.connect import functions as F
+from pyspark.sql.datasource import DataSource, DataSourceReader, InputPartition  # noqa: E402
+
+RESULT = {"mode": mode, "spark_version": spark.version, "cases": {}}
+
+
+def make(case, n=4, schema="p int, i int", rows=3, body=None, partitions=None, reader_init=None):
+    """Registers a recording source named after the case."""
+    path = f"{LOGDIR}/{case}.log"
+    open(path, "w").close()
+    os.chmod(path, 0o666)
+
+    def log(event, **kw):
+        with open(path, "a") as f:
+            f.write(json.dumps({"event": event, "pid": os.getpid(), "t": time.time(), **kw}) + "\n")
+
+    def default_body(self, k):
+        for i in range(rows):
+            yield (k, i)
+
+    class Reader(DataSourceReader):
+        def __init__(self, schema):
+            log("reader", schema=schema.simpleString())
+            self.seen_partitions = False
+            self.reads = 0
+            if reader_init:
+                reader_init(self)
+
+        def partitions(self):
+            log("partitions")
+            self.seen_partitions = True
+            return partitions(self) if partitions else [InputPartition(k) for k in range(n)]
+
+        def read(self, partition):
+            k = partition.value if partition is not None else None
+            self.reads += 1
+            log("read", k=repr(k))
+            try:
+                yield from (body or default_body)(self, k)
+                log("exhausted", k=repr(k))
+            except GeneratorExit:
+                log("closed", k=repr(k))
+                raise
+
+    class Source(DataSource):
+        @classmethod
+        def name(cls):
+            return case
+
+        def schema(self):
+            return schema
+
+        def reader(self, schema):
+            return Reader(schema)
+
+    spark.dataSource.register(Source)
+    return spark.read.format(case).load(), path
+
+
+def attempt(fn):
+    try:
+        return {"ok": True, "value": fn()}
+    except Exception as e:
+        out = {"ok": False, "type": type(e).__name__}
+        for key, getter in (("condition", "getCondition"), ("sqlstate", "getSqlState")):
+            with contextlib.suppress(Exception):
+                out[key] = getattr(e, getter)()
+        lines = [x for x in str(e).splitlines() if x.strip()]
+        out["message_head"] = lines[:2]
+        out["message_python_errors"] = [x.strip() for x in lines if "Error: " in x or "Error:" in x][:4]
+        return out
+
+
+def rows_of(df):
+    return lambda: [list(r) for r in df.collect()]
+
+
+def record(case, path, result, **extra):
+    time.sleep(0.3)
+    with open(path) as f:
+        events = [json.loads(x) for x in f]
+    t0 = events[0]["t"] if events else 0
+    pids = {}
+    for e in events:
+        e["t"] = round(e["t"] - t0, 2)
+        e["pid"] = pids.setdefault(e["pid"], len(pids))
+    if len(events) > 60:
+        events = events[:60]
+    RESULT["cases"][case] = {"result": result, "events": events, **extra}
+
+
+def text_of(df, how):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        df.explain(mode=how)
+    return buf.getvalue()
+
+
+# 1. Parallel reads; the output is in partition order although the last partition ends first.
+def slow(self, k):
+    time.sleep(1.5 - 0.4 * k)
+    for i in range(2):
+        yield (k, i)
+
+
+df, p = make("order", body=slow)
+record("order", p, attempt(rows_of(df)))
+
+df, p = make("partition_id", n=5, rows=1)
+record("partition_id", p, attempt(rows_of(df.select("p", F.spark_partition_id()))))
+
+
+# 2. What state reaches read().
+def state(self, k):
+    yield (int(self.seen_partitions), self.reads)
+
+
+df, p = make("state", n=6, schema="seen_partitions int, reads int", body=state)
+record("state", p, {"first": attempt(rows_of(df)), "second": attempt(rows_of(df))})
+
+
+# 3. Things that do not pickle.
+def lock_reader(self):
+    self.lock = threading.Lock()
+
+
+df, p = make("reader_not_picklable", reader_init=lock_reader)
+record("reader_not_picklable", p, attempt(rows_of(df)))
+df, p = make("partition_not_picklable", partitions=lambda self: [InputPartition(threading.Lock())])
+record("partition_not_picklable", p, attempt(rows_of(df)))
+
+
+# 4. Early stop.
+def endless(self, k):
+    i = 0
+    while True:
+        yield (k, i)
+        i += 1
+        time.sleep(0.00002)
+
+
+df, p = make("limit_endless", body=endless)
+record("limit_endless", p, attempt(rows_of(df.limit(2))))
+df, p = make("limit_across", n=4, rows=3)
+record("limit_across", p, attempt(rows_of(df.limit(5))))
+
+
+# 5. One partition fails.
+def fail_one(self, k):
+    yield (k, 0)
+    if k == 1:
+        raise ValueError("boom in partition 1")
+
+
+df, p = make("one_fails", body=fail_one)
+record("one_fails", p, attempt(rows_of(df)))
+
+# 6. Unused columns: the reader's schema, the rows it must return, EXPLAIN.
+df, p = make("columns", n=2, schema="p int, i int")
+one = df.select("i")
+record("columns", p, attempt(rows_of(one)), explain=text_of(one, "formatted"))
+df, p = make("columns_count", n=2)
+record("columns_count", p, attempt(lambda: df.count()))
+
+
+def bad_unused(self, k):
+    yield ("not an int", 7)
+
+
+df, p = make("bad_value_in_unused_column", n=1, body=bad_unused)
+record("bad_value_in_unused_column", p, attempt(rows_of(df.select("i"))))
+
+
+def narrow(self, k):
+    yield (7,)
+
+
+df, p = make("only_used_column_returned", n=1, body=narrow)
+record("only_used_column_returned", p, attempt(rows_of(df.select("i"))))
+
+# 7. Partition lists.
+df, p = make("empty_list", partitions=lambda self: [], body=lambda self, k: iter([(0, 1)]))
+record("empty_list", p, attempt(rows_of(df.select("p", F.spark_partition_id()))))
+df, p = make("no_rows", body=lambda self, k: iter([]))
+record("no_rows", p, attempt(rows_of(df)))
+
+# 8. One DataFrame used twice in a query.
+df, p = make("union_self", n=2, rows=1)
+record("union_self", p, attempt(rows_of(df.union(df))))
+
+# 9. Arrow batches of the source: sizes seen by a following mapInArrow.
+import pyarrow as pa  # noqa: E402
+
+
+def arrow_body(self, k):
+    for size in (3, 0, 25000):
+        yield pa.RecordBatch.from_pydict(
+            {"p": pa.array([k] * size, pa.int32()), "i": pa.array(range(size), pa.int32())}
+        )
+
+
+df, p = make("arrow_batches", n=2, body=arrow_body)
+record("arrow_batches", p, attempt(rows_of(df.groupBy("p").count().orderBy("p"))))
+
+with open(out_path, "w") as f:
+    json.dump(RESULT, f, indent=1)
+    f.write("\n")
+print("done", len(RESULT["cases"]))
+os._exit(0)

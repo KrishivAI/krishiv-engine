@@ -110,7 +110,9 @@ ANSWERS: dict[str, object] = {
 class _Stub(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         body = ANSWERS.get(self.path.split("?", 1)[0])
-        data = json.dumps(body if body is not None else {"error": {"message": "no", "type": "x", "code": 404}})
+        # A REST server names what is missing; a 404 of any other type is a catalog failure to the client.
+        kind = "NoSuchTableException" if "/tables/" in self.path else "x"
+        data = json.dumps(body if body is not None else {"error": {"message": "no", "type": kind, "code": 404}})
         self.send_response(200 if body is not None else 404)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))

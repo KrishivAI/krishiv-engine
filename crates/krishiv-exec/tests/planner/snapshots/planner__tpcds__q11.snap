@@ -1,0 +1,78 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [customer_id#161 ASC NULLS FIRST, customer_first_name#162 ASC NULLS FIRST, customer_last_name#163 ASC NULLS FIRST, customer_preferred_cust_flag#164 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [customer_id#161 ASC NULLS FIRST, customer_first_name#162 ASC NULLS FIRST, customer_last_name#163 ASC NULLS FIRST, customer_preferred_cust_flag#164 ASC NULLS FIRST]
+      +- Project [customer_id#161, customer_first_name#162, customer_last_name#163, customer_preferred_cust_flag#164]
+         +- HashJoin Inner, [customer_id#151] = [customer_id#171], residual: (CASE WHEN (year_total#179 > 0.00) THEN ((year_total#189 * 1.0000) / year_total#179) ELSE 0E-18 END > CASE WHEN (year_total#159 > 0.00) THEN ((year_total#169 * 1.0000) / year_total#159) ELSE 0E-18 END), RuntimeFilter #11: customer_id#151 -> spark_catalog.default.customer.c_customer_id, RuntimeFilter #12: customer_id#151 -> spark_catalog.default.customer.c_customer_id, RuntimeFilter #13: customer_id#151 -> spark_catalog.default.customer.c_customer_id
+            :- HashJoin Inner, [customer_id#161] = [customer_id#151], RuntimeFilter #8: customer_id#161 -> spark_catalog.default.customer.c_customer_id
+            :  :- Project [customer_id#260 AS customer_id#151, customer_first_name#261 AS customer_first_name#152, customer_last_name#262 AS customer_last_name#153, customer_preferred_cust_flag#263 AS customer_preferred_cust_flag#154, year_total#268 AS year_total#159] (ids +10)
+            :  :  +- Project [c_customer_id#1 AS customer_id#69, c_first_name#8 AS customer_first_name#70, c_last_name#9 AS customer_last_name#71, c_preferred_cust_flag#10 AS customer_preferred_cust_flag#72, sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959)#4611686018427387960 AS year_total#77] (ids +191)
+            :  :     +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47], functions=[sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959)]
+            :  :        +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47)
+            :  :           +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47], functions=[sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959)]
+            :  :              +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47, (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959]
+            :  :                 +- HashJoin Inner, [c_customer_sk#0] = [ss_customer_sk#21], RuntimeFilter #2: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk, computes on build: (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959 (16 B -> 8 B a row)
+            :  :                    :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+            :  :                    +- BroadcastExchange
+            :  :                       +- Project [ss_customer_sk#21, d_year#47, (ss_ext_list_price#35 - ss_ext_discount_amt#32) AS (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427387959]
+            :  :                          +- Project [ss_customer_sk#21, ss_ext_discount_amt#32, ss_ext_list_price#35, d_year#47]
+            :  :                             +- HashJoin Inner, [ss_sold_date_sk#18] = [d_date_sk#41], RuntimeFilter #1: ss_sold_date_sk#18 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+            :  :                                :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#18, ss_customer_sk#21, ss_ext_discount_amt#32, ss_ext_list_price#35], PushedFilters: [(isnotnull(ss_customer_sk#21) and isnotnull(ss_sold_date_sk#18))]
+            :  :                                +- BroadcastExchange
+            :  :                                   +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [((d_year#47 == 2002) and isnotnull(d_date_sk#41))]
+            :  +- BroadcastExchange
+            :     +- Project [year_total#189, customer_id#151, year_total#159]
+            :        +- HashJoin Inner, [customer_id#181] = [customer_id#151], RuntimeFilter #7: customer_id#181 -> spark_catalog.default.customer.c_customer_id
+            :           :- Project [customer_id#260 AS customer_id#151, year_total#268 AS year_total#159] (ids +30)
+            :           :  +- Project [c_customer_id#1 AS customer_id#69, sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029)#4611686018427388030 AS year_total#77] (ids +191)
+            :           :     +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119], functions=[sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029)]
+            :           :        +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119)
+            :           :           +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119], functions=[sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029)]
+            :           :              +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119, (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029]
+            :           :                 +- HashJoin Inner, [c_customer_sk#0] = [ws_bill_customer_sk#83], RuntimeFilter #4: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk, computes on build: (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029 (16 B -> 8 B a row)
+            :           :                    :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+            :           :                    +- BroadcastExchange
+            :           :                       +- Project [ws_bill_customer_sk#83, d_year#119, (ws_ext_list_price#104 - ws_ext_discount_amt#101) AS (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388029]
+            :           :                          +- Project [ws_bill_customer_sk#83, ws_ext_discount_amt#101, ws_ext_list_price#104, d_year#119]
+            :           :                             +- HashJoin Inner, [ws_sold_date_sk#79] = [d_date_sk#113], RuntimeFilter #3: ws_sold_date_sk#79 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+            :           :                                :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#79, ws_bill_customer_sk#83, ws_ext_discount_amt#101, ws_ext_list_price#104], PushedFilters: [(isnotnull(ws_bill_customer_sk#83) and isnotnull(ws_sold_date_sk#79))]
+            :           :                                +- BroadcastExchange
+            :           :                                   +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [((d_year#47 == 2002) and isnotnull(d_date_sk#41))] (ids +72)
+            :           +- BroadcastExchange
+            :              +- Project [customer_id#260 AS customer_id#151, year_total#268 AS year_total#159]
+            :                 +- Filter (year_total#77 > 0.00) (ids +191)
+            :                    +- Project [c_customer_id#1 AS customer_id#69, sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088)#4611686018427388089 AS year_total#77]
+            :                       +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47], functions=[sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088)]
+            :                          +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47)
+            :                             +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47], functions=[sum((ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088)]
+            :                                +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#47, (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088]
+            :                                   +- HashJoin Inner, [c_customer_sk#0] = [ss_customer_sk#21], RuntimeFilter #6: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk, computes on build: (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088 (16 B -> 8 B a row)
+            :                                      :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+            :                                      +- BroadcastExchange
+            :                                         +- Project [ss_customer_sk#21, d_year#47, (ss_ext_list_price#35 - ss_ext_discount_amt#32) AS (ss_ext_list_price#35 - ss_ext_discount_amt#32)#4611686018427388088]
+            :                                            +- Project [ss_customer_sk#21, ss_ext_discount_amt#32, ss_ext_list_price#35, d_year#47]
+            :                                               +- HashJoin Inner, [ss_sold_date_sk#18] = [d_date_sk#41], RuntimeFilter #5: ss_sold_date_sk#18 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+            :                                                  :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#18, ss_customer_sk#21, ss_ext_discount_amt#32, ss_ext_list_price#35], PushedFilters: [(isnotnull(ss_customer_sk#21) and isnotnull(ss_sold_date_sk#18))]
+            :                                                  +- BroadcastExchange
+            :                                                     +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [((d_year#47 == 2001) and isnotnull(d_date_sk#41))]
+            +- BroadcastExchange
+               +- Project [customer_id#260 AS customer_id#151, year_total#268 AS year_total#159] (ids +20)
+                  +- Project [customer_id#141 AS customer_id#69, year_total#149 AS year_total#77] (ids +191)
+                     +- Filter (year_total#149 > 0.00)
+                        +- Project [c_customer_id#1 AS customer_id#141, sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158)#4611686018427388159 AS year_total#149]
+                           +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119], functions=[sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158)]
+                              +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119)
+                                 +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119], functions=[sum((ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158)]
+                                    +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16, d_year#119, (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158]
+                                       +- HashJoin Inner, [c_customer_sk#0] = [ws_bill_customer_sk#83], RuntimeFilter #10: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk, computes on build: (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158 (16 B -> 8 B a row)
+                                          :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9, c_preferred_cust_flag#10, c_birth_country#14, c_login#15, c_email_address#16], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+                                          +- BroadcastExchange
+                                             +- Project [ws_bill_customer_sk#83, d_year#119, (ws_ext_list_price#104 - ws_ext_discount_amt#101) AS (ws_ext_list_price#104 - ws_ext_discount_amt#101)#4611686018427388158]
+                                                +- Project [ws_bill_customer_sk#83, ws_ext_discount_amt#101, ws_ext_list_price#104, d_year#119]
+                                                   +- HashJoin Inner, [ws_sold_date_sk#79] = [d_date_sk#113], RuntimeFilter #9: ws_sold_date_sk#79 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                                      :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#79, ws_bill_customer_sk#83, ws_ext_discount_amt#101, ws_ext_list_price#104], PushedFilters: [(isnotnull(ws_bill_customer_sk#83) and isnotnull(ws_sold_date_sk#79))]
+                                                      +- BroadcastExchange
+                                                         +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [((d_year#47 == 2001) and isnotnull(d_date_sk#41))] (ids +72)

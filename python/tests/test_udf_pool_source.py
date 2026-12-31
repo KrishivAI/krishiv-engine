@@ -172,9 +172,9 @@ FILTERS = [["EqualTo", ["a"], 1], ["GreaterThan", ["a"], 0]]
 
 
 def test_plan_reports_the_filters_the_reader_took() -> None:
-    assert _plan(TakesFirst([]), _request(FILTERS, pushdown=True))[0] == {"pushed": [0]}
-    assert _plan(TakesFirst([]), _request(pushdown=True))[0] == {"pushed": []}
-    assert _plan(Reader([]), _request(FILTERS))[0] == {"pushed": []}
+    assert _plan(TakesFirst([]), _request(FILTERS, pushdown=True))[0] == {"pushed": [0], "count": 1}
+    assert _plan(TakesFirst([]), _request(pushdown=True))[0] == {"pushed": [], "count": 1}
+    assert _plan(Reader([]), _request(FILTERS))[0] == {"pushed": [], "count": 1}
 
 
 def test_plan_offers_nothing_to_a_pyspark_without_push_filters(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,17 +200,27 @@ def test_plan_failures_name_their_step(reader: Any, request_: dict[str, Any], st
     assert raised.value.step == step
 
 
-def _read(reader: Any, limit: int = 1 << 20, schema: Any = SCHEMA) -> list[Any]:
-    source = Source(options={})
-    function = pickle.dumps((reader, source))
-    planned = pickle.dumps((function, [pickle.dumps(kds.InputPartition(None))]))
-    fd = os.memfd_create("test-source", os.MFD_CLOEXEC)
-    try:
-        length = steps.read(planned, {"schema": schema.json(), "max": limit, "max_rows": 2}, fd)
-        with pa.ipc.open_stream(os.pread(fd, length, 0)) as stream:
-            return stream.read_all().to_pylist()
-    finally:
-        os.close(fd)
+def _pieces(planned: bytes, count: int) -> list[bytes]:
+    """The pickled reader and partitions of a plan's answer: what the server cuts by the table of lengths."""
+    table = 8 * (count + 1)
+    out, at = [], table
+    for i in range(0, table, 8):
+        length = int.from_bytes(planned[i : i + 8], "little")
+        out.append(planned[at : at + length])
+        at += length
+    assert at == len(planned)
+    return out
+
+
+def _reading(reader: Any, schema: Any = SCHEMA) -> tuple[bytes, dict[str, Any]]:
+    """The blob and the request of a ``read`` step for the only partition of ``reader``."""
+    function = pickle.dumps((reader, Source(options={})))
+    request = {"schema": schema.json(), "max_rows": 2, "reader": len(function)}
+    return function + pickle.dumps(kds.InputPartition(None)), request
+
+
+def _read(reader: Any, schema: Any = SCHEMA) -> list[Any]:
+    return [row for batch in steps.read(*_reading(reader, schema)) for row in batch.to_pylist()]
 
 
 def _arrow(values: list[Any], name: str = "a", kind: Any = None) -> Any:
@@ -278,12 +288,30 @@ def test_read_checks_every_batch_not_only_the_first() -> None:
     assert raised.value.getCondition() == "DATA_SOURCE_INVALID_RETURN_TYPE"
 
 
-def test_read_stops_over_the_limit() -> None:
-    with pytest.raises(steps.SourceLimitError):
-        _read(Reader([(1,)]), limit=1)
-    # An empty read is still a schema and an end marker.
-    with pytest.raises(steps.SourceLimitError):
-        _read(Reader([]), limit=1)
+ASKED: list[int] = []
+
+
+class Endless(Reader):
+    def read(self, partition: Any) -> Any:
+        for n in range(1_000_000):
+            ASKED.append(n)
+            yield _arrow([n])
+
+
+def test_read_asks_the_source_for_one_batch_at_a_time() -> None:
+    ASKED.clear()
+    batches = steps.read(*_reading(Endless()))
+    assert next(batches).to_pylist() == [{"a": 0}]
+    # The first batch, and at most one looked at ahead of it.
+    assert len(ASKED) <= 2
+
+
+def test_plan_sends_each_partition_on_its_own() -> None:
+    given = [kds.InputPartition("x" * n) for n in (1, 1000, 10)]
+    answer, planned = _plan(Reader([], partitions=given))
+    assert answer["count"] == 3
+    _, *partitions = _pieces(planned, 3)
+    assert [pickle.loads(p).value for p in partitions] == [p.value for p in given]
 
 
 # ---- the worker's `source` message
@@ -346,28 +374,48 @@ def test_the_worker_creates_a_source(pair: tuple[socket.socket, socket.socket]) 
 def test_the_worker_plans_and_reads(pair: tuple[socket.socket, socket.socket]) -> None:
     server, worker = pair
     source = Source(options={})
-    source.reader_of = Reader([(1,)])
-    _, planned = steps.plan(pickle.dumps(source), _request())
+    source.reader_of = Reader([(1,), (2,), (3,)])
+    answer, planned = steps.plan(pickle.dumps(source), _request())
+    function, partition = _pieces(planned, answer["count"])
     _load(server, Source)
     _step(server, "plan", pickle.dumps(source), _request())
-    _step(server, "read", planned, {"schema": SCHEMA_JSON, "max": 1 << 20, "max_rows": 2})
-    plan_answer, read_answer = _answers(server, worker)[-2:]
+    _step(server, "read", function + partition, {"schema": SCHEMA_JSON, "max_rows": 2, "reader": len(function)})
+    for _ in range(2):  # one for each batch: three rows, two in a batch
+        server.send(b'{"t":"next"}')
+    plan_answer, first, second, done = _answers(server, worker)[-4:]
     assert plan_answer[0]["t"] == "sourced"
-    with pa.ipc.open_stream(read_answer[1]) as stream:
-        assert stream.read_all().to_pylist() == [{"a": 1}]
+    rows = []
+    for msg, held in (first, second):
+        assert msg == {"t": "result", "len": len(held)}
+        with pa.ipc.open_stream(held) as stream:
+            rows.append(stream.read_all().to_pylist())
+    assert rows == [[{"a": 1}, {"a": 2}], [{"a": 3}]]
+    assert done == ({"t": "done"}, b"")
+
+
+def test_the_worker_waits_for_the_server_between_batches(pair: tuple[socket.socket, socket.socket]) -> None:
+    server, worker = pair
+    blob, request = _reading(Reader([(1,), (2,), (3,)]))
+    _load(server, Source)
+    _step(server, "read", blob, request)
+    server.send(b'{"t":"cancel"}')  # not the "next" it waits for
+    kinds = [msg["t"] for msg, _ in _answers(server, worker)][-2:]
+    assert kinds == ["result", "error"]
 
 
 def test_the_worker_reports_each_failure_and_goes_on(pair: tuple[socket.socket, socket.socket]) -> None:
     server, worker = pair
-    over = pickle.dumps((pickle.dumps((Reader([(1,)]), Source(options={}))), [pickle.dumps(kds.InputPartition(None))]))
-    bad = pickle.dumps((pickle.dumps((Reader([3]), Source(options={}))), [pickle.dumps(kds.InputPartition(None))]))
     _load(server, Source)
     _step(server, "create", b"", {"name": "another", "options": []})
-    _step(server, "read", over, {"schema": SCHEMA_JSON, "max": 1, "max_rows": 2})
-    _step(server, "read", bad, {"schema": SCHEMA_JSON, "max": 1 << 20, "max_rows": 2})
-    answers = [msg for msg, _ in _answers(server, worker) if msg["t"] == "error"]
-    assert [a["kind"] for a in answers] == ["python", "limit", "python"]
-    assert (answers[0]["action"], answers[0]["type"]) == steps.CREATE
+    _step(server, "read", *_reading(Reader([3])))
+    blob, request = _reading(Reader([(1,)]))
+    _step(server, "read", blob, request)
+    server.send(b'{"t":"next"}')
+    answers = [msg for msg, _ in _answers(server, worker)]
+    errors = [msg for msg in answers if msg["t"] == "error"]
+    assert [a["kind"] for a in errors] == ["python", "python"]
+    assert (errors[0]["action"], errors[0]["type"]) == steps.CREATE
+    assert [msg["t"] for msg in answers[-2:]] == ["result", "done"]
 
 
 @pytest.mark.parametrize(

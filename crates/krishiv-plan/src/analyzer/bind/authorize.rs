@@ -11,7 +11,7 @@ use super::Bindings;
 /// The name a table is authorized under. A catalog names a temporary table that shadows a stored
 /// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
 /// written for the name a user knows, in the session catalog's `default` namespace.
-pub(super) fn securable_ident(ident: &TableIdent) -> TableIdent {
+pub(in crate::analyzer) fn securable_ident(ident: &TableIdent) -> TableIdent {
     let mut ident = ident.clone();
     if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
     {
