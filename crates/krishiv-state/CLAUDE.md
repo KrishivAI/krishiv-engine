@@ -17,7 +17,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   serde: the manifest's JSON form is krishiv-stream's).
 - `backend.rs`: `StateBackend` (`open(ns, generation, groups, from: &[StateSnapshot])`, the only restore path;
   several snapshots = a rescale: one epoch, disjoint, together covering `groups`, checked by `snapshot::check_sources`;
-  `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
+  `sweep(generation, retained)` -> `SweepReport`; `settled()` waits for the closes of dropped handles) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
 - `key.rs`: `KeyRef` and the key layout `(key_group u16 BE, key)`, window-first `(key_group, window_end_us, key)`;

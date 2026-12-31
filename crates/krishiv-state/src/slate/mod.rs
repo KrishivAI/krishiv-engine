@@ -34,7 +34,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::slatedb::admin::{Admin, CloneBuilder};
@@ -59,6 +59,7 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 use object_store::ObjectStore;
 use object_store::path::Path;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
@@ -188,6 +189,27 @@ pub struct SlateDbBackend {
     simulation: Option<simulation::Simulation>,
     /// What the sweep's collector passes have seen.
     passes: Arc<Mutex<retention::Passes>>,
+    /// The closes of dropped handles.
+    closing: Closing,
+}
+
+/// The tasks that close dropped handles, for [`StateBackend::settled`] to wait for.
+#[derive(Clone, Default)]
+struct Closing(Arc<Mutex<Vec<JoinHandle<()>>>>);
+
+impl Closing {
+    fn add(&self, task: JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // A query that never waits must not collect them.
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    async fn wait(&self) {
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        // A close that failed or panicked has stopped too.
+        drop(futures::future::join_all(tasks).await);
+    }
 }
 
 impl fmt::Debug for SlateDbBackend {
@@ -223,6 +245,7 @@ impl SlateDbBackend {
             #[cfg(feature = "test-store")]
             simulation: None,
             passes: Arc::default(),
+            closing: Closing::default(),
         }
     }
 
@@ -448,6 +471,7 @@ impl SlateDbBackend {
             invalid: None,
             broken: None,
             closed: false,
+            closing: self.closing.clone(),
         }))
     }
 }
@@ -563,6 +587,10 @@ impl StateBackend for SlateDbBackend {
         retained: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<SweepReport>> {
         self.sweep_instances(generation, retained).boxed()
+    }
+
+    fn settled(&self) -> BoxFuture<'_, ()> {
+        self.closing.wait().boxed()
     }
 }
 
@@ -720,6 +748,8 @@ struct SlateDbHandle {
     broken: Option<String>,
     /// Whether `close` ran, so that the drop does nothing.
     closed: bool,
+    /// Where the drop leaves its close.
+    closing: Closing,
 }
 
 impl fmt::Debug for SlateDbHandle {
@@ -741,7 +771,8 @@ impl Drop for SlateDbHandle {
         }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let db = self.db.clone();
-            drop(rt.spawn(async move { drop(db.close().await) }));
+            self.closing
+                .add(rt.spawn(async move { drop(db.close().await) }));
         }
     }
 }

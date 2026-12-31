@@ -55,6 +55,12 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         generation: u32,
         retained: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<SweepReport>>;
+
+    /// Waits until the handles dropped so far have stopped their background work, so that nothing of theirs still
+    /// writes to the state's folder. A handle that is still open is not waited for.
+    fn settled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// What one [`StateBackend::sweep`] did.
@@ -118,7 +124,7 @@ pub trait StateHandle: Send {
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
 
     /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
-    /// lost. Dropping a handle closes it too, without waiting.
+    /// lost. Dropping a handle closes it too, without waiting; [`StateBackend::settled`] waits for it.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
         drop(self);
         Box::pin(std::future::ready(()))

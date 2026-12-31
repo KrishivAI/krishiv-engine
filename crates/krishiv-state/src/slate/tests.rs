@@ -1014,3 +1014,28 @@ fn the_compactor_and_its_worker_poll_at_the_short_interval() {
     assert_eq!(compactor.poll_interval, COMPACTOR_POLL);
     assert_eq!(worker.compactions_poll_interval, COMPACTOR_POLL);
 }
+
+/// Whoever deletes the state's folder after a run must not meet a file the closing instance still writes.
+#[tokio::test]
+async fn a_dropped_handle_has_stopped_once_the_backend_settled() {
+    let b = backend();
+    let mut h = b
+        .open(&ns(), 1, 0..16, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    h.commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let running = || {
+        let tasks = b.closing.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.iter().filter(|task| !task.is_finished()).count()
+    };
+    drop(h);
+    // The drop does not wait: this runtime has one thread, so the close has not begun.
+    assert_eq!(running(), 1);
+    let closing = b.closing.0.lock().unwrap_or_else(PoisonError::into_inner)[0].abort_handle();
+    b.clone().settled().await;
+    assert!(closing.is_finished());
+    assert_eq!(running(), 0);
+}
