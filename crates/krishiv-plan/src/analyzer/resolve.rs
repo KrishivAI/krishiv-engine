@@ -525,6 +525,7 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
                 | PlanNode::CoGroupMap { output, .. }
                 | PlanNode::PythonTableFunction { output, .. }
                 | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
+                PlanNode::StatefulMap(m) => m.output.iter().for_each(&mut bump),
                 PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
                 PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
                 // The `exists` column is defined by the join alone: an
@@ -1286,6 +1287,7 @@ impl Resolver<'_> {
                 udf,
                 output,
             } => self.group_map(o, input, keys, udf, output, env),
+            PlanNode::StatefulMap(m) => self.stateful_map(o, m, env),
             PlanNode::CoGroupMap {
                 left,
                 right,
@@ -1522,6 +1524,7 @@ impl Resolver<'_> {
             // `python_relations`.
             | PlanNode::MapPartitions { .. }
             | PlanNode::GroupMap { .. }
+            | PlanNode::StatefulMap(_)
             | PlanNode::CoGroupMap { .. } => Err(unsupported("a plan shape", o)),
             // Built by no front end yet (UDTFs, P3-T014).
             PlanNode::PythonTableFunction { .. } => Err(unsupported(

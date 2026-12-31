@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use krishiv_types::DataType;
 
+use crate::analyzer::OutputMode;
 use crate::{Builtin, FunctionId, FunctionKind, Literal, ResolvedFunction};
 
 fn bound(id: u64, name: &str) -> BoundColumn {
@@ -735,6 +736,22 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 }),
             ),
             (
+                "stateful-map",
+                stateful(false, crate::TimeMode::None, OutputMode::Append),
+            ),
+            (
+                "stateful-map-initial",
+                stateful(true, crate::TimeMode::None, OutputMode::Append),
+            ),
+            (
+                "stateful-map-time",
+                stateful(false, crate::TimeMode::EventTime, OutputMode::Append),
+            ),
+            (
+                "stateful-map-mode",
+                stateful(false, crate::TimeMode::None, OutputMode::Update),
+            ),
+            (
                 "python-table-function",
                 node(PlanNode::PythonTableFunction {
                     args: vec![lit(1)],
@@ -785,6 +802,23 @@ fn every_node_and_expression_form_hashes_distinctly() {
             panic!("{name} hashes like {other}");
         }
     }
+}
+
+/// A `transformWithState` over `base()`, with `base()` as its initial state if `initial`.
+fn stateful(initial: bool, time: crate::TimeMode, output_mode: OutputMode) -> LogicalPlan {
+    let input = Arc::new(scan(&[1], &["a"]));
+    LogicalPlan::new(PlanNode::StatefulMap(Box::new(crate::StatefulMap {
+        input: Arc::clone(&input),
+        keys: vec![rcol(1, "a")],
+        initial_state: initial.then(|| crate::InitialState {
+            input,
+            keys: vec![rcol(1, "a")],
+        }),
+        udf: py(crate::PythonEvalType::TransformWithStatePandas),
+        output: vec![bound(2, "x")],
+        output_mode,
+        kind: crate::StatefulKind::TransformWithState(time),
+    })))
 }
 
 /// A Python UDF reference of a relation node.

@@ -14,11 +14,12 @@ use super::dsl::{c, f};
 use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisContext, AnalysisError, AnalyzedPlan, Analyzer as _, CachingAnalyzer, DefaultAnalyzer,
-    MemoryCatalog, ResolutionConf, TableColumn,
+    MemoryCatalog, OutputMode, ResolutionConf, TableColumn,
 };
 use crate::{
-    AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, Origin, Plan,
-    PlanNode, PythonEvalType, PythonUdfRef, ReadSource, ResolvedExpr,
+    AttrId, BoundColumn, Expr, ExprNode, GroupStateTimeout, InitialState, JoinCondition, JoinKind,
+    LogicalPlan, Origin, Plan, PlanNode, PythonEvalType, PythonUdfRef, ReadSource, ResolvedExpr,
+    StatefulKind, StatefulMap, TimeMode,
 };
 
 fn ctx() -> AnalysisContext {
@@ -105,6 +106,41 @@ fn cogroup(deterministic: bool) -> Arc<LogicalPlan> {
         udf: udf(PythonEvalType::CogroupedMapArrow, deterministic),
         output: declared(),
     }))
+}
+
+/// `t` grouped by `k`, with an initial state `u` grouped by `initial_key` if given.
+fn stateful(
+    kind: StatefulKind,
+    initial_key: Option<&str>,
+    deterministic: bool,
+) -> Arc<LogicalPlan> {
+    let eval_type = match kind {
+        StatefulKind::GroupState { .. } => PythonEvalType::GroupedMapPandasWithState,
+        StatefulKind::TransformWithState(_) => PythonEvalType::TransformWithStateRow,
+    };
+    Arc::new(LogicalPlan::new(PlanNode::StatefulMap(Box::new(
+        StatefulMap {
+            input: read("t"),
+            keys: vec![Arc::new(c("k"))],
+            initial_state: initial_key.map(|k| InitialState {
+                input: read("u"),
+                keys: vec![Arc::new(c(k))],
+            }),
+            udf: udf(eval_type, deterministic),
+            output: declared(),
+            output_mode: OutputMode::Append,
+            kind,
+        },
+    ))))
+}
+
+fn group_state() -> StatefulKind {
+    StatefulKind::GroupState {
+        state: DataType::Struct(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("n", DataType::Long, true),
+        ])),
+        timeout: GroupStateTimeout::None,
+    }
 }
 
 fn analyze(root: Arc<LogicalPlan>) -> Result<AnalyzedPlan, AnalysisError> {
@@ -300,6 +336,49 @@ fn a_cogroup_key_binds_over_its_own_side_only() {
     }));
     let e = analyze(root).unwrap_err();
     assert!(class(&e).starts_with("UNRESOLVED_COLUMN"), "{}", e.error);
+}
+
+#[test]
+fn a_stateful_map_binds_its_keys_and_its_initial_states() {
+    let tws = || StatefulKind::TransformWithState(TimeMode::None);
+    let a = analyze(stateful(tws(), Some("k2"), true)).unwrap();
+    let PlanNode::StatefulMap(m) = &a.plan.root().node else {
+        panic!("{}", a.plan)
+    };
+    assert!(a.plan.root().is_resolved());
+    assert_eq!(m.keys().count(), 2);
+    let initial = m.initial_state.as_ref().unwrap();
+    for (side, key) in [(&m.input, &m.keys[0]), (&initial.input, &initial.keys[0])] {
+        let ExprNode::Resolved(ResolvedExpr::Column(k)) = &key.node else {
+            panic!("{key:?}")
+        };
+        let out = side.resolved_output().unwrap();
+        assert!(out.iter().any(|c| c.id == k.id), "{}", a.plan);
+    }
+    assert_eq!(shape(&a).len(), 2);
+    let mut all = ids(a.plan.root());
+    let n = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), n, "{all:?}");
+    // The initial state's key cannot see the input.
+    let e = analyze(stateful(tws(), Some("v"), true)).unwrap_err();
+    assert!(class(&e).starts_with("UNRESOLVED_COLUMN"), "{}", e.error);
+}
+
+#[test]
+fn a_nondeterministic_stateful_map_is_refused_at_analysis() {
+    let tws = StatefulKind::TransformWithState(TimeMode::None);
+    for (kind, initial, shown) in [
+        (group_state(), None, r#""f(k, v)", "k", "x", "y""#),
+        (tws, Some("k2"), r#""f(k, v, k2)", "x", "y""#),
+    ] {
+        assert!(analyze(stateful(kind.clone(), initial, true)).is_ok());
+        let e = analyze(stateful(kind, initial, false)).unwrap_err();
+        assert_eq!(class(&e), "INVALID_NON_DETERMINISTIC_EXPRESSIONS");
+        let text = e.error.to_string();
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
 }
 
 fn distinct_ids(a: &AnalyzedPlan) -> usize {

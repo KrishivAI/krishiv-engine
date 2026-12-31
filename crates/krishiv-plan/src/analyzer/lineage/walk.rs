@@ -658,6 +658,17 @@ impl<'a> Walker<'a> {
                 let value = self.opaque(rows.iter().map(|(_, i)| i));
                 self.opaque_columns(output, &value, offset)
             }
+            PlanNode::StatefulMap(m) => {
+                let mut rows = self.plan(&m.input, offset)?.to_vec();
+                if let Some(i) = &m.initial_state {
+                    rows.extend(self.plan(&i.input, offset)?.iter().cloned());
+                }
+                for k in m.keys() {
+                    self.filter_by(FilterKind::GroupBy, k, offset)?;
+                }
+                let value = self.opaque(rows.iter().map(|(_, i)| i));
+                self.opaque_columns(&m.output, &value, offset)
+            }
             PlanNode::CoGroupMap {
                 left,
                 right,

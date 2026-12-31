@@ -848,6 +848,27 @@ impl Encoder {
         self.out.extend_from_slice(&digest.to_le_bytes());
     }
 
+    /// A stateful map, out of line so [`Self::plan_body`] keeps its frame:
+    /// it recurses once per level.
+    #[inline(never)]
+    fn stateful_map(&mut self, m: &crate::StatefulMap, bias: u64) {
+        self.tag("StatefulMap");
+        self.exprs(&m.keys, bias);
+        self.flag(m.initial_state.is_some());
+        self.python_udf(&m.udf, &m.output, bias);
+        self.text(m.output_mode.name());
+        self.text(m.kind.name());
+        self.text(m.kind.time_name());
+        if let crate::StatefulKind::GroupState { state, .. } = &m.kind {
+            self.data_type(state);
+        }
+        self.plan(&m.input, bias);
+        if let Some(i) = &m.initial_state {
+            self.exprs(&i.keys, bias);
+            self.plan(&i.input, bias);
+        }
+    }
+
     fn plan_body(&mut self, plan: &LogicalPlan, bias: u64) {
         match &plan.node {
             PlanNode::Read(s) => {
@@ -1360,6 +1381,7 @@ impl Encoder {
                 self.python_udf(udf, output, bias);
                 self.plan(input, bias);
             }
+            PlanNode::StatefulMap(m) => self.stateful_map(m, bias),
             PlanNode::CoGroupMap {
                 left,
                 right,

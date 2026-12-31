@@ -112,13 +112,28 @@ impl Labels {
 
 /// `Debug` of `node` named `name`: `body(f, name)` prints its fields, with
 /// the name labelled when the node is shared; a shared node already printed
-/// prints as a back reference.
+/// prints as a back reference. `body` recurses once per level, so all other
+/// work is in [`shown`]: this frame must stay small for a plan at
+/// [`crate::MAX_DEPTH`] to print on a 2 MiB stack (`tests::depth`).
 pub(crate) fn debug(
     node: Node<'_>,
     f: &mut Formatter<'_>,
     name: &str,
     body: impl FnOnce(&mut Formatter<'_>, &str) -> fmt::Result,
 ) -> fmt::Result {
+    let (label, again, _reset) = shown(node, name);
+    let name = label.as_deref().unwrap_or(name);
+    if again {
+        return f.write_str(name);
+    }
+    body(f, name)
+}
+
+/// What [`debug`] prints for `node`: its labelled name when it is shared, and
+/// whether that is all (it was printed above). The outermost call also gets
+/// the guard that clears the labels.
+#[inline(never)]
+fn shown(node: Node<'_>, name: &str) -> (Option<String>, bool, Option<Reset<Labels>>) {
     let outermost = SHOWN.with_borrow_mut(|s| {
         let start = s.is_none();
         if start {
@@ -126,15 +141,19 @@ pub(crate) fn debug(
         }
         start
     });
-    let _reset = outermost.then(|| Reset(&SHOWN));
+    let reset = outermost.then(|| Reset(&SHOWN));
     let label = SHOWN.with_borrow_mut(|s| {
         let labels = s.as_mut()?;
         let id = *labels.ids.get(&node.key())?;
         Some((id, labels.printed.insert(node.key())))
     });
     match label {
-        None => body(f, name),
-        Some((id, true)) => body(f, &format!("{name} #{id}")),
-        Some((id, false)) => write!(f, "{name} #{id} (shared, printed above)"),
+        None => (None, false, reset),
+        Some((id, true)) => (Some(format!("{name} #{id}")), false, reset),
+        Some((id, false)) => (
+            Some(format!("{name} #{id} (shared, printed above)")),
+            true,
+            reset,
+        ),
     }
 }

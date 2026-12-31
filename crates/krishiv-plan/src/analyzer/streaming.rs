@@ -17,6 +17,8 @@
 //!
 //! - The plan has no watermark yet, so a streaming aggregate in append mode and an outer or semi join of two streams
 //!   are always refused, as Spark refuses them without `withWatermark`.
+//! - For the same reason `applyInPandasWithState` with an event-time timeout is always refused. Spark also refuses, in
+//!   every mode, a stateful operator above one; that needs a rule here once the plan has a watermark.
 //! - `DataFrame.distinct()` and `dropDuplicates` are Spark's `Deduplicate`, which appends without a watermark. Here
 //!   they are [`PlanNode::Distinct`] or an aggregate, which follow the rules of SQL's `SELECT DISTINCT` until streaming
 //!   deduplication has its own node.
@@ -36,8 +38,8 @@ use super::bind::unsupported;
 use super::exprs::{builtin_name, pretty};
 use crate::walk::{Node, PtrMap, visit_distinct};
 use crate::{
-    BoundColumn, Expr, ExprNode, JoinKind, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    Scan, SetOperation, StreamScan, WindowSpecRef,
+    BoundColumn, Expr, ExprNode, GroupStateTimeout, JoinKind, LogicalPlan, Origin, PlanNode,
+    ReadSource, ResolvedExpr, Scan, SetOperation, StatefulKind, StreamScan, WindowSpecRef,
 };
 
 /// How a streaming query writes its result to the sink (Spark's `OutputMode`).
@@ -145,6 +147,12 @@ pub fn check_streaming(
                 plan.origin,
             ));
         }
+        if facts.get(plan).group_states > 1 {
+            return Err(refused(
+                "Multiple applyInPandasWithStates are not supported on a streaming DataFrames/Datasets",
+                plan.origin,
+            ));
+        }
         if rules.avro_state {
             facts.check_avro_state(plan)?;
         }
@@ -153,6 +161,7 @@ pub fn check_streaming(
     for node in &facts.bottom_up {
         if rules.unsupported_operations {
             facts.check_node(node, mode)?;
+            facts.check_group_state(node, facts.get(plan).grouped, mode)?;
             check_row_ids(node)?;
         }
         facts.check_allowed(node)?;
@@ -206,6 +215,8 @@ struct Fact {
     aggregate: bool,
     /// An aggregate over a stream, or a `DISTINCT` of one.
     grouped: bool,
+    /// How many `applyInPandasWithState`s over a stream, a shared one once per use.
+    group_states: u32,
 }
 
 /// The facts of every relation of a plan, and the order Spark checks them in.
@@ -244,6 +255,7 @@ impl<'a> Facts<'a> {
                 fact.stream |= child.stream;
                 fact.aggregate |= child.aggregate;
                 fact.grouped |= child.grouped;
+                fact.group_states = fact.group_states.saturating_add(child.group_states);
             });
             match &p.node {
                 PlanNode::StreamScan(_) => fact.stream = true,
@@ -254,6 +266,8 @@ impl<'a> Facts<'a> {
                     });
                     if let Some(def) = def {
                         fact = facts.get(def);
+                        // Counted at the definition, as Spark's reference is a leaf.
+                        fact.group_states = 0;
                     }
                 }
                 PlanNode::Aggregate { .. } if fact.stream => {
@@ -261,6 +275,11 @@ impl<'a> Facts<'a> {
                     fact.grouped = true;
                 }
                 PlanNode::Distinct { .. } if fact.stream => fact.grouped = true,
+                PlanNode::StatefulMap(m)
+                    if fact.stream && matches!(m.kind, StatefulKind::GroupState { .. }) =>
+                {
+                    fact.group_states = fact.group_states.saturating_add(1);
+                }
                 _ => {}
             }
             facts.of.insert(std::ptr::from_ref(p), fact);
@@ -280,7 +299,8 @@ impl<'a> Facts<'a> {
         self.get(p).stream
     }
 
-    /// The stateful operator `p` is, by the name Spark's state-format refusal gives it.
+    /// The stateful operator `p` is, by the name Spark's state-format refusal gives it (it has none for
+    /// `transformWithState`, which it allows).
     fn stateful(&self, p: &LogicalPlan) -> Option<&'static str> {
         match &p.node {
             PlanNode::Aggregate { .. } if self.streams(p) => Some("aggregation"),
@@ -288,12 +308,20 @@ impl<'a> Facts<'a> {
             PlanNode::Join { left, right, .. } if self.streams(left) && self.streams(right) => {
                 Some("join")
             }
+            PlanNode::StatefulMap(m) if self.streams(p) => Some(m.kind.name()),
             _ => None,
         }
     }
 
     fn check_avro_state(&self, root: &LogicalPlan) -> Result<(), AnalysisError> {
-        match first(root, &|p| self.stateful(p).is_some()).and_then(|p| self.stateful(p)) {
+        let refused_format = |p: &LogicalPlan| {
+            let transform = matches!(
+                &p.node,
+                PlanNode::StatefulMap(m) if matches!(m.kind, StatefulKind::TransformWithState(_))
+            );
+            self.stateful(p).filter(|_| !transform)
+        };
+        match first(root, &|p| refused_format(p).is_some()).and_then(refused_format) {
             Some(operator) => Err(refused(
                 format!(
                     "State store encoding format as avro is not supported for operator={operator} used within the \
@@ -383,6 +411,47 @@ impl<'a> Facts<'a> {
                 return Err(window_refusal(exprs, input, &self.bottom_up, p.origin));
             }
             _ => return Ok(()),
+        };
+        Err(refused(msg, p.origin))
+    }
+
+    /// Spark's rules for `applyInPandasWithState`: its own output mode against the query's and its aggregates
+    /// (`aggregated`: the query has one over a stream), then its timeout.
+    fn check_group_state(
+        &self,
+        p: &LogicalPlan,
+        aggregated: bool,
+        mode: OutputMode,
+    ) -> Result<(), AnalysisError> {
+        let PlanNode::StatefulMap(m) = &p.node else {
+            return Ok(());
+        };
+        let StatefulKind::GroupState { timeout, .. } = &m.kind else {
+            return Ok(());
+        };
+        if !self.streams(p) {
+            return Ok(());
+        }
+        let own = m.output_mode;
+        let msg = if !aggregated && own != mode && own != OutputMode::Complete {
+            format!(
+                "applyInPandasWithState in {} mode is not supported with {mode} output mode on a streaming \
+                 DataFrame/Dataset",
+                own.name()
+            )
+        } else if aggregated && own == OutputMode::Update {
+            "applyInPandasWithState in update mode is not supported with aggregation on a streaming DataFrame/Dataset"
+                .to_owned()
+        } else if self.get(p).grouped {
+            "applyInPandasWithState in append mode is not supported after aggregation on a streaming DataFrame/Dataset"
+                .to_owned()
+        } else if *timeout == GroupStateTimeout::EventTime {
+            // There is no watermark in the plan yet.
+            "Watermark must be specified in the query using '[Dataset/DataFrame].withWatermark()' for using event-time \
+             timeout in a applyInPandasWithState. Event-time timeout not supported without watermark."
+                .to_owned()
+        } else {
+            return Ok(());
         };
         Err(refused(msg, p.origin))
     }
@@ -816,6 +885,8 @@ fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {
         | PlanNode::Generate { .. }
         | PlanNode::MapPartitions { .. } => true,
         PlanNode::SetOp { op, .. } => *op == SetOperation::Except,
+        // The initial state is read once, before the first batch.
+        PlanNode::StatefulMap(m) => m.initial_state.as_ref().is_none_or(|i| !streams(&i.input)),
         PlanNode::Window { .. } => is_session_step(p),
         PlanNode::Join { right, kind, .. } => match kind {
             JoinKind::Inner

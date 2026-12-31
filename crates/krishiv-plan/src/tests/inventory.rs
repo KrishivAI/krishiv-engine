@@ -74,6 +74,7 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::MapPartitions { .. } => "PlanNode::MapPartitions",
         PlanNode::GroupMap { .. } => "PlanNode::GroupMap",
         PlanNode::CoGroupMap { .. } => "PlanNode::CoGroupMap",
+        PlanNode::StatefulMap(_) => "PlanNode::StatefulMap",
         PlanNode::PythonTableFunction { .. } => "PlanNode::PythonTableFunction",
     });
 }

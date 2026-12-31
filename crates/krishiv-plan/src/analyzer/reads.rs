@@ -323,6 +323,7 @@ impl Walk {
                 | PlanNode::MetricViewRead { .. }
                 | PlanNode::MapPartitions { .. }
                 | PlanNode::GroupMap { .. }
+                | PlanNode::StatefulMap(_)
                 | PlanNode::CoGroupMap { .. }
                 | PlanNode::PythonTableFunction { .. }
                 | PlanNode::Sql { .. }

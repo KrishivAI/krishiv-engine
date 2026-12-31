@@ -13,8 +13,10 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod stateful;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+pub use stateful::{GroupStateTimeout, InitialState, StatefulKind, StatefulMap, TimeMode};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
@@ -740,6 +742,12 @@ pub enum PlanNode {
         /// The declared result columns.
         output: Vec<BoundColumn>,
     },
+    /// `groupBy(keys).transformWithState*` / `applyInPandasWithState`
+    /// (Spark's `TransformWithStateInPySpark`, `FlatMapGroupsInPandasWithState`):
+    /// as [`PlanNode::GroupMap`], and the UDF also reads and writes the state
+    /// kept for each key between the batches of a streaming query, and is
+    /// called for the timers that are due. See [`StatefulMap`].
+    StatefulMap(Box<StatefulMap>),
     /// A Python table function in `FROM` (Spark's resolved `PythonUDTF`
     /// call): `args` over no input, and at most one `TABLE` argument with
     /// its partitioning. Resolved plans only.
@@ -1238,6 +1246,12 @@ impl LogicalPlan {
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
+            PlanNode::StatefulMap(m) => {
+                f(&m.input);
+                if let Some(i) = &m.initial_state {
+                    f(&i.input);
+                }
+            }
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
@@ -1311,6 +1325,12 @@ impl LogicalPlan {
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
+            PlanNode::StatefulMap(m) => {
+                f(&mut m.input);
+                if let Some(i) = &mut m.initial_state {
+                    f(&mut i.input);
+                }
+            }
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
@@ -1440,6 +1460,7 @@ impl LogicalPlan {
             PlanNode::InlineTable { rows, .. } => rows.iter().flatten().for_each(f),
             PlanNode::TableFunction { args, .. } => args.iter().for_each(f),
             PlanNode::GroupMap { keys, .. } => keys.iter().for_each(f),
+            PlanNode::StatefulMap(m) => m.keys().for_each(f),
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1580,6 +1601,7 @@ impl LogicalPlan {
                 args.iter_mut().for_each(f);
             }
             PlanNode::GroupMap { keys, .. } => keys.iter_mut().for_each(f),
+            PlanNode::StatefulMap(m) => m.keys_mut().for_each(f),
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1687,6 +1709,7 @@ impl LogicalPlan {
                     return Some(out);
                 }
                 PlanNode::Range { output, .. } => return Some(vec![output.clone()]),
+                PlanNode::StatefulMap(m) => return Some(m.output.clone()),
                 PlanNode::Scan(crate::Scan { output, .. })
                 | PlanNode::StreamScan(crate::StreamScan { output, .. })
                 | PlanNode::UnionLoop { output, .. }

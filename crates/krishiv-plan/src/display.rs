@@ -708,6 +708,19 @@ impl Display for NodeLine<'_> {
                 write!(f, "GroupMap [{}], {}, ", List(keys), UdfRef(udf))?;
                 columns(f, output)
             }
+            PlanNode::StatefulMap(m) => {
+                write!(f, "StatefulMap [{}], {}, ", List(&m.keys), UdfRef(&m.udf))?;
+                columns(f, &m.output)?;
+                let (kind, time) = (m.kind.name(), m.kind.time_name());
+                write!(f, ", {kind}, {}, {time}", m.output_mode)?;
+                if let crate::StatefulKind::GroupState { state, .. } = &m.kind {
+                    write!(f, ", state {}", state.simple_string())?;
+                }
+                match &m.initial_state {
+                    Some(i) => write!(f, ", initial state by [{}]", List(&i.keys)),
+                    None => Ok(()),
+                }
+            }
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,

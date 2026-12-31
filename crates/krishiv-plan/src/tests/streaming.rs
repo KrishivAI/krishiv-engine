@@ -16,8 +16,9 @@ use crate::analyzer::{
     refuse_kept_for_stream,
 };
 use crate::{
-    AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, Literal, LogicalPlan, Origin,
-    Plan, PlanNode, ReadSource, SetOperation, StreamScan, SubqueryKind,
+    AttrId, BoundColumn, Expr, ExprNode, GroupStateTimeout, InitialState, JoinCondition, JoinKind,
+    Literal, LogicalPlan, Origin, Plan, PlanNode, PythonEvalType, PythonUdfRef, ReadSource,
+    SetOperation, StatefulKind, StatefulMap, StreamScan, SubqueryKind, TimeMode,
 };
 
 fn stream_of(source: ReadSource) -> LogicalPlan {
@@ -437,6 +438,165 @@ fn the_avro_state_format_is_refused_by_operator() {
         text(distinct(rate()))
             .unwrap()
             .contains("operator=distinct")
+    );
+}
+
+fn stateful(input: LogicalPlan, own: OutputMode, kind: StatefulKind) -> StatefulMap {
+    StatefulMap {
+        input: Arc::new(input),
+        keys: vec![Arc::new(c("value"))],
+        initial_state: None,
+        udf: PythonUdfRef {
+            name: "f".to_owned(),
+            version: 1,
+            eval_type: match kind {
+                StatefulKind::GroupState { .. } => PythonEvalType::GroupedMapPandasWithState,
+                StatefulKind::TransformWithState(_) => PythonEvalType::TransformWithStatePandas,
+            },
+            thread_safe: true,
+            deterministic: true,
+        },
+        output: vec![BoundColumn {
+            id: AttrId(80),
+            name: "value".to_owned(),
+            data_type: DataType::Long,
+            nullable: true,
+        }],
+        output_mode: own,
+        kind,
+    }
+}
+
+/// `input.groupBy("value").applyInPandasWithState(..)`.
+fn group_state(input: LogicalPlan, own: OutputMode, timeout: GroupStateTimeout) -> LogicalPlan {
+    let state = DataType::Struct(krishiv_types::StructType::new([
+        krishiv_types::StructField::new("n", DataType::Long, true),
+    ]));
+    let kind = StatefulKind::GroupState { state, timeout };
+    LogicalPlan::new(PlanNode::StatefulMap(Box::new(stateful(input, own, kind))))
+}
+
+/// `input.groupBy("value").transformWithStateInPandas(..)`.
+fn transform(input: LogicalPlan, own: OutputMode) -> LogicalPlan {
+    let kind = StatefulKind::TransformWithState(TimeMode::ProcessingTime);
+    LogicalPlan::new(PlanNode::StatefulMap(Box::new(stateful(input, own, kind))))
+}
+
+/// The conditions of Spark's `UnsupportedOperationChecker` for `FlatMapGroupsInPandasWithState` (4.2.0, L227-236 and
+/// L428-475).
+#[test]
+fn apply_in_pandas_with_state_follows_the_modes_and_the_aggregates() {
+    use GroupStateTimeout::{EventTime, None as Never, ProcessingTime};
+    use OutputMode::{Append, Complete, Update};
+    let one = |own| group_state(rate(), own, Never);
+    starts(one(Append), Append, None);
+    starts(one(Update), Update, None);
+    starts(group_state(rate(), Update, ProcessingTime), Update, None);
+    starts(
+        one(Update),
+        Append,
+        Some(
+            "in update mode is not supported with Append output mode on a streaming DataFrame/Dataset",
+        ),
+    );
+    starts(
+        one(Append),
+        Update,
+        Some(
+            "in append mode is not supported with Update output mode on a streaming DataFrame/Dataset",
+        ),
+    );
+    starts(one(Append), Complete, Some("no streaming aggregations"));
+    starts(counted(one(Append)), Complete, None);
+    starts(
+        counted(one(Update)),
+        Update,
+        Some("in update mode is not supported with aggregation on a streaming DataFrame/Dataset"),
+    );
+    starts(
+        group_state(counted(rate()), Append, Never),
+        Update,
+        Some("in append mode is not supported after aggregation on a streaming DataFrame/Dataset"),
+    );
+    let several = Some("Multiple applyInPandasWithStates are not supported");
+    starts(group_state(one(Append), Append, Never), Append, several);
+    // One shared relation used twice is two operators.
+    let shared = Arc::new(one(Append));
+    let twice = LogicalPlan::new(PlanNode::Union {
+        inputs: vec![Arc::clone(&shared), shared],
+        by_name: false,
+        allow_missing_columns: false,
+    });
+    starts(twice, Append, several);
+    starts(
+        group_state(rate(), Append, EventTime),
+        Append,
+        Some("Event-time timeout not supported without watermark"),
+    );
+}
+
+#[test]
+fn transform_with_state_runs_in_every_mode_but_complete() {
+    use OutputMode::{Append, Complete, Update};
+    for own in [Append, Update] {
+        starts(transform(rate(), own), Append, None);
+        starts(transform(rate(), own), Update, None);
+    }
+    starts(
+        transform(rate(), Append),
+        Complete,
+        Some("no streaming aggregations"),
+    );
+    // A stateful operator over an aggregate is Spark's correctness case.
+    starts(
+        transform(counted(rate()), Append),
+        Update,
+        Some("possible 'correctness' issue"),
+    );
+}
+
+#[test]
+fn the_avro_state_format_is_allowed_for_transform_with_state_only() {
+    let avro = StreamingRules {
+        avro_state: true,
+        ..StreamingRules::default()
+    };
+    let append = OutputMode::Append;
+    assert!(refusal(transform(rate(), append), append, avro).is_none());
+    let e = refusal(
+        group_state(rate(), append, GroupStateTimeout::None),
+        append,
+        avro,
+    )
+    .unwrap();
+    assert!(
+        e.error
+            .message()
+            .contains("operator=applyInPandasWithState"),
+        "{}",
+        e.error
+    );
+}
+
+#[test]
+fn an_initial_state_may_not_stream() {
+    let with = |state: LogicalPlan| {
+        let mut m = stateful(
+            rate(),
+            OutputMode::Append,
+            StatefulKind::TransformWithState(TimeMode::None),
+        );
+        m.initial_state = Some(InitialState {
+            input: Arc::new(state),
+            keys: vec![Arc::new(c("value"))],
+        });
+        LogicalPlan::new(PlanNode::StatefulMap(Box::new(m)))
+    };
+    starts(with(batch()), OutputMode::Append, None);
+    starts(
+        with(rate()),
+        OutputMode::Append,
+        Some("StatefulMap in a streaming query"),
     );
 }
 
