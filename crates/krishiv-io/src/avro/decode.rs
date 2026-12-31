@@ -46,7 +46,6 @@ use bytes::Bytes;
 use krishiv_types::bad_record::BadRecord;
 
 use super::AvroMetadata;
-use super::block_codec;
 use super::options::{AvroOptions, Mode, Rebase};
 use super::row_width::row_width;
 use super::schema::{UnionShape, field_default, null_branch_index, schema_kind, union_shape};
@@ -580,9 +579,10 @@ pub(super) fn node_of(field: &Field, schema: &AvroSchema) -> FormatResult<Node> 
         DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8 => {
             Node::String(StringViewBuilder::new())
         }
-        DataType::BinaryView | DataType::Binary | DataType::LargeBinary => {
-            Node::Binary(BinaryViewBuilder::new())
-        }
+        DataType::BinaryView
+        | DataType::Binary
+        | DataType::LargeBinary
+        | DataType::FixedSizeBinary(_) => Node::Binary(BinaryViewBuilder::new()),
         t @ (DataType::Decimal64(p, s) | DataType::Decimal128(p, s)) => {
             let builder = Decimal128Builder::new()
                 .with_precision_and_scale(*p, *s)
@@ -649,8 +649,18 @@ pub(super) fn node_of(field: &Field, schema: &AvroSchema) -> FormatResult<Node> 
             let (Some(key_field), Some(value_field)) = (key_field, value_field) else {
                 return Err(corrupt("a map column without key and value fields"));
             };
-            let AvroSchema::Map(m) = schema else {
-                return Err(corrupt("a map column of another shape"));
+            let m = match schema {
+                AvroSchema::Map(m) => m,
+                AvroSchema::Array(a) => {
+                    return Ok(Node::List {
+                        values: Box::new(node_of(entries, &a.items)?),
+                        item: Arc::clone(entries),
+                        item_schema: (*a.items).clone(),
+                        offsets: vec![0],
+                        nulls: NullBufferBuilder::new(0),
+                    });
+                }
+                _ => return Err(corrupt("a map column of another shape")),
             };
             let value_schema = (*m.types).clone();
             Node::Map {
@@ -1086,7 +1096,7 @@ pub(super) fn finish_node(node: Node, field: &Field) -> FormatResult<ArrayRef> {
         Node::Float32(mut b) => Arc::new(b.finish()),
         Node::Float64(mut b) => Arc::new(b.finish()),
         Node::String(mut b) => Arc::new(b.finish()),
-        Node::Binary(mut b) => Arc::new(b.finish()),
+        Node::Binary(mut b) => super::iceberg::finish_bytes(b.finish(), field)?,
         Node::Decimal {
             mut builder,
             data_type,
@@ -1125,6 +1135,10 @@ pub(super) fn finish_node(node: Node, field: &Field) -> FormatResult<ArrayRef> {
         } => {
             let values = finish_node(*values, &item)?;
             let offsets = OffsetBuffer::new(offsets.into());
+            // Iceberg stores a map without string keys as an array of entries.
+            if let DataType::Map(entries, _) = field.data_type() {
+                return super::iceberg::finish_map(entries, &values, offsets, nulls.finish());
+            }
             Arc::new(arrow_array::ListArray::new(
                 Arc::clone(&item),
                 offsets,
@@ -1379,10 +1393,7 @@ impl AvroDecoder {
             return Err(corrupt("a block with a bad length"));
         }
         let mut data = raw[data_start..data_end].to_vec();
-        let codec = block_codec(self.meta.codec)?;
-        codec
-            .decompress(&mut data)
-            .map_err(|e| corrupt(format!("an undecodable block: {e}")))?;
+        super::decompress(self.meta.codec, &mut data)?;
         self.open = Some(OpenBlock {
             bytes: data,
             pos: 0,

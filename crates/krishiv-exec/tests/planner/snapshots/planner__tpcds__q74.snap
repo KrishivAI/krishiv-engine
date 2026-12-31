@@ -1,0 +1,74 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [customer_id#149 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [customer_id#149 ASC NULLS FIRST]
+      +- Project [customer_id#149, customer_first_name#150, customer_last_name#151]
+         +- HashJoin Inner, [customer_id#143] = [customer_id#155], residual: (CASE WHEN (year_total#159 > 0.00) THEN (year_total#165 / year_total#159) ELSE CAST(NULL AS DECIMAL(37,20)) END > CASE WHEN (year_total#147 > 0.00) THEN (year_total#153 / year_total#147) ELSE CAST(NULL AS DECIMAL(37,20)) END), RuntimeFilter #11: customer_id#143 -> spark_catalog.default.customer.c_customer_id, RuntimeFilter #12: customer_id#143 -> spark_catalog.default.customer.c_customer_id
+            :- HashJoin Inner, [customer_id#149] = [customer_id#143], RuntimeFilter #5: customer_id#149 -> spark_catalog.default.customer.c_customer_id
+            :  :- Project [customer_id#236 AS customer_id#143, customer_first_name#237 AS customer_first_name#144, customer_last_name#238 AS customer_last_name#145, year_total#240 AS year_total#147] (ids +6)
+            :  :  +- Project [c_customer_id#1 AS customer_id#69, c_first_name#8 AS customer_first_name#70, c_last_name#9 AS customer_last_name#71, sum(ss_net_paid#38)#4611686018427387964 AS year_total#73] (ids +167)
+            :  :     +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47], functions=[sum(ss_net_paid#38)]
+            :  :        +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47)
+            :  :           +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47], functions=[sum(ss_net_paid#38)]
+            :  :              +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, ss_net_paid#38, d_year#47]
+            :  :                 +- HashJoin Inner, [c_customer_sk#0] = [ss_customer_sk#21], RuntimeFilter #2: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk
+            :  :                    :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+            :  :                    +- BroadcastExchange
+            :  :                       +- Project [ss_customer_sk#21, ss_net_paid#38, d_year#47]
+            :  :                          +- HashJoin Inner, [ss_sold_date_sk#18] = [d_date_sk#41], RuntimeFilter #1: ss_sold_date_sk#18 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+            :  :                             :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#18, ss_customer_sk#21, ss_net_paid#38], PushedFilters: [(isnotnull(ss_customer_sk#21) and isnotnull(ss_sold_date_sk#18))]
+            :  :                             +- BroadcastExchange
+            :  :                                +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [(((d_year#47 IN (2001, 2002)) and (d_year#47 == 2002)) and isnotnull(d_date_sk#41))]
+            :  +- BroadcastExchange
+            :     +- Project [customer_id#236 AS customer_id#143, year_total#240 AS year_total#147]
+            :        +- Filter (year_total#73 > 0.00) (ids +167)
+            :           +- Project [c_customer_id#1 AS customer_id#69, sum(ss_net_paid#38)#4611686018427388027 AS year_total#73]
+            :              +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47], functions=[sum(ss_net_paid#38)]
+            :                 +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47)
+            :                    +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#47], functions=[sum(ss_net_paid#38)]
+            :                       +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, ss_net_paid#38, d_year#47]
+            :                          +- HashJoin Inner, [c_customer_sk#0] = [ss_customer_sk#21], RuntimeFilter #4: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk
+            :                             :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+            :                             +- BroadcastExchange
+            :                                +- Project [ss_customer_sk#21, ss_net_paid#38, d_year#47]
+            :                                   +- HashJoin Inner, [ss_sold_date_sk#18] = [d_date_sk#41], RuntimeFilter #3: ss_sold_date_sk#18 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+            :                                      :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#18, ss_customer_sk#21, ss_net_paid#38], PushedFilters: [(isnotnull(ss_customer_sk#21) and isnotnull(ss_sold_date_sk#18))]
+            :                                      +- BroadcastExchange
+            :                                         +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [(((d_year#47 IN (2001, 2002)) and (d_year#47 == 2001)) and isnotnull(d_date_sk#41))]
+            +- BroadcastExchange
+               +- Project [year_total#165, customer_id#155, year_total#159]
+                  +- HashJoin Inner, [customer_id#161] = [customer_id#155], RuntimeFilter #10: customer_id#161 -> spark_catalog.default.customer.c_customer_id
+                     :- Project [customer_id#236 AS customer_id#143, year_total#240 AS year_total#147] (ids +18)
+                     :  +- Project [c_customer_id#1 AS customer_id#69, sum(ws_net_paid#104)#4611686018427388101 AS year_total#73] (ids +167)
+                     :     +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115], functions=[sum(ws_net_paid#104)]
+                     :        +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115)
+                     :           +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115], functions=[sum(ws_net_paid#104)]
+                     :              +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, ws_net_paid#104, d_year#115]
+                     :                 +- HashJoin Inner, [c_customer_sk#0] = [ws_bill_customer_sk#79], RuntimeFilter #7: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk
+                     :                    :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+                     :                    +- BroadcastExchange
+                     :                       +- Project [ws_bill_customer_sk#79, ws_net_paid#104, d_year#115]
+                     :                          +- HashJoin Inner, [ws_sold_date_sk#75] = [d_date_sk#109], RuntimeFilter #6: ws_sold_date_sk#75 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                     :                             :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#75, ws_bill_customer_sk#79, ws_net_paid#104], PushedFilters: [(isnotnull(ws_bill_customer_sk#79) and isnotnull(ws_sold_date_sk#75))]
+                     :                             +- BroadcastExchange
+                     :                                +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [(((d_year#47 IN (2001, 2002)) and (d_year#47 == 2002)) and isnotnull(d_date_sk#41))] (ids +68)
+                     +- BroadcastExchange
+                        +- Project [customer_id#236 AS customer_id#143, year_total#240 AS year_total#147] (ids +12)
+                           +- Project [customer_id#137 AS customer_id#69, year_total#141 AS year_total#73] (ids +167)
+                              +- Filter (year_total#141 > 0.00)
+                                 +- Project [c_customer_id#1 AS customer_id#137, sum(ws_net_paid#104)#4611686018427388175 AS year_total#141]
+                                    +- HashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115], functions=[sum(ws_net_paid#104)]
+                                       +- Exchange hashpartitioning(c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115)
+                                          +- PartialHashAggregate keys=[c_customer_id#1, c_first_name#8, c_last_name#9, d_year#115], functions=[sum(ws_net_paid#104)]
+                                             +- Project [c_customer_id#1, c_first_name#8, c_last_name#9, ws_net_paid#104, d_year#115]
+                                                +- HashJoin Inner, [c_customer_sk#0] = [ws_bill_customer_sk#79], RuntimeFilter #9: c_customer_sk#0 -> spark_catalog.default.customer.c_customer_sk
+                                                   :- Scan spark_catalog.default.customer [c_customer_sk#0, c_customer_id#1, c_first_name#8, c_last_name#9], PushedFilters: [(isnotnull(c_customer_sk#0) and isnotnull(c_customer_id#1))]
+                                                   +- BroadcastExchange
+                                                      +- Project [ws_bill_customer_sk#79, ws_net_paid#104, d_year#115]
+                                                         +- HashJoin Inner, [ws_sold_date_sk#75] = [d_date_sk#109], RuntimeFilter #8: ws_sold_date_sk#75 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                                            :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#75, ws_bill_customer_sk#79, ws_net_paid#104], PushedFilters: [(isnotnull(ws_bill_customer_sk#79) and isnotnull(ws_sold_date_sk#75))]
+                                                            +- BroadcastExchange
+                                                               +- Scan spark_catalog.default.date_dim [d_date_sk#41, d_year#47], PushedFilters: [(((d_year#47 IN (2001, 2002)) and (d_year#47 == 2001)) and isnotnull(d_date_sk#41))] (ids +68)

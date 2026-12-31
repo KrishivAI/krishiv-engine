@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 use super::analysis;
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
-use super::run::{RefreshJob, Refresher, case_sensitive, stored_request};
+use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
 use super::work::OpenWork;
 use crate::DataFrame;
 use crate::rows_reservation::RowsReservation;
@@ -39,6 +39,17 @@ use crate::rows_reservation::RowsReservation;
 pub(super) struct FullRefresher;
 
 impl Refresher for FullRefresher {
+    fn effective(
+        &self,
+        _member: &Member,
+        planned: RefreshKind,
+    ) -> (RefreshKind, Option<&'static str>) {
+        match planned {
+            RefreshKind::Incremental => (RefreshKind::Full, Some("full_recompute_only")),
+            other => (other, None),
+        }
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
         Box::pin(async move {
             let mut work = OpenWork::begin(&job.session.state.runtime, job.run)?;

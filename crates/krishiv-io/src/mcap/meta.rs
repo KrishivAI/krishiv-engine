@@ -20,12 +20,13 @@ use mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 
 use super::check;
 use super::codec::{crc32, crc32_extend};
-use super::decode::check_chunk;
-use super::options::{McapOptions, Table};
+use super::decode::{McapDecoder, check_chunk};
+use super::options::{Decode, McapOptions, Table};
+use super::typed::Typed;
 use crate::error::{FormatError, FormatResult};
-use crate::format::FileMetadata;
-use crate::io::{FileRef, IoContext};
-use crate::request::{ColumnPath, ScalarValue};
+use crate::format::{Decoder, FileMetadata, Step};
+use crate::io::{ByteRange, FileRef, IoContext};
+use crate::request::{ColumnPath, ScalarValue, ScanRequest};
 use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// The bytes fetched at once while reading the summary.
@@ -261,6 +262,8 @@ pub(crate) struct McapMetadata {
     pub attachments: Option<Vec<AttachmentIndex>>,
     /// The metadata indexes, when the summary lists every metadata record.
     pub metadata: Option<Vec<MetadataIndex>>,
+    /// How payloads decode under `decode=typed`.
+    pub typed: Option<Typed>,
 }
 
 impl FileMetadata for McapMetadata {
@@ -338,6 +341,7 @@ impl FileMetadata for McapMetadata {
                 .as_ref()
                 .map_or(0, |m| m.iter().map(metadata).sum())
             + self.arrow.fields().len() * 64
+            + self.typed.as_ref().map_or(0, Typed::heap_size)
     }
 
     fn unit_count(&self) -> Option<u64> {
@@ -375,6 +379,25 @@ pub(crate) fn envelope_fields() -> Vec<Field> {
     ]
 }
 
+/// The channel's schema columns (`includeSchema`).
+fn schema_fields() -> [Field; 2] {
+    [
+        Field::new("schema_encoding", DataType::Utf8, true),
+        Field::new("schema_data", DataType::Binary, true),
+    ]
+}
+
+/// The schema of a typed messages read: the envelope (with the channel's
+/// schema columns when `include_schema`), then `message`.
+pub(crate) fn typed_schema(typed: &Typed, include_schema: bool) -> SchemaRef {
+    let mut f = envelope_fields();
+    if include_schema {
+        f.extend(schema_fields());
+    }
+    f.push(Field::new("message", typed.arrow_type(), true));
+    Arc::new(Schema::new(f))
+}
+
 /// The schema of `table` (for messages, the envelope schema, with the
 /// channel's schema columns when `include_schema`).
 pub(crate) fn table_schema(table: Table, include_schema: bool) -> SchemaRef {
@@ -383,8 +406,7 @@ pub(crate) fn table_schema(table: Table, include_schema: bool) -> SchemaRef {
             let mut f = envelope_fields();
             f.push(Field::new("payload", DataType::Binary, true));
             if include_schema {
-                f.push(Field::new("schema_encoding", DataType::Utf8, true));
-                f.push(Field::new("schema_data", DataType::Binary, true));
+                f.extend(schema_fields());
             }
             f
         }
@@ -1193,8 +1215,34 @@ pub(crate) async fn read_meta(
         ));
     }
     let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
+    let typed = match opts.decode {
+        Decode::Envelope => None,
+        Decode::Typed => {
+            let scanned;
+            // Holds the scanned catalog's memory until the type is built from it.
+            let _scanned_mem;
+            let from = if catalog_complete {
+                &catalog
+            } else {
+                (scanned, _scanned_mem) = scan_catalog(io, file, opts).await?;
+                &scanned
+            };
+            // A schema past the limit is refused with the message that names it, then the parse
+            // (many times the size of the schema) is reserved.
+            Typed::refuse_oversized(from, opts)?;
+            let mut parse_mem = io.reservation();
+            io.resize_reservation(&mut parse_mem, Typed::build_bytes(from, opts))
+                .await?;
+            let typed = Typed::of(from, opts)?;
+            drop(parse_mem);
+            Some(typed)
+        }
+    };
     drop(units_mem);
-    let arrow = table_schema(opts.table, opts.include_schema);
+    let arrow = match &typed {
+        None => table_schema(opts.table, opts.include_schema),
+        Some(t) => typed_schema(t, opts.include_schema),
+    };
     Ok(McapMetadata {
         size: file.size,
         opts: opts.clone(),
@@ -1208,7 +1256,86 @@ pub(crate) async fn read_meta(
         count,
         attachments,
         metadata,
+        typed,
     })
+}
+
+/// The channels and schemas of a file whose summary does not list them all:
+/// a read of the whole file (one chunk at a time, as a linear scan).
+/// Returns it with the reservation of the memory it holds.
+async fn scan_catalog(
+    io: &IoContext,
+    file: &FileRef,
+    opts: &McapOptions,
+) -> FormatResult<(Catalog, Option<Reservation>)> {
+    // The schemas table: a linear read of it keeps the schemas' data,
+    // which the typed decoders are built from.
+    let scan_opts = McapOptions {
+        decode: Decode::Envelope,
+        table: Table::Schemas,
+        topics: None,
+        start: None,
+        end: None,
+        message_schema: None,
+        ..opts.clone()
+    };
+    // A linear read needs none of the summary: the metadata of one is
+    // built here, so the summary already read (and reserved) by the caller
+    // is not read and reserved a second time.
+    let meta = Arc::new(McapMetadata {
+        size: file.size,
+        opts: scan_opts,
+        arrow: table_schema(Table::Schemas, false),
+        summary: None,
+        catalog: Catalog::default(),
+        catalog_complete: false,
+        indexed: false,
+        chunks: Vec::new(),
+        index_counts: None,
+        count: None,
+        attachments: None,
+        metadata: None,
+        typed: None,
+    });
+    let req = ScanRequest::all(Arc::clone(&meta.arrow));
+    let units = super::plan_units(&meta, &ByteRange::whole(file.size), &req);
+    let mut d = McapDecoder::new(&meta, &units, &req)?;
+    d.catalog_only();
+    // What the decoder holds and builds, and what is fetched for it.
+    let mut mem = io.reservation();
+    loop {
+        match d.step()? {
+            Step::NeedData(ranges) if ranges.is_empty() => {
+                let want = d.buffered_bytes().saturating_add(d.working_bytes());
+                io.resize_reservation(&mut mem, want).await?;
+                d.push(Vec::new())?;
+            }
+            Step::NeedData(ranges) => {
+                let incoming = ranges
+                    .iter()
+                    .map(|r| usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
+                    .fold(0_usize, usize::saturating_add);
+                let want = d
+                    .buffered_bytes()
+                    .saturating_add(d.working_bytes())
+                    .saturating_add(incoming);
+                io.resize_reservation(&mut mem, want).await?;
+                let mut got = Vec::with_capacity(ranges.len());
+                for r in ranges {
+                    let bytes = fetch(io, file, r.start, r.end).await?;
+                    got.push((r, bytes));
+                }
+                d.push(got)?;
+            }
+            Step::Batch(_) => {}
+            Step::Done => break,
+        }
+    }
+    let catalog = d
+        .scanned()
+        .ok_or_else(|| corrupt_footer("an MCAP file whose channels could not be listed"))?;
+    io.resize_reservation(&mut mem, catalog.heap_size()).await?;
+    Ok((catalog, mem))
 }
 
 /// Whether any two of the records at `(offset, length)` share a byte: two

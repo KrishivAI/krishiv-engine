@@ -137,7 +137,8 @@ pub struct MemberRun {
     /// record does not say.
     pub refresh_kind: Option<RefreshKind>,
     /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
-    /// `decision_full_refresh` or `definition_changed`.
+    /// `decision_full_refresh`, `definition_changed` or `full_recompute_only` (the
+    /// refresher computed a member planned as incremental in full).
     pub refresh_reasons: Vec<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,

@@ -32,13 +32,13 @@ fn file(writer: u8) -> Vec<u8> {
 #[derive(Default)]
 pub(crate) struct Faults {
     /// The PUT lands, then the caller sees "already exists" (its retry after a 5xx).
-    land_then_exists: bool,
+    pub(crate) land_then_exists: bool,
     /// The GET fails with a transient error.
-    get_fails: bool,
+    pub(crate) get_fails: bool,
     /// A PUT to a path that contains this text lands, then the caller sees a transient error.
     pub(crate) lose_answer_of: Option<&'static str>,
     /// A create overwrites, as on a store that ignores `If-None-Match`.
-    ignore_create: bool,
+    pub(crate) ignore_create: bool,
 }
 
 #[derive(Default)]
