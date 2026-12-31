@@ -197,7 +197,7 @@ fn a_flow_that_cannot_make_its_sink_leaves_no_doubt() {
         &Seen::default(),
         None,
     );
-    new.sink = Box::new(|_| Err(internal("no sink")));
+    new.sink = Box::new(|_| Err(internal("no sink".to_string())));
     server.run(new).unwrap_err();
     finish_in(&server.session, RunStatus::Failed);
     let run = run_now(&server.session);
