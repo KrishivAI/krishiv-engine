@@ -144,6 +144,21 @@ impl Resolver<'_> {
         calls
     }
 
+    /// Whether argument `n` of a `DISTINCT` call is a constant that
+    /// `RewriteDistinctAggregates` leaves in place (Spark skips foldable
+    /// children): any argument after the first, so a one-argument
+    /// `count(DISTINCT 0.8)` still distincts its argument.
+    pub(in crate::analyzer) fn constant_distinct_arg(&self, n: usize, a: &Arc<Expr>) -> bool {
+        n >= 1 && self.fold(a, self.ctx.conf.ansi).is_some()
+    }
+
+    /// Whether argument `n` of another aggregate stays in its call (Spark skips the foldable
+    /// children of these too): also a constant the folding has no value for, such as the array
+    /// of percentages of a `percentile`.
+    fn constant_regular_arg(&self, n: usize, a: &Arc<Expr>) -> bool {
+        n >= 1 && (self.foldable(a) || self.constant_distinct_arg(n, a))
+    }
+
     /// Spark's `RewriteDistinctAggregates`: `None` when the aggregate
     /// plans as one (see [`needs_distinct_rewrite`](Self::needs_distinct_rewrite)),
     /// else an `Expand` (one projection per distinct argument set, plus
@@ -162,14 +177,6 @@ impl Resolver<'_> {
     /// counting each distinct argument where the id is its set's (and the
     /// filter passed) and taking the other aggregates' values where the
     /// id is the plain one.
-    /// Whether argument `n` of a `DISTINCT` call is a constant that
-    /// `RewriteDistinctAggregates` leaves in place (Spark skips foldable
-    /// children): any argument after the first, so a one-argument
-    /// `count(DISTINCT 0.8)` still distincts its argument.
-    pub(in crate::analyzer) fn constant_distinct_arg(&self, n: usize, a: &Arc<Expr>) -> bool {
-        n >= 1 && self.fold(a, self.ctx.conf.ansi).is_some()
-    }
-
     pub(in crate::analyzer) fn rewrite_distinct(
         &mut self,
         origin: Origin,
@@ -223,8 +230,8 @@ impl Resolver<'_> {
         }
         // A global aggregate over no rows evaluates each call on an empty
         // group; a regular call becomes `first` of its partial result, which
-        // is NULL there. The count family is coalesced to 0 below, but an
-        // aggregate UDF's empty-group value is unknown at analysis.
+        // is NULL there. A built-in is coalesced to its value over no rows
+        // below, but an aggregate UDF's is unknown at analysis.
         if global
             && regular
                 .iter()
@@ -389,11 +396,15 @@ impl Resolver<'_> {
             ));
         }
         // The other aggregates' arguments that are not plain columns, once
-        // each: evaluated in the plain projection.
+        // each: evaluated in the plain projection. A constant after the first
+        // argument stays in its call, as for the distinct calls: a precision,
+        // a percentage or a delimiter must be a literal there.
         let mut regular_exprs: Vec<(u128, Arc<Expr>)> = Vec::new();
         for &i in &regular {
-            for a in &calls[i].1.args {
-                if matches!(a.node, ExprNode::Resolved(ResolvedExpr::Column(_))) {
+            for (n, a) in calls[i].1.args.iter().enumerate() {
+                if matches!(a.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                    || self.constant_regular_arg(n, a)
+                {
                     continue;
                 }
                 let k = semantic_key(a, &mut memo);
@@ -568,8 +579,7 @@ impl Resolver<'_> {
             let f = &calls[i].1;
             let mut mapped = Vec::with_capacity(f.args.len());
             for (n, a) in f.args.iter().enumerate() {
-                // A `listagg` delimiter and a `mode` tie-break flag must stay foldable literals.
-                if n == 1 && matches!(f.id.name(), "listagg" | "mode") {
+                if self.constant_regular_arg(n, a) {
                     mapped.push(Arc::clone(a));
                     continue;
                 }
@@ -580,7 +590,7 @@ impl Resolver<'_> {
             }
             // A resolved `listagg` holds its ordering keys after its value
             // and delimiter: written again, they are the `WITHIN GROUP`
-            // list. A resolved `mode` encodes its ordering in its arguments.
+            // list.
             let mut call = synth_call_of(f, Vec::new(), f.filter.clone(), origin);
             if let ExprNode::Function(c) = &mut Arc::make_mut(&mut call).node {
                 let keys = if f.id.name() == "listagg" {
@@ -598,6 +608,25 @@ impl Resolver<'_> {
                         nulls: o.nulls,
                     })
                     .collect();
+                // A resolved `percentile_cont` / `percentile_disc` holds its
+                // ordering key, the percentage and whether the order descends;
+                // a `mode` with an order its key and whether that descends
+                // (`mode(x, true)` is resolved as the ascending one).
+                let ordered = match (f.id.name(), mapped.as_slice()) {
+                    ("percentile_cont" | "percentile_disc", [key, percentage, descends, ..]) => {
+                        Some((key, descends, vec![Arc::clone(percentage)]))
+                    }
+                    ("mode", [key, descends]) => Some((key, descends, Vec::new())),
+                    _ => None,
+                };
+                if let Some((key, descends, args)) = ordered {
+                    let key = Arc::clone(key);
+                    c.within_group = vec![match descends.node {
+                        ExprNode::Literal(Literal::Boolean(true)) => SortOrder::desc(key),
+                        _ => SortOrder::asc(key),
+                    }];
+                    mapped = args;
+                }
                 c.args = mapped;
             }
             let b = self.bind(&call, &expand_cx)?;
@@ -687,20 +716,21 @@ impl Resolver<'_> {
                 &r1_cx,
             )?;
             let mut replaced = b.expr;
-            // A global count over no rows is 0, but `first` of the zero
-            // partial rows the second phase sees is NULL: the count family
-            // is coalesced to 0 (a grouped query always has a row per group).
-            if matches!(calls[i].1.id, crate::FunctionId::Registry { .. })
-                && matches!(calls[i].1.id.name(), "count" | "count_if")
+            // Over no rows the second phase sees no partial row, so `first`
+            // is NULL where the call itself may not be: a global aggregate
+            // takes the call's value over no rows instead (a grouped query
+            // always has a row per group; its counts stay typed as before).
+            let f = &calls[i].1;
+            if (global
+                || matches!(
+                    crate::analyzer::exprs::builtin_name(f),
+                    "count" | "count_if"
+                ))
+                && let Some(v) = default_over_no_rows(f, origin)?
             {
                 replaced = self
                     .bind(
-                        &synth_call(
-                            "coalesce",
-                            vec![replaced, Arc::new(Literal::Long(0).into())],
-                            None,
-                            origin,
-                        ),
+                        &synth_call("coalesce", vec![replaced, Arc::new(v.into())], None, origin),
                         &r1_cx,
                     )?
                     .expr;
@@ -1108,4 +1138,62 @@ fn is_mixed_call(
         && f.args
             .iter()
             .any(|a| is_map(a) && !keys.contains(&semantic_key(a, memo)))
+}
+
+/// The bytes of a bitmap aggregate's result (Spark's `BitmapExpressionUtils.NUM_BYTES`).
+const BITMAP_BYTES: usize = 4096;
+
+/// The largest `count_min_sketch` of nothing [`default_over_no_rows`] writes into a plan.
+const MAX_SKETCH_LITERAL: usize = 16 << 20;
+
+/// What the built-in aggregate `f` is over no rows next to a rewritten `DISTINCT` aggregate, when
+/// that is not NULL: Spark's `AggregateFunction.defaultResult`, which `RewriteDistinctAggregates`
+/// coalesces with. Checked on Spark 3.5.9, 4.2.0 and 4.3.0. It is not always the aggregate's own
+/// value over no rows: the HLL, theta, tuple and KLL sketches, `approx_top_k` and
+/// `schema_of_variant_agg` have no default there, so Spark answers NULL beside two `DISTINCT` sets
+/// (and an empty sketch, `[]` or `VOID` alone).
+fn default_over_no_rows(
+    f: &ResolvedFunction,
+    origin: Origin,
+) -> Result<Option<Literal>, AnalysisError> {
+    Ok(Some(match crate::analyzer::exprs::builtin_name(f) {
+        "count" | "count_if" | "regr_count" | "approx_count_distinct" => Literal::Long(0),
+        "collect_list" | "collect_set" | "array_agg" => {
+            let DataType::Array(ty) = &f.data_type else {
+                return Ok(None);
+            };
+            Literal::Array {
+                data_type: Arc::clone(ty),
+                elements: Vec::new(),
+            }
+        }
+        "bitmap_construct_agg" | "bitmap_or_agg" => Literal::Binary(vec![0; BITMAP_BYTES]),
+        "bitmap_and_agg" => Literal::Binary(vec![0xFF; BITMAP_BYTES]),
+        "count_min_sketch" => Literal::Binary(empty_count_min(f).ok_or_else(|| {
+            unsupported(
+                "a count_min_sketch of this size without GROUP BY next to a filtered DISTINCT aggregate or several DISTINCT argument sets",
+                origin,
+            )
+        })?),
+        _ => return Ok(None),
+    }))
+}
+
+/// The serialized `count_min_sketch` `f` of no value; `None` when it is over [`MAX_SKETCH_LITERAL`]
+/// or its constants are not the folded literals the analyzer leaves.
+fn empty_count_min(f: &ResolvedFunction) -> Option<Vec<u8>> {
+    use krishiv_functions::sketch::count_min::{Shape, depth, serialized_len, width};
+    let constant = |n: usize| match &f.args.get(n)?.node {
+        ExprNode::Literal(l) => Some(l),
+        _ => None,
+    };
+    let (Literal::Double(eps), Literal::Double(confidence), Literal::Integer(seed)) =
+        (constant(1)?, constant(2)?, constant(3)?)
+    else {
+        return None;
+    };
+    let (depth, width) = (depth(*confidence), width(*eps));
+    serialized_len(depth, width).filter(|n| *n <= MAX_SKETCH_LITERAL)?;
+    let shape = Shape::new(depth, width, *seed)?;
+    Some(shape.serialize(0, &vec![0; shape.cells()]))
 }

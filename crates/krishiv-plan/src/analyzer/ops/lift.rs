@@ -47,6 +47,10 @@ pub(in crate::analyzer) fn expand_col(
 /// `x` with the rewritten aggregate's calls and grouping expressions
 /// replaced: a call the second aggregate's call (keyed by the original's
 /// identity string, attribute ids included), a grouping expression its column.
+///
+/// An alias has the semantic key of its child, but its own name and attribute id, which the
+/// operators above read: `SELECT a AS x ... GROUP BY a` stays an alias, over the key's column. Only
+/// an alias that is the grouping key itself (`GROUP BY x`) is the column, which has its id.
 pub(in crate::analyzer) fn subst_distinct(
     x: &Arc<Expr>,
     new_call: &HashMap<String, Arc<Expr>>,
@@ -57,7 +61,16 @@ pub(in crate::analyzer) fn subst_distinct(
         return Arc::clone(n);
     }
     if let Some(n) = key_map.get(&semantic_key(x, memo)) {
-        return Arc::clone(n);
+        let keeps_output = match (&x.node, &n.node) {
+            (
+                ExprNode::Resolved(ResolvedExpr::Alias { output, .. }),
+                ExprNode::Resolved(ResolvedExpr::Column(key)),
+            ) => output.id == key.id,
+            _ => true,
+        };
+        if keeps_output {
+            return Arc::clone(n);
+        }
     }
     Arc::clone(x)
 }
