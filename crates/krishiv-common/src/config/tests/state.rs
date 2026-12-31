@@ -4,6 +4,20 @@
 use super::super::*;
 
 #[test]
+fn the_state_store_has_no_default_so_that_a_restart_can_tell() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STATE_STORE), None);
+    for store in ["slatedb", "native"] {
+        c.set("krishiv.state.store", store).unwrap();
+        assert_eq!(
+            c.get(&STATE_STORE).and_then(ConfigValue::as_str),
+            Some(store)
+        );
+    }
+    assert!(c.set("krishiv.state.store", "rocksdb").is_err());
+}
+
+#[test]
 fn state_entries_parse_and_default() {
     let mut c = Config::new();
     let get = |c: &Config| {

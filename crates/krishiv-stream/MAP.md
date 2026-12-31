@@ -112,10 +112,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
+  `recovery/recorded.rs` (+ `recovery/recorded/tests.rs`): `recorded_store`, the state store the newest checkpoint that
+  reads was written with; the caller hands it to `QueryState::choose`.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location, `CheckpointLocation`: a local
-  directory a user named is `Anchored`, in a store that never looks it up by name again; SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first one that of
+  `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is refused; memory
+  only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named is `Anchored`,
+  in a store that never looks it up by name again), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
@@ -228,6 +231,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
 - `sources/time_string.rs`: `time_string_ms`, Spark's `timeStringAsMs`; it accepts negative values, so a caller that needs a positive one checks.
 - `coordinator/io.rs` `CoordinatorIo::read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch (Kafka's `minPartitions`).
+- `coordinator/write.rs` seals a checkpoint before it encodes it: `CheckpointWriter::seal` (`coordinator/io.rs`) hands the snapshots of all tasks to
+  `QueryState::seal`, one checkpoint at a time and in epoch order. A snapshot that a later checkpoint names again (a task that ended) goes in as it was sealed.
+- `join/overlay.rs` `flush_when_full`: whoever hands a state handle many writes calls it after each, so that at most 1 MiB waits in the handle.
 - `ReadLimit::SourceDefault` (`source.rs`) lets the source apply its own limits; `ReadLimit::All` reads everything available whatever they are (Trigger.Once).
 - `key_load.rs` (+ `key_load/tests.rs`): `KeyLoad`, the hot and wide keys of one stateful operator in one epoch (S8 D6):
   taken from `StreamStateOp::take_key_load` at the barrier, after the operator emitted, into `BarrierAck::key_load`;

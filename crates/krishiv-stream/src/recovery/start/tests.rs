@@ -25,6 +25,7 @@ use crate::record::{EpochCut, RecordHeader, encode_record};
 
 mod operator;
 mod rollback;
+mod stores;
 mod synced;
 mod token;
 
@@ -49,6 +50,8 @@ struct Fake {
     store: Option<Arc<InMemory>>,
     refuse_plan_at: Option<u64>,
     refuse_fall_back: bool,
+    /// The epoch whose state files are in a format of a newer build.
+    newer_files_at: Option<u64>,
     /// The epoch and `cleaned_past` of every `check_fall_back`.
     fall_backs: Mutex<Vec<(u64, bool)>>,
     /// When set, `check_plan` is the real D1/D2 check of these operators (ordinal matching).
@@ -90,6 +93,16 @@ impl StartChecks for Fake {
                 message: "`rand` can give other rows".to_owned(),
             }
             .into());
+        }
+        Ok(())
+    }
+
+    async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        if self.newer_files_at == Some(manifest.epoch.0) {
+            return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+                max_supported_version: "1".to_owned(),
+                version: "2".to_owned(),
+            }));
         }
         Ok(())
     }
@@ -229,6 +242,7 @@ fn gen_start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        state_store: Some("memory".to_owned()),
         checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
@@ -1303,7 +1317,7 @@ async fn a_newer_builds_state_is_a_hard_error_never_fallen_back_from() {
             "backend",
             |s| resnapshot(s, "backend_of_a_newer_build", 1),
             ErrorClass::InternalError,
-            "state backend `backend_of_a_newer_build`, which this build does not have (it has \
+            "state backend `backend_of_a_newer_build`, which this start does not use (it uses \
              memory, slatedb)",
         ),
     ];

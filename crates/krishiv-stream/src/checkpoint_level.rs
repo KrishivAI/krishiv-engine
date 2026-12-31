@@ -11,6 +11,8 @@
 //! A change of any format in `LEVELS` adds a row, which is a new level. A new optional field is
 //! such a change: every reader refuses fields it does not know.
 
+use crate::manifest::Manifest;
+
 /// The level this build writes: the number of rows of `LEVELS`.
 pub const CHECKPOINT_LEVEL: u16 = 2;
 
@@ -66,6 +68,16 @@ const LEVELS: &[Level] = &[
 /// The level of a file that does not carry one.
 pub(crate) const fn first_level() -> u16 {
     1
+}
+
+/// The level of the build that wrote `manifest`, for when its run's generation record is lost: since
+/// level 2 every manifest records its release limit.
+pub(crate) const fn level_of(manifest: &Manifest) -> u16 {
+    if manifest.kept_from.is_some() {
+        2
+    } else {
+        first_level()
+    }
 }
 
 #[cfg(test)]

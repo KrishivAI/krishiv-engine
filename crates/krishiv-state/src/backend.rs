@@ -46,6 +46,23 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         depth: VerifyDepth,
     ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
+    /// Makes the state of checkpoint `epoch` durable in one step for all handles of the query, and returns the
+    /// snapshots the checkpoint names, in the order of `snapshots`. Those are what the checkpoint's tasks returned
+    /// from [`StateHandle::commit_epoch`], one for each handle, with the last one of every task that has ended. Call it
+    /// once for each checkpoint, in epoch order, and store only what it returns: `open` and `verify` may refuse the
+    /// snapshots that went in.
+    ///
+    /// A backend whose snapshots are durable when `commit_epoch` returns gives them back as they are (the default).
+    /// After an error the run must end and go on from the last checkpoint.
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>>> {
+        let _ = epoch;
+        Box::pin(std::future::ready(Ok(snapshots)))
+    }
+
     /// Removes the durable state of generations below `generation` that none of `retained` (the
     /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
     /// `generation` has a durable checkpoint, and never when a retained manifest could not be read.
@@ -106,7 +123,8 @@ pub trait StateHandle: Send {
     /// visibility still comes only with `commit_epoch`.
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
-    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable.
+    /// Commits the epoch's writes. What the snapshot names is durable once [`StateBackend::seal`] has returned it, not
+    /// always before.
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>>;
 
     /// Lets go of this handle's own snapshots of epochs up to `through`: no checkpoint names them any

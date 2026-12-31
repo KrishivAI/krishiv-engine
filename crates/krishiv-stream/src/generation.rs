@@ -41,11 +41,36 @@ pub struct GenerationStart {
     pub destructive_hold_back: bool,
     /// The verify depth the start begins with.
     pub verify: VerifyDepth,
-    /// The highest `StateSnapshot` format version this build writes (S0 §5.4 step 3, D5).
+    /// The highest `StateSnapshot` format version this build writes (S0 §5.4 step 3, D5), of the
+    /// store `state_store`.
     pub state_format_version: u16,
+    /// The state store of the run; none for a query without state. A record without the field is
+    /// of a build that had SlateDB only.
+    #[serde(default = "first_store")]
+    pub state_store: Option<String>,
     /// The [checkpoint level](crate::checkpoint_level) this build writes.
     #[serde(default = "crate::checkpoint_level::first_level")]
     pub checkpoint_level: u16,
+}
+
+/// The store of a record that does not name one.
+#[expect(clippy::unnecessary_wraps, reason = "the default of an optional field")]
+fn first_store() -> Option<String> {
+    Some(crate::recovery::SLATEDB.to_owned())
+}
+
+impl GenerationStart {
+    /// The state format version of the run, if a query on the stores `stores` can compare it with
+    /// its own: each store counts its versions for itself. Without state every run counts.
+    #[must_use]
+    pub fn state_format_in(&self, stores: &[String]) -> Option<u16> {
+        let same = stores.is_empty()
+            || self
+                .state_store
+                .as_ref()
+                .is_some_and(|store| stores.contains(store));
+        same.then_some(self.state_format_version)
+    }
 }
 
 /// A checkpoint entry skipped by a fall-back, and why.
@@ -213,7 +238,8 @@ impl GenerationFiles {
 /// `generations` are the generations after `after` (the generation of the newest **readable**
 /// manifest; `None` when no manifest reads: every generation is checked). A generation that has
 /// an `.end` and no `.restore` cloned and pinned nothing, and is skipped: a rollback after a
-/// refused upgrade starts. Any other one whose `state_format_version` is above `reads` is the
+/// refused upgrade starts. Any other one of the same store (`stores`,
+/// [`GenerationStart::state_format_in`]) whose `state_format_version` is above `reads` is the
 /// hard version error, under both `onCorruptCheckpoint` values. A generation record that does not
 /// read is a hard error that names the file and the generation: a damaged record (bad header or
 /// checksum) and an intact one this build cannot use (another kind, a body that does not decode)
@@ -227,6 +253,7 @@ pub fn check_downgrade(
     generations: &[GenerationFiles],
     after: Option<u32>,
     reads: u16,
+    stores: &[String],
 ) -> Result<(), KrishivError> {
     for g in generations {
         if after.is_some_and(|a| g.generation <= a) {
@@ -265,10 +292,12 @@ pub fn check_downgrade(
         if g.ended() && !g.restored {
             continue;
         }
-        if start.state_format_version > reads {
+        if let Some(version) = start.state_format_in(stores)
+            && version > reads
+        {
             return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
                 max_supported_version: reads.to_string(),
-                version: start.state_format_version.to_string(),
+                version: version.to_string(),
             })
             .with_cause(
                 InternalError {
@@ -277,7 +306,7 @@ pub fn check_downgrade(
                          {}; this build reads up to {reads}, and that generation may have \
                          rewritten the state's ancestors: start the query once with the newer \
                          build",
-                        g.generation, start.state_format_version
+                        g.generation, version
                     ),
                 }
                 .into(),

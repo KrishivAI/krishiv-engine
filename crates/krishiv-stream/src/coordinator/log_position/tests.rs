@@ -20,6 +20,23 @@ fn nothing_is_held_before_the_first_checkpoint() {
     assert_eq!((shared.held(), shared.begun()), (Some(held(4)), 4));
 }
 
+/// A checkpoint that closed a commit group is told after a later one.
+#[test]
+fn the_newest_slot_never_goes_back() {
+    let position = LogPosition::new(3);
+    position.set(held(6));
+    let late = Held {
+        newest: 5,
+        oldest: 5,
+    };
+    position.set(late);
+    let now = Held {
+        newest: 6,
+        oldest: 5,
+    };
+    assert_eq!((position.held(), position.begun()), (Some(now), 6));
+}
+
 #[test]
 fn a_run_that_makes_no_entry_is_settled() {
     let position = LogPosition::new(3);

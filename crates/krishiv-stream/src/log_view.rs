@@ -113,6 +113,31 @@ impl LogView {
         }
     }
 
+    /// Whether the listing shows the entry in `slot`.
+    #[must_use]
+    pub fn lists(&self, slot: u64) -> bool {
+        self.slots.binary_search(&slot).is_ok()
+    }
+
+    /// The header of the entry in `slot`; `None` when it was not read or its header cannot be used.
+    #[must_use]
+    pub fn header(&self, slot: u64) -> Option<&EntryHeader> {
+        let at = self.slots.binary_search(&slot).ok()?;
+        let entry = self.read.get(self.slots.len() - 1 - at)?;
+        entry.as_ref().ok().map(|e| &e.header)
+    }
+
+    /// Takes the bytes of the entry in `slot`, which the listing missed. Ignored when the listing
+    /// shows it, or an entry above it was not read yet.
+    pub fn push_unlisted(&mut self, slot: u64, bytes: &[u8]) {
+        let at = self.slots.partition_point(|s| *s < slot);
+        let above = self.slots.len() - at;
+        if !self.lists(slot) && above <= self.read.len() {
+            self.slots.insert(at, slot);
+            self.read.insert(above, decode_entry(bytes));
+        }
+    }
+
     /// The newest entry, also a seal; `None` for an empty log and before the head was read.
     ///
     /// # Errors

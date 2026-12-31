@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `krishiv.state.*` config entries: the durable state of stateful streaming operators (ADR
-//! 0019; the SlateDB backend of krishiv-state). All are fixed when the worker starts.
+//! 0019; the backends of krishiv-state). All but the store are fixed when the worker starts.
 
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// The entries of this file; a test checks that none is missing.
 pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STATE_STORE,
     &STATE_MAX_INSTANCES_PER_WORKER,
     &STATE_PUT_BUFFER_BYTES,
     &STATE_BLOCK_CACHE_BYTES,
@@ -31,6 +32,23 @@ const fn startup(
         spark_alias: None,
     }
 }
+
+/// The state store of a new stateful streaming query.
+pub static STATE_STORE: ConfigEntry = ConfigEntry {
+    key: "krishiv.state.store",
+    group: ConfigGroup::General,
+    value_type: ValueType::Enum(&["slatedb", "native"]),
+    // None: a restart must tell a setting from a default, which a later release may change.
+    default: None,
+    doc: "The store that keeps the state of a stateful streaming query with a checkpoint location, \
+          read when the query first starts. A restart uses the store of the checkpoint: leave \
+          this unset, or give the same store; another one is refused. Unset, a new query uses \
+          `slatedb`. `native` is refused by a build without it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
 
 /// Most state store instances one worker keeps open.
 pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(

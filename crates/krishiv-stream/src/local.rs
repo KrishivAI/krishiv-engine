@@ -21,6 +21,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -913,6 +914,15 @@ impl CheckpointWriter for LocalWriter {
         };
         state.open.insert(epoch, open);
         Ok(manifest)
+    }
+
+    /// `manifest` refuses an ack with state, so there is nothing to seal.
+    fn seal(
+        &self,
+        _epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async { Ok(snapshots) })
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {

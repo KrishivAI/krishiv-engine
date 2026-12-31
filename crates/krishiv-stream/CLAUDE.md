@@ -50,6 +50,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `recovery.rs` the failed-start count; `recovery/start.rs` the start steps; `recovery/background.rs` the background `Full` check
 - `recovery/token.rs` the writer token (ADR 0085); `recovery/operator.rs` the entries written without a run (fence, seal)
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
+- `recovery/recorded.rs` the state store a checkpoint location already uses
 - `recovery/state.rs` the state a start opens; `recovery/sinks.rs` the sink side of a start and of each commit;
   `recovery/slate.rs` (feature `slatedb`) the full check's files
 - Features: `slatedb` adds the durable backend; `test-store` is for tests only

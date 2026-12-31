@@ -279,7 +279,7 @@ fn starting(
 
 #[test]
 fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
-    let state = QueryState::choose(None, true, &Config::default()).unwrap();
+    let state = QueryState::choose(None, true, &Config::default(), None).unwrap();
     assert_eq!(state.names(), ["memory"]);
     assert!(state.backend().is_some());
 }
@@ -288,7 +288,7 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 fn a_stateless_query_has_no_backend_whatever_its_location() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
-        let state = QueryState::choose(location, false, &Config::default()).unwrap();
+        let state = QueryState::choose(location, false, &Config::default(), None).unwrap();
         assert!(state.names().is_empty());
         assert!(state.backend().is_none());
     }
@@ -299,17 +299,75 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
     let dir = CheckpointLocation::Directory(std::env::temp_dir());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
     assert!(message.contains("`slatedb` feature"), "{message}");
+}
+
+fn recorded(store: &str) -> RecordedStore {
+    RecordedStore {
+        store: store.into(),
+        checkpoint: "log/7.json".to_owned(),
+    }
+}
+
+fn store_config(store: &str) -> Config {
+    let mut config = Config::default();
+    config.set("krishiv.state.store", store).unwrap();
+    config
+}
+
+#[test]
+fn the_checkpoint_decides_the_store_and_before_the_first_one_the_setting() {
+    let unset = Config::default();
+    assert_eq!(store_for(&unset, None).unwrap(), "slatedb");
+    assert_eq!(store_for(&store_config("native"), None).unwrap(), "native");
+    let found = recorded("native");
+    assert_eq!(store_for(&unset, Some(&found)).unwrap(), "native");
+    let same = store_config("native");
+    assert_eq!(store_for(&same, Some(&found)).unwrap(), "native");
+}
+
+/// Refused before the location is opened: it does not exist.
+#[test]
+fn another_store_than_the_checkpoints_is_refused_by_name() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    for (given, found) in [("native", "slatedb"), ("slatedb", "native")] {
+        let r = QueryState::choose(
+            Some(&dir),
+            true,
+            &store_config(given),
+            Some(&recorded(found)),
+        );
+        assert_eq!(class(&r), Some(ErrorClass::KrishivStateStoreMismatch));
+        let message = message(r);
+        for part in [given, found, "log/7.json", "new checkpoint location"] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_store_this_build_lacks_is_refused_and_never_replaced() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let r = QueryState::choose(Some(&dir), true, &store_config("native"), None);
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("`native`"), "{text}");
+
+    let found = recorded("store_of_a_newer_build");
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), Some(&found));
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("log/7.json"), "{text}");
 }
 
 #[cfg(feature = "slatedb")]
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert!(r.is_err());
 }
 
@@ -332,7 +390,7 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
 
 #[tokio::test]
 async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
-    let state = QueryState::choose(None, false, &Config::default()).unwrap();
+    let state = QueryState::choose(None, false, &Config::default(), None).unwrap();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
@@ -699,7 +757,8 @@ mod durable {
             dir: Path::from("srv/q"),
             sync: Arc::clone(&syncs) as _,
         };
-        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let choose =
+            || QueryState::choose(Some(&location), true, &Config::default(), None).unwrap();
         let state = choose();
         assert_eq!(state.names(), ["slatedb"]);
         let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
@@ -758,7 +817,8 @@ mod durable {
             dir: krishiv_io::local_object_path(&names).unwrap(),
             sync: store,
         };
-        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let choose =
+            || QueryState::choose(Some(&location), true, &Config::default(), None).unwrap();
         let state = choose();
         let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
         let log = log().await;

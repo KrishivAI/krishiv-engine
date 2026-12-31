@@ -203,7 +203,7 @@ impl Table {
 
     /// Writes what is held to the state and commits it.
     pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        self.overlay.drain_into(self.handle.as_mut());
+        self.overlay.drain_into(self.handle.as_mut()).await?;
         self.released.commit(self.handle.as_mut(), epoch).await
     }
 }
