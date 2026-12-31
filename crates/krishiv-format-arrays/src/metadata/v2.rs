@@ -257,6 +257,9 @@ mod tests {
             "a//.zgroup",
             "a/./.zgroup",
             "a\\b/.zgroup",
+            "C:/a/.zgroup",
+            "c:a/.zgroup",
+            "a/C:/.zgroup",
             "a\u{0}/.zgroup",
         ] {
             let mut meta = json!({"zarr_consolidated_format": 1, "metadata": {

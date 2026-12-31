@@ -33,6 +33,22 @@ enum Inner {
     Zstd,
 }
 
+impl Inner {
+    /// No stream decodes to more bytes than this for each of its own.
+    fn most_per_byte(self) -> usize {
+        match self {
+            // A byte of 255 makes a match that much longer.
+            Self::BloscLz | Self::Lz4 => 255,
+            // A copy of 64 bytes takes 3, or 2 from nearby (at most 11).
+            Self::Snappy => 64,
+            // Two bits for a match of 258 bytes.
+            Self::Zlib => 1032,
+            // 4 bytes for a block of one repeated byte, at most 128 KiB.
+            Self::Zstd => 32 * 1024,
+        }
+    }
+}
+
 fn corrupt() -> krishiv_io::FormatError {
     bad_chunk("a Blosc frame is damaged")
 }
@@ -100,13 +116,21 @@ pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
             1
         }
     };
-    // Each stream of a block has a 4-byte length, after the table of starts.
+    // Every stream is in the frame, and long enough for what it has to give.
     for i in 0..blocks {
         let start = length_at(src, HEADER + 4 * i)?;
         let len = (total - i * block_size).min(block_size);
-        let end = start.checked_add(4 * streams(len));
-        if start < starts_end || end.is_none_or(|end| end > src.len()) {
+        let streams = streams(len);
+        if start < starts_end || !len.is_multiple_of(streams) {
             return Err(corrupt());
+        }
+        let mut at = start;
+        for _ in 0..streams {
+            let stream;
+            (stream, at) = stream_at(src, at)?;
+            if len / streams / inner.most_per_byte() > stream.len() {
+                return Err(corrupt());
+            }
         }
     }
     let mut out = vec![0; total];
@@ -140,6 +164,14 @@ fn length_at(src: &[u8], at: usize) -> FormatResult<usize> {
         .ok_or_else(corrupt)
 }
 
+/// The stream behind the 4-byte length at `at`, and where it ends.
+fn stream_at(src: &[u8], at: usize) -> FormatResult<(&[u8], usize)> {
+    let len = length_at(src, at)?;
+    let from = at.checked_add(4).ok_or_else(corrupt)?;
+    let end = from.checked_add(len).ok_or_else(corrupt)?;
+    Ok((src.get(from..end).ok_or_else(corrupt)?, end))
+}
+
 /// Fills `block` from the `streams` equally long streams at `start`.
 fn read_streams(
     src: &[u8],
@@ -153,11 +185,9 @@ fn read_streams(
     }
     let mut at = start;
     for out in block.chunks_mut(block.len() / streams) {
-        let len = length_at(src, at)?;
-        let from = at.checked_add(4).ok_or_else(corrupt)?;
-        at = from.checked_add(len).ok_or_else(corrupt)?;
-        let stream = src.get(from..at).ok_or_else(corrupt)?;
-        if len == out.len() {
+        let stream;
+        (stream, at) = stream_at(src, at)?;
+        if stream.len() == out.len() {
             out.copy_from_slice(stream);
             continue;
         }
@@ -312,6 +342,53 @@ mod tests {
             frame.extend(n.to_le_bytes());
         }
         assert!(decode(&frame, usize::MAX).is_err());
+    }
+
+    /// A frame of one shuffled block of `total` bytes behind `stream`, whose
+    /// length is said to be `len`.
+    fn claims(total: i32, compressor: u8, len: i32, stream: &[u8]) -> Vec<u8> {
+        let mut out = vec![2, 1, compressor << 5 | 0x11, 4];
+        let size = i32::try_from(24 + stream.len()).unwrap();
+        for n in [total, total, size, 20, len] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(stream);
+        out
+    }
+
+    /// These would need 2 GiB twice: they are refused in no time, before that.
+    #[test]
+    fn streams_are_checked_before_the_output_is_allocated() {
+        let started = std::time::Instant::now();
+        for compressor in 0..5 {
+            for (len, stream) in [(-1, &[][..]), (9, &[]), (0, &[]), (3, &[0; 3])] {
+                let frame = claims(i32::MAX - 3, compressor, len, stream);
+                assert!(decode(&frame, usize::MAX).is_err(), "{compressor} {len}");
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// The most that each compressor can shrink is not taken for damage.
+    #[test]
+    fn long_runs_decode() {
+        let zeros = vec![0; 8 << 20];
+        let total = i32::try_from(zeros.len()).unwrap();
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut zlib, &zeros).unwrap();
+        for (compressor, stream) in [
+            (1, lz4_flex::block::compress(&zeros)),
+            (2, snap::raw::Encoder::new().compress_vec(&zeros).unwrap()),
+            (3, zlib.finish().unwrap()),
+            (4, zstd::bulk::compress(&zeros, 19).unwrap()),
+        ] {
+            let len = i32::try_from(stream.len()).unwrap();
+            let frame = claims(total, compressor, len, &stream);
+            assert!(
+                decode(&frame, zeros.len()).unwrap() == zeros,
+                "{compressor}"
+            );
+        }
     }
 
     /// One stored stream of two bytes, with the parts a damaged frame changes.

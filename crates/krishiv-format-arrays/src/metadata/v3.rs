@@ -256,7 +256,9 @@ mod tests {
             node(&json!({"zarr_format": 3, "node_type": "group",
                 "consolidated_metadata": consolidated}))
         };
-        for path in ["..", "/a", "a/", "a/../b", "a\\b", ""] {
+        for path in [
+            "..", "/a", "a/", "a/../b", "a\\b", "", "C:/a", "c:a", "a/C:",
+        ] {
             let c = json!({"kind": "inline", "metadata": {path: array()}});
             assert!(group(c).is_err(), "{path:?}");
         }

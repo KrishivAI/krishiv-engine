@@ -219,9 +219,9 @@ impl Sharding {
             .collect::<Option<_>>()
             .ok_or_else(bad)?;
         let (element, fill) = (self.inner.element(), self.inner.fill());
-        let mut out = ArrayBuilder::new(shape.to_vec(), element.size(), fill.to_vec())?;
+        let array = || ArrayBuilder::new(shape.to_vec(), element.size(), fill.to_vec());
         if index.chunks.is_empty() {
-            return out.finish();
+            return array()?.finish();
         }
         let too_large = || super::too_large("sharding_indexed", limit);
         // Values of any length may repeat one stored range: count what they add
@@ -234,20 +234,28 @@ impl Sharding {
                 .and_then(|filled| left.checked_sub(filled))
                 .ok_or_else(too_large)?;
         }
+        // `left` is for the payload only: a shape needs room of its own.
+        let decode = |range: Range<u64>, left: usize| {
+            let stored = slice(range).ok_or_else(bad)?;
+            (self.inner.decode_with(stored, inner_shape, limit, left)).map_err(|e| match e {
+                FormatError::ChunkTooLarge { .. } if element.size().is_none() => too_large(),
+                other => other,
+            })
+        };
         let mut at = vec![0_u64; index.counts.len()];
+        // One chunk as large as the shard is the shard. In any other shard a
+        // chunk has at most half of the elements, so that all the arrays of
+        // nested shards together take less than twice the outermost one.
+        if part_shape == shape {
+            return match index.chunk(&at) {
+                Some(range) => decode(range, left),
+                None => array()?.finish(),
+            };
+        }
+        let mut out = array()?;
         loop {
             if let Some(range) = index.chunk(&at) {
-                let stored = slice(range).ok_or_else(bad)?;
-                // `left` is for the payload only: a shape needs room of its own.
-                let part = self
-                    .inner
-                    .decode_with(stored, inner_shape, limit, left)
-                    .map_err(|e| match e {
-                        FormatError::ChunkTooLarge { .. } if element.size().is_none() => {
-                            too_large()
-                        }
-                        other => other,
-                    })?;
+                let part = decode(range, left)?;
                 if let Elements::Variable { bytes, .. } = &part {
                     left = left.checked_sub(bytes.len()).ok_or_else(too_large)?;
                 }
@@ -372,6 +380,63 @@ mod tests {
             }}]);
             let chain = CodecChain::from_v3(&codecs, &ElementType::UInt8, &[0], &[2]);
             assert_eq!(chain.is_ok(), depth <= 4, "{depth}");
+        }
+    }
+
+    /// Four shards inside one another, each as large as its only chunk.
+    fn nested(leaf: &str, element: &ElementType, fill: &[u8], len: u64) -> CodecChain {
+        let mut codecs = json!([leaf]);
+        for _ in 0..4 {
+            codecs = json!([{"name": "sharding_indexed", "configuration": {
+                "chunk_shape": [len],
+                "codecs": codecs,
+                "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            }}]);
+        }
+        CodecChain::from_v3(&codecs, element, fill, &[len]).unwrap()
+    }
+
+    /// `chunk` behind the indexes of `depth` shards with one chunk each.
+    fn wrap(mut chunk: Vec<u8>, depth: usize) -> Vec<u8> {
+        for _ in 0..depth {
+            let len = chunk.len() as u64;
+            chunk.extend([0_u64.to_le_bytes(), len.to_le_bytes()].as_flattened());
+        }
+        chunk
+    }
+
+    #[test]
+    fn shards_of_one_chunk_hold_no_array_of_their_own() {
+        let c = nested("vlen-utf8", &ElementType::String, b"z", 2);
+        let stored = [2, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 0, 0, 0].to_vec();
+        let want = Elements::Variable {
+            offsets: vec![0, 1, 1],
+            bytes: b"a".to_vec(),
+        };
+        assert_eq!(c.decode(&wrap(stored, 4), &[2], 8).unwrap(), want);
+        // The innermost chunk is missing.
+        let want = Elements::Variable {
+            offsets: vec![0, 1, 2],
+            bytes: b"zz".to_vec(),
+        };
+        assert_eq!(c.decode(&wrap(vec![255; 16], 3), &[2], 8).unwrap(), want);
+
+        // No memory holds an array of this shape: the damaged chunk is
+        // reported because no shard makes one first.
+        for (leaf, element, fill, word) in [
+            (
+                "vlen-utf8",
+                ElementType::String,
+                &b""[..],
+                "variable-length",
+            ),
+            ("bytes", ElementType::UInt8, &[0], "bytes of values"),
+        ] {
+            let len = 1 << 61;
+            let c = nested(leaf, &element, fill, len);
+            let e = c.decode(&wrap(vec![0; 4], 4), &[len], usize::MAX);
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains(word), "{e}");
         }
     }
 

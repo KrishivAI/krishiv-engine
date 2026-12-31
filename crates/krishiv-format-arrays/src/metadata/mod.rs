@@ -16,9 +16,13 @@ use crate::error::{bad_metadata, printable};
 use crate::grid::{ChunkGrid, ChunkKeys};
 
 /// Refuses a path below a group that could name something outside it: it is
-/// relative, with no empty, `.` or `..` part.
+/// relative, with no empty, `.` or `..` part, and no part that Windows takes
+/// for a drive (`C:`).
 fn check_member(path: &str) -> FormatResult<()> {
-    let part = |s: &str| matches!(s, "" | "." | "..");
+    let part = |s: &str| {
+        matches!(s, "" | "." | "..")
+            || matches!(s.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
+    };
     if path.contains('\\') || path.chars().any(char::is_control) || path.split('/').any(part) {
         let path = printable(path);
         return Err(bad_metadata(format!("invalid Zarr member path `{path}`")));

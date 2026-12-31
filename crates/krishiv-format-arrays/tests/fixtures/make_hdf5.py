@@ -147,6 +147,14 @@ def refused(path: Path) -> None:
         f.create_dataset("lists_of_text", (1,), nested)
 
 
+def full_rows(path: Path) -> None:
+    """Compounds with no gap, whose text column needs offsets besides its bytes."""
+    row = np.dtype([("raw", "V16"), ("text", "S16")])
+    with h5py.File(path, "w", libver="latest") as f:
+        f["one"] = np.array([(b"r" * 16, b"t" * 16)], dtype=row)
+        f.create_dataset("chunked", data=np.array([(b"r" * 16, b"t" * 16)] * 2, dtype=row), chunks=(1,))
+
+
 def packed(dtype: np.dtype, values: np.ndarray) -> bytes:
     """`values` little-endian, fields back to back."""
     if dtype.subdtype:
@@ -206,6 +214,7 @@ def main() -> None:
     # In a process of its own: netCDF4 cannot write when h5py was imported first.
     subprocess.run([sys.executable, Path(__file__).with_name("make_netcdf.py"), out / "netcdf.nc"], check=True)
     refused(out / "refused.h5")
+    full_rows(out / "full_rows.h5")
     good = ["earliest.h5", "latest.h5", "netcdf.nc"]
     text = json.dumps({name: expected(out / name) for name in good}, indent=0, sort_keys=True)
     (out / "expected.json").write_text(text + "\n")

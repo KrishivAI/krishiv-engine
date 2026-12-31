@@ -237,6 +237,27 @@ fn limits_hold() {
     assert!(file.dataset_paths().is_err());
 }
 
+#[test]
+fn all_columns_share_one_budget() {
+    // A row of 32 bytes becomes 16 of one column, and 16 and two offsets of
+    // the other.
+    let needed = 32 + 2 * size_of::<usize>();
+    for (read_bytes, fits) in [(32, false), (needed - 1, false), (needed, true)] {
+        let limits = Limits {
+            read_bytes,
+            ..Limits::default()
+        };
+        let file = open_with(fixture("full_rows.h5"), limits).unwrap();
+        let one = file.dataset("/one").unwrap().read();
+        let chunked = file.dataset("/chunked").unwrap();
+        let chunks: FormatResult<Vec<Hdf5Chunk>> = chunked.chunks().unwrap().collect();
+        assert_eq!((one.is_ok(), chunks.is_ok()), (fits, fits), "{read_bytes}");
+        if let Err(e) = one {
+            assert!(matches!(e, FormatError::ChunkTooLarge { .. }), "{e:?}");
+        }
+    }
+}
+
 /// Reads everything; only that it returns matters.
 fn exercise(bytes: Vec<u8>) {
     let limits = Limits {

@@ -40,7 +40,7 @@ pub struct Limits {
     pub chunk_bytes: usize,
     /// The header of an object, with its attributes.
     pub header_bytes: usize,
-    /// What one call returns: a dataset read whole, or the text of a chunk.
+    /// What one call returns: a dataset read whole, or the columns of a chunk.
     pub read_bytes: usize,
     /// Groups and datasets that [`Hdf5File::dataset_paths`] visits.
     pub objects: usize,

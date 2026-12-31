@@ -216,8 +216,8 @@ impl Hdf5Dataset {
         if !raw.len().is_multiple_of(self.element_size) {
             return Err(bad_chunk("an HDF5 chunk ends inside an element"));
         }
-        // Text and sequences can be longer than what refers to them, and
-        // many elements can refer to one value.
+        // One budget for all columns. Text and sequences can be longer than
+        // what refers to them, and many elements can refer to one value.
         let mut room = self.limits.read_bytes;
         (self.places.iter().zip(&self.columns))
             .map(|(place, column)| self.decode_column(place, &column.name, raw, &mut room))
@@ -234,8 +234,10 @@ impl Hdf5Dataset {
         let count = raw.len() / self.element_size;
         let mut bytes = Vec::new();
         if let Stored::Fixed(packer) = &place.stored {
-            // No column is larger than what stores it, so no budget is needed.
-            bytes.reserve_exact(count * place.size);
+            // No column is larger than what stores it.
+            let size = count.checked_mul(place.size);
+            take(room, size, self.limits.read_bytes)?;
+            bytes.reserve_exact(size.unwrap_or(0));
             if place.size == self.element_size {
                 packer.pack(raw, &mut bytes)?;
             } else {
@@ -296,8 +298,8 @@ impl Hdf5Dataset {
 
 /// Takes `n` bytes from what is left of the budget of `limit`.
 fn take(room: &mut usize, n: Option<usize>, limit: usize) -> FormatResult<()> {
-    *room = (n.and_then(|n| room.checked_sub(n)))
-        .ok_or_else(|| too_large("HDF5 text and sequences", limit))?;
+    *room =
+        (n.and_then(|n| room.checked_sub(n))).ok_or_else(|| too_large("HDF5 columns", limit))?;
     Ok(())
 }
 

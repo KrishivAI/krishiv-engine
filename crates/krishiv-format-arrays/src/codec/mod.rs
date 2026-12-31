@@ -438,7 +438,7 @@ fn untranspose(
 mod tests {
     use serde_json::json;
 
-    use super::{CodecChain, Elements, untranspose, variable};
+    use super::{CodecChain, Elements, MAX_CODECS, untranspose, variable};
     use crate::dtype::ElementType;
 
     fn chain(codecs: &serde_json::Value, shape: &[u64]) -> krishiv_io::FormatResult<CodecChain> {
@@ -523,8 +523,15 @@ mod tests {
             {"name": "bytes", "configuration": {"endian": "little"}}]);
         let c = chain(&codecs, &[2, 2]).unwrap();
         assert!(c.decode(&[0; 8], &[2, 2, 1], 8).is_err());
-        let long = vec!["crc32c"; 40];
-        assert!(chain(&json!(long), &[2]).is_err());
+    }
+
+    #[test]
+    fn long_chains_are_refused() {
+        for (stages, fits) in [(MAX_CODECS - 1, true), (MAX_CODECS, false)] {
+            let mut codecs = vec![json!({"name": "bytes", "configuration": {"endian": "little"}})];
+            codecs.resize(stages + 1, json!("crc32c"));
+            assert_eq!(chain(&json!(codecs), &[2]).is_ok(), fits, "{stages}");
+        }
     }
 
     #[test]

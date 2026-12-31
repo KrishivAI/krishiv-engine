@@ -23,8 +23,9 @@ enum Out {
         bytes: Vec<u8>,
     },
     /// Per element its start and length in `data`, or [`FILL`]. Only the
-    /// values are kept of a pasted part.
+    /// values are kept of a pasted part. No slots before the first part.
     Variable {
+        count: usize,
         slots: Vec<(usize, usize)>,
         data: Vec<u8>,
     },
@@ -41,7 +42,7 @@ impl ArrayBuilder {
     /// The array does not fit in memory addresses, or `fill` is not one
     /// element.
     pub fn new(shape: Vec<usize>, size: Option<usize>, fill: Vec<u8>) -> FormatResult<Self> {
-        let too_large = || bad_chunk("a Zarr region is too large to address");
+        let too_large = too_large_to_address;
         let count = element_count(&shape).ok_or_else(too_large)?;
         let out = match size {
             Some(size) => {
@@ -59,15 +60,11 @@ impl ArrayBuilder {
                 }
                 Out::Fixed { size, bytes }
             }
-            None => {
-                let mut slots = Vec::new();
-                slots.try_reserve_exact(count).map_err(|_| too_large())?;
-                slots.resize(count, FILL);
-                Out::Variable {
-                    slots,
-                    data: Vec::new(),
-                }
-            }
+            None => Out::Variable {
+                count,
+                slots: Vec::new(),
+                data: Vec::new(),
+            },
         };
         Ok(Self { shape, fill, out })
     }
@@ -108,6 +105,12 @@ impl ArrayBuilder {
         if kept.contains(&0) {
             return Ok(());
         }
+        if let Out::Variable { count, slots, .. } = &mut self.out
+            && slots.is_empty()
+        {
+            (slots.try_reserve_exact(*count)).map_err(|_| too_large_to_address())?;
+            slots.resize(*count, FILL);
+        }
         // Whole runs along the last dimension.
         let (run, outer) = kept
             .split_last()
@@ -133,7 +136,7 @@ impl ArrayBuilder {
                     };
                     dst.copy_from_slice(src);
                 }
-                (Out::Variable { slots, data }, _) => {
+                (Out::Variable { slots, data, .. }, _) => {
                     let dst = slots.get_mut(to..to + run).ok_or_else(mismatch)?;
                     for (i, slot) in dst.iter_mut().enumerate() {
                         let value = part.value(from + i).ok_or_else(mismatch)?;
@@ -155,14 +158,16 @@ impl ArrayBuilder {
     /// # Errors
     /// A value is out of range.
     pub fn finish(self) -> FormatResult<Elements> {
-        let (slots, data) = match self.out {
+        let (count, slots, data) = match self.out {
             Out::Fixed { bytes, .. } => return Ok(Elements::Fixed(bytes)),
-            Out::Variable { slots, data } => (slots, data),
+            Out::Variable { count, slots, data } => (count, slots, data),
         };
-        let mut offsets = Vec::with_capacity(slots.len() + 1);
+        let mut offsets = Vec::new();
+        (offsets.try_reserve_exact(count.saturating_add(1))).map_err(|_| too_large_to_address())?;
         let mut bytes = Vec::new();
         offsets.push(0);
-        for slot in slots {
+        // Without slots every element is the fill value.
+        for slot in slots.into_iter().chain(std::iter::repeat(FILL)).take(count) {
             let value = if slot == FILL {
                 self.fill.as_slice()
             } else {
@@ -174,6 +179,10 @@ impl ArrayBuilder {
         }
         Ok(Elements::Variable { offsets, bytes })
     }
+}
+
+fn too_large_to_address() -> krishiv_io::FormatError {
+    bad_chunk("a Zarr region is too large to address")
 }
 
 /// Elements in an array of `shape`; `None` on overflow.
@@ -218,6 +227,13 @@ mod tests {
         let want = Elements::Variable {
             offsets: vec![0, 2, 2, 3],
             bytes: b"ab-".to_vec(),
+        };
+        assert_eq!(b.finish().unwrap(), want);
+
+        let b = ArrayBuilder::new(vec![2], None, b"-".to_vec()).unwrap();
+        let want = Elements::Variable {
+            offsets: vec![0, 1, 2],
+            bytes: b"--".to_vec(),
         };
         assert_eq!(b.finish().unwrap(), want);
 
