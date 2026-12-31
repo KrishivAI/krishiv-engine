@@ -296,6 +296,9 @@ class PolarsDriver(Driver):
         import polars as pl
 
         day = pl.col("day").cast(pl.String)
+        key = pl.col("id").cast(pl.Int64) % 10007
+        cents = (pl.col("amount") * 100).round().cast(pl.Int64)
+        day_number = day.str.replace_all("-", "").cast(pl.Int64)
         row = (
             frame.select(
                 pl.len().alias("rows"),
@@ -304,9 +307,9 @@ class PolarsDriver(Driver):
                 pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
                 (pl.col("id").cast(pl.Int64) * pl.col("qty").cast(pl.Int64)).sum().alias("id_qtys"),
                 # SQL's sum of no values is NULL; Polars gives 0.
-                pl.when(pl.col("amount").count() > 0)
-                .then((pl.col("amount") * 100).round().cast(pl.Int64).sum())
-                .alias("cents"),
+                pl.when(pl.col("amount").count() > 0).then(cents.sum()).alias("cents"),
+                pl.when(pl.col("amount").count() > 0).then((key * cents).sum()).alias("key_cents"),
+                (key * day_number).sum().alias("key_days"),
                 pl.col("category").n_unique().alias("categories"),
                 pl.col("note").str.len_chars().sum().alias("chars"),
                 *(
@@ -697,14 +700,16 @@ def main(argv: list[str] | None = None) -> None:
         ap.error(f"--clickbench-rows needs ClickBench's hits.parquet: {hits} is not there")
     if a.object_files > a.rows:
         ap.error("--object-files cannot be more than --rows: every file holds a row")
-    if a.clickbench_rows:
-        try:
-            io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
-        except ValueError as e:
-            ap.error(str(e))
     scanned = [f for f in a.formats if any(can_scan(e, f) for e in a.engines)]
     # A connector benchmark kills the shared Spark container: not while this run holds a session on it.
     with bench_lock():
+        if a.clickbench_rows:
+            try:
+                io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
+            except ValueError as e:  # too few rows: the command is wrong
+                ap.error(str(e))
+            except Exception as e:  # the ClickBench setup tries again and reports it; the other cases run
+                print(f"no ClickBench input: {_failed(e)['error']}", file=sys.stderr, flush=True)
         root = io_data.generate(a.rows, [])
         for fmt in scanned if "scan" in a.ops else []:
             try:

@@ -28,6 +28,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import io_data
 from .abba import bench_lock
@@ -233,9 +234,19 @@ def written_after(spark: Any, sink: str, since: float) -> float | None:
     return None if first is None else first / 1e6
 
 
+def check_owns(container: str, remote: str) -> None:
+    """A ``RuntimeError`` unless ``container`` serves the port of ``remote``: the kill must hit that server."""
+    command = ["docker", "port", container, "15002/tcp"]
+    published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
+    port = urlsplit(remote).port
+    if not any(address.rsplit(":", 1)[-1] == str(port) for address in published):
+        raise RuntimeError(f"{container} does not serve {remote}: recovery would kill another server")
+
+
 def kill_and_restart(driver: SparkDriver) -> float:
     """Kills the engine's container, starts it again and opens a new session. Returns when the kill was done."""
     name = driver.engine.container
+    check_owns(name, driver.engine.remote)
     subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True)
     killed = time.time()  # the clock of the files' modification times
     subprocess.run(["docker", "start", name], check=True, capture_output=True)
@@ -318,9 +329,9 @@ def stream_case(
         wait_for(new_file, 600, "no new output")
         time.sleep(seconds)
         check_running(queries)
+    queries[0].stop()  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
-    for query in queries:
-        query.stop()
+    queries[1].stop()
     spark = driver.engine.spark
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     finish(queries[-1])

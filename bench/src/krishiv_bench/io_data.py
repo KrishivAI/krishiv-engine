@@ -45,6 +45,9 @@ SUMMARY_SQL = (
     # Which row holds which quantity: the total alone is the same after an update of the wrong rows.
     "sum(cast(id AS BIGINT) * cast(qty AS BIGINT))",
     "sum(cast(round(amount * 100) AS BIGINT))",
+    # Which row holds which amount and day. The id is cut so that the sums stay below 2^63.
+    "sum((cast(id AS BIGINT) % 10007) * cast(round(amount * 100) AS BIGINT))",
+    "sum((cast(id AS BIGINT) % 10007) * cast(replace(cast(day AS STRING), '-', '') AS BIGINT))",
     "count(DISTINCT category)",
     "sum(length(note))",
     # The content of the strings, and which row holds it: counts and lengths stay when characters are replaced.

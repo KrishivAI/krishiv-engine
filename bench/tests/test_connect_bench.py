@@ -45,7 +45,8 @@ class Chain:
 
     @property
     def lastProgress(self):
-        return {"sources": [{"endOffset": "2"}]}
+        # A batch that ends while the producer stops is in the progress only afterwards.
+        return {"sources": [{"endOffset": "2" if self.spark.stops else "1"}]}
 
     def exceptAll(self, other):
         return SimpleNamespace(count=lambda: self.spark.changed)
@@ -287,7 +288,7 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
 
     def run(cmd, **_):
         calls.append(cmd)
-        return SimpleNamespace(stdout="1,2\n")
+        return SimpleNamespace(stdout="127.0.0.1:15002\n" if cmd[1] == "port" else "1,2\n")
 
     monkeypatch.setattr(subprocess, "run", run)
     assert connect_bench.psql("SELECT 1") == "1,2"
@@ -305,6 +306,12 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     spark = FakeSpark()
     session = SimpleNamespace(sql=lambda _: SimpleNamespace(collect=lambda: [[1]]))
     target = driver(spark=spark)
+    target.engine.remote = "sc://127.0.0.1:15999"
+    with pytest.raises(RuntimeError, match="does not serve"):
+        connect_bench.kill_and_restart(target)
+    assert [c[1] for c in calls[2:]] == ["port"]  # nothing was killed
+    del calls[2:]
+    target.engine.remote = "sc://127.0.0.1:15002"
     stopped = []
     monkeypatch.setattr(spark, "stop", lambda: stopped.append(True), raising=False)
 
@@ -317,7 +324,7 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     target.engine._p = SimpleNamespace(check=lambda: checked.append(True))
     began = time.time()
     assert began <= connect_bench.kill_and_restart(target) <= time.time()
-    assert [c[1] for c in calls[2:]] == ["kill", "start"]
+    assert [c[1] for c in calls[2:]] == ["port", "kill", "start"]
     assert target.engine.spark is session
     assert checked == [True]
     assert stopped == [True]

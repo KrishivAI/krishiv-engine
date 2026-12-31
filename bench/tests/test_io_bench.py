@@ -771,3 +771,35 @@ def test_a_summary_sees_replaced_characters(fmt, column, old, new):
         con.register("t", t)
         found.append(con.execute(f"SELECT {select} FROM t").fetchone())
     assert found[0] != found[1]
+
+
+@pytest.mark.parametrize("column", ["amount", "day"])
+def test_a_summary_sees_values_that_changed_rows(column):
+    table = io_data.make_table(20)
+    values = table[column].to_pylist()
+    i, j = next((i, j) for i in range(1, 20) for j in range(i + 1, 20) if values[i] != values[j])
+    values[i], values[j] = values[j], values[i]
+    changed = table.set_column(table.schema.get_field_index(column), column, pa.array(values, table[column].type))
+    assert io_data.table_summary("parquet", changed) != io_data.table_summary("parquet", table)
+
+
+def test_a_clickbench_conversion_error_does_not_end_the_run(monkeypatch, tmp_path, capsys):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+
+    def broken(*_):
+        raise OSError("disk full")
+
+    driver = SimpleNamespace(
+        name="spark-connect", engine=SimpleNamespace(spark=spark, version=lambda: "4", config=dict)
+    )
+    driver.setup, driver.teardown = lambda root: None, lambda: None
+    monkeypatch.setattr(io_clickbench, "prepare", broken)
+    monkeypatch.setattr(io_bench, "make_driver", lambda _: driver)
+    monkeypatch.setattr(io_bench, "SparkDriver", SimpleNamespace)
+    monkeypatch.setattr(io_tables, "make_bucket", lambda: None)
+    args = ["--engines", "spark-connect", "--formats", "", "--rows", "20", "--clickbench-rows", "2"]
+    with pytest.raises(SystemExit, match="wrong or failed cases"):  # after the report
+        io_bench.main([*args, "--clickbench", str(hits)])
+    out = capsys.readouterr()
+    assert "no ClickBench input: " in out.err
+    assert "report: " in out.out
