@@ -13,6 +13,7 @@ use crate::expr::{AddrMap, AddrSet};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{
     BoundColumn, Expr, ExprNode, Grouping, JoinCondition, LogicalPlan, Origin, PlanNode,
     ReadSource, ResolvedExpr, Scan, SubqueryKind,
@@ -146,6 +147,13 @@ impl Graph {
                 let mut need = req.clone();
                 p.for_each_expr(&mut |e| references_into(e, &mut need));
                 child(input, Some(need));
+            }
+            PlanNode::StreamDeduplicate {
+                input,
+                within_watermark,
+                ..
+            } => {
+                child(input, Some(dedup_need(p, input, *within_watermark, req)));
             }
             PlanNode::Join { left, right, .. } => {
                 let need = join_need(p, req);
@@ -309,6 +317,26 @@ impl Rewrite<'_> {
                         ..scan.clone()
                     }),
                 )
+            }
+            // A stream's scan keeps its columns, so a projection is what keeps the ones nobody reads out of
+            // the state.
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => {
+                let need = dedup_need(&rebuilt, input, *within_watermark, req);
+                let narrowed = narrow(input, &need);
+                if Arc::ptr_eq(&narrowed, input) {
+                    rebuilt
+                } else {
+                    let node = PlanNode::StreamDeduplicate {
+                        input: narrowed,
+                        keys: keys.clone(),
+                        within_watermark: *within_watermark,
+                    };
+                    replace(&rebuilt, node)
+                }
             }
             // Read for its rows alone: whichever column the input keeps
             // first stands in, as when join ordering drops the projection and
@@ -709,6 +737,28 @@ fn grouping_refs(p: &LogicalPlan, out: &mut Attrs) {
             .for_each(|e| references_into(e, out)),
         _ => p.for_each_expr(&mut |e| references_into(e, out)),
     }
+}
+
+/// What a deduplication over a stream reads of `input`: what is read of it and its keys. The form within the
+/// watermark remembers a key to a time read from the event time, so it reads that too; Spark's plain form drops an
+/// event time nothing above reads, and with it the late-row filter.
+fn dedup_need(
+    p: &LogicalPlan,
+    input: &Arc<LogicalPlan>,
+    within_watermark: bool,
+    req: &Attrs,
+) -> Attrs {
+    let mut need = req.clone();
+    p.for_each_expr(&mut |e| references_into(e, &mut need));
+    if within_watermark {
+        let times = EventTimes::of(input);
+        for c in input.resolved_output().into_iter().flatten() {
+            if times.delay_ms(input, c.id).is_some() {
+                need.insert(c.id);
+            }
+        }
+    }
+    need
 }
 
 /// What a join reads of its inputs: what is read of it, and its condition.

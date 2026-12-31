@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::support::{ctx, root};
 
-fn stream() -> LogicalPlan {
+pub(super) fn stream() -> LogicalPlan {
     let columns = [
         ("k", DataType::String),
         ("ts", DataType::Timestamp),
@@ -38,7 +38,7 @@ fn stream() -> LogicalPlan {
     }))
 }
 
-fn marked(input: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+pub(super) fn marked(input: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(PlanNode::EventTimeWatermark {
         input,
         column: Arc::new(Expr::column(["ts"])),

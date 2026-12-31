@@ -1249,6 +1249,16 @@ impl Encoder {
                             self.text(n);
                         }
                     }
+                    crate::ColumnNamesOp::DeduplicateAll => self.num(7),
+                    crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                        self.num(8);
+                        self.num(u64::from(subset.is_some()));
+                        let names = subset.as_deref().unwrap_or_default();
+                        self.num(names.len() as u64);
+                        for n in names {
+                            self.text(n);
+                        }
+                    }
                     crate::ColumnNamesOp::DropNa {
                         subset,
                         min_non_nulls,
@@ -1292,6 +1302,16 @@ impl Encoder {
                 self.tag("CollectMetrics");
                 self.text(name);
                 self.exprs(metrics, bias);
+                self.plan(input, bias);
+            }
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => {
+                self.tag("StreamDeduplicate");
+                self.num(u64::from(*within_watermark));
+                self.exprs(keys, bias);
                 self.plan(input, bias);
             }
             PlanNode::EventTimeWatermark {

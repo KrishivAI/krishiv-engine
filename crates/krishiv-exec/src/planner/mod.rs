@@ -60,6 +60,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_dedup;
 pub(crate) mod subquery;
 mod table;
 mod table_base;

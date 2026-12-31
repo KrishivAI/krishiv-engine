@@ -3892,6 +3892,7 @@ impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::columns(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::drop(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
 pub fn krishiv_session::DataFrame::drop_duplicates(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::drop_duplicates_within_watermark(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
 pub fn krishiv_session::DataFrame::dropna(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>, core::option::Option<u32>) -> Self
 pub async fn krishiv_session::DataFrame::dtypes(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::fillna(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self

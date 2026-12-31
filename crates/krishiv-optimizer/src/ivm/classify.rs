@@ -703,6 +703,7 @@ fn node_op(node: &PlanNode) -> Option<NonIncrementalOp> {
         PlanNode::TableFunction { .. } => other("table_function"),
         PlanNode::CollectMetrics { .. } => other("collect_metrics"),
         PlanNode::EventTimeWatermark { .. } => other("event_time_watermark"),
+        PlanNode::StreamDeduplicate { .. } => other("stream_deduplicate"),
         PlanNode::MetricViewRead { .. } => other("metric_view"),
         // Unresolved forms the analyzer rewrites (`Read`, `Pivot`, `Zip`, ...) and nodes added later.
         _ => other("unresolved_or_unknown_operator"),

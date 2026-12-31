@@ -233,12 +233,18 @@ impl WatermarkTracker {
         self.global_ms
     }
 
+    /// The global watermark in microseconds: the eviction value the next record would get.
+    #[must_use]
+    pub fn global_us(&self) -> i64 {
+        ms_to_us(self.global_ms)
+    }
+
     /// A manifest's `watermarks`: the global value, microseconds, under every id of the plan.
     /// Never the ids' own values: a restart restores the global alone, and under the `min`
     /// policy an id's own value may be ahead of it.
     #[must_use]
     pub fn manifest_values(&self) -> BTreeMap<WatermarkId, i64> {
-        let global_us = ms_to_us(self.global_ms);
+        let global_us = self.global_us();
         self.per_id_ms.keys().map(|id| (*id, global_us)).collect()
     }
 
@@ -254,7 +260,7 @@ impl WatermarkTracker {
     /// The view of the next epoch record, from the acks observed so far; the next call takes this
     /// record's eviction value as its late-row value.
     pub fn next_record_view(&mut self) -> WatermarkView {
-        let eviction_us = ms_to_us(self.global_ms);
+        let eviction_us = self.global_us();
         let view = match self.rule {
             Rule::EpochBatched { .. } => WatermarkView {
                 for_late_events_us: self.prev_eviction_us,

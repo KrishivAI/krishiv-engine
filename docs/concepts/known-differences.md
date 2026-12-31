@@ -1776,7 +1776,7 @@ Each line names what does not work and what to use instead.
   sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
   temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
   `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
-  checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
+  checks. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
   [Streaming queries in Python](../guides/streaming-queries-python.md).

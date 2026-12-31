@@ -43,15 +43,14 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
-| Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
+| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode | aggregations in `append` mode, joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part. These methods raise `NOT_IMPLEMENTED` when you call them:
-`readStream.name`, `readStream.changes`, `writeStream.clusterBy`, `streams.addListener`, `streams.removeListener`,
-`df.withWatermark` and `df.dropDuplicatesWithinWatermark`.
+`readStream.name`, `readStream.changes`, `writeStream.clusterBy`, `streams.addListener` and `streams.removeListener`.
 
 ## Your own code as the sink
 

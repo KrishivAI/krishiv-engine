@@ -40,7 +40,7 @@ fn stream(env: &Env, next: &mut u64) -> Arc<LogicalPlan> {
 
 /// `sql` over the stream `t`, analyzed with a watermark of `delay_ms` on the column `ts` of each aliased
 /// subquery. The table is a stream before the analysis: over a batch input the analyzer drops the watermark.
-fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
+pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
     let mut next = 9_000;
     let root = Arc::clone(lowered(sql).root())
         .transform_up(&mut |p: Arc<LogicalPlan>| {

@@ -432,10 +432,35 @@ Deduplicate values on 'name' and 'height' columns.
 ### `dropDuplicatesWithinWatermark`
 
 ```python
-def dropDuplicatesWithinWatermark(self, subset: list[str] | None=None) -> DataFrame
+def dropDuplicatesWithinWatermark(self, subset: list[str] | tuple[str, ...] | None=None) -> DataFrame
 ```
 
-Not available: the engine runs no stateful streaming operator yet (`NOT_IMPLEMENTED`).
+Return a new streaming `DataFrame` with duplicate rows removed,
+optionally only considering certain columns, within the watermark.
+
+A row is a duplicate when a row with the same key arrived before it and the
+watermark has not passed the first row's event time by the watermark's delay.
+Rows that are later than the watermark are dropped. The `DataFrame` must
+be a stream with `withWatermark`; a batch `DataFrame` is refused.
+
+**Parameters**
+
+subset : list of column names, optional
+    List of columns to use for duplicate comparison (default All columns).
+
+**Returns**
+
+`DataFrame`
+    DataFrame without duplicates.
+
+**Examples**
+
+```python
+>>> df = spark.readStream.format("rate").load()
+>>> df = df.withWatermark("timestamp", "10 minutes")
+>>> df.dropDuplicatesWithinWatermark(["value"]).isStreaming  # doctest: +SKIP
+True
+```
 
 ### `dropna`
 

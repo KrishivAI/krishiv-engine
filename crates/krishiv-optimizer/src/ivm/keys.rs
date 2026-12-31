@@ -153,6 +153,7 @@ fn own_keys(node: &LogicalPlan, inputs: &[Vec<Key>]) -> Option<Vec<Key>> {
         | PlanNode::SecurityBarrier { .. }
         | PlanNode::Sample { .. }
         | PlanNode::EventTimeWatermark { .. }
+        | PlanNode::StreamDeduplicate { .. }
         // Every input row once, with its columns and ids.
         | PlanNode::Window { .. }
         // At most one output row per left row.
