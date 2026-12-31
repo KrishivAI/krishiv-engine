@@ -337,12 +337,14 @@ fn differences(at: &str, got: &Value, want: &Value, out: &mut Vec<String>) {
                 ));
             }
             let text = got.get("text").and_then(Value::as_str).unwrap_or("");
-            // `STREAM_FAILED` wraps the error that stopped the query.
+            // `STREAM_FAILED` wraps the error that stopped the query. The recorded run read its results in
+            // `foreachBatch`, whose own class around an error of the state operator this run does not have.
             let message = want.get("message").and_then(Value::as_str).unwrap_or("");
             let inner = message
                 .split_once("terminated with exception: ")
                 .and_then(|(_, inner)| inner.strip_prefix('[')?.split_once(']'))
                 .map(|(class, _)| class);
+            let inner = inner.filter(|class| *class != "FOREACH_BATCH_USER_FUNCTION_ERROR");
             if let Some(class) = inner.filter(|class| !text.contains(class)) {
                 out.push(format!("{at}: no {class} in: {text}"));
             }

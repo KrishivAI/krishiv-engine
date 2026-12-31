@@ -573,7 +573,7 @@ impl StateProtocol {
         if self.variables.len() + self.earlier.len() >= MAX_VARIABLES {
             return Err(misuse("too many state variables"));
         }
-        let schema = |codec: &RowCodec| Arc::new(Schema::new(codec.fields().clone()));
+        let schema = |codec: &RowCodec| Arc::new(Schema::new(codec.declared().clone()));
         let id = state.define(VariableDefinition {
             name: call.state_name.clone(),
             kind,

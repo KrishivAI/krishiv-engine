@@ -53,6 +53,8 @@ pub(crate) struct RowCodec {
     /// The columns' types, nullable throughout and with user-defined types replaced by their SQL type.
     types: Vec<DataType>,
     fields: Fields,
+    /// The columns with the nullability the user declared, which a restart is checked against.
+    declared: Fields,
     children: Vec<Shape>,
     /// The schema JSON of every struct, the row's own first: what PySpark builds its row converters from.
     converters: Vec<String>,
@@ -107,9 +109,10 @@ impl RowCodec {
     /// `bytes` when it is true, else `bytearray`.
     pub(crate) fn new(schema: &StructType, binary_as_bytes: bool) -> Result<Self, KrishivError> {
         let whole = DataType::Struct(schema.clone());
-        let plain = whole.without_udts().as_nullable();
+        let declared = whole.without_udts();
+        let plain = declared.as_nullable();
         check(&plain)?;
-        let DataType::Struct(plain) = plain else {
+        let (DataType::Struct(declared), DataType::Struct(plain)) = (declared, plain) else {
             return Err(internal("a row's type is not a struct"));
         };
         let mut converters = vec![whole.json()];
@@ -129,6 +132,11 @@ impl RowCodec {
                 .iter()
                 .map(|f| f.data_type().to_arrow_field(f.name(), true))
                 .collect(),
+            declared: declared
+                .fields()
+                .iter()
+                .map(|f| f.data_type().to_arrow_field(f.name(), f.nullable()))
+                .collect(),
             children,
             converters,
             binary_as_bytes,
@@ -138,6 +146,11 @@ impl RowCodec {
     /// The Arrow columns of a row.
     pub(crate) fn fields(&self) -> &Fields {
         &self.fields
+    }
+
+    /// The columns as the user declared them.
+    pub(crate) fn declared(&self) -> &Fields {
+        &self.declared
     }
 
     /// The columns of pickled rows, one row for each pickle.

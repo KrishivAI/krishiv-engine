@@ -205,15 +205,20 @@ def _last_column(keys: Any) -> list[int]:
 
 
 def _pandas_keys(keys: Any, conf: RunnerConf) -> list[tuple[Any, ...]]:
-    """Each key as Spark reads it from the rows' ``itertuples``; a null is None."""
+    """Each key as Spark reads it from the rows' ``itertuples``; a null is what pandas shows for one."""
     import pyarrow as pa
 
     columns = []
-    for i, column in enumerate(_spark_batch(keys, conf.timezone).columns):
+    keys = _spark_batch(keys, conf.timezone)
+    for i, column in enumerate(keys.columns):
         # Without its nulls, so an integer key stays one (pandas makes a column with nulls a float one).
         present = pa.RecordBatch.from_arrays([column.drop_null()], names=[keys.schema.names[i]])
         values = iter(list(_to_pandas(present, conf)[0]))
-        columns.append([next(values) if valid else None for valid in column.is_valid().to_pylist()])
+        is_valid = column.is_valid().to_pylist()
+        null = None
+        if column.null_count:
+            null = _to_pandas(keys.select([i]).slice(is_valid.index(False), 1), conf)[0].iloc[0]
+        columns.append([next(values) if valid else null for valid in is_valid])
     return list(zip(*columns, strict=True)) if columns else [()] * keys.num_rows
 
 
@@ -250,6 +255,11 @@ class _Processor:
         self._processor = getattr(getattr(func, "__self__", None), "_stateful_processor", None)
         self._func = fail_on_stopiteration(func)
         self._client = _state_client(handed, key_schema)
+        # PySpark names a call's key to the server by what it shows the function, where a null can be ``nan``.
+        self._set_key = self._client.set_implicit_key
+        self._client.set_implicit_key = lambda key: self._set_key(self._real if key is self._shown else key)
+        self._shown: Any = None
+        self._real: Any = None
         self._calls = calls
         self._max_rows = max_rows
         self._rows_kind = udf.eval_type in ROW_KINDS
@@ -298,8 +308,11 @@ class _Processor:
             values = list(zip(*columns, strict=True)) if columns else [()] * keys.num_rows
         else:
             values = _pandas_keys(keys, self._conf)
+        valid = [column.is_valid().to_pylist() for column in keys.columns]
         rows = _Rows(self._calls, self._max_rows)
-        for key, count in zip(values, counts, strict=True):
+        for at, (key, count) in enumerate(zip(values, counts, strict=True)):
+            self._shown = key
+            self._real = tuple(value if valid[i][at] else None for i, value in enumerate(key))
             chunks = self._chunks(rows.of_key(count))
             if not self._takes_init:
                 result = self._func(self._client, mode, key, chunks)
