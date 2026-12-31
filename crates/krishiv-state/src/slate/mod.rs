@@ -26,7 +26,6 @@ mod handle_bytes;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
-mod store;
 mod verify;
 
 use std::collections::VecDeque;
@@ -51,8 +50,7 @@ use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
-    CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotLoadStateStoreUnexpectedVersion, CannotWriteStateStoreCannotCommit, KrishivError,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -61,14 +59,14 @@ use object_store::path::Path;
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
-pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
-use self::handle_bytes::SlateHandle;
-pub use self::store::StateStore;
+pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
+use self::handle_bytes::{SlateHandle, reads_format};
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+pub use crate::store::StateStore;
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
@@ -505,21 +503,13 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
             s.backend
         ));
     }
-    // Format 1 is the first: an older version with a good checksum came from no real build, so it
-    // is damage (a load error, may fall back) until an N-1 reader exists. Only a newer one is the
-    // hard version error (D5).
-    if s.format_version < SLATEDB_FORMAT_VERSION {
-        return fail(&format!(
-            "SlateDB snapshot format {} is older than any this build wrote ({SLATEDB_FORMAT_VERSION})",
-            s.format_version
-        ));
-    }
-    if s.format_version > SLATEDB_FORMAT_VERSION {
+    if !reads_format(s.format_version) {
         return Err(KrishivError::from(CannotLoadStateStoreUnexpectedVersion {
             version: s.format_version.to_string(),
         })
         .with_cause(internal(format!(
-            "restore of {ns:?}: SlateDB snapshot format {} is newer than {SLATEDB_FORMAT_VERSION}",
+            "restore of {ns:?}: SlateDB snapshot format {}; this build reads \
+             {MIN_SLATEDB_FORMAT_VERSION} to {SLATEDB_FORMAT_VERSION}",
             s.format_version
         ))));
     }
@@ -546,8 +536,7 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
 
 /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
 fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
-    KrishivError::from(CannotLoadStateStoreUncategorized {})
-        .with_cause(internal(format!("SlateDB state {what}: {why}")))
+    crate::backend::load_err(&format!("SlateDB state {what}"), why)
 }
 
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.

@@ -21,6 +21,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   names the live ones and the retired ones, whose rows the first commit after the open deletes;
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
+  `seal(epoch, snapshots)`: the one durable step of a checkpoint for all handles, the default returns its input;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
@@ -42,6 +43,12 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
   (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else
   `KRISHIV_STATE_INSTANCE_LIMIT` (54000).
+- `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
+  query. `types.rs`: what the commit side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`,
+  `Version`, `MergeJob`, the trait `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and
+  `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`. Nothing implements `DataFiles` yet.
+- `store.rs`: `StateStore`, the object store a durable backend may write to (a directory always gets fsync; any other
+  store must come from the store registry for a remote scheme).
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
@@ -58,7 +65,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
   per key group; consecutive ones are scanned 16 at a time, and no put or delete passes them. Scans fill the block
   cache. Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
-  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
+  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: the format versions this build
+  reads (`reads_format`, the one check of open, verify and sweep; one outside the range is the version error, never damage) and snapshot handle format 1
   (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:
@@ -68,8 +76,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
-  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
-  store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
+  `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
   `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.

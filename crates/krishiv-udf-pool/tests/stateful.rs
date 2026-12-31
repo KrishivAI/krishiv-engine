@@ -226,7 +226,7 @@ impl Task {
             initial_state_key_ordinals: vec![],
             event_time: None,
             backend: Arc::new(MemoryBackend::new()),
-            restore: vec![],
+            restore: None,
             restored_variables: vec![],
             callers,
             max_rows_per_call: 1_000,

@@ -110,6 +110,13 @@ async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
         .unwrap_or_else(|e| panic!("commit: {e}"))
 }
 
+/// Seals checkpoint `epoch` over `snapshots`.
+async fn seal(be: &dyn StateBackend, epoch: u64, snaps: Vec<StateSnapshot>) -> Vec<StateSnapshot> {
+    be.seal(EpochId(epoch), snaps)
+        .await
+        .unwrap_or_else(|e| panic!("seal: {e}"))
+}
+
 async fn scan(h: &dyn StateHandle, from: &[u8], to: &[u8], at: u64) -> Vec<(Bytes, Bytes)> {
     h.scan_range(KeyRef(from), KeyRef(to), EpochId(at))
         .try_collect()
@@ -389,7 +396,7 @@ async fn rescale(
         out.push(commit(&mut *h, epoch).await);
         assert_eq!(all(&*h, epoch).await, part(model), "{what}: committed");
     }
-    out
+    seal(be, epoch, out).await
 }
 
 /// Two keys in every key group, written by `parts` tasks and committed as epoch 1.
@@ -406,7 +413,7 @@ async fn seeded(be: &dyn StateBackend, parts: u32) -> (Vec<StateSnapshot>, Model
         }
         snaps.push(commit(&mut *h, 1).await);
     }
-    (snaps, model)
+    (seal(be, 1, snaps).await, model)
 }
 
 #[tokio::test(flavor = "multi_thread")]

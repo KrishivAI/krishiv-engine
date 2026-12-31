@@ -159,7 +159,7 @@ async fn delete_range_and_narrower_restore() {
     );
 
     // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
-    // a newer version with its checksum intact is the hard version error.
+    // a version outside the range with its checksum intact is the hard version error.
     let class = |snap: StateSnapshot| {
         let b = &b;
         let ns = &ns;
@@ -209,19 +209,18 @@ async fn delete_range_and_narrower_restore() {
         class(moved).await,
         ErrorClass::CannotLoadStateStoreUncategorized
     );
-    // An older version with its checksum intact came from no real build (format 1 is the first):
-    // damage, not the version error.
+    // So is one older than this build reads.
     let older = StateSnapshot::new(
         ns.clone(),
         s.groups.clone(),
         s.epoch,
         &s.backend,
-        SLATEDB_FORMAT_VERSION - 1,
+        MIN_SLATEDB_FORMAT_VERSION - 1,
         &s.handle,
     );
     assert_eq!(
         class(older).await,
-        ErrorClass::CannotLoadStateStoreUncategorized
+        ErrorClass::CannotLoadStateStoreUnexpectedVersion
     );
 }
 
