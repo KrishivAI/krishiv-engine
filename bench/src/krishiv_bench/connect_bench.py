@@ -304,9 +304,10 @@ def stream_case(
     extra: dict[str, Any] = {}
     began = time.monotonic()
     wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
-    first = produced(queries[0], rate)
+    first, early = produced(queries[0], rate), committed(driver.engine.spark, sink)
     time.sleep(seconds)
     check_running(queries)
+    late = committed(driver.engine.spark, sink)  # before the drain, which writes what a stalled consumer left
     resumed, acked = True, 0
     if op == "recovery":
         acked = produced(queries[0], rate)  # a checkpoint that lost offsets must not hide the rows it had sent
@@ -338,8 +339,9 @@ def stream_case(
     once = op == "recovery" or answer[0] == want[0] == answer[1]
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
-    # A producer that stalls stays active: the delay is of a stream only when rows came for half the window at least.
-    ok = ok and (op != "delay" or completed - first >= max(1, int(seconds) // 2) * rate)
+    # A query that stalls stays active: the delay is of a stream only when both moved rows for half the window at least.
+    least = max(1, int(seconds) // 2) * rate
+    ok = ok and (op != "delay" or min(completed - first, late - early) >= least)
     ids = max(acked, completed)
     ok = ok and completed > 0 and sent.where(f"id < {ids}").select("id").distinct().count() == ids
     ok = ok and not differing(stamped(got), stamped(sent))

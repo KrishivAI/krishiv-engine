@@ -337,6 +337,7 @@ class PolarsDriver(Driver):
                 pl.col("id").cast(pl.Int64).sum().alias("ids"),
                 pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
                 (pl.col("id").cast(pl.Int64) * pl.col("qty").cast(pl.Int64)).sum().alias("id_qtys"),
+                placed(pl.col("qty").cast(pl.Int64) ** 2).sum().alias("key_qtys"),
                 # SQL's sum of no values is NULL; Polars gives 0.
                 pl.when(pl.col("amount").count() > 0).then(cents.sum()).alias("cents"),
                 pl.when(pl.col("amount").count() > 0).then(placed(cents).sum()).alias("key_cents"),
@@ -347,7 +348,7 @@ class PolarsDriver(Driver):
                 pl.col("note").str.len_chars().sum().alias("chars"),
                 *(
                     pl.when(pl.col("note").str.starts_with(f"{w} "))
-                    .then(pl.col("id"))
+                    .then(pl.col("id") + 1)
                     .otherwise(0)
                     .sum()
                     .alias(f"w{i}")
@@ -355,7 +356,7 @@ class PolarsDriver(Driver):
                 ),
                 *(
                     pl.when(pl.col("category").str.starts_with(f"c{h}") & (pl.col("category").str.len_chars() == 4))
-                    .then(pl.col("id"))
+                    .then(pl.col("id") + 1)
                     .otherwise(0)
                     .sum()
                     .alias(f"c{h}")
@@ -744,7 +745,10 @@ def main(argv: list[str] | None = None) -> None:
                 ap.error(str(e))
             except Exception as e:  # the ClickBench setup tries again and reports it; the other cases run
                 print(f"no ClickBench input: {_failed(e)['error']}", file=sys.stderr, flush=True)
-        root = io_data.generate(a.rows, [])
+        formats = a.formats if a.ops else []
+        # A run of ClickBench alone reads none of the synthetic inputs.
+        synthetic = bool(formats or a.tables or a.object_files)
+        root = io_data.generate(a.rows, []) if synthetic else io_data.root_dir(a.rows)
         for fmt in scanned if "scan" in a.ops else []:
             try:
                 io_data.generate(a.rows, [fmt])
@@ -778,7 +782,7 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"{name} did not start: {started[name]['error']}", file=sys.stderr, flush=True)
             cases: list[dict[str, Any]] = []
             if drivers:
-                cases += run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
+                cases += run_cases(drivers, a.rows, formats, a.ops, a.iterations, a.warmup)
                 cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
                 if a.object_files:
                     cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)

@@ -463,6 +463,46 @@ def test_a_null_that_moves_to_an_id_1009_later_changes_the_summary():
     assert io_data.table_summary("parquet", changed) != io_data.table_summary("parquet", table)
 
 
+def test_one_copy_of_a_row_updated_twice_changes_the_summary():
+    table = io_data.make_table(20)
+    both = pa.concat_tables([table, table])
+    qty = both["qty"].to_pylist()
+
+    def updated(first, second):
+        values = list(qty)
+        values[7] += first
+        values[27] += second
+        return io_data.table_summary("parquet", both.set_column(3, "qty", pa.array(values, pa.int32())))
+
+    assert updated(1, 1) != updated(2, 0)
+
+
+def test_other_characters_in_the_note_of_the_id_zero_change_the_summary():
+    table = io_data.make_table(20)
+    notes = table["note"].to_pylist()
+    notes[0] = "x" * (len(notes[0]) - 2) + " 0"
+    changed = table.set_column(5, "note", pa.array(notes, pa.string()))
+    assert io_data.table_summary("parquet", changed) != io_data.table_summary("parquet", table)
+
+
+def test_a_run_of_clickbench_alone_reads_no_synthetic_input(monkeypatch, tmp_path):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+    driver = SimpleNamespace(
+        name="spark-connect", engine=SimpleNamespace(spark=spark, version=lambda: "4", config=dict)
+    )
+    driver.setup, driver.teardown = lambda root: None, lambda: None
+    monkeypatch.setattr(io_bench, "make_driver", lambda _: driver)
+    monkeypatch.setattr(io_bench, "run_clickbench_cases", lambda *a: [])
+    monkeypatch.setattr(io_tables, "make_bucket", lambda: None)
+
+    def stale(*_):
+        raise ValueError("a stale input")
+
+    monkeypatch.setattr(io_data, "generate", stale)
+    args = ["--engines", "spark-connect", "--formats", "", "--rows", "20", "--clickbench-rows", "2"]
+    io_bench.main([*args, "--clickbench", str(hits)])
+
+
 def test_two_drivers_of_one_process_have_their_own_directories(monkeypatch):
     first = spark_driver(monkeypatch, FakeEngine())
     second = spark_driver(monkeypatch, FakeEngine())

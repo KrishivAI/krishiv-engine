@@ -46,6 +46,8 @@ SUMMARY_SQL = (
     "sum(cast(qty AS BIGINT))",
     # Which row holds which quantity: the total alone is the same after an update of the wrong rows.
     "sum(cast(id AS BIGINT) * cast(qty AS BIGINT))",
+    # Two copies of a row, as after an append: one updated twice and the other not at all keeps both sums above.
+    f"sum(((cast(id AS BIGINT) + 1) * (cast(qty AS BIGINT) * cast(qty AS BIGINT) + 1)) % {PRIME})",
     "sum(cast(round(amount * 100) AS BIGINT))",
     # Which row holds which amount, day, note and category: (id + 1) * (value + 1) modulo a prime above every id and
     # value here. Two rows that exchange different values, or a value and a NULL, change the sum. The product stays
@@ -62,9 +64,9 @@ SUMMARY_SQL = (
     "count(DISTINCT category)",
     "sum(length(note))",
     # The content of the strings, and which row holds it: counts and lengths stay when characters are replaced.
-    *(f"sum(CASE WHEN note LIKE '{w} %' THEN cast(id AS BIGINT) ELSE 0 END)" for w in WORDS),
+    *(f"sum(CASE WHEN note LIKE '{w} %' THEN cast(id AS BIGINT) + 1 ELSE 0 END)" for w in WORDS),
     # ``category`` is ``c`` and three digits, the first below 5.
-    *(f"sum(CASE WHEN category LIKE 'c{h}__' THEN cast(id AS BIGINT) ELSE 0 END)" for h in range(5)),
+    *(f"sum(CASE WHEN category LIKE 'c{h}__' THEN cast(id AS BIGINT) + 1 ELSE 0 END)" for h in range(5)),
     "min(cast(day AS STRING))",
     "max(cast(day AS STRING))",
 )

@@ -121,7 +121,7 @@ class FakeSpark(Chain):
         self.missing, self.bound = missing, 0
         self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
-        self.ended = False
+        self.ended, self.stuck = False, False
         super().__init__(self)
 
     def answer(self, sql, source, unique):
@@ -144,7 +144,7 @@ class FakeSpark(Chain):
         if not self.running:
             return self.rows - self.lost + self.again
         self.polls += 1
-        return self.polls
+        return 1 if self.stuck else self.polls * 10
 
 
 def driver(name="spark-connect", spark=None, container="c"):
@@ -212,6 +212,12 @@ def test_a_producer_that_stalls_after_its_first_batch_is_not_a_delay(servers, mo
 def test_a_delay_of_a_short_window_still_needs_rows(servers, monkeypatch):
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: rate)
     assert connect_bench.kafka_case(driver(), "delay", 20, 10, 0.01, "s")["status"] == "wrong"
+
+
+def test_a_consumer_that_stalls_after_its_first_batch_is_not_a_delay(servers, monkeypatch):
+    fake = FakeSpark()
+    fake.stuck = True
+    assert connect_bench.kafka_case(driver(spark=fake), "delay", 20, 10, 0.01, "s")["status"] == "wrong"
 
 
 @pytest.mark.parametrize(("rows", "status"), [(20, "wrong"), (30, "ok")])
