@@ -159,6 +159,25 @@ impl Resolver<'_> {
         n >= 1 && (self.foldable(a) || self.constant_distinct_arg(n, a))
     }
 
+    /// The `count_min_sketch` `f` of no value: `f` over the column `partial` of the first
+    /// aggregate, of which it takes no row. The sketch is as large as its constants say, so the
+    /// aggregation makes it, within the query's memory, and not the analyzer.
+    fn empty_count_min(
+        &mut self,
+        f: &ResolvedFunction,
+        partial: &Attr,
+        cx: &Cx<'_>,
+        origin: Origin,
+    ) -> Result<Arc<Expr>, AnalysisError> {
+        let args = std::iter::once(col_expr(&partial.col, origin))
+            .chain(f.args.iter().skip(1).cloned())
+            .collect();
+        let none = Arc::new(Literal::Boolean(false).into());
+        Ok(self
+            .bind(&synth_call_of(f, args, Some(none), origin), cx)?
+            .expr)
+    }
+
     /// Spark's `RewriteDistinctAggregates`: `None` when the aggregate
     /// plans as one (see [`needs_distinct_rewrite`](Self::needs_distinct_rewrite)),
     /// else an `Expand` (one projection per distinct argument set, plus
@@ -591,9 +610,12 @@ impl Resolver<'_> {
             // A resolved `listagg` holds its ordering keys after its value
             // and delimiter: written again, they are the `WITHIN GROUP`
             // list.
+            // A session UDF of one of these names is none of them: its
+            // arguments stay as they are.
+            let name = crate::analyzer::exprs::builtin_name(f);
             let mut call = synth_call_of(f, Vec::new(), f.filter.clone(), origin);
             if let ExprNode::Function(c) = &mut Arc::make_mut(&mut call).node {
-                let keys = if f.id.name() == "listagg" {
+                let keys = if name == "listagg" {
                     f.within_group.len().min(mapped.len())
                 } else {
                     0
@@ -612,7 +634,7 @@ impl Resolver<'_> {
                 // ordering key, the percentage and whether the order descends;
                 // a `mode` with an order its key and whether that descends
                 // (`mode(x, true)` is resolved as the ascending one).
-                let ordered = match (f.id.name(), mapped.as_slice()) {
+                let ordered = match (name, mapped.as_slice()) {
                     ("percentile_cont" | "percentile_disc", [key, percentage, descends, ..]) => {
                         Some((key, descends, vec![Arc::clone(percentage)]))
                     }
@@ -721,16 +743,18 @@ impl Resolver<'_> {
             // takes the call's value over no rows instead (a grouped query
             // always has a row per group; its counts stay typed as before).
             let f = &calls[i].1;
-            if (global
-                || matches!(
-                    crate::analyzer::exprs::builtin_name(f),
-                    "count" | "count_if"
-                ))
-                && let Some(v) = default_over_no_rows(f, origin)?
-            {
+            let name = crate::analyzer::exprs::builtin_name(f);
+            let default = if global && name == "count_min_sketch" {
+                Some(self.empty_count_min(f, &partial_of[k], &r1_cx, origin)?)
+            } else if global || matches!(name, "count" | "count_if") {
+                default_over_no_rows(f).map(|v| Arc::new(v.into()))
+            } else {
+                None
+            };
+            if let Some(v) = default {
                 replaced = self
                     .bind(
-                        &synth_call("coalesce", vec![replaced, Arc::new(v.into())], None, origin),
+                        &synth_call("coalesce", vec![replaced, v], None, origin),
                         &r1_cx,
                     )?
                     .expr;
@@ -1143,24 +1167,19 @@ fn is_mixed_call(
 /// The bytes of a bitmap aggregate's result (Spark's `BitmapExpressionUtils.NUM_BYTES`).
 const BITMAP_BYTES: usize = 4096;
 
-/// The largest `count_min_sketch` of nothing [`default_over_no_rows`] writes into a plan.
-const MAX_SKETCH_LITERAL: usize = 16 << 20;
-
 /// What the built-in aggregate `f` is over no rows next to a rewritten `DISTINCT` aggregate, when
 /// that is not NULL: Spark's `AggregateFunction.defaultResult`, which `RewriteDistinctAggregates`
 /// coalesces with. Checked on Spark 3.5.9, 4.2.0 and 4.3.0. It is not always the aggregate's own
 /// value over no rows: the HLL, theta, tuple and KLL sketches, `approx_top_k` and
 /// `schema_of_variant_agg` have no default there, so Spark answers NULL beside two `DISTINCT` sets
-/// (and an empty sketch, `[]` or `VOID` alone).
-fn default_over_no_rows(
-    f: &ResolvedFunction,
-    origin: Origin,
-) -> Result<Option<Literal>, AnalysisError> {
-    Ok(Some(match crate::analyzer::exprs::builtin_name(f) {
+/// (and an empty sketch, `[]` or `VOID` alone). `count_min_sketch` has one that is no literal (see
+/// [`Resolver::empty_count_min`]).
+fn default_over_no_rows(f: &ResolvedFunction) -> Option<Literal> {
+    Some(match crate::analyzer::exprs::builtin_name(f) {
         "count" | "count_if" | "regr_count" | "approx_count_distinct" => Literal::Long(0),
         "collect_list" | "collect_set" | "array_agg" => {
             let DataType::Array(ty) = &f.data_type else {
-                return Ok(None);
+                return None;
             };
             Literal::Array {
                 data_type: Arc::clone(ty),
@@ -1169,31 +1188,6 @@ fn default_over_no_rows(
         }
         "bitmap_construct_agg" | "bitmap_or_agg" => Literal::Binary(vec![0; BITMAP_BYTES]),
         "bitmap_and_agg" => Literal::Binary(vec![0xFF; BITMAP_BYTES]),
-        "count_min_sketch" => Literal::Binary(empty_count_min(f).ok_or_else(|| {
-            unsupported(
-                "a count_min_sketch of this size without GROUP BY next to a filtered DISTINCT aggregate or several DISTINCT argument sets",
-                origin,
-            )
-        })?),
-        _ => return Ok(None),
-    }))
-}
-
-/// The serialized `count_min_sketch` `f` of no value; `None` when it is over [`MAX_SKETCH_LITERAL`]
-/// or its constants are not the folded literals the analyzer leaves.
-fn empty_count_min(f: &ResolvedFunction) -> Option<Vec<u8>> {
-    use krishiv_functions::sketch::count_min::{Shape, depth, serialized_len, width};
-    let constant = |n: usize| match &f.args.get(n)?.node {
-        ExprNode::Literal(l) => Some(l),
-        _ => None,
-    };
-    let (Literal::Double(eps), Literal::Double(confidence), Literal::Integer(seed)) =
-        (constant(1)?, constant(2)?, constant(3)?)
-    else {
-        return None;
-    };
-    let (depth, width) = (depth(*confidence), width(*eps));
-    serialized_len(depth, width).filter(|n| *n <= MAX_SKETCH_LITERAL)?;
-    let shape = Shape::new(depth, width, *seed)?;
-    Some(shape.serialize(0, &vec![0; shape.cells()]))
+        _ => return None,
+    })
 }

@@ -196,6 +196,31 @@ fn other_aggregates_over_no_rows_have_their_default() {
 }
 
 #[test]
+fn an_empty_count_min_sketch_is_made_within_the_memory_of_the_query() {
+    let sketch = |seed: u32| format!("length(count_min_sketch(c, 0.0000005d, 0.5d, {seed}))");
+    let sql = |from: &str| {
+        format!(
+            "SELECT count(DISTINCT a), count(DISTINCT b), {}, {} {from}",
+            sketch(1),
+            sketch(2)
+        )
+    };
+    check(&sql(EMPTY), &["0|0|32000028|32000028"]);
+    check(
+        &sql("FROM (VALUES (1, 2, 3)) t(a, b, c)"),
+        &["1|1|32000028|32000028"],
+    );
+    // The analysis makes no sketch; the run refuses what does not fit.
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "16m")
+        .build()
+        .unwrap();
+    let frame = block_on(s.sql(&sql(EMPTY))).unwrap();
+    let text = block_on(frame.collect()).unwrap_err().to_string();
+    assert!(text.to_lowercase().contains("memory"), "{text}");
+}
+
+#[test]
 fn having_over_no_rows_reads_the_default() {
     check(
         &format!(
