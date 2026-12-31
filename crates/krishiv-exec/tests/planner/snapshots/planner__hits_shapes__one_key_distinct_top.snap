@@ -1,0 +1,13 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 25, [ips#18 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 25, [ips#18 DESC NULLS LAST]
+      +- Project [CounterID#4, count(DISTINCT ClientIP#6)#4611686018427387904 AS ips#18]
+         +- HashAggregate keys=[CounterID#4], functions=[count(DISTINCT ClientIP#6)]
+            +- PartialMergeHashAggregate keys=[CounterID#4], distinct=[ClientIP], functions=[]
+               +- Exchange hashpartitioning(CounterID#4)
+                  +- PartialHashAggregate keys=[CounterID#4], distinct=[ClientIP], functions=[]
+                     +- Scan spark_catalog.default.hits [CounterID#4, ClientIP#6]
