@@ -32,6 +32,15 @@ pub(crate) fn tool(name: &str, input: &Value) -> Step {
     Step(json!([{"type": "tool_use", "id": id, "name": name, "input": input}]))
 }
 
+/// One answer that holds the calls of all `steps`.
+pub(crate) fn together(steps: Vec<Step>) -> Step {
+    let blocks = steps.into_iter().flat_map(|Step(content)| match content {
+        Value::Array(blocks) => blocks,
+        other => vec![other],
+    });
+    Step(blocks.collect())
+}
+
 /// The requests the model got, as text.
 pub(crate) type Sent = Arc<Mutex<Vec<String>>>;
 

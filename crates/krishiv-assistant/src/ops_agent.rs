@@ -9,10 +9,13 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivAssistantFailed, KrishivError};
-use krishiv_exec::profile::{Diagnosis, Finding, HintCode, OperatorTime, TimeSplit};
+use krishiv_exec::profile::{Diagnosis, Finding, HintCode, TimeSplit};
 use sarathi::agent::driver::{DenyAsks, Driver, DriverConfig, ModelCaller, StopSignal, Tools};
-use sarathi::agent::{Completion, Effect, Limits, ModelProfile, ToolDef, Verdict};
-use sarathi::protocol::{CallId, Op, Outcome, RawJson, ToolOutput};
+use sarathi::agent::{
+    Completion, Effect, Limits, MAX_COMPLETION_REFUSALS, MAX_STEPS_CEILING, ModelProfile, ToolDef,
+    Verdict,
+};
+use sarathi::protocol::{CallId, Event, Op, Outcome, RawJson, ToolOutput};
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Seen, failed};
@@ -30,7 +33,7 @@ const SEND_BACK: &str = "There is no accepted report yet, so the user would see 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OpsLimits {
-    /// Model answers (8). The harness allows 24 at most.
+    /// Model answers (8), from 1 to 24. [`OpsAgent::explain`] refuses another number.
     pub max_steps: u32,
     /// What the model may cost, in millionths of a dollar (100,000). Checked before each model
     /// call, so the last call can pass it. A provider that reports no price is not held by this
@@ -146,12 +149,22 @@ impl<C: ModelCaller> OpsAgent<C> {
     /// Dropping the future stops the question.
     ///
     /// # Errors
-    /// The provider failed, or the limits are not ones the harness takes.
+    /// The provider failed, or [`OpsLimits::max_steps`] is out of its range; no model is called then.
     pub async fn explain(
         self,
         question: &str,
         diagnosis: Option<&Diagnosis>,
     ) -> Result<OpsAnswer, KrishivError> {
+        // The harness would change the number without a word, and a zero would cost a model call.
+        if !(1..=MAX_STEPS_CEILING).contains(&self.limits.max_steps) {
+            return Err(KrishivAssistantFailed {
+                reason: format!(
+                    "`max_steps` is {}; it must be from 1 to {MAX_STEPS_CEILING}",
+                    self.limits.max_steps
+                ),
+            }
+            .into());
+        }
         let desk = Arc::new(Desk::new(diagnosis));
         let mut limits = Limits::with_max_steps(self.limits.max_steps);
         limits.max_cost_micros = Some(self.limits.max_cost_micros);
@@ -172,7 +185,13 @@ impl<C: ModelCaller> OpsAgent<C> {
             content: RawJson::string(question),
         };
         let end = driver
-            .run_turn(op, &mut |event| seen.note(&event))
+            .run_turn(op, &mut |event| {
+                seen.note(&event);
+                // It comes before the tool calls of the answer.
+                if matches!(event, Event::AssistantMessage { .. }) {
+                    desk.answered();
+                }
+            })
             .await
             .map_err(|e| failed(&e))?;
 
@@ -187,11 +206,18 @@ impl<C: ModelCaller> OpsAgent<C> {
                 cost_unknown: seen.cost_unknown,
             });
         }
+        let reminders = desk.state().reminders;
         let text = match end.outcome {
             Outcome::Finished => "The model ended without an explanation.".to_owned(),
             Outcome::RanOut => seen
                 .cost_limit_text(self.limits.max_cost_micros)
                 .unwrap_or_else(|| {
+                    if reminders > MAX_COMPLETION_REFUSALS {
+                        return format!(
+                            "The model ended without an explanation, also after \
+                             {MAX_COMPLETION_REFUSALS} reminders."
+                        );
+                    }
                     format!(
                         "Stopped at the limit of {} model steps per question.",
                         self.limits.max_steps
@@ -243,7 +269,8 @@ fn tools() -> Result<Vec<ToolDef>, KrishivError> {
             "value": {"type": "number", "description": "The number as `text` gives it"},
             "unit": {"type": "string", "description": "ms, s, bytes, KiB, MiB, GiB, rows, percent \
                 or count"},
-            "source": {"type": "string", "description": "The field of the diagnosis"},
+            "source": {"type": "string", "description": "The field of the diagnosis that holds it, \
+                such as run_ms or findings[0].evidence.rows_out"},
         },
         "required": ["value", "unit", "source"],
         "additionalProperties": false,
@@ -297,7 +324,12 @@ struct Desk {
 
 #[derive(Debug, Default)]
 struct State {
+    /// `query_diagnosis` was called.
+    called: bool,
+    /// The model answered after that call, so it had the diagnosis when it wrote the answer.
     read: bool,
+    /// How often the model wanted to end without a report.
+    reminders: u32,
     report: Option<Report>,
 }
 
@@ -331,10 +363,18 @@ impl Desk {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Notes a new answer of the model, before its tool calls run.
+    fn answered(&self) {
+        let mut state = self.state();
+        state.read = state.called;
+    }
+
     fn accept(&self, input: &RawJson) -> Result<(), String> {
         let mut state = self.state();
         if !state.read {
-            return Err("call query_diagnosis first".to_owned());
+            return Err(
+                "call query_diagnosis first, and report only after you have its answer".to_owned(),
+            );
         }
         if state.report.is_some() {
             return Err("a report was already accepted; end with \"Done.\"".to_owned());
@@ -461,14 +501,30 @@ fn diagnosis_json(d: &Diagnosis) -> Value {
     if d.planning_dominates() {
         notes.push("Planning took longer than the run.");
     }
+    // An operator that spilled spent time on it: a zero means that the profile does not hold the time.
+    let spill_known = !d
+        .findings
+        .iter()
+        .any(|f| f.code == HintCode::Spill && f.time.is_zero());
+    if !spill_known {
+        notes.push(
+            "The profile does not hold the time spent spilling. It is not in the totals; waiting \
+             for memory may include it.",
+        );
+    }
+    let slowest: Vec<_> = d
+        .slowest
+        .iter()
+        .map(|o| json!({"name": o.name, "node": o.node, "driver_time": time_json(&o.time, spill_known)}))
+        .collect();
     json!({
         "profile": true,
         "run_ms": millis(d.wall),
         "planning_ms": d.planning.map(millis),
         "planning_dominates": d.planning_dominates(),
-        "driver_time": time_json(&d.time),
+        "driver_time": time_json(&d.time, spill_known),
         "findings": d.findings.iter().map(finding_json).collect::<Vec<_>>(),
-        "slowest_operators": d.slowest.iter().map(operator_json).collect::<Vec<_>>(),
+        "slowest_operators": slowest,
         "notes": notes,
     })
 }
@@ -484,27 +540,29 @@ fn finding_json(f: &Finding) -> Value {
         "node": f.node,
         "cause": f.cause,
         "fix": f.fix,
-        "at_most_driver_time_ms": millis(f.time),
+        // Zero: the profile does not hold it, which is not "it cost nothing".
+        "at_most_driver_time_ms": (!f.time.is_zero()).then(|| at_most_millis(f.time)),
         "evidence": evidence,
     })
 }
 
-fn operator_json(o: &OperatorTime) -> Value {
-    json!({"name": o.name, "node": o.node, "driver_time": time_json(&o.time)})
-}
-
-fn time_json(t: &TimeSplit) -> Value {
+fn time_json(t: &TimeSplit, spill_known: bool) -> Value {
     json!({
         "total_ms": millis(t.total()),
         "compute_ms": millis(t.compute),
         "waiting_ms": millis(t.waiting),
         "memory_wait_ms": millis(t.memory),
-        "spill_ms": millis(t.spill),
+        "spill_ms": spill_known.then(|| millis(t.spill)),
     })
 }
 
 fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Rounded up, so that "at most" stays true.
+fn at_most_millis(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
 /// Lets the model finish only after an accepted report.
@@ -513,8 +571,12 @@ struct HasReport(Arc<Desk>);
 
 impl Completion for HasReport {
     fn check(&self) -> Option<String> {
-        let reported = self.0.state().report.is_some();
-        (!reported).then(|| SEND_BACK.to_owned())
+        let mut state = self.0.state();
+        if state.report.is_some() {
+            return None;
+        }
+        state.reminders = state.reminders.saturating_add(1);
+        Some(SEND_BACK.to_owned())
     }
 }
 
@@ -538,7 +600,7 @@ impl Tools for DeskTools {
         _: StopSignal,
     ) -> BoxFuture<'_, ToolOutput> {
         let result = if &*tool == DIAGNOSIS {
-            self.0.state().read = true;
+            self.0.state().called = true;
             Ok(self.0.diagnosis.to_string())
         } else {
             self.0

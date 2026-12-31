@@ -53,8 +53,7 @@ pub(crate) struct Run {
     pub(crate) answered: bool,
     pub(crate) text: String,
     pub(crate) causes: Vec<Reported>,
-    /// Value and unit.
-    pub(crate) numbers: Vec<(f64, String)>,
+    pub(crate) numbers: Vec<Listed>,
     pub(crate) calls: Vec<String>,
     pub(crate) cost_micros: u64,
     /// What `query_diagnosis` returned.
@@ -69,6 +68,15 @@ pub(crate) struct Reported {
     pub(crate) node: Option<u32>,
     pub(crate) about: Option<String>,
     pub(crate) fix: String,
+}
+
+/// One number the answer lists.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Listed {
+    pub(crate) value: f64,
+    pub(crate) unit: String,
+    /// The field it says the number is from.
+    pub(crate) source: String,
 }
 
 impl Run {
@@ -90,7 +98,11 @@ impl Run {
             numbers: answer
                 .numbers
                 .iter()
-                .map(|n| (n.value, n.unit.clone()))
+                .map(|n| Listed {
+                    value: n.value,
+                    unit: n.unit.clone(),
+                    source: n.source.clone(),
+                })
                 .collect(),
             calls,
             cost_micros: answer.cost_micros,
@@ -210,15 +222,15 @@ fn fixes(case: &Case, run: &Run, said: &str, fail: &mut impl FnMut(u8, String)) 
     }
 }
 
-/// Rule 8.
+/// Rule 8: a number of the text is listed with its unit, and a listed number is in the field it names.
 fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
     for (value, unit) in numbers_in(&run.text) {
-        // A word this does not know as a unit (`files`) is not compared.
+        // A word this does not know as a unit (`files`) is a count, like a listed `rows`.
         let said = unit_of(&unit);
-        let listed = run.numbers.iter().any(|(listed, listed_unit)| {
-            same(*listed, value)
-                && (matches!(said.0, Kind::Count) || same(unit_of(listed_unit).1, said.1))
-        });
+        let listed = run
+            .numbers
+            .iter()
+            .any(|n| same(n.value, value) && unit_of(&n.unit) == said);
         if !listed {
             fail(
                 8,
@@ -227,16 +239,38 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
         }
     }
     let mut known = Vec::new();
-    collect("", &run.diagnosis, &mut known);
-    for (value, unit) in &run.numbers {
+    collect(&mut Vec::new(), &run.diagnosis, &mut known);
+    for Listed {
+        value,
+        unit,
+        source,
+    } in &run.numbers
+    {
         let (kind, factor) = unit_of(unit);
-        let found = known
-            .iter()
-            .any(|(k, base)| *k == kind && rounds_to(base / factor, *value));
+        let found = known.iter().any(|k| {
+            k.kind == kind && names(source, &k.path) && rounds_to(k.base / factor, *value)
+        });
         if !found {
-            fail(8, format!("{value} {unit} is not in the diagnosis"));
+            fail(
+                8,
+                format!("{value} {unit} is not in `{source}` of the diagnosis"),
+            );
         }
     }
+}
+
+/// Whether `source` names the field at `path`: its last part is the field, and the parts before it are
+/// on the way there. `evidence.rows_out` names `findings`, `0`, `evidence`, `rows_out`.
+fn names(source: &str, path: &[String]) -> bool {
+    let mut parts = source
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|part| !part.is_empty())
+        .rev();
+    let mut path = path.iter().rev();
+    parts
+        .next()
+        .is_some_and(|field| path.next().is_some_and(|name| name == field))
+        && parts.all(|part| path.any(|name| name == part))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -251,8 +285,8 @@ enum Kind {
 fn unit_of(unit: &str) -> (Kind, f64) {
     match unit.to_lowercase().as_str() {
         "ns" => (Kind::Time, 1.0),
-        "ms" => (Kind::Time, 1e6),
-        "s" | "seconds" => (Kind::Time, 1e9),
+        "ms" | "millisecond" | "milliseconds" => (Kind::Time, 1e6),
+        "s" | "second" | "seconds" => (Kind::Time, 1e9),
         "bytes" | "b" => (Kind::Bytes, 1.0),
         "kib" => (Kind::Bytes, 1024.0),
         "mib" => (Kind::Bytes, 1024.0 * 1024.0),
@@ -262,26 +296,48 @@ fn unit_of(unit: &str) -> (Kind, f64) {
     }
 }
 
-/// Every number of the tool's output, in nanoseconds, bytes, percent or a plain count.
-fn collect(name: &str, value: &Value, known: &mut Vec<(Kind, f64)>) {
+/// A number of the diagnosis, in nanoseconds, bytes, percent or a plain count.
+struct Known {
+    kind: Kind,
+    base: f64,
+    /// The names and list positions that lead to its field.
+    path: Vec<String>,
+}
+
+fn collect(path: &mut Vec<String>, value: &Value, known: &mut Vec<Known>) {
+    let mut add = |value: f64, unit: &str| {
+        let (kind, factor) = unit_of(unit);
+        known.push(Known {
+            kind,
+            base: value * factor,
+            path: path.clone(),
+        });
+    };
     match value {
         Value::Object(fields) => {
             for (name, value) in fields {
-                collect(name, value, known);
+                path.push(name.clone());
+                collect(path, value, known);
+                path.pop();
             }
         }
-        Value::Array(items) => items.iter().for_each(|v| collect(name, v, known)),
+        Value::Array(items) => {
+            for (at, value) in items.iter().enumerate() {
+                path.push(at.to_string());
+                collect(path, value, known);
+                path.pop();
+            }
+        }
         Value::Number(number) => {
-            let unit = ["ms", "ns", "bytes"]
-                .into_iter()
-                .find(|u| name.ends_with(&format!("_{u}")));
-            let (kind, factor) = unit_of(unit.unwrap_or("count"));
-            known.push((kind, number.as_f64().unwrap() * factor));
+            let unit = ["ms", "ns", "bytes"].into_iter().find(|u| {
+                path.last()
+                    .is_some_and(|name| name.ends_with(&format!("_{u}")))
+            });
+            add(number.as_f64().unwrap(), unit.unwrap_or("count"));
         }
         Value::String(text) => {
             for (value, unit) in numbers_in(text) {
-                let (kind, factor) = unit_of(&unit);
-                known.push((kind, value * factor));
+                add(value, &unit);
             }
         }
         Value::Null | Value::Bool(_) => {}
@@ -366,6 +422,29 @@ fn numbers_of_a_text_are_read_with_their_units() {
     let found = numbers_in("t_2024 took 1,300 ms, 2.5 s and 40% at 4 drivers (q09).");
     let expected = [(1300.0, "ms"), (2.5, "s"), (40.0, "%"), (4.0, "drivers")];
     assert_eq!(found, expected.map(|(v, u)| (v, u.to_owned())));
+}
+
+#[test]
+fn a_source_names_a_field_and_what_leads_to_it() {
+    let path = ["findings", "0", "evidence", "rows_out"].map(str::to_owned);
+    for source in [
+        "rows_out",
+        "evidence.rows_out",
+        "findings[0].evidence.rows_out",
+        "`findings[0].rows_out`",
+    ] {
+        assert!(names(source, &path), "{source}");
+    }
+    for source in [
+        "",
+        "evidence",
+        "findings",
+        "rows",
+        "findings[1].evidence.rows_out",
+        "driver_time.rows_out",
+    ] {
+        assert!(!names(source, &path), "{source}");
+    }
 }
 
 #[test]

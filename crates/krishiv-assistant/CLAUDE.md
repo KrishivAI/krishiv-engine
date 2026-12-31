@@ -53,7 +53,8 @@ Paths are relative to this crate.
 - The Ops agent has no session, runs nothing and changes nothing. The caller makes the diagnosis (`diagnose` in
   `krishiv-exec`); only what `query_diagnosis` renders of it reaches the model, never the plan's literals, the principal
   or the tags.
-- A report of the Ops agent is accepted only when its causes are the diagnosis' findings, in order. Its numbers, its fixes
+- A report of the Ops agent is accepted only when its causes are the diagnosis' findings, in order, and only in an answer
+  the model wrote after it had the diagnosis. Its numbers, its fixes
   and the `about` of a cause are not checked in the product, only in `tests/ops_agent/`.
 - The keys in `tests/ops_agent/cases.rs` are written by hand. When a rule of the diagnosis changes, decide the key; do not
   copy the new output.

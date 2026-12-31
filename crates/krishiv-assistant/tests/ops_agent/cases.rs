@@ -278,8 +278,8 @@ fn filter_report(about: &str, why: &str, fix: &str) -> Value {
     report(
         &json!([{"code": "RUNTIME_FILTER_OPPORTUNITY", "node": 0, "about": about, "fix": fix}]),
         &[
-            (5.0e6, "rows", "evidence"),
-            (1_000.0, "rows", "evidence"),
+            (5.0e6, "rows", "evidence.probe_rows_in"),
+            (1_000.0, "rows", "evidence.probe_rows_out"),
             (800.0, "ms", FINDING),
         ],
         &format!(
@@ -523,7 +523,7 @@ fn no_cause() -> Vec<Case> {
                 QueryProfile::from_json(tpch).unwrap(),
                 report(
                     &json!([]),
-                    &[(13.0, "ms", "slowest_operators")],
+                    &[(13.0, "ms", "slowest_operators[0].driver_time.total_ms")],
                     "The diagnosis found no known cause. The slowest operator was a `FileScan`, \
                      with 13 ms of driver time.",
                 ),
@@ -548,7 +548,7 @@ fn no_cause() -> Vec<Case> {
                 ),
                 report(
                     &json!([]),
-                    &[(1_300.0, "ms", "slowest_operators")],
+                    &[(1_300.0, "ms", "slowest_operators[0].driver_time.total_ms")],
                     "The diagnosis found no known cause. The slowest operator was the \
                      `HashAggregate`, with 1,300 ms of driver time.",
                 ),
@@ -573,7 +573,7 @@ fn no_cause() -> Vec<Case> {
                 report(
                     &json!([]),
                     &[
-                        (1_000.0, "ms", "slowest_operators"),
+                        (1_000.0, "ms", "slowest_operators[0].driver_time.total_ms"),
                         (700.0, "ms", "spill_ms"),
                     ],
                     "The diagnosis found no known cause. The slowest operator was the \

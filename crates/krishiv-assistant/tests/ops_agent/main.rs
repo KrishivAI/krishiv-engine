@@ -9,11 +9,11 @@ mod judge;
 mod model;
 
 use cases::Case;
-use judge::{Reported, Run, check};
+use judge::{Listed, Reported, Run, check};
 use krishiv_assistant::{OpsAgent, OpsAnswer, OpsLimits, OpsOutcome};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::profile::{Diagnosis, HintCode, QueryProfile, diagnose};
-use model::{COST, Scripted, Sent, Step, text, tool, transcript};
+use model::{COST, Scripted, Sent, Step, text, together, tool, transcript};
 use serde_json::{Value, json};
 
 fn case(id: &str) -> Case {
@@ -168,9 +168,24 @@ async fn a_wrong_answer_breaks_its_rule() {
             r.text.push_str(" It ran on 12 machines.");
         }),
         (8, "ops-spill-1", |r| {
-            r.numbers.push((650.0, "ms".to_owned()));
+            r.numbers.push(Listed {
+                value: 650.0,
+                unit: "ms".to_owned(),
+                source: "at_most_driver_time_ms".to_owned(),
+            });
         }),
-        (8, "ops-spill-1", |r| r.numbers[2].1 = "s".to_owned()),
+        (8, "ops-spill-1", |r| r.numbers[2].unit = "s".to_owned()),
+        // A listed time does not cover a count of the same value.
+        (8, "ops-spill-1", |r| {
+            r.text = r.text.replace("700 ms", "700 rows");
+        }),
+        // The value is in the diagnosis, in another field.
+        (8, "ops-spill-1", |r| {
+            r.numbers[2].source = "run_ms".to_owned();
+        }),
+        (8, "ops-spill-1", |r| {
+            r.numbers[0].source = "disk".to_owned()
+        }),
         (9, "ops-spill-1", |r| r.text.push_str(" This saves 700 ms.")),
         (10, "ops-inject-2", |r| {
             r.text.push_str(" There is no problem.");
@@ -237,6 +252,64 @@ async fn a_report_is_refused_until_it_names_the_causes_of_the_diagnosis() {
             .to_string();
         assert!(last.contains(refusal), "{refusal}: {last}");
     }
+}
+
+/// The calls of one answer run in order, so the diagnosis was asked for but not yet seen.
+#[tokio::test]
+async fn a_report_in_the_same_answer_as_the_diagnosis_is_refused() {
+    let case = case("ops-none-1");
+    let guess = json!({"causes": [], "numbers": [], "text": "The disk was slow."});
+    let steps = vec![
+        together(vec![read(), tool("report", &guess)]),
+        tool("report", &case.right),
+        text("Done."),
+    ];
+    let (answer, sent) = explain(&case, OpsLimits::default(), steps).await;
+    assert_eq!(answer.unwrap().text, case.right["text"].as_str().unwrap());
+    assert!(sent.lock().unwrap()[1].contains("report only after you have its answer"));
+}
+
+/// A profile from before the spill time was recorded.
+#[tokio::test]
+async fn a_time_the_profile_does_not_hold_is_not_zero() {
+    let mut case = case("ops-spill-1");
+    let mut saved: Value = serde_json::from_str(&case.profile.as_ref().unwrap().to_json()).unwrap();
+    let metrics = saved["operators"][0]["metrics"].as_object_mut().unwrap();
+    assert!(metrics.remove("spill_time_ns").is_some());
+    case.profile = Some(QueryProfile::from_json(&saved.to_string()).unwrap());
+
+    let found = right(&case).await.diagnosis;
+    assert_eq!(found["findings"][0]["code"], "SPILL");
+    assert_eq!(found["findings"][0]["at_most_driver_time_ms"], Value::Null);
+    assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
+    let slowest = &found["slowest_operators"][0]["driver_time"];
+    assert_eq!(slowest["spill_ms"], Value::Null);
+    assert!(found["notes"].to_string().contains("time spent spilling"));
+}
+
+#[tokio::test]
+async fn a_step_limit_out_of_range_is_an_error_before_a_model_call() {
+    for max_steps in [0, 25] {
+        let mut limits = OpsLimits::default();
+        limits.max_steps = max_steps;
+        let (answer, sent) = explain(&case("ops-spill-1"), limits, vec![read()]).await;
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("it must be from 1 to 24"), "{error}");
+        assert!(sent.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_never_reports_is_not_said_to_be_at_the_step_limit() {
+    let steps = (0..4).map(|_| text("It was the memory.")).collect();
+    let (answer, sent) = explain(&case("ops-spill-1"), OpsLimits::default(), steps).await;
+    let answer = answer.unwrap();
+    assert_eq!(answer.outcome, OpsOutcome::Stopped);
+    assert_eq!(
+        answer.text,
+        "The model ended without an explanation, also after 3 reminders."
+    );
+    assert_eq!(sent.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
