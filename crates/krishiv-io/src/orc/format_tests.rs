@@ -372,6 +372,31 @@ fn a_write_of_a_type_spark_refuses_is_refused() {
     assert!(e.to_string().contains("nothing"), "{e}");
 }
 
+/// The test file has no field ids. As an Iceberg table's file it is refused by position (Iceberg's rule for
+/// Parquet only) and read with a name mapping.
+#[test]
+fn an_iceberg_file_without_ids_needs_a_name_mapping() {
+    use crate::{FieldMapping, NameMapping, WithoutFieldIds};
+    let env = Env::new();
+    let file = env.put("test1.orc", TEST1);
+    let format = crate::IcebergFiles::all(
+        crate::TableFileKind::Orc,
+        Arc::new(crate::parquet::ParquetFormat),
+    );
+    let o = FormatOptions::defaults(format.options());
+    let read = env
+        .io
+        .read_metadata(format.as_ref(), &file, MetadataNeeds::default(), &o);
+    let m = env.rt.block_on(read).unwrap();
+    let mut req = ScanRequest::all(m.schema());
+    req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Position);
+    let e = format.check_read(m.as_ref(), &req, &o).unwrap_err();
+    assert!(e.to_string().contains("schema.name-mapping.default"), "{e}");
+    let names = Arc::new(NameMapping::default());
+    req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Names(names));
+    format.check_read(m.as_ref(), &req, &o).unwrap();
+}
+
 /// `next_decode_bytes`, `working_bytes` and `buffered_bytes` before the first push, then after
 /// the first batch, of a scan of `fields` over `STRIPES`.
 fn decode_estimates(env: &Env, file: &FileRef, fields: &[usize]) -> [usize; 6] {
