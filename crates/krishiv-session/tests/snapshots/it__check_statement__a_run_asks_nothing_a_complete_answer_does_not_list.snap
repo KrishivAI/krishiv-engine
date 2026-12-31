@@ -14,6 +14,9 @@ CreatePersistedFunction: CREATE FUNCTION f AS 'python' USING PYTHON 'f': OTHER
 CreatePermanentView::temporary: CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '/data/x'): PATH_READ
 CreateMetricView: CREATE VIEW db.mv WITH METRICS LANGUAGE YAML AS $$version: 0.1$$: OTHER
 AlterTable::ClusterBy: ALTER TABLE t CLUSTER BY (a): OTHER
+AlterTable::AlterColumns: ALTER TABLE t ALTER COLUMN a COMMENT 'c', b COMMENT 'd': OTHER
+AlterTable::AddConstraint: ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0): OTHER
+AlterTable::DropConstraint: ALTER TABLE t DROP CONSTRAINT c: OTHER
 AlterTable::SetSerdeProperties: ALTER TABLE t SET SERDEPROPERTIES ('k' = 'v'): OTHER
 AlterTable::SetPartitionSerdeProperties: ALTER TABLE t PARTITION (p = 1) SET SERDEPROPERTIES ('k' = 'v'): OTHER
 AlterTable::AddPartition: ALTER TABLE t ADD PARTITION (p = 1): FILES_NOT_LISTED

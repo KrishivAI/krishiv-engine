@@ -857,6 +857,8 @@ mod views_alter;
 mod views_schema_binding;
 #[path = "warehouse_restart.rs"]
 mod warehouse_restart;
+#[path = "wasm_functions_off.rs"]
+mod wasm_functions_off;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]
