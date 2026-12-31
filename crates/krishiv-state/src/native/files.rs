@@ -87,6 +87,26 @@ pub struct ListedFile {
 /// Says of a staging file, by its name and the time of its last change, whether to delete it.
 pub type Doomed = Arc<dyn Fn(&str, SystemTime) -> bool + Send + Sync>;
 
+/// One object that is written in parts. Dropped before [`finish`](Self::finish) it leaves nothing that can be read or
+/// listed. After an error the object can only be given up.
+pub trait Upload: Send {
+    /// Appends `chunks` as the next part. All parts but the last have the same size, at least 5 MiB, because some
+    /// object services ask for that.
+    ///
+    /// # Errors
+    /// The part was not stored.
+    fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Makes the object visible, as durable as after [`StateFiles::create`].
+    ///
+    /// # Errors
+    /// It is unknown whether the object exists; whoever deletes what nobody uses must look for it.
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>>;
+
+    /// Deletes the parts stored so far. A failure is not reported: the parts can never be read.
+    fn abort(self: Box<Self>) -> BoxFuture<'static, ()>;
+}
+
 /// The storage below one checkpoint root. All names are relative to that root, with `/` between their parts.
 ///
 /// The storage must have exclusive creates, reads that see every finished write, and listings that show every
@@ -103,6 +123,14 @@ pub trait StateFiles: Send + Sync + fmt::Debug {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Starts to write `name` in parts, for an object too large to hold in memory. Nobody can see the object before
+    /// [`Upload::finish`]. Unlike [`create`](Self::create) this may replace an object of the same name, so the name
+    /// must be one that was never used.
+    ///
+    /// # Errors
+    /// The storage refused it.
+    fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>>;
 
     /// The bytes `range` of `name`: all of them, or an error.
     ///

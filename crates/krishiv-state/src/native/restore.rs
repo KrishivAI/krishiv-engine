@@ -200,7 +200,7 @@ pub(crate) fn inherit(base: &Version, epoch: EpochId, parts: &[Part]) -> Version
 }
 
 /// The part of `region` in which `valid` counts.
-fn meet(valid: &Valid, region: &ValidSlots) -> Valid {
+pub(crate) fn meet(valid: &Valid, region: &ValidSlots) -> Valid {
     let Valid::Slots(slots) = valid else {
         return Valid::Slots(Arc::clone(region));
     };

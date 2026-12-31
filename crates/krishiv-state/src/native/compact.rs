@@ -28,8 +28,6 @@ const LARGE_BYTES: u64 = 1 << 30;
 static LARGE: Semaphore = Semaphore::const_new(1);
 /// With more runs than this in level 0, a store uses all slots.
 const HURRY: usize = 32;
-/// With more than this, a seal waits for a merge first.
-const FULL: usize = 64;
 /// The waits after failed tries. After the last try the merge is given up.
 const RETRY: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(1)];
 
@@ -130,6 +128,17 @@ impl Merges {
         new.map(|f| f.at).collect::<BTreeSet<_>>().len()
     }
 
+    /// Whether a seal over `version` has to wait. The finished merges count as done, because that seal takes them.
+    fn behind(&self, data: &dyn DataFiles, version: &Version) -> bool {
+        let mut next = Version::clone(version);
+        for merge in &self.list {
+            if let Some(output) = &merge.output {
+                place(&mut next, &merge.job, output.files.clone());
+            }
+        }
+        data.behind(&next)
+    }
+
     /// Takes the finished merges and puts each into `version` that still fits. The answer goes to [`Taken::keep`].
     pub(crate) fn take(&mut self, version: &mut Version) -> Taken {
         let mut made = Vec::new();
@@ -137,15 +146,20 @@ impl Merges {
             let Some(output) = merge.output.take() else {
                 continue;
             };
-            if unchanged(version, &merge.job) && still_allowed(version, &merge.job) {
-                let inputs: HashSet<&Arc<str>> = merge.job.inputs.iter().map(|f| &f.name).collect();
-                version.files.retain(|f| !inputs.contains(&f.name));
-                version.files.extend(output.files.into_iter().map(Arc::new));
-                sort_files(&mut version.files);
-            }
+            place(version, &merge.job, output.files);
             made.push(output.made);
         }
         Taken(made)
+    }
+}
+
+/// Puts `files` in the place of the inputs of `job`, if that still fits.
+fn place(version: &mut Version, job: &MergeJob, files: Vec<FileEntry>) {
+    if unchanged(version, job) && still_allowed(version, job) {
+        let inputs: HashSet<&Arc<str>> = job.inputs.iter().map(|f| &f.name).collect();
+        version.files.retain(|f| !inputs.contains(&f.name));
+        version.files.extend(files.into_iter().map(Arc::new));
+        sort_files(&mut version.files);
     }
 }
 
@@ -228,7 +242,7 @@ pub(crate) async fn wait_for_room(shared: &Arc<Shared>) -> Result<()> {
         shared.check()?;
         {
             let mut inner = lock(&shared.inner);
-            if inner.merges.new_runs(&inner.base) <= FULL {
+            if !inner.merges.behind(&*shared.data, &inner.base) {
                 return Ok(());
             }
             if let Some(e) = &inner.merges.failed {

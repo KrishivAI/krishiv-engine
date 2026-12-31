@@ -14,6 +14,7 @@ use super::compact;
 use super::files::StoreError;
 use super::handle::{self, ManifestRef, Target};
 use super::manifest::Manifest;
+use super::restore::meet;
 use super::shared::{Held, Kept, Record, Shared, Spill, lock, sorted_rows, write_err};
 use super::types::{Cut, FileEntry, Fragment, LAST_PART, Stamp, Valid, Version};
 use super::version::{hidden, needed, sort_files, split_for_manifest};
@@ -259,7 +260,10 @@ fn spilled_files(taken: &[Taken], epoch: EpochId) -> Result<Vec<Arc<FileEntry>>>
         files.extend(spill.files.iter().map(|f| {
             Arc::new(FileEntry {
                 at: Stamp { epoch, part },
-                valid: valid.clone(),
+                valid: match &valid {
+                    Valid::All => f.valid.clone(),
+                    Valid::Slots(slots) => meet(&f.valid, slots),
+                },
                 ..f.clone()
             })
         }));

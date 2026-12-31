@@ -10,9 +10,9 @@ use bytes::Bytes;
 use futures::future::{self, BoxFuture, FutureExt as _};
 use futures::stream::{BoxStream, StreamExt as _};
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
+use object_store::{MultipartUpload, ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 
-use super::files::{Doomed, ListedFile, StateFiles, StoreError};
+use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 use crate::backend::load_err;
 use crate::store::StateStore;
 
@@ -62,6 +62,36 @@ fn failed(name: &str, e: object_store::Error) -> StoreError {
     }
 }
 
+/// A multipart upload. The parts of one that a killed process left are never visible; a lifecycle rule of the bucket
+/// deletes them.
+struct PlainUpload {
+    name: Arc<str>,
+    parts: Box<dyn MultipartUpload>,
+}
+
+impl Upload for PlainUpload {
+    fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
+        let part = self.parts.put_part(PutPayload::from_iter(chunks));
+        async move { part.await.map_err(|e| failed(&self.name, e)) }.boxed()
+    }
+
+    fn finish(mut self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
+        async move {
+            let done = self.parts.complete().await;
+            done.map(|_| ()).map_err(|e| failed(&self.name, e))
+        }
+        .boxed()
+    }
+
+    fn abort(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+        async move {
+            // Parts that stay can never be read.
+            let _ = self.parts.abort().await;
+        }
+        .boxed()
+    }
+}
+
 impl StateFiles for PlainFiles {
     fn create<'a>(
         &'a self,
@@ -75,6 +105,18 @@ impl StateFiles for PlainFiles {
                 .await
                 .map_err(|e| failed(name, e))?;
             Ok(())
+        }
+        .boxed()
+    }
+
+    fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>> {
+        async move {
+            let parts = self.store.put_multipart(&self.path(name)).await;
+            let upload = PlainUpload {
+                name: Arc::from(name),
+                parts: parts.map_err(|e| failed(name, e))?,
+            };
+            Ok(Box::new(upload) as Box<dyn Upload>)
         }
         .boxed()
     }
@@ -191,5 +233,31 @@ mod tests {
         files.delete("d/x").await.unwrap();
         files.delete("d/x").await.unwrap();
         assert!(files.list("d").next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_visible_only_once_it_is_finished() {
+        let store = StateStore::for_tests(Arc::new(InMemory::new()));
+        let files = PlainFiles::new(store, Path::from("a/root"));
+        let part = |byte: u8, len| vec![Bytes::from(vec![byte; len]), Bytes::from_static(b"|")];
+        for end in ["drop", "abort", "finish"] {
+            let mut upload = files.upload("d/x").await.unwrap();
+            upload.part(part(1, 5 << 20)).await.unwrap();
+            upload.part(part(2, 3)).await.unwrap();
+            let size = files.size("d/x").await;
+            assert!(matches!(size, Err(StoreError::Missing { .. })), "{end}");
+            assert!(files.list("d").next().await.is_none(), "{end}");
+            match end {
+                "drop" => drop(upload),
+                "abort" => upload.abort().await,
+                _ => upload.finish().await.unwrap(),
+            }
+            let there = files.list("d").next().await.is_some();
+            assert_eq!(there, end == "finish", "{end}");
+        }
+        let first = (5 << 20) + 1;
+        assert_eq!(files.size("d/x").await.unwrap(), first + 4);
+        let read = files.read("d/x", first - 2..first + 4).await.unwrap();
+        assert_eq!(&read[..], [1, b'|', 2, 2, 2, b'|']);
     }
 }

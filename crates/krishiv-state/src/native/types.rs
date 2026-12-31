@@ -216,6 +216,13 @@ pub struct FileEntry {
     pub largest_block: u32,
     /// Which of its rows count.
     pub valid: Valid,
+    /// It holds no row that a cut up to this epoch hides, so it needs none of those any more: the epoch of the version
+    /// that the merge which wrote it was picked from, 0 for a commit or a spill. It covers every cut of that version,
+    /// also those in the cut blocks of files the merge did not read. A merge that only moves the file keeps it.
+    pub cuts_applied: EpochId,
+    /// The charged size of its cut block, as the file's writer counts it to decide which small cut files to join: what the
+    /// cuts take in memory, not in the file. 0 without cuts.
+    pub cut_bytes: u64,
 }
 
 impl FileEntry {
@@ -252,6 +259,8 @@ pub struct MergeJob {
     pub inputs: Vec<Arc<FileEntry>>,
     /// The cuts of the version that overlap an input.
     pub cuts: Arc<[Cut]>,
+    /// The epoch of the version it was picked from: every cut up to it is applied in what the merge rewrites.
+    pub epoch: EpochId,
     /// Level of the output.
     pub level: u8,
     /// The files outside the inputs that are older than the newest input and overlap one. A delete mark goes only if
@@ -265,8 +274,8 @@ pub struct MergeJob {
 /// parts are applied. The commit side lays the fragments that are in no file yet over them.
 pub trait DataFiles: Send + Sync + fmt::Debug {
     /// Stores one part, already merged over the handles, in as many files as its size asks for, and resolves when
-    /// they are durable. The entries get the stamp `at`, level 0 and [`Valid::All`]; the seal may still change the
-    /// epoch. `part.cuts` are only those that go into a cut block, the manifest's stay with the caller. A part
+    /// they are durable. The entries get the stamp `at`, which the seal may still change, level 0 and [`Valid::All`],
+    /// or the slots of its rows if windows and other rows get files of their own. `part.cuts` are only those that go into a cut block, the manifest's stay with the caller. A part
     /// without rows gives a cut file.
     fn write<'a>(
         &'a self,
@@ -291,6 +300,10 @@ pub trait DataFiles: Send + Sync + fmt::Debug {
 
     /// The merge `version` needs most, if any, without a file named in `busy` (inputs of running merges).
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob>;
+
+    /// Whether the next seal must wait until merges have made `version` smaller. If so and no merge runs,
+    /// [`pick`](Self::pick) has one.
+    fn behind(&self, version: &Version) -> bool;
 
     /// Runs `job`. The entries have the stamp of the newest input **with rows**. Their valid part is what
     /// counts in any input, slot by slot, and [`Valid::All`] only if an input has that or none has rows. Cuts of the

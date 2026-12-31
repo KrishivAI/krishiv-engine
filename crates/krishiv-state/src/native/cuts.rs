@@ -276,6 +276,8 @@ mod tests {
             features: 0,
             largest_block: 0,
             valid: Valid::All,
+            cuts_applied: EpochId(0),
+            cut_bytes: 0,
         };
         let clipped = |file: &FileEntry| {
             let mut out = Vec::new();
