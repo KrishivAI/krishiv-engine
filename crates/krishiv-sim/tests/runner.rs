@@ -97,3 +97,23 @@ fn drawn_seeds_pass() {
         assert!(!outcome.report.faults.is_empty());
     }
 }
+
+/// The tasks of a stage must not give two rows one id or one random value.
+#[test]
+#[ignore = "the engine numbers each task's partitions from 0, so tasks repeat ids and random values"]
+fn ids_and_random_values_differ_between_tasks() {
+    let wrong: Vec<String> = ["monotonically_increasing_id()", "uuid()", "rand(7)"]
+        .into_iter()
+        .filter_map(|value| {
+            let mut case = case(None, Vec::new());
+            case.faults = None;
+            case.queries[0].sql = format!(
+                "SELECT count(*) AS n, count(DISTINCT u) AS d FROM (SELECT {value} AS u FROM \
+                 (SELECT l_orderkey FROM lineitem DISTRIBUTE BY l_orderkey) a) b"
+            );
+            let outcome = run(case).unwrap();
+            check_of(&outcome).map(|(_, message)| format!("{value}: {message}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

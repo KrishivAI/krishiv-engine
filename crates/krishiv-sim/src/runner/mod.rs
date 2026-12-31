@@ -451,7 +451,7 @@ impl Client {
         let worker = tables.worker();
         let mut plans = Vec::new();
         for q in &self.case.queries {
-            let plan = tables.plan(&q.sql).await.map_err(|e| {
+            let plan = tables.plan(&q.sql, self.case.seed).await.map_err(|e| {
                 internal(format!("query {} does not plan: {}", q.name, e.message()))
             })?;
             plans.push(plan);
@@ -464,7 +464,7 @@ impl Client {
             for (q, plan) in self.case.queries.iter().zip(&plans) {
                 // A limit that may keep several rows is checked against all.
                 let all = match &q.compare.limit {
-                    Some(limit) => Some(tables.plan(&limit.all).await?),
+                    Some(limit) => Some(tables.plan(&limit.all, self.case.seed).await?),
                     None => None,
                 };
                 let plan = all.as_ref().unwrap_or(plan);

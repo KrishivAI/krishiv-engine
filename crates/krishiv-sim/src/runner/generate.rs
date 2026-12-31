@@ -57,6 +57,9 @@ pub enum NodeKind {
     Top,
     /// A `WITH` table that is read twice.
     Twice,
+    /// The same rows, sent to other tasks by a random value of each: a reader
+    /// that mixes two attempts of a task loses rows or has some twice.
+    Shuffled,
 }
 
 /// A node of a query's tree.
@@ -79,6 +82,20 @@ pub struct Tree {
     pub root: Node,
     /// The choices of the end.
     pub end: Vec<u64>,
+    /// How often the tables' rows are halved.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub halved: u32,
+}
+
+/// The most often a tree's tables are halved.
+const MOST_HALVED: u32 = 8;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A column's type, as far as the generator cares.
@@ -119,7 +136,7 @@ impl Ty {
 struct Column {
     ty: Ty,
     same: Same,
-    /// About how many values it has.
+    /// About how many values it has, fewer when some are much more frequent.
     values: u64,
 }
 
@@ -278,13 +295,14 @@ impl Tree {
         Self {
             root: Node::draw(d, depth),
             end: (0..8).map(|_| d.number() >> 12).collect(),
+            halved: 0,
         }
     }
 
     /// The query `name` of this tree.
     #[must_use]
     pub fn query(&self, name: &str) -> Query {
-        let r = self.root.relation();
+        let r = self.root.relation(self.halved);
         let mut p = Picks::new(&self.end);
         let mut compare = Compare {
             columns: r.columns.iter().map(|c| c.same).collect(),
@@ -336,13 +354,19 @@ impl Tree {
             .into_iter()
             .map(|root| Self {
                 root,
-                end: self.end.clone(),
+                ..self.clone()
             })
             .collect();
         for end in simpler(&self.end) {
             out.push(Self {
-                root: self.root.clone(),
                 end,
+                ..self.clone()
+            });
+        }
+        if self.halved < MOST_HALVED {
+            out.push(Self {
+                halved: self.halved + 1,
+                ..self.clone()
             });
         }
         out
@@ -372,7 +396,8 @@ const DIRECTIONS: [&str; 4] = ["", " DESC", " NULLS LAST", " DESC NULLS FIRST"];
 impl Node {
     fn draw(d: &mut Draw, depth: u64) -> Self {
         use NodeKind::{
-            Distinct, Filter, Group, Join, SetOperation, Subquery, Table, Top, Twice, Window,
+            Distinct, Filter, Group, Join, SetOperation, Shuffled, Subquery, Table, Top, Twice,
+            Window,
         };
         let kind = if depth == 0 {
             Table
@@ -391,6 +416,7 @@ impl Node {
                 Distinct,
                 Top,
                 Twice,
+                Shuffled,
             ])
         };
         let inputs = match kind {
@@ -440,30 +466,32 @@ impl Node {
     }
 
     /// Input `i`; a table for one that a hand-made tree lacks.
-    fn input(&self, i: usize) -> Relation {
-        self.inputs
-            .get(i)
-            .map_or_else(|| table(&mut Picks::new(&[])), Self::relation)
+    fn input(&self, i: usize, halved: u32) -> Relation {
+        self.inputs.get(i).map_or_else(
+            || table(&mut Picks::new(&[]), halved),
+            |n| n.relation(halved),
+        )
     }
 
-    fn relation(&self) -> Relation {
+    fn relation(&self, halved: u32) -> Relation {
         let mut p = Picks::new(&self.picks);
+        let input = |i| self.input(i, halved);
         match self.kind {
-            NodeKind::Table => table(&mut p),
-            NodeKind::Filter => filter(&mut p, self.input(0)),
-            NodeKind::Subquery => subquery(&mut p, self.input(0), &self.input(1)),
+            NodeKind::Table => table(&mut p, halved),
+            NodeKind::Filter => filter(&mut p, input(0)),
+            NodeKind::Subquery => subquery(&mut p, input(0), &input(1)),
             NodeKind::Join => {
-                let (a, b) = (self.input(0), self.input(1));
+                let (a, b) = (input(0), input(1));
                 let from = |hint: &str, how: &str| {
                     format!("{hint}|({}) a {how} JOIN ({}) b", a.sql, b.sql)
                 };
                 join(&mut p, &a, &b, &from)
             }
-            NodeKind::Group => group(&mut p, &self.input(0)),
-            NodeKind::Window => window(&mut p, &self.input(0)),
-            NodeKind::SetOperation => set_operation(&mut p, &self.input(0), &self.input(1)),
+            NodeKind::Group => group(&mut p, &input(0)),
+            NodeKind::Window => window(&mut p, &input(0)),
+            NodeKind::SetOperation => set_operation(&mut p, &input(0), &input(1)),
             NodeKind::Distinct => {
-                let r = usable(self.input(0));
+                let r = usable(input(0));
                 Relation {
                     sql: format!("SELECT DISTINCT * FROM ({}) a", r.sql),
                     columns: one_of_equals(&r.columns),
@@ -471,7 +499,7 @@ impl Node {
                 }
             }
             NodeKind::Top => {
-                let r = usable(self.input(0));
+                let r = usable(input(0));
                 let rows = p.of(&[10, 1, 100, 1000]);
                 let mut keys: Vec<usize> = (0..r.columns.len()).collect();
                 keys.rotate_left(p.index(r.columns.len()));
@@ -486,7 +514,8 @@ impl Node {
                     rows: r.rows.min(rows),
                 }
             }
-            NodeKind::Twice => twice(&mut p, &self.input(0)),
+            NodeKind::Twice => twice(&mut p, &input(0)),
+            NodeKind::Shuffled => shuffled(&mut p, input(0)),
         }
     }
 }
@@ -535,7 +564,7 @@ fn exact(ty: Ty, values: u64) -> Column {
     }
 }
 
-fn table(p: &mut Picks<'_>) -> Relation {
+fn table(p: &mut Picks<'_>, halved: u32) -> Relation {
     let source = &SOURCES[p.index(SOURCES.len())];
     // Leave out some columns, never the first.
     let kept: Vec<_> = source
@@ -554,8 +583,17 @@ fn table(p: &mut Picks<'_>) -> Relation {
         })
         .collect();
     let mut sql = format!("SELECT {} FROM {}", items.join(", "), source.name);
+    let mut conditions = Vec::new();
     if !source.some.is_empty() {
-        let _ = write!(sql, " WHERE {}", source.some);
+        conditions.push(source.some.to_owned());
+    }
+    if halved > 0
+        && let Some((key, ..)) = source.columns.first()
+    {
+        conditions.push(format!("{key} % {} = 0", 1u64 << halved));
+    }
+    if !conditions.is_empty() {
+        let _ = write!(sql, " WHERE {}", conditions.join(" AND "));
     }
     Relation {
         sql,
@@ -563,7 +601,7 @@ fn table(p: &mut Picks<'_>) -> Relation {
             .iter()
             .map(|(_, ty, values)| exact(*ty, *values))
             .collect(),
-        rows: source.rows,
+        rows: (source.rows >> halved).max(1),
     }
 }
 
@@ -752,12 +790,15 @@ fn join(
     }
 }
 
+/// The types whose equal values have the same text.
+const KEPT_AS_TEXT: [Ty; 4] = [Ty::Int, Ty::Text, Ty::Decimal, Ty::Date];
+
 /// An aggregate of a column of `columns`, and its result.
 fn aggregate(p: &mut Picks<'_>, columns: &[Column], rows: u64) -> (String, Column) {
     // Most groups are small, so counts repeat: a join on one is a large join.
     let count = || ("count(*)".to_owned(), exact(Ty::Int, 2));
     let ints = [Ty::Int];
-    match p.index(9) {
+    match p.index(11) {
         1 => p.column(columns, &[Ty::Int, Ty::Decimal]).map(|c| {
             let ty = columns[c].ty;
             (format!("sum(c{c})"), exact(ty, rows))
@@ -793,6 +834,33 @@ fn aggregate(p: &mut Picks<'_>, columns: &[Column], rows: u64) -> (String, Colum
             any_order.same = Same::Elements;
             let text = format!("array_join(collect_list(CAST(c{c} AS STRING)), ',')");
             (text, any_order)
+        }),
+        // Which of several values these return is open, so the query returns
+        // whether it is one of them.
+        9 => p.column(columns, &KEPT_AS_TEXT).map(|c| {
+            let f = p.of(&["first", "last", "any_value"]);
+            let text = format!(
+                "CAST(CASE WHEN {f}(c{c}) IS NULL THEN count(*) > count(c{c}) \
+                 ELSE array_contains(collect_list(c{c}), {f}(c{c})) END AS BIGINT)"
+            );
+            (text, exact(Ty::Int, 2))
+        }),
+        10 => p.column(columns, &ints).and_then(|c| {
+            let by = p.column(columns, &KEPT_AS_TEXT)?;
+            let (f, most) = p.of(&[("max_by", "max"), ("min_by", "min")]);
+            let pair = |value: &str, by: &str| {
+                format!(
+                    "concat(coalesce(CAST({by} AS STRING), '-'), ':', \
+                     coalesce(CAST({value} AS STRING), '-'))"
+                )
+            };
+            let (value, key) = (format!("c{c}"), format!("c{by}"));
+            let text = format!(
+                "CAST(array_contains(collect_list({}), {}) AS BIGINT)",
+                pair(&value, &key),
+                pair(&format!("{f}({value}, {key})"), &format!("{most}({key})")),
+            );
+            Some((text, exact(Ty::Int, 2)))
         }),
         _ => None,
     }
@@ -1010,7 +1078,12 @@ fn set_operation(p: &mut Picks<'_>, a: &Relation, b: &Relation) -> Relation {
         } else {
             c.ty.as_one_of_equals(c.same)
         };
-        let values = c.values.saturating_add(other.values);
+        // The side with more rows per value decides: a join with this column
+        // meets that many rows for each of them.
+        let per_value = (a.rows / c.values.max(1))
+            .max(b.rows / other.values.max(1))
+            .max(1);
+        let values = a.rows.saturating_add(b.rows) / per_value;
         columns.push(Column { same, values, ..*c });
     }
     if columns.is_empty() {
@@ -1032,20 +1105,59 @@ fn set_operation(p: &mut Picks<'_>, a: &Relation, b: &Relation) -> Relation {
     }
 }
 
+/// Functions that give each row a random value.
+const RANDOM: [&str; 2] = ["uuid()", "rand()"];
+
+/// Whether two tasks of a stage never draw the same random values. The engine does not promise
+/// it yet: each task numbers its partitions from 0, so the tasks draw equal streams
+/// (`ids_and_random_values_differ_between_tasks` in `tests/runner.rs`). Until it does, no query
+/// may drop rows with equal values.
+const UNIQUE_BETWEEN_TASKS: bool = false;
+
+/// The rows of `r`, each once, after a shuffle by a value drawn per row.
+fn shuffled(p: &mut Picks<'_>, r: Relation) -> Relation {
+    let how = if UNIQUE_BETWEEN_TASKS { p.index(3) } else { 0 };
+    let random = p.of(&RANDOM);
+    let r = if how == 1 { usable(r) } else { r };
+    let c: Vec<String> = (0..r.columns.len()).map(|i| format!("c{i}")).collect();
+    let c = c.join(", ");
+    let drawn = format!("SELECT *, {random} AS u FROM ({}) a", r.sql);
+    let sql = match how {
+        1 => format!("SELECT {c} FROM ({drawn}) a GROUP BY {c}, u"),
+        2 => format!(
+            "SELECT {c} FROM (SELECT *, row_number() OVER (PARTITION BY u ORDER BY u) AS n \
+             FROM ({drawn}) a) a WHERE n = 1"
+        ),
+        _ => format!("SELECT {c} FROM (SELECT * FROM ({drawn}) a DISTRIBUTE BY u) a"),
+    };
+    Relation {
+        sql,
+        columns: if how == 1 {
+            one_of_equals(&r.columns)
+        } else {
+            r.columns
+        },
+        rows: r.rows,
+    }
+}
+
 fn twice(p: &mut Picks<'_>, r: &Relation) -> Relation {
+    // A cluster refuses a random value in a query that several stages share.
+    let (with, w) = if RANDOM.iter().any(|f| r.sql.contains(f)) {
+        (String::new(), format!("({})", r.sql))
+    } else {
+        (format!("WITH w AS ({}) ", r.sql), "w".to_owned())
+    };
     if p.chance(40) {
         return Relation {
-            sql: format!(
-                "WITH w AS ({}) SELECT * FROM w UNION ALL SELECT * FROM w",
-                r.sql
-            ),
+            sql: format!("{with}SELECT * FROM {w} a UNION ALL SELECT * FROM {w} b"),
             columns: r.columns.clone(),
             rows: r.rows.saturating_mul(2),
         };
     }
-    let from = |hint: &str, how: &str| format!("{hint}|w a {how} JOIN w b");
+    let from = |hint: &str, how: &str| format!("{hint}|{w} a {how} JOIN {w} b");
     let mut joined = join(p, r, r, &from);
-    joined.sql = format!("WITH w AS ({}) {}", r.sql, joined.sql);
+    joined.sql = format!("{with}{}", joined.sql);
     joined
 }
 
@@ -1077,7 +1189,7 @@ mod tests {
             let json = serde_json::to_string(&query).unwrap();
             assert_eq!(serde_json::from_str::<Query>(&json).unwrap(), query);
         }
-        assert_eq!(seen.len(), 10, "{seen:?}");
+        assert_eq!(seen.len(), 11, "{seen:?}");
         // Most results must be fixed, or the comparison proves little.
         assert!(fixed >= 210, "{fixed} of 300");
     }
@@ -1121,10 +1233,33 @@ mod tests {
         let table = node(NodeKind::Table, &[], vec![]);
         // By the first column, the sum of the double column.
         let sums = node(NodeKind::Group, &[0, 0, 0, 0, 5], vec![table]);
-        let r = sums.relation();
+        let r = sums.relation(0);
         assert_eq!(r.columns.last().unwrap().same, Same::Near, "{}", r.sql);
-        let distinct = node(NodeKind::Distinct, &[], vec![sums]).relation();
+        let distinct = node(NodeKind::Distinct, &[], vec![sums]).relation(0);
         assert!(distinct.columns.iter().all(|c| c.is_usable()));
         assert_eq!(distinct.columns.len(), r.columns.len() - 1);
+    }
+
+    #[test]
+    fn halving_leaves_fewer_rows_and_ends() {
+        let mut tree = drawn(1);
+        let whole = tree.query("q").sql;
+        assert!(!serde_json::to_string(&tree).unwrap().contains("halved"));
+        let step = |tree: &Tree| {
+            let halved = tree.halved;
+            tree.smaller().into_iter().find(|t| t.halved > halved)
+        };
+        let mut steps = 0;
+        while let Some(next) = step(&tree) {
+            assert_eq!(next.root, tree.root);
+            tree = next;
+            steps += 1;
+        }
+        assert_eq!(steps, MOST_HALVED);
+        let sql = tree.query("q").sql;
+        assert!(
+            sql.contains(" % 256 = 0") && !whole.contains(" % "),
+            "{sql}"
+        );
     }
 }

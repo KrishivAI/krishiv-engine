@@ -162,6 +162,9 @@ pub(crate) struct Tables {
     io: IoContext,
 }
 
+/// The start of a query, in microseconds since 1970.
+const QUERY_START: i64 = 1_700_000_000_000_000;
+
 impl Tables {
     /// Opens `data` on the calling host with the session settings `conf`.
     pub(crate) async fn open(data: &Data, conf: &[(String, String)]) -> Result<Self> {
@@ -227,15 +230,18 @@ impl Tables {
         })
     }
 
-    /// Plans the query `text`.
-    pub(crate) async fn plan(&self, text: &str) -> Result<PhysicalPlan> {
+    /// Plans the query `text`. Its start time and random values come from `seed`, not from the
+    /// clock, so a case draws the same ones every time.
+    pub(crate) async fn plan(&self, text: &str, seed: u64) -> Result<PhysicalPlan> {
         let options = krishiv_sql::ParserOptions::default();
         let plan = krishiv_sql::parse_and_lower(text, &options, SourceId(0))
             .map_err(KrishivError::from)?;
         let plan = DefaultAnalyzer.analyze(&plan, &self.ctx).await?.plan;
         let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
         let plan = krishiv_optimizer::optimize_with(&plan, &stats)?;
-        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config))
+            .with_query_start(QUERY_START + (seed % 1_000_000_000).cast_signed())
+            .with_sample_salt(seed);
         DefaultPlanner.plan(&plan, &cx)
     }
 

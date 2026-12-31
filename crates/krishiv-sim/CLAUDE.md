@@ -19,7 +19,8 @@ Paths are relative to this crate.
 - `src/runner/` one run from one seed: `case.rs` `Case::draw` (queries, sizes, settings, 1-3 kinds of fault, each from a
   stream of its own), `mod.rs` `run` (the rows of one process, then the cluster without faults, then under faults, then
   after them; checks `rows`, `error`, `hang`, `recovery`, `calm`, `panic`, `simulation`), `generate.rs` seeded query trees (`Tree`,
-  `Node`; each tree also knows which results may differ between right runs), `compare.rs` `Compare` (exact, any case,
+  `Node`; each tree also knows which results may differ between right runs; a query that drops rows with equal random values waits for
+  `UNIQUE_BETWEEN_TASKS`, since the tasks of a stage repeat `rand()`, `uuid()` and `monotonically_increasing_id()`), `compare.rs` `Compare` (exact, any case,
   any zero, near, any order, limit), `shrink.rs` a smaller case that fails the same check, `tables.rs`;
   `src/bin/krishiv-sim.rs` the program `cargo xtask sim` starts once per seed
 - `src/clock.rs` `Skew` (offset and drift) and `SkewedClock`, given to a worker's memory pool by `HostSetup::clock`; a scenario with leases reads `Skew::wall` itself (nothing in the simulator does)
@@ -51,7 +52,7 @@ Paths are relative to this crate.
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map
   task reruns; a two-worker write names files as Spark does and commits once; a file changed after listing fails; a nested grouping key groups across stages; `krishiv.exec.join.sharedBroadcastBytes` reaches the workers (shared builds uncapped, every build falls back under a one-byte cap); a grouped aggregate under a 2 or 4 MiB limit spills (the one-worker breaker and the cluster's root stage, the final aggregate, counted by a spill-writer hook) and matches the unlimited rows on one worker and on the cluster; `the_scan_limit_sums_the_reads_of_every_workers_tasks` (AGN2: the coordinator's budget equals what the hosts read, and a quarter of it fails the query with `KRISHIV_QUERY_SCAN_LIMIT`)
-- `tests/runner.rs` the runner finds a lost and a doubled batch, repeats a failure from its case file, and passes right clusters
+- `tests/runner.rs` the runner finds a lost and a doubled batch, repeats a failure from its case file, and passes right clusters; ignored: ids and random values differ between tasks (an engine gap)
 - `tests/tpch_sim/faults.rs` TPC-H Q3 under faults: a worker crash and a partition end the query with an error and the next one is right after restart or heal; a held link only delays; store errors never give wrong rows and some queries still succeed; a second leader answers after the first crashes; same seed and faults, same run
 - `tests/nested_split_sim.rs` split nested-loop joins (right/full outer, right semi/anti) on two workers equal one
   worker, and a killed task of the join's local stage reruns with the same rows
@@ -64,7 +65,7 @@ Paths are relative to this crate.
 - Memory pressure: `HostSetup::task_memory` plus spill scopes from `HostSetup::worker` (`tpch_sim.rs` `Tight`); the client's root stage takes the pool and context the test passes.
 
 ## Invariants
-- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule.
+- Every run is reproducible from its seed (the runner's query start and random values too): hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule.
 - Nothing live crosses a host: plans as codec bytes, tasks as descriptors, rows as IPC frames.
 - `#![forbid(unsafe_code)]`.
 
@@ -76,7 +77,7 @@ Paths are relative to this crate.
 check and the command that repeats it, and leaves `target/sim/<scenario>-<seed>/`: `README.txt` (command, commit),
 `case.json` (edit it and run `--case FILE`; `running.json` if the run was killed), expected and actual rows, traces,
 messages. `--shrink 300` also looks for a smaller case that fails the same check (`small.json`). `--scenario generated` runs seeded queries (joins, grouping sets,
-windows, set operations, subqueries) instead of TPC-H; the last line says how their rows were compared and how many plans
+windows, set operations, subqueries, shuffles by a random value) instead of TPC-H (`--shrink` also halves their tables); the last line says how their rows were compared and how many plans
 have two or more exchanges. The same seed
 gives the same run only for the same code. `--break skip_frame|repeat_frame` shows that the checks work.
 
