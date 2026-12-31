@@ -36,6 +36,8 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use proptest::prelude::*;
 
+#[path = "wide/alone.rs"]
+mod alone;
 #[path = "wide/owned.rs"]
 mod owned;
 #[path = "wide/spill.rs"]
@@ -82,6 +84,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
                 &SlateDbOptions::default(),
             )),
         ),
+        ("native", Arc::new(alone::Alone::default())),
     ]
 }
 
@@ -476,6 +479,7 @@ async fn eviction_across_epoch_only_barriers_and_restore() {
             .commit_epoch(EpochId(1))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
+        drop(s);
         let mut s = Wide::new(open(&*be, "e", Some(&snap)).await, small());
         s.load_headers(&[(g0(), k)])
             .await
@@ -605,6 +609,7 @@ async fn expiry_index_takes_due_keys() -> Result<()> {
         assert_eq!(due(x.take_expired(4, 9).await?), []);
         let second = x.commit_epoch(EpochId(2)).await?;
 
+        drop(x);
         let mut x = Index::new(open(&*be, "x", Some(&second)).await, 0..1);
         assert_eq!(
             due(x.take_expired(i64::MAX, 3).await?),

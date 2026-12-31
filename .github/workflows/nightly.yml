@@ -271,7 +271,7 @@ jobs:
         run: cargo test -p krishiv-sim --release --locked --test stream_kill -- --nocapture
       - name: Crash sweep of the durable state
         if: ${{ !cancelled() }}
-        run: cargo test -p krishiv-sim --release --locked --test state_crash_sweep -- --nocapture
+        run: cargo test -p krishiv-sim --release --locked --test state_crash_sweep --test native_crash_sweep -- --nocapture
 
   # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB on the same files, and the per-rule differential of
   # design P2-T072b through the executor at TPC-H and TPC-DS SF1.

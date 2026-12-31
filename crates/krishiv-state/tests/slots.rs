@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The states of one operator share a handle, each in its own slot: every case runs over `Memory` and `SlateDb`.
+//! The states of one operator share a handle, each in its own slot: every case runs over `Memory`, `SlateDb` and
+//! `Native`.
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -12,7 +13,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
     StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
@@ -38,9 +42,15 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
+    let store = StateStore::for_tests(Arc::new(InMemory::new()));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let files = Arc::new(PlainFiles::new(store, Path::from("q1")));
+    let native = NativeBackend::new(files, pool, NativeOptions::default())
+        .unwrap_or_else(|e| panic!("native: {e}"));
     vec![
         ("memory", Arc::new(MemoryBackend::new())),
         ("slatedb", Arc::new(slate)),
+        ("native", Arc::new(native)),
     ]
 }
 
@@ -64,6 +74,12 @@ async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
     h.commit_epoch(EpochId(epoch))
         .await
         .unwrap_or_else(|e| panic!("commit: {e}"))
+}
+
+async fn seal(be: &dyn StateBackend, epoch: u64, snaps: Vec<StateSnapshot>) -> Vec<StateSnapshot> {
+    be.seal(EpochId(epoch), snaps)
+        .await
+        .unwrap_or_else(|e| panic!("seal: {e}"))
 }
 
 /// The rows of `slot` in `groups`.
@@ -144,6 +160,7 @@ async fn a_rescale_moves_every_slot() {
                 fill(&mut *h, r);
                 snaps.push(commit(&mut *h, 1).await);
             }
+            let snaps = seal(&*be, 1, snaps).await;
             for r in split(to) {
                 let h = open(&*be, generation + 1, r.clone(), &both, &snaps).await;
                 for slot in [A, B] {
@@ -169,7 +186,8 @@ async fn a_retired_slot_is_emptied_and_a_new_one_starts_empty() {
     for (name, be) in backends() {
         let mut h = open(&*be, 1, 0..4, &both, &[]).await;
         fill(&mut *h, 0..4);
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
 
         // Stopped between the flush of the deletes and the commit.
@@ -184,9 +202,10 @@ async fn a_retired_slot_is_emptied_and_a_new_one_starts_empty() {
         let mut h = open(&*be, 4, 0..4, &changed, std::slice::from_ref(&first)).await;
         let k = encode_key(g(1), NEW, b"k");
         h.put(k.clone(), Bytes::from_static(b"new"));
-        let second = commit(&mut *h, 2).await;
+        let given = commit(&mut *h, 2).await;
+        let second = seal(&*be, 2, vec![given]).await;
         drop(h);
-        let h = open(&*be, 5, 0..4, &changed, &[second]).await;
+        let h = open(&*be, 5, 0..4, &changed, &second).await;
         assert_eq!(rows(&*h, A, 0..4, 2).await, [], "{name}: retired");
         assert_eq!(rows(&*h, B, 0..4, 2).await, expected(B, 0..4), "{name}");
         let new = vec![(k, Bytes::from_static(b"new"))];
@@ -207,7 +226,8 @@ async fn a_large_retired_slot_is_emptied_in_one_commit() {
             );
         }
         h.put(encode_key(g(0), B, b"k"), Bytes::from_static(b"kept"));
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
         let mut h = open(&*be, 2, 0..2, &StateSlots::new([B], [A]), &[first]).await;
         assert_eq!(rows(&*h, A, 0..2, 1).await.len(), ROWS as usize, "{name}");

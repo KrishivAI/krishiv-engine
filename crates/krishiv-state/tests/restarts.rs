@@ -34,7 +34,10 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::future::join_all;
 use krishiv_common::error::KrishivError;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{MIN_WRITE_BUFFER_BYTES, NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
     StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
@@ -49,7 +52,7 @@ use self::store::{Faulty, Mode, mix};
 
 // ---- the store ----
 
-const STORES: [&str; 1] = ["slatedb"];
+const STORES: [&str; 2] = ["slatedb", "native"];
 
 /// The backends of `parts` parts of one start. A store that shares files between the handles of a worker gives the
 /// parts of one worker the same backend.
@@ -63,6 +66,9 @@ fn backends(
     generation: u32,
     parts: usize,
 ) -> Vec<Arc<dyn StateBackend>> {
+    if store == "native" {
+        return vec![backend(store, place, generation, 0); parts];
+    }
     (0_u32..)
         .take(parts)
         .map(|part| backend(store, place, generation, part))
@@ -70,6 +76,9 @@ fn backends(
 }
 
 fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn StateBackend> {
+    if store == "native" {
+        return Arc::new(native(place, generation, part));
+    }
     assert_eq!(store, "slatedb");
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
@@ -89,17 +98,39 @@ fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn St
     Arc::new(backend)
 }
 
-/// Makes the checkpoint of `epoch` durable, once for all handles of the query: the seal of a store that shares files between handles goes here.
-#[expect(
-    clippy::unused_async,
-    reason = "the shared store's seal is awaited here"
-)]
+/// The shared store of one process. In every second start its buffer is full after a few rows, so it spills.
+fn native(place: &Place, generation: u32, part: u32) -> NativeBackend {
+    let files = PlainFiles::new(
+        StateStore::for_tests(Arc::new(place.objects.clone())),
+        place.root.clone(),
+    );
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let options = NativeOptions {
+        write_buffer_bytes: MIN_WRITE_BUFFER_BYTES,
+        cache_bytes: 1 << 20,
+    };
+    let backend = NativeBackend::new(Arc::new(files), pool, options);
+    let backend = backend.unwrap_or_else(|e| panic!("{e}"));
+    let backend = if generation.is_multiple_of(2) {
+        backend.with_full_buffer_at(2_000)
+    } else {
+        backend
+    };
+    if place.real {
+        return backend;
+    }
+    let next = AtomicU64::new(0);
+    let high = (u128::from(generation) << 96) | (u128::from(part) << 64);
+    backend.with_store_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Makes the checkpoint of `epoch` durable, once for all handles of the query.
 async fn seal(
-    _backend: &dyn StateBackend,
-    _epoch: u64,
+    backend: &dyn StateBackend,
+    epoch: u64,
     snapshots: Vec<StateSnapshot>,
 ) -> Result<Vec<StateSnapshot>, KrishivError> {
-    Ok(snapshots)
+    backend.seal(EpochId(epoch), snapshots).await
 }
 
 /// Where the objects of a query are.
@@ -126,7 +157,6 @@ const OPERATORS: u32 = 2;
 const S3_REQUESTS: u64 = 1_500;
 /// Checkpoints that stay; a query can fall back to each of them.
 const RETAINED: usize = 3;
-const SLOT: StateSlot = StateSlot(3);
 
 type Rows = BTreeMap<(u32, Bytes), Bytes>;
 
@@ -141,8 +171,14 @@ fn group(g: u32) -> KeyGroup {
     KeyGroup::new(g).unwrap_or_else(|| panic!("key group {g}"))
 }
 
-fn bounds(g: u32) -> (Bytes, Bytes) {
-    (slot_start(group(g), SLOT), slot_end(group(g), SLOT))
+/// Each operator has its own, as the operators of one query do.
+fn slot(operator: u32) -> StateSlot {
+    StateSlot(3 + u16::try_from(operator).unwrap_or(0))
+}
+
+fn bounds(operator: u32, g: u32) -> (Bytes, Bytes) {
+    let slot = slot(operator);
+    (slot_start(group(g), slot), slot_end(group(g), slot))
 }
 
 /// The key groups of each of `parts` partitions.
@@ -173,7 +209,7 @@ fn writes(operator: u32, g: u32, groups: u32, epoch: u64, generation: u32) -> Ve
     }
     for i in 0..3_u64 {
         let r = mix(epoch << 40 | u64::from(g) << 8 | u64::from(operator) << 4 | i);
-        let key = encode_key(group(g), SLOT, &(r % 6).to_be_bytes());
+        let key = encode_key(group(g), slot(operator), &(r % 6).to_be_bytes());
         out.push(if epoch > 1 && (r >> 32).is_multiple_of(3) {
             Write::Delete(key)
         } else {
@@ -211,7 +247,10 @@ struct Query {
 
 /// The rows a part finds at `epoch`.
 async fn read(part: &Part, epoch: u64, rows: &mut Rows) -> Result<(), KrishivError> {
-    let (from, to) = (bounds(part.groups.start).0, bounds(part.groups.end - 1).1);
+    let (from, to) = (
+        bounds(part.operator, part.groups.start).0,
+        bounds(part.operator, part.groups.end - 1).1,
+    );
     let found: Vec<(Bytes, Bytes)> = part
         .handle
         .scan_range(KeyRef(&from), KeyRef(&to), EpochId(epoch))
@@ -277,7 +316,7 @@ impl Query {
                         &namespace(operator),
                         self.generation,
                         groups.clone(),
-                        &StateSlots::new([SLOT], []),
+                        &StateSlots::new([slot(operator)], []),
                         restore,
                     )
                     .await?;
@@ -305,7 +344,7 @@ impl Query {
                             Write::Put(k, v) => part.handle.put(k, v),
                             Write::Delete(k) => part.handle.delete(k),
                             Write::Clear => {
-                                let (from, to) = bounds(g);
+                                let (from, to) = bounds(part.operator, g);
                                 part.handle.delete_range(KeyRef(&from), KeyRef(&to));
                             }
                         }
@@ -466,7 +505,7 @@ fn apply(rows: &mut Rows, operator: u32, g: u32, write: &Write) {
             rows.remove(&(operator, k.clone()));
         }
         Write::Clear => {
-            let (from, to) = bounds(g);
+            let (from, to) = bounds(operator, g);
             let gone: Vec<_> = rows
                 .range((operator, from)..(operator, to))
                 .map(|(k, _)| k.clone())
@@ -523,9 +562,11 @@ fn a_query_goes_from_200_to_64_to_333_partitions() {
             .iter()
             .flat_map(|c| c.snapshots.iter().flatten().map(|s| (c.epoch, s.epoch.0)))
             .collect();
-        assert!(
+        // The shared store has one manifest for all parts, so all its snapshots are of the checkpoint's own epoch.
+        assert_eq!(
             of_epochs.iter().any(|(checkpoint, own)| own < checkpoint),
-            "{store}: no snapshot of an older epoch in {of_epochs:?}"
+            store == "slatedb",
+            "{store}: snapshots of older epochs in {of_epochs:?}"
         );
     }
 }
@@ -576,7 +617,7 @@ fn a_snapshot_newer_than_the_checkpoint_is_refused() {
                     epoch,
                     snapshots: &mixed,
                 });
-                let slots = StateSlots::new([SLOT], []);
+                let slots = StateSlots::new([slot(0)], []);
                 let of = namespace(0);
                 let opened = backend.open(&of, 9, groups.clone(), &slots, restore);
                 assert!(opened.await.is_err(), "{store}: {groups:?} opened");

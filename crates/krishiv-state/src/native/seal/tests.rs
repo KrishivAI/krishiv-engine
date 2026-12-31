@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use futures::TryStreamExt as _;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_types::stream::QueryId;
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use proptest::prelude::*;
+
+use super::*;
+use crate::backend::{StateBackend, StateHandle, StateSlots};
+use crate::key::{KeyRef, encode_key, slot_end, slot_start};
+use crate::native::files::StateFiles;
+use crate::native::plain::PlainFiles;
+use crate::native::{NativeBackend, NativeOptions, spill};
+use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::store::StateStore;
+use crate::verify::VerifyDepth;
+
+pub(in crate::native) const SLOTS: [StateSlot; 2] = [StateSlot(1), StateSlot(2)];
+
+pub(in crate::native) fn ns(operator: u32) -> StateNamespace {
+    StateNamespace {
+        query: QueryId(1),
+        operator: StateOperatorId(operator),
+    }
+}
+
+pub(in crate::native) fn setup() -> (NativeBackend, Arc<dyn StateFiles>) {
+    let store = StateStore::for_tests(Arc::new(InMemory::new()));
+    let files: Arc<dyn StateFiles> = Arc::new(PlainFiles::new(store, Path::from("root")));
+    (process(&files), files)
+}
+
+/// The backend of a new process over `files`.
+pub(in crate::native) fn process(files: &Arc<dyn StateFiles>) -> NativeBackend {
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    NativeBackend::new(Arc::clone(files), pool, NativeOptions::default()).unwrap()
+}
+
+pub(in crate::native) async fn open(
+    backend: &NativeBackend,
+    groups: Range<u32>,
+) -> Box<dyn StateHandle> {
+    let slots = StateSlots::new(SLOTS, []);
+    (backend.open(&ns(1), 1, groups, &slots, None).await).unwrap()
+}
+
+pub(in crate::native) fn key(group: u32, slot: StateSlot, user: &str) -> Bytes {
+    encode_key(KeyGroup::new(group).unwrap(), slot, user.as_bytes())
+}
+
+pub(in crate::native) fn k(group: u32, user: &str) -> Bytes {
+    key(group, SLOTS[0], user)
+}
+
+pub(in crate::native) fn v(value: &str) -> Bytes {
+    Bytes::copy_from_slice(value.as_bytes())
+}
+
+pub(in crate::native) async fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
+    let found = h.multi_get(&[KeyRef(key)], EpochId(at)).await.unwrap();
+    found.into_iter().next().unwrap()
+}
+
+/// Everything in the key groups `groups`.
+pub(in crate::native) async fn all(
+    h: &dyn StateHandle,
+    groups: Range<u32>,
+    at: u64,
+) -> Vec<(Bytes, Bytes)> {
+    let from = slot_start(KeyGroup::new(groups.start).unwrap(), SLOTS[0]);
+    let to = slot_end(KeyGroup::new(groups.end - 1).unwrap(), SLOTS[1]);
+    (h.scan_range(KeyRef(&from), KeyRef(&to), EpochId(at)))
+        .try_collect()
+        .await
+        .unwrap()
+}
+
+pub(in crate::native) async fn count(files: &Arc<dyn StateFiles>) -> usize {
+    let listed: Vec<_> = files.list("state").try_collect().await.unwrap();
+    listed.len()
+}
+
+pub(in crate::native) async fn force_spill(backend: &NativeBackend) {
+    spill::now(&backend.shared().unwrap()).await.unwrap();
+}
+
+#[tokio::test]
+async fn one_manifest_holds_all_handles_and_reads_stay_the_same() {
+    let (backend, files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    a.put(k(0, "x"), v("1"));
+    b.put(k(5, "y"), v("2"));
+    assert_eq!(get(&*a, &k(0, "x"), 9).await, None, "not committed");
+    let given = vec![
+        a.commit_epoch(EpochId(1)).await.unwrap(),
+        b.commit_epoch(EpochId(1)).await.unwrap(),
+    ];
+    assert_eq!(get(&*a, &k(0, "x"), 1).await, Some(v("1")), "not sealed");
+    let sealed = backend.seal(EpochId(1), given.clone()).await.unwrap();
+    assert_eq!(count(&files).await, 2, "one data file, one manifest");
+    let named: Vec<_> = sealed.iter().map(|s| handle::target(s).unwrap()).collect();
+    assert_eq!(named[0], named[1]);
+    assert_eq!((sealed[0].epoch, &sealed[1].groups), (EpochId(1), &(4..8)));
+    assert_eq!(get(&*a, &k(0, "x"), 1).await, Some(v("1")));
+    assert_eq!(all(&*b, 4..8, 1).await, [(k(5, "y"), v("2"))]);
+
+    let Target::Sealed(m) = &named[0] else {
+        panic!("{named:?}")
+    };
+    let bytes = files.read(&m.name, 0..m.length).await.unwrap();
+    assert_eq!(Manifest::checksum(&bytes), m.crc);
+    let manifest = Manifest::decode(&m.name, &bytes).unwrap();
+    assert_eq!((manifest.epoch, manifest.files.len()), (EpochId(1), 1));
+
+    // A caller that forgets the seal fails at its first check.
+    let refused = backend.verify(&given[0], VerifyDepth::Structure).await;
+    assert!(matches!(refused, Err(crate::VerifyError::Store(_))));
+}
+
+#[tokio::test]
+async fn a_handle_one_epoch_ahead_stays_out_of_the_manifest() {
+    let (backend, files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    a.put(k(0, "x"), v("1"));
+    let mut given = vec![a.commit_epoch(EpochId(1)).await.unwrap()];
+    a.put(k(0, "x"), v("2"));
+    let ahead = a.commit_epoch(EpochId(2)).await.unwrap();
+    given.push(b.commit_epoch(EpochId(1)).await.unwrap());
+    let sealed = backend.seal(EpochId(1), given).await.unwrap();
+    let Target::Sealed(m) = handle::target(&sealed[0]).unwrap() else {
+        panic!("{sealed:?}")
+    };
+    let bytes = files.read(&m.name, 0..m.length).await.unwrap();
+    let manifest = Manifest::decode(&m.name, &bytes).unwrap();
+    assert_eq!(manifest.files.len(), 1);
+    assert_eq!(manifest.files[0].rows, 1);
+    assert_eq!(get(&*a, &k(0, "x"), 1).await, Some(v("1")));
+    assert_eq!(get(&*a, &k(0, "x"), 2).await, Some(v("2")));
+
+    // The second epoch was handed over before the first was sealed, and is still written.
+    let given = vec![ahead, b.commit_epoch(EpochId(2)).await.unwrap()];
+    let sealed = backend.seal(EpochId(2), given).await.unwrap();
+    assert!(sealed.iter().all(|s| s.epoch == EpochId(2)));
+    assert_eq!(get(&*a, &k(0, "x"), 2).await, Some(v("2")));
+    assert_eq!(get(&*a, &k(0, "x"), 1).await, Some(v("1")));
+}
+
+#[tokio::test]
+async fn idle_epochs_write_nothing_and_return_the_older_snapshots() {
+    let (backend, files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    // The first seal writes a manifest, also without a row.
+    let given = vec![a.commit_epoch(EpochId(1)).await.unwrap()];
+    let first = backend.seal(EpochId(1), given).await.unwrap();
+    assert_eq!(count(&files).await, 1);
+    // A range delete that meets no file is no write.
+    a.delete_range(KeyRef(&k(1, "a")), KeyRef(&k(1, "b")));
+    let given = vec![a.commit_epoch(EpochId(2)).await.unwrap()];
+    assert_eq!(backend.seal(EpochId(2), given).await.unwrap(), first);
+    assert_eq!(count(&files).await, 1);
+    // A sealed snapshot is taken again.
+    drop(a);
+    assert_eq!(
+        backend.seal(EpochId(3), first.clone()).await.unwrap(),
+        first
+    );
+    assert!(backend.seal(EpochId(3), first).await.is_err(), "twice");
+}
+
+#[tokio::test]
+async fn an_ended_task_keeps_its_rows_and_a_list_that_forgets_it_fails() {
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    a.put(k(0, "x"), v("1"));
+    let ended = a.commit_epoch(EpochId(1)).await.unwrap();
+    drop(a);
+    b.put(k(5, "y"), v("2"));
+    let other = b.commit_epoch(EpochId(3)).await.unwrap();
+    let sealed = (backend.seal(EpochId(3), vec![ended, other]).await).unwrap();
+    assert!(sealed.iter().all(|s| s.epoch == EpochId(3)));
+    let base = Arc::clone(&lock(&backend.shared().unwrap().inner).base);
+    assert_eq!(base.files.iter().map(|f| f.rows).sum::<u64>(), 2);
+
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    a.put(k(0, "x"), v("1"));
+    a.commit_epoch(EpochId(1)).await.unwrap();
+    let only = b.commit_epoch(EpochId(1)).await.unwrap();
+    assert!(backend.seal(EpochId(1), vec![only]).await.is_err());
+    b.put(k(5, "y"), v("2"));
+    assert!(b.commit_epoch(EpochId(2)).await.is_err(), "broken for all");
+}
+
+#[tokio::test]
+async fn a_commit_waits_for_the_older_of_two_unsealed_epochs() {
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let first = a.commit_epoch(EpochId(1)).await.unwrap();
+    a.commit_epoch(EpochId(2)).await.unwrap();
+    let mut third = a.commit_epoch(EpochId(3));
+    assert!(futures::poll!(&mut third).is_pending());
+    backend.seal(EpochId(1), vec![first]).await.unwrap();
+    third.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancelled_seal_breaks_the_store() {
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let given = a.commit_epoch(EpochId(1)).await.unwrap();
+    let shared = backend.shared().unwrap();
+    let busy = shared.sealing.lock().await;
+    let mut seal = backend.seal(EpochId(1), vec![given]);
+    assert!(futures::poll!(&mut seal).is_pending());
+    drop(seal);
+    drop(busy);
+    assert!(a.commit_epoch(EpochId(2)).await.is_err());
+}
+
+#[tokio::test]
+async fn spilled_rows_of_a_handle_that_never_commits_do_not_count() {
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    a.put(k(0, "x"), v("1"));
+    b.put(k(5, "y"), v("2"));
+    force_spill(&backend).await;
+    drop(b);
+    let mut again = open(&backend, 4..8).await;
+    let given = vec![
+        a.commit_epoch(EpochId(1)).await.unwrap(),
+        again.commit_epoch(EpochId(1)).await.unwrap(),
+    ];
+    backend.seal(EpochId(1), given).await.unwrap();
+    assert_eq!(all(&*a, 0..4, 1).await, [(k(0, "x"), v("1"))]);
+    assert_eq!(all(&*again, 4..8, 1).await, []);
+}
+
+#[tokio::test]
+async fn the_budget_is_empty_once_everything_is_sealed() {
+    let (backend, _files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut given = Vec::new();
+    for epoch in 1..4 {
+        a.put(k(0, "x"), Bytes::from(vec![7; 10_000]));
+        a.delete_range(KeyRef(&k(1, "a")), KeyRef(&k(1, "b")));
+        if epoch == 2 {
+            force_spill(&backend).await;
+        }
+        given.push(a.commit_epoch(EpochId(epoch)).await.unwrap());
+        (backend.seal(EpochId(epoch), vec![given.remove(0)]).await).unwrap();
+    }
+    let shared = backend.shared().unwrap();
+    let files = lock(&shared.inner).base.files.len();
+    assert_eq!(
+        shared.budget.used(),
+        files * crate::native::shared::ENTRY_BYTES
+    );
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Put(u32, usize, u8, u8),
+    Delete(u32, usize, u8),
+    DeleteRange(u32, usize, u8, u8),
+    Spill,
+    /// Commits both handles; seals the oldest unsealed epoch first if the number is even or two epochs wait.
+    Commit(u8),
+    Seal,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let at = || (0_u32..4, 0_usize..2, 0_u8..6);
+    prop_oneof![
+        6 => (at(), any::<u8>()).prop_map(|((g, s, u), v)| Step::Put(g, s, u, v)),
+        2 => at().prop_map(|(g, s, u)| Step::Delete(g, s, u)),
+        2 => (at(), 0_u8..7).prop_map(|((g, s, a), b)| Step::DeleteRange(g, s, a, b)),
+        2 => Just(Step::Spill),
+        3 => any::<u8>().prop_map(Step::Commit),
+        2 => Just(Step::Seal),
+    ]
+}
+
+type Model = BTreeMap<Bytes, Bytes>;
+
+/// Two handles over two key groups each, next to a map of what every epoch must read.
+async fn check(steps: Vec<Step>) {
+    let (backend, _files) = setup();
+    let mut handles = [open(&backend, 0..2).await, open(&backend, 2..4).await];
+    let mut now = Model::new();
+    let mut epochs: Vec<(u64, Model)> = Vec::new();
+    let mut waiting: Vec<(u64, Vec<StateSnapshot>)> = Vec::new();
+    let user = |u: u8| key(0, SLOTS[0], &format!("{u}")).slice(KEY_HEAD..);
+    for step in steps {
+        let full =
+            |g: u32, s: usize, u: u8| encode_key(KeyGroup::new(g).unwrap(), SLOTS[s], &user(u));
+        match step {
+            Step::Put(g, s, u, value) => {
+                let value = Bytes::from(vec![value; 3]);
+                handles[g as usize / 2].put(full(g, s, u), value.clone());
+                now.insert(full(g, s, u), value);
+            }
+            Step::Delete(g, s, u) => {
+                handles[g as usize / 2].delete(full(g, s, u));
+                now.remove(&full(g, s, u));
+            }
+            Step::DeleteRange(g, s, a, b) => {
+                let (from, to) = (full(g, s, a), full(g, s, b));
+                handles[g as usize / 2].delete_range(KeyRef(&from), KeyRef(&to));
+                now.retain(|k, _| *k < from || *k >= to);
+            }
+            Step::Spill => force_spill(&backend).await,
+            Step::Commit(n) => {
+                if (n % 2 == 0 || waiting.len() == 2) && !waiting.is_empty() {
+                    let (epoch, given) = waiting.remove(0);
+                    backend.seal(EpochId(epoch), given).await.unwrap();
+                }
+                let epoch = epochs.last().map_or(0, |(e, _)| *e) + 1;
+                let mut commits = Vec::new();
+                for h in &mut handles {
+                    loop {
+                        let mut commit = h.commit_epoch(EpochId(epoch));
+                        if let std::task::Poll::Ready(s) = futures::poll!(&mut commit) {
+                            commits.push(s.unwrap());
+                            break;
+                        }
+                        // Spilled writes over an epoch in memory wait for its seal.
+                        drop(commit);
+                        let (sealed, given) = waiting.remove(0);
+                        backend.seal(EpochId(sealed), given).await.unwrap();
+                    }
+                }
+                waiting.push((epoch, commits));
+                epochs.push((epoch, now.clone()));
+            }
+            Step::Seal => {
+                if !waiting.is_empty() {
+                    let (epoch, given) = waiting.remove(0);
+                    backend.seal(EpochId(epoch), given).await.unwrap();
+                }
+            }
+        }
+        for (epoch, model) in epochs.iter().rev().take(4) {
+            for (i, h) in handles.iter().enumerate() {
+                let groups = if i == 0 { 0..2 } else { 2..4 };
+                let mine: Vec<_> = (model.iter())
+                    .filter(|(k, _)| crate::key::in_groups(k, &groups))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                assert_eq!(
+                    all(&**h, groups.clone(), *epoch).await,
+                    mine,
+                    "epoch {epoch}"
+                );
+                let keys: Vec<Bytes> = (groups.clone())
+                    .flat_map(|g| (0..2).flat_map(move |s| (0..6).map(move |u| (g, s, u))))
+                    .map(|(g, s, u)| full(g, s, u))
+                    .collect();
+                let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
+                let found = h.multi_get(&refs, EpochId(*epoch)).await.unwrap();
+                let want: Vec<_> = keys.iter().map(|k| model.get(k).cloned()).collect();
+                assert_eq!(found, want, "epoch {epoch}");
+            }
+        }
+    }
+}
+
+const KEY_HEAD: usize = crate::key::KEY_HEAD_BYTES;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+    #[test]
+    fn reads_match_a_map_over_commits_spills_and_seals(steps in prop::collection::vec(step(), 1..60)) {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(check(steps));
+    }
+}

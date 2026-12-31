@@ -29,7 +29,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_common::error::KrishivError;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{MIN_WRITE_BUFFER_BYTES, NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
     StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
@@ -54,17 +57,42 @@ struct Store {
     names_a_full_disk: bool,
 }
 
-/// The one place that names the stores. The shared store joins here once it can restore.
+/// The one place that names the stores.
 fn stores() -> Vec<Store> {
-    vec![Store {
-        name: "slatedb",
-        backend: slatedb,
-        // Unflushed writes, and the output of compactions that is being uploaded.
-        in_flight_per_handle: (8 + 16) << 20,
-        // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so the
-        // commit waits, says nothing, and goes on when there is space.
-        names_a_full_disk: false,
-    }]
+    vec![
+        Store {
+            name: "slatedb",
+            backend: slatedb,
+            // Unflushed writes, and the output of compactions that is being uploaded.
+            in_flight_per_handle: (8 + 16) << 20,
+            // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so
+            // the commit waits, says nothing, and goes on when there is space.
+            names_a_full_disk: false,
+        },
+        Store {
+            name: "native",
+            backend: native,
+            // Both handles share the write buffer, and the 32 MiB that merges work in.
+            in_flight_per_handle: (MIN_WRITE_BUFFER_BYTES + (32 << 20)) / PARTS.len(),
+            names_a_full_disk: true,
+        },
+    ]
+}
+
+fn native(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
+    let objects = StateStore::for_tests(Arc::new(store.clone()));
+    let files = PlainFiles::new(objects, Path::from("q"));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let options = NativeOptions {
+        write_buffer_bytes: MIN_WRITE_BUFFER_BYTES,
+        cache_bytes: 1 << 20,
+    };
+    let backend = NativeBackend::new(Arc::new(files), pool, options);
+    let backend = backend.unwrap_or_else(|e| panic!("{e}"));
+    let next = AtomicU64::new(0);
+    let high = u128::from(generation) << 64;
+    let ids = move || high | u128::from(next.fetch_add(1, Ordering::Relaxed));
+    Arc::new(backend.with_store_ids(ids))
 }
 
 fn slatedb(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
@@ -83,20 +111,6 @@ fn slatedb(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
     .with_instance_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
     .with_simulation(u64::from(generation), start);
     Arc::new(backend)
-}
-
-/// Makes the checkpoint of `epoch` durable. A store that shares files between handles does it in one step here, with
-/// `StateBackend::seal`; SlateDB's snapshots are durable already.
-#[expect(
-    clippy::unused_async,
-    reason = "the shared store's seal is awaited here"
-)]
-async fn seal(
-    _backend: &dyn StateBackend,
-    _epoch: EpochId,
-    snapshots: Vec<StateSnapshot>,
-) -> Result<Vec<StateSnapshot>, KrishivError> {
-    Ok(snapshots)
 }
 
 // ---- the query ----
@@ -226,7 +240,7 @@ impl Started {
         for handle in &mut self.handles {
             snapshots.push(handle.commit_epoch(EpochId(epoch)).await?);
         }
-        seal(&*self.backend, EpochId(epoch), snapshots).await
+        self.backend.seal(EpochId(epoch), snapshots).await
     }
 }
 
