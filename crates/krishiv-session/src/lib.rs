@@ -84,6 +84,8 @@ mod introspection_functions;
 mod jdbc_read;
 #[cfg(feature = "jdbc")]
 mod jdbc_write;
+#[cfg(feature = "extensions-js")]
+mod js_udfs;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -169,6 +171,7 @@ mod variables;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
+mod wasm_udfs;
 mod window;
 mod work_clock;
 

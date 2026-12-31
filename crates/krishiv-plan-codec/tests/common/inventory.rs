@@ -3187,6 +3187,19 @@ pub(crate) fn python_eval() -> PhysNode {
     python_call(vec![col(1, "a", DataType::Integer)], Vec::new())
 }
 
+/// A WebAssembly UDF call (`wasm_udf`), in the same node as a Python one: by
+/// name, registration version and content digest.
+pub(crate) fn wasm_eval() -> PhysNode {
+    udf_eval(
+        FunctionId::WasmUdf {
+            name: "wasm_udf".to_owned(),
+            version: 2,
+            digest: std::array::from_fn(|i| u8::try_from(i).unwrap_or(0)),
+        },
+        vec![col(1, "a", DataType::Integer)],
+    )
+}
+
 /// The same with a second argument, passed by name (`py_udf(a, y => a)`).
 pub(crate) fn python_eval_named() -> PhysNode {
     python_call(
@@ -3199,16 +3212,23 @@ pub(crate) fn python_eval_named() -> PhysNode {
 }
 
 fn python_call(args: Vec<Arc<Expr>>, arg_names: Vec<Option<String>>) -> PhysNode {
+    udf_eval(
+        FunctionId::PythonUdf {
+            name: "py_udf".to_owned(),
+            version: 3,
+            eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
+            thread_safe: false,
+            arg_names,
+        },
+        args,
+    )
+}
+
+fn udf_eval(id: FunctionId, args: Vec<Arc<Expr>>) -> PhysNode {
     let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             within_group: Vec::new(),
-            id: FunctionId::PythonUdf {
-                name: "py_udf".to_owned(),
-                version: 3,
-                eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
-                thread_safe: false,
-                arg_names,
-            },
+            id,
             kind: FunctionKind::Scalar,
             args,
             distinct: false,
@@ -3685,6 +3705,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push(("wasm_udf".to_owned(), plan_of(wasm_eval())));
     out.push((
         "python_udf_named_args".to_owned(),
         plan_of(python_eval_named()),

@@ -35,6 +35,17 @@ const HELD: usize = 16 << 20;
 #[derive(Clone)]
 pub struct StreamCommitMessage(Buffer);
 
+#[cfg(feature = "streaming")]
+impl StreamCommitMessage {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self(Buffer::from(bytes))
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
 impl std::fmt::Debug for StreamCommitMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "StreamCommitMessage({} bytes)", self.0.len())

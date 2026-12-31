@@ -1071,7 +1071,7 @@ mod runtime {
         block_on(sink.recover(QueryId(1), &SinkId::default_single(), cleanup)).expect("recover");
     }
 
-    /// Writes `epoch` with two tasks, the second without rows.
+    /// Writes `epoch` with two tasks, the second without rows, and returns their transactions.
     fn prepare(sink: &PythonStreamSink, epoch: u64) -> Result<Vec<PreparedTxn>, KrishivError> {
         let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
         block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")]))))?;
@@ -1081,13 +1081,17 @@ mod runtime {
             .collect()
     }
 
-    /// [`prepare`], then the commit.
+    /// Writes `epoch` and commits it.
     fn epoch(sink: &PythonStreamSink, epoch: u64) -> Result<StreamCommitOutcome, KrishivError> {
-        prepare(sink, epoch)?;
-        commit(sink, epoch)
+        let txns = prepare(sink, epoch)?;
+        commit(sink, epoch, txns)
     }
 
-    fn commit(sink: &PythonStreamSink, epoch: u64) -> Result<StreamCommitOutcome, KrishivError> {
+    fn commit(
+        sink: &PythonStreamSink,
+        epoch: u64,
+        txns: Vec<PreparedTxn>,
+    ) -> Result<StreamCommitOutcome, KrishivError> {
         block_on(sink.commit(
             StreamCommit {
                 query_id: QueryId(1),
@@ -1097,7 +1101,7 @@ mod runtime {
                 recovered: false,
                 recovered_set_has_files: false,
             },
-            Vec::new(),
+            txns,
         ))
     }
 
@@ -1133,18 +1137,25 @@ mod runtime {
         let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
         block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
         // The idle task first, before the epoch has a writer.
-        block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
-        block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        let idle = block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
+        let wrote = block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        let txns = vec![idle, wrote];
         assert_eq!(
-            commit(&sink, 0).expect("commit"),
+            commit(&sink, 0, txns.clone()).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
+        // The epoch's manifest says the same to a restarted query.
+        assert_eq!(
+            commit(&self::sink(&udfs, &source), 0, txns).expect("commit"),
             StreamCommitOutcome::Committed
         );
         // An epoch no task writes runs no user code, so its commit does not reach the writer's check.
-        for task in &mut tasks {
-            block_on(task.prepare_unassigned(EpochId(1))).expect("idle");
-        }
+        let idle = tasks
+            .iter_mut()
+            .map(|task| block_on(task.prepare_unassigned(EpochId(1))).expect("idle"))
+            .collect();
         assert_eq!(
-            commit(&sink, 1).expect("nothing to commit"),
+            commit(&sink, 1, idle).expect("nothing to commit"),
             StreamCommitOutcome::Committed
         );
     }
@@ -1188,20 +1199,55 @@ mod runtime {
             "pass",
             "assert how == 'abort' and b == 3 and len(m) == 2, f'{how} {b} failed'",
         );
-        let sink = sink(&udfs, &source);
-        let e = epoch(&sink, 3).unwrap_err();
+        let first = sink(&udfs, &source);
+        let txns = prepare(&first, 3).expect("prepare");
+        let e = commit(&first, 3, txns.clone()).unwrap_err();
         assert_eq!(
             e.error_class(),
             ErrorClass::PythonStreamingDataSourceRuntimeError
         );
         assert!(e.to_string().contains("commit 3 failed"), "{e}");
-        let e = commit(&sink, 3).unwrap_err();
+        let e = commit(&first, 3, txns).unwrap_err();
         assert!(e.to_string().contains("aborted"), "{e}");
-        recover(&sink);
-        let e = epoch(&sink, 3).unwrap_err();
+        recover(&first);
+        let e = epoch(&first, 3).unwrap_err();
+        assert!(
+            e.to_string().contains("commit 3 failed"),
+            "after a recovery: {e}"
+        );
+        let e = epoch(&sink(&udfs, &source), 3).unwrap_err();
         assert!(
             e.to_string().contains("commit 3 failed"),
             "written again: {e}"
+        );
+    }
+
+    #[test]
+    fn a_restarted_query_commits_the_epoch_from_its_transactions() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let check = "assert (how, b, m) == ('commit', 4, [\"False [Row(a=1, s='x')]\", 'False []']), (how, b, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let txns = prepare(&sink(&udfs, &source), 4).expect("prepare");
+        let restarted = sink(&udfs, &source);
+        assert_eq!(
+            commit(&restarted, 4, txns).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
+    }
+
+    #[test]
+    fn a_declined_epoch_is_aborted_and_the_next_one_commits() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let check = "assert (how, b) in [('abort', 1), ('commit', 2)], (how, b)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        let declined = prepare(&sink, 1).expect("prepare");
+        block_on(sink.abort(QueryId(1), &SinkId::default_single(), declined)).expect("abort");
+        assert_eq!(
+            epoch(&sink, 2).expect("commit"),
+            StreamCommitOutcome::Committed
         );
     }
 
@@ -1259,12 +1305,12 @@ mod runtime {
         let source = writing(&python, "DataSourceStreamWriter", "pass", "pass");
         let sink = sink(&udfs, &source);
         let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
-        block_on(tasks[0].prepare(EpochId(0))).expect("written");
-        let e = commit(&sink, 0).unwrap_err();
+        let first = block_on(tasks[0].prepare(EpochId(0))).expect("written");
+        let e = commit(&sink, 0, vec![first.clone()]).unwrap_err();
         assert!(e.to_string().contains("before every task wrote it"), "{e}");
-        block_on(tasks[1].prepare(EpochId(0))).expect("written");
+        let second = block_on(tasks[1].prepare(EpochId(0))).expect("written");
         assert_eq!(
-            commit(&sink, 0).expect("commit"),
+            commit(&sink, 0, vec![first, second]).expect("commit"),
             StreamCommitOutcome::Committed
         );
     }

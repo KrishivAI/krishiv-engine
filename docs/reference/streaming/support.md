@@ -185,7 +185,7 @@ operator and schema checks below apply to the stored state of an operator.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-20 raised, 145 never raised, 18 not applicable.
+26 raised, 139 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
