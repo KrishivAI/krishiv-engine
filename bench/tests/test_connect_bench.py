@@ -71,7 +71,9 @@ class Chain:
                 return Chain(self.spark, self.sql, self.source, unique=True)
             if name == "where":
                 self.spark.selected.append(args[0])
-                if args[0].startswith("at "):
+                if args[0].startswith("n > "):
+                    return Chain(self.spark, source="repeated")
+                if args[0].startswith(("at ", "unix_micros(sent)")):
                     return Chain(self.spark, self.sql, self.source)
                 if args[0].startswith("id < "):
                     self.spark.bound = int(args[0].removeprefix("id < "))
@@ -123,10 +125,11 @@ class FakeSpark(Chain):
         failure=None,
         ends=True,
         checkpoint=True,
+        repeated=0,
     ):
         self.rows, self.lost, self.again, self.changed, self.altered = rows, lost, again, changed, altered
         self.dead, self.failure, self.ends = dead, failure, ends
-        self.missing, self.bound = missing, 0
+        self.missing, self.bound, self.repeated = missing, 0, repeated
         self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         self.ended, self.stuck, self.killed, self.looks = False, False, False, 0
@@ -147,6 +150,8 @@ class FakeSpark(Chain):
             return self.bound - self.missing
         if source == "altered":
             return self.altered
+        if source == "repeated":
+            return self.repeated
         if source == "topic":
             return self.rows
         if not self.running:
@@ -177,7 +182,7 @@ def servers(monkeypatch):
 
     def psql(sql):
         statements.append(sql)
-        return ",".join(map(str, [*connect_bench.expected(20), 0, 0]))
+        return "" if "to_regclass" in sql else ",".join(map(str, [*connect_bench.expected(20), 0, 0]))
 
     monkeypatch.setattr(connect_bench, "psql", psql)
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
@@ -256,6 +261,7 @@ def test_a_stall_before_or_after_the_restart_is_not_a_recovery(servers, monkeypa
         (lambda: FakeSpark(changed=2), ["wrong", "wrong", "wrong"]),  # the same aggregates, other rows
         (lambda: FakeSpark(altered=1), ["ok", "wrong", "wrong"]),  # both sides alike, neither what was to be sent
         (lambda: FakeSpark(missing=1), ["ok", "wrong", "wrong"]),  # a row lost before the topic
+        (lambda: FakeSpark(repeated=1), ["ok", "ok", "wrong"]),  # a row more often than one replay explains
     ],
 )
 def test_a_stream_is_compared_with_its_topic(servers, spark, status):
@@ -550,7 +556,7 @@ def test_half_of_an_odd_window_is_rounded_up(servers, monkeypatch, end, status):
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))
-    rows = iter((1, 10, 40))  # first output, then both ends of the window
+    rows = iter((1, 10, 40, 40))  # first output, both ends of the window, caught up
     monkeypatch.setattr(connect_bench, "committed", lambda *_: next(rows))
     assert connect_bench.kafka_case(fake, "delay", 60, 10, 5.0, "s")["status"] == status
 
@@ -567,3 +573,21 @@ def test_the_sink_rows_of_a_window_are_those_of_its_files():
     spark = FakeSpark()
     connect_bench.committed(spark, "/x", 2.0)
     assert spark.selected[-1] == "at <= 2000000"
+
+
+def test_a_table_that_is_there_already_is_not_written_or_dropped(monkeypatch):
+    statements = []
+    monkeypatch.setattr(connect_bench, "psql", lambda sql: statements.append(sql) or "t")
+    with pytest.raises(RuntimeError, match="exists already"):
+        connect_bench.jdbc_write(driver(), 20, "t")
+    assert len(statements) == 1
+
+
+def test_a_session_that_does_not_stop_does_not_hold_the_teardown(monkeypatch):
+    real = connect_bench.wait_for
+    monkeypatch.setattr(connect_bench, "wait_for", lambda done, _, what: real(done, 0.05, what))
+    release, done = threading.Event(), []
+    engine = SimpleNamespace(spark=SimpleNamespace(stop=release.wait))
+    connect_bench.teardown(SimpleNamespace(engine=engine, teardown=lambda: done.append(engine.spark)))
+    release.set()
+    assert done == [None]

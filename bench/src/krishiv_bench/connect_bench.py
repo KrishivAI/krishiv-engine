@@ -84,6 +84,8 @@ def jdbc_write(driver: SparkDriver, rows: int, table: str) -> dict[str, Any]:
         writer = writer.option(key, value)
     # The Connect server asks every `save()` for a path, which the JDBC writer ignores.
     save = (lambda: writer.save("")) if driver.name == "krishiv-connect" else writer.save
+    if psql(f"SELECT to_regclass('\"{table}\"')"):  # the cleanup below would drop it
+        raise RuntimeError(f"the table {table} exists already")
     try:
         _, sample = _timed(driver, save)
         changed = "name IS DISTINCT FROM 'name-' || id OR amount IS DISTINCT FROM id % 1000"
@@ -165,6 +167,14 @@ def stamped(rows: Any) -> Any:
     return rows.select("id", "name", "amount", "sent").distinct()
 
 
+def repeated(sent: Any, got: Any) -> int:
+    """The ids that are there more often than one replay explains: the producer may send a row twice, and the query
+    may write each of those records twice."""
+    topic = sent.selectExpr("id", "count(*) OVER (PARTITION BY id) AS t").distinct()
+    sink = got.selectExpr("id", "count(*) OVER (PARTITION BY id) AS n").distinct()
+    return sink.join(topic, "id").where("n > 2 * t OR t > 2").count()
+
+
 def differing(a: Any, b: Any) -> int:
     """The rows that one side holds and the other does not. Aggregates alone miss values that changed places."""
     return a.exceptAll(b).count() + b.exceptAll(a).count()
@@ -220,11 +230,11 @@ def check_failed(queries: list) -> None:
             raise RuntimeError(f"the {name} query stopped: {error}")
 
 
-def delays(spark: Any, sink: str) -> dict[str, float]:
-    """p50 and p99, in seconds, from a row's send to the modification of the file that holds it."""
-    rows = spark.read.parquet(f"{sink}/out").selectExpr(
-        "unix_micros(_metadata.file_modification_time) - unix_micros(sent) AS us"
-    )
+def delays(spark: Any, sink: str, start: float, end: float) -> dict[str, float]:
+    """p50 and p99, in seconds, from a row's send to the modification of the file that holds it, of the rows sent from
+    ``start`` to ``end``: startup and the rows sent around the stop are not the stream's delay."""
+    rows = spark.read.parquet(f"{sink}/out").where(f"unix_micros(sent) BETWEEN {int(start * 1e6)} AND {int(end * 1e6)}")
+    rows = rows.selectExpr("unix_micros(_metadata.file_modification_time) - unix_micros(sent) AS us")
     p50, p99 = rows.selectExpr("percentile(us, array(0.5, 0.99)) AS p").collect()[0][0]
     return {"delay_p50_s": p50 / 1e6, "delay_p99_s": p99 / 1e6}
 
@@ -364,12 +374,14 @@ def stream_case(
     start()
     extra: dict[str, Any] = {}
     began = time.monotonic()
+    spans: list[tuple[float, float]] = []  # when each window began and ended
 
     def window() -> tuple[int, int]:
         """The rows the producer and the consumer moved in ``seconds``."""
         first, start = produced(queries[0], rate), time.time()
         time.sleep(seconds)
         sent, end = produced(queries[0], rate) - first, time.time()
+        spans.append((start, end))
         check_running(queries)
         # Counted after the window, by the times of the files: what is written during a count is in neither number.
         early = committed(driver.engine.spark, sink, start)
@@ -394,8 +406,14 @@ def stream_case(
 
         wait_for(recovered, 600, "no new output")
         moved.append(window())
+    # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
+    least = max(1, math.ceil(seconds / 2)) * rate
+    moving = min(min(pair) for pair in moved) >= least
     stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
+    if op == "delay" and moving:  # the running query writes the rows of the window: the drain's delays are not its
+        spark = driver.engine.spark
+        wait_for(lambda: committed(spark, sink, time.time()) >= completed, 120, "the sink did not catch up")
     stop(queries[1])
     check_failed(queries)
     spark = driver.engine.spark
@@ -408,16 +426,27 @@ def stream_case(
     # as many records as the topic, and as many as different rows.
     once = op == "recovery" or answer[0] == want[0] == answer[1]
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
+    ok = ok and not (op == "recovery" and repeated(sent, got))
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
-    # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
-    least = max(1, math.ceil(seconds / 2)) * rate
-    ok = ok and min(min(pair) for pair in moved) >= least
+    ok = ok and moving
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
-        extra |= delays(spark, sink)
+        extra |= delays(spark, sink, *spans[0])
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
     return sample | extra | {"status": "ok" if ok else "wrong", "answer": answer, "want": want}
+
+
+def teardown(driver: Any) -> None:
+    """``driver.teardown()``, but a server that does not answer the end of its session does not hold the run: the
+    session is left behind and the rest, which stops a server of our own, still runs."""
+    spark = driver.engine.spark
+    if spark is not None:
+        with contextlib.suppress(Exception):
+            wait_for(lambda: spark.stop() or True, 60, "the session did not stop")
+        driver.engine.spark = None
+    with contextlib.suppress(Exception):
+        driver.teardown()
 
 
 def run_case(driver: SparkDriver, connector: str, op: str, a: argparse.Namespace, i: int) -> dict[str, Any]:
@@ -529,14 +558,12 @@ def main(argv: list[str] | None = None) -> None:
                 except Exception as e:  # the other engine still runs, and the report says why this one did not
                     versions[name] = _failed(e)
                     if drivers and drivers[-1].name == name:
-                        with contextlib.suppress(Exception):
-                            drivers.pop().teardown()
+                        teardown(drivers.pop())
                     print(f"{name} did not start: {versions[name]['error']}", file=sys.stderr, flush=True)
             cases = run_cases(drivers, a) if drivers else []
         finally:
             for driver in drivers:
-                with contextlib.suppress(Exception):
-                    driver.teardown()
+                teardown(driver)
     results_dir().mkdir(parents=True, exist_ok=True)
     stem = results_dir() / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_connect_{RUN}"
     load = os.getloadavg()
