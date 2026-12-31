@@ -12,7 +12,13 @@ fn pending(query_id: &str) -> PendingRoot {
         reasons: vec!["full_requested".to_owned()],
         overwrite: false,
         source_rows: BTreeMap::new(),
+        source_reads: at("t", 9),
     }
+}
+
+fn at(table_id: &str, version: u64) -> BTreeMap<String, SourceMark> {
+    let table_id = table_id.to_owned();
+    BTreeMap::from([("file:///s".to_owned(), SourceMark { table_id, version })])
 }
 
 /// A view at table version 5 with the state `old`, and a full refresh `new` that did not end.
@@ -35,15 +41,11 @@ fn crashed() -> MvState {
 }
 
 fn finished() -> Finished {
-    let mark = SourceMark {
-        table_id: "t".to_owned(),
-        version: 9,
-    };
     Finished {
         query: "q".to_owned(),
         epoch: 0,
         table_version: 6,
-        source_reads: BTreeMap::from([("file:///s".to_owned(), mark)]),
+        source_reads: at("t", 9),
         row_sum: Some("1:1:0f".to_owned()),
     }
 }
@@ -56,7 +58,9 @@ fn abandoned(state: &MvState) -> Vec<(&str, i64)> {
 }
 
 async fn decide(state: &MvState, commit: Option<i64>) -> Pending {
-    resolve(state, "p", async |_| Ok(commit)).await.unwrap()
+    resolve(state, "p", &at("t", 9), async |_| Ok(commit))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -65,7 +69,10 @@ async fn a_view_without_a_pending_root_and_one_of_another_plan_look_nothing_up()
         (MvState::default(), "p", Pending::Nothing),
         (crashed(), "another", Pending::Abandon),
     ] {
-        let found = resolve(&state, plan, async |_| panic!("the table was read"));
+        let sources = at("t", 9);
+        let found = resolve(&state, plan, &sources, async |_| {
+            panic!("the table was read")
+        });
         assert_eq!(found.await.unwrap(), expected);
     }
 }
@@ -93,9 +100,34 @@ async fn without_a_commit_the_root_is_taken_over() {
 }
 
 #[tokio::test]
+async fn a_root_of_other_tables_is_adopted_or_given_up() {
+    let mut unknown = crashed();
+    unknown.pending_root.as_mut().unwrap().source_reads.clear();
+    let cases = [
+        (crashed(), at("t", 10), Pending::TakeOver),
+        (crashed(), at("t", 8), Pending::Abandon),
+        (crashed(), at("again", 9), Pending::Abandon),
+        (crashed(), BTreeMap::new(), Pending::Abandon),
+        (unknown, at("t", 9), Pending::Abandon),
+    ];
+    for (state, now, expected) in cases {
+        let found = resolve(&state, "p", &now, async |_| Ok(None))
+            .await
+            .unwrap();
+        assert_eq!(found, expected, "{now:?}");
+        let found = resolve(&state, "p", &now, async |_| Ok(Some(6)))
+            .await
+            .unwrap();
+        assert_eq!(found, Pending::Adopt { table_version: 6 }, "{now:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_failed_lookup_decides_nothing() {
-    let state = crashed();
-    let found = resolve(&state, "p", async |_| Err(internal("unreachable")));
+    let (state, sources) = (crashed(), at("t", 9));
+    let found = resolve(&state, "p", &sources, async |_| {
+        Err(internal("unreachable"))
+    });
     assert!(found.await.is_err());
 }
 

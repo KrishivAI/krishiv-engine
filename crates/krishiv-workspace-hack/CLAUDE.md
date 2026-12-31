@@ -1,6 +1,6 @@
 # krishiv-workspace-hack
 
-**Layer:** none (`ignore` in `xtask/layers.toml`). A path-only dev-dependency of every member except `krishiv-python`
+**Layer:** none (`ignore` in `xtask/layers.toml`). A path-only dev-dependency of every member except `krishiv-ext-guest`, `krishiv-python`
 and `xtask`; `cargo xtask layering` checks that.
 
 ## Purpose
