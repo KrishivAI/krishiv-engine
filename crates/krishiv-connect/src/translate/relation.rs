@@ -19,10 +19,12 @@ use krishiv_plan::{
     ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
 };
 
+use super::data_source::DataSourceRead;
 use super::errors::{
     assertion, expression_not_set, invalid_enum, not_set, relation_not_set, unsupported,
     unsupported_field, unsupported_variant,
 };
+use super::local::LocalRequest;
 use super::names::{parse_attribute_name, parse_multipart_identifier};
 use super::{Result, Translator};
 use crate::extension::{Extension, Slot, resolve};
@@ -49,7 +51,7 @@ impl Translator<'_> {
             return Err(relation_not_set());
         };
         let node = match kind {
-            RelType::Read(r) => self.read(r)?,
+            RelType::Read(r) => self.read(r, rel.common.as_ref().and_then(|c| c.plan_id))?,
             RelType::Sql(s) => self.sql(s)?,
             RelType::Project(p) => {
                 // Spark reads a missing input as `OneRowRelation`.
@@ -840,7 +842,7 @@ impl Translator<'_> {
     /// `Read`. Option values and paths are classified once, here, by
     /// [`OptionValue::from_user`] (ADR 0038): a credential or a signed URL
     /// never enters the IR as plain text.
-    fn read(&mut self, r: &pb::Read) -> Result<PlanNode> {
+    fn read(&mut self, r: &pb::Read, plan_id: Option<i64>) -> Result<PlanNode> {
         if r.is_streaming {
             return Err(unsupported_field("Read", "is_streaming", "streaming reads"));
         }
@@ -874,10 +876,33 @@ impl Translator<'_> {
                         "reads with predicates",
                     ));
                 }
+                let format = d
+                    .format
+                    .clone()
+                    .unwrap_or_else(|| self.conf.default_data_source.clone());
+                // Spark looks the name up in any case, a registered source before the formats
+                // (a built-in name cannot be registered).
+                let registered = format.to_lowercase();
+                if self.conf.python_sources.contains(&registered) {
+                    let options = super::data_source::source_options(&d.options, &d.paths)?;
+                    let ordinal = self.locals;
+                    self.locals += 1;
+                    let name = self.conf.local_relations.data_source(ordinal, || {
+                        Ok(LocalRequest::DataSource(DataSourceRead {
+                            name: registered,
+                            options,
+                            schema,
+                            plan_id,
+                        }))
+                    })?;
+                    return Ok(PlanNode::Read(ReadSource::Table {
+                        time_travel: None,
+                        name,
+                        options: BTreeMap::new(),
+                    }));
+                }
                 let source = ReadSource::files(
-                    d.format
-                        .clone()
-                        .unwrap_or_else(|| self.conf.default_data_source.clone()),
+                    format,
                     d.paths
                         .iter()
                         .map(|p| OptionValue::from_user("path", p.as_str()))

@@ -35,6 +35,53 @@ pub(super) fn canon(f: &ResolvedFunction) -> Canon {
     }
 }
 
+/// The lambda variables of an expression by where they are bound, so two bindings of the same
+/// lambda (each with its own ids) have one key.
+#[derive(Default)]
+struct LambdaVars {
+    /// A variable to the height of its lambda (lambdas nested in its body) and its position.
+    places: HashMap<AttrId, (usize, usize)>,
+}
+
+impl LambdaVars {
+    /// Registers the parameters of `x`, if it is a lambda, and of every lambda under it.
+    fn register(&mut self, x: &Expr) {
+        let ExprNode::Lambda { params, .. } = &x.node else {
+            return;
+        };
+        if params.iter().all(|p| self.places.contains_key(&p.id)) {
+            return;
+        }
+        // The height of each expression: how many lambdas nest in it.
+        let mut heights: HashMap<usize, usize> = HashMap::new();
+        let mut stack = vec![(x, false)];
+        while let Some((e, expanded)) = stack.pop() {
+            if heights.contains_key(&addr(e)) {
+                continue;
+            }
+            let mut kids: Vec<&Expr> = Vec::new();
+            e.for_each_child(&mut |c| kids.push(&**c));
+            if !expanded {
+                stack.push((e, true));
+                stack.extend(kids.into_iter().map(|k| (k, false)));
+                continue;
+            }
+            let mut height = kids
+                .iter()
+                .filter_map(|k| heights.get(&addr(*k)).copied())
+                .max()
+                .unwrap_or(0);
+            if let ExprNode::Lambda { params, .. } = &e.node {
+                height += 1;
+                for (at, p) in params.iter().enumerate() {
+                    self.places.insert(p.id, (height, at));
+                }
+            }
+            heights.insert(addr(e), height);
+        }
+    }
+}
+
 /// A semantic key: equal for expressions that compute the same value,
 /// whatever their origins, column spellings or (top-level) alias, and
 /// canonicalised as Spark's `semanticEquals` is (commutative operands
@@ -44,10 +91,14 @@ pub(in crate::analyzer) fn semantic_key(e: &Expr, memo: &mut HashMap<usize, u128
         ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => &**expr,
         _ => e,
     };
+    let mut vars = LambdaVars::default();
     let mut stack = vec![(e, false)];
     while let Some((x, expanded)) = stack.pop() {
         if memo.contains_key(&addr(x)) {
             continue;
+        }
+        if !expanded {
+            vars.register(x);
         }
         let mut kids = Vec::new();
         x.for_each_child(&mut |c| kids.push(&**c));
@@ -66,7 +117,11 @@ pub(in crate::analyzer) fn semantic_key(e: &Expr, memo: &mut HashMap<usize, u128
                 // A session UDF may share a built-in's name.
                 let id = match (&f.id, order) {
                     (_, Canon::Flipped(to)) => to.name().to_owned(),
-                    (crate::FunctionId::Udf { name, version }, _) => {
+                    (
+                        crate::FunctionId::Udf { name, version }
+                        | crate::FunctionId::WasmUdf { name, version, .. },
+                        _,
+                    ) => {
                         format!("system.session@{version}.{name}")
                     }
                     _ => f.id.name().to_owned(),
@@ -107,6 +162,19 @@ pub(in crate::analyzer) fn semantic_key(e: &Expr, memo: &mut HashMap<usize, u128
             // The base is keyed below; where the expression was written is not
             // part of what it computes.
             ExprNode::Resolved(ResolvedExpr::Field { ordinal, .. }) => format!("g{ordinal}"),
+            // Two lambdas written alike are equal whatever ids their variables got.
+            ExprNode::Resolved(ResolvedExpr::LambdaVar(c)) => match vars.places.get(&c.id) {
+                Some((height, at)) => format!("v{height}:{at}:{}", c.data_type.simple_string()),
+                None => format!("v{}", c.id.0),
+            },
+            ExprNode::Lambda { params, .. } => format!(
+                "λ{}",
+                params
+                    .iter()
+                    .map(|p| p.data_type.simple_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             other => format!("u{other:?}"),
         }
         .into_bytes();
@@ -201,7 +269,7 @@ pub(super) const fn frame_shape(b: &crate::FrameBound) -> u8 {
 /// unknown at analysis).
 pub(in crate::analyzer) fn builtin_name(f: &crate::ResolvedFunction) -> &str {
     match f.id {
-        crate::FunctionId::Udf { .. } => "",
+        crate::FunctionId::Udf { .. } | crate::FunctionId::WasmUdf { .. } => "",
         _ => f.id.name(),
     }
 }
@@ -216,8 +284,10 @@ pub(in crate::analyzer) fn synth_call_of(
     origin: Origin,
 ) -> Arc<Expr> {
     let mut call = synth_call(f.id.name(), args, filter, origin);
-    if let (crate::FunctionId::Udf { .. }, ExprNode::Function(c)) =
-        (&f.id, &mut Arc::make_mut(&mut call).node)
+    if let (
+        crate::FunctionId::Udf { .. } | crate::FunctionId::WasmUdf { .. },
+        ExprNode::Function(c),
+    ) = (&f.id, &mut Arc::make_mut(&mut call).node)
     {
         c.qualifier = vec!["system".to_owned(), "session".to_owned()];
     }

@@ -479,6 +479,17 @@ pub(crate) enum OnIct {
     Enable,
 }
 
+/// What a commit path does with a metaData that turns In-Commit Timestamps on for an existing
+/// table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnIct {
+    /// The path cannot write the enablement: [`ict_refused`].
+    Refuse,
+    /// The path writes the enablement's version and time ([`Injected::enables_ict`]). Allowed for
+    /// an evolved metaData without data files on a writer 7 table, else [`ict_refused`].
+    Enable,
+}
+
 /// Checks `staged.actions` against `snapshot`, the snapshot its statement read, and builds what
 /// the committer writes. Runs before any attempt, so a refusal leaves no commit.
 ///
