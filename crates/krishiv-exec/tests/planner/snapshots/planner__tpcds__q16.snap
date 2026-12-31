@@ -1,0 +1,35 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [order count#167 ASC NULLS FIRST]
++- Project [count(DISTINCT cs_order_number#17)#4611686018427388055 AS order count#167, sum(cs_ext_ship_cost#28)#4611686018427388056 AS total shipping cost#168, sum(cs_net_profit#33)#4611686018427388057 AS total net profit#169]
+   +- HashAggregate keys=[], functions=[count(DISTINCT cs_order_number#17), sum(cs_ext_ship_cost#28), sum(cs_net_profit#33)]
+      +- PartialMergeHashAggregate keys=[], distinct=[cs_order_number], functions=[sum(cs_ext_ship_cost#28), sum(cs_net_profit#33)]
+         +- Exchange SinglePartition
+            +- PartialHashAggregate keys=[], distinct=[cs_order_number], functions=[sum(cs_ext_ship_cost#28), sum(cs_net_profit#33)]
+               +- Project [cs_order_number#17, cs_ext_ship_cost#28, cs_net_profit#33]
+                  +- HashJoin RightSemi, [cs_order_number#123] = [cs_order_number#17], residual: (NOT (cs_warehouse_sk#14 == cs_warehouse_sk#120)), RuntimeFilter #5: cs_order_number#123 -> spark_catalog.default.catalog_sales.cs_order_number (bloom), builds left (left: 1 rows / 0.0 MiB, statistics; right: 14401261 rows / 219.7 MiB, statistics)
+                     :- Exchange hashpartitioning(cs_order_number#123)
+                     :  +- Project [cs_warehouse_sk#120, cs_order_number#123]
+                     :     +- Scan spark_catalog.default.catalog_sales [cs_warehouse_sk#14, cs_order_number#17], PushedFilters: [isnotnull(cs_order_number#17)] (ids +106)
+                     +- HashJoin RightAnti, [cr_order_number#156] = [cs_order_number#17], RuntimeFilter #4: cr_order_number#156 -> spark_catalog.default.catalog_returns.cr_order_number (bloom), builds left (left: 1000 rows / 0.0 MiB, statistics; right: 1439749 rows / 16.5 MiB, statistics)
+                        :- Exchange hashpartitioning(cr_order_number#156)
+                        :  +- Scan spark_catalog.default.catalog_returns [cr_order_number#156], PushedFilters: [isnotnull(cr_order_number#156)]
+                        +- Exchange hashpartitioning(cs_order_number#17)
+                           +- Project [cs_warehouse_sk#14, cs_order_number#17, cs_ext_ship_cost#28, cs_net_profit#33]
+                              +- HashJoin Inner, [ca_address_sk#62] = [cs_ship_addr_sk#10], RuntimeFilter #3: ca_address_sk#62 -> spark_catalog.default.customer_address.ca_address_sk
+                                 :- Project [ca_address_sk#62]
+                                 :  +- Scan spark_catalog.default.customer_address [ca_address_sk#62, ca_state#70], PushedFilters: [(isnotnull(ca_address_sk#62) and (ca_state#70 == 'GA'))]
+                                 +- BroadcastExchange
+                                    +- Project [cs_ship_addr_sk#10, cs_warehouse_sk#14, cs_order_number#17, cs_ext_ship_cost#28, cs_net_profit#33]
+                                       +- HashJoin Inner, [d_date_sk#34] = [cs_ship_date_sk#2], RuntimeFilter #2: d_date_sk#34 -> spark_catalog.default.date_dim.d_date_sk
+                                          :- Project [d_date_sk#34]
+                                          :  +- Scan spark_catalog.default.date_dim [d_date_sk#34, d_date#36], PushedFilters: [((isnotnull(d_date_sk#34) and (d_date#36 <= DATE '2002-04-02')) and (d_date#36 >= DATE '2002-02-01'))]
+                                          +- BroadcastExchange
+                                             +- Project [cs_ship_date_sk#2, cs_ship_addr_sk#10, cs_warehouse_sk#14, cs_order_number#17, cs_ext_ship_cost#28, cs_net_profit#33]
+                                                +- HashJoin Inner, [cs_call_center_sk#11] = [cc_call_center_sk#75], RuntimeFilter #1: cs_call_center_sk#11 -> spark_catalog.default.catalog_sales.cs_call_center_sk (bloom)
+                                                   :- Scan spark_catalog.default.catalog_sales [cs_ship_date_sk#2, cs_ship_addr_sk#10, cs_call_center_sk#11, cs_warehouse_sk#14, cs_order_number#17, cs_ext_ship_cost#28, cs_net_profit#33], PushedFilters: [(((isnotnull(cs_order_number#17) and isnotnull(cs_call_center_sk#11)) and isnotnull(cs_ship_addr_sk#10)) and isnotnull(cs_ship_date_sk#2))]
+                                                   +- BroadcastExchange
+                                                      +- Project [cc_call_center_sk#75]
+                                                         +- Scan spark_catalog.default.call_center [cc_call_center_sk#75, cc_county#100], PushedFilters: [(isnotnull(cc_call_center_sk#75) and (cc_county#100 == 'Williamson County'))]

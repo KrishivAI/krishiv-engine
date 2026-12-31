@@ -1,0 +1,14 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 20, [l#18 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 20, [l#18 DESC NULLS LAST]
+      +- Filter (n#19 > 5000L)
+         +- Project [Title#9, avg(length(URL#7))#4611686018427387920 AS l#18, count(1)#4611686018427387921 AS n#19]
+            +- HashAggregate keys=[Title#9], functions=[avg(length(URL#7)), count(1)]
+               +- Exchange hashpartitioning(Title#9)
+                  +- PartialHashAggregate keys=[Title#9], functions=[avg(length(URL#7)), count(1)]
+                     +- Project [Title#9, length(URL#7)]
+                        +- Scan spark_catalog.default.hits [URL#7, Title#9], PushedFilters: [(NOT (Title#9 == ''))]
