@@ -826,8 +826,8 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                         Rule::Recompute(RecomputeCause::FloatAggregate)
                     }
                 }
-                // The mean of integers or decimals is their exact sum divided by the count. Spark sums
-                // integers in double (`Average.sumDataType`), so past 2^53 its value depends on the
+                // The mean of integers or decimals is their exact sum divided by the count. Spark adds
+                // integers as doubles (`Average.sumDataType`), so past 2^53 its value depends on the
                 // input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and [1, 1, 2^53] differ in
                 // the last digit): there the range guard counts the group.
                 "avg" | "mean" | "try_avg" => {

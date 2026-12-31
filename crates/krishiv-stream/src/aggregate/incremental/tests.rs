@@ -435,6 +435,20 @@ async fn the_mean_of_integers_is_exact_and_counted_past_2_53() {
     assert_eq!(run.sink, sink(&[&[A, Some("3.0")], &[B, None]]));
 }
 
+/// Spark converts each integer to `double` before it adds it, so 2^53 + 1 and -2^53 have the mean 0.
+#[tokio::test]
+async fn the_mean_of_integers_adds_doubles() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mean = AggregateExpr::new(AggregateFunction::Avg, 1, ArrowType::Int64, "mean");
+    let mut run = Run::new(spec(&backend, true, vec![mean])).await;
+    let big = 1_i64 << 53;
+    run.step(&[&[(A, Some(big + 1), 1), (A, Some(-big), 1), (A, Some(3), 1)]])
+        .await;
+    assert_eq!(run.sink, sink(&[&[A, Some("1.0")]]));
+    run.step(&[&[(A, Some(3), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("0.0")]]));
+}
+
 /// Without ANSI the sum wraps, and is right again once the rows that took it out of range are gone.
 #[tokio::test]
 async fn a_wrapped_sum_comes_back_into_range() {

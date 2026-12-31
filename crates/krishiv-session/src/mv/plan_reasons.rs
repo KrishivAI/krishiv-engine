@@ -33,20 +33,28 @@ pub(super) struct DeltaPlan {
 
 #[cfg(feature = "streaming-state")]
 impl DeltaPlan {
-    /// The delta plan with the joins in the order that keeps the least state, for the row counts of `stats`.
-    /// Equal counts give an equal plan.
+    /// The delta plan with the joins as written.
+    pub(super) fn written(&self) -> &krishiv_optimizer::ivm::IncrementalPlan {
+        &self.delta
+    }
+
+    /// The delta plan with the joins in the order that keeps the least state, for the row counts of `stats`;
+    /// `None` when that is the order as written or cannot be refreshed from the changes. Equal counts give an
+    /// equal plan.
     ///
     /// # Errors
     /// An optimizer rule's error.
     pub(super) fn ordered(
         &self,
         stats: &dyn krishiv_optimizer::Statistics,
-    ) -> Result<krishiv_optimizer::ivm::IncrementalPlan, KrishivError> {
+    ) -> Result<Option<krishiv_optimizer::ivm::IncrementalPlan>, KrishivError> {
         let plan = krishiv_optimizer::ivm::order_joins(&self.plan, stats)?;
+        if std::sync::Arc::ptr_eq(plan.root(), self.plan.root()) {
+            return Ok(None);
+        }
         Ok(match incrementalize(&plan, &self.options)? {
-            Rewrite::Incremental(delta) => delta,
-            // The reasons were given for the order as written, which is known to work.
-            Rewrite::Full(_) => self.delta.clone(),
+            Rewrite::Incremental(delta) => Some(delta),
+            Rewrite::Full(_) => None,
         })
     }
 }

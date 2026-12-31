@@ -399,6 +399,48 @@ fn a_missing_record_count_is_unknown() {
     assert_eq!(counts(&env, 2, 3), None);
 }
 
+/// Two deletion vectors of one file can delete different rows, and the log has only how many: a change from one to
+/// the other is unknown. A first vector, the last one taken away, and one a DELETE grew are counted.
+#[test]
+fn a_changed_deletion_vector_is_counted_only_when_the_log_tells_its_rows() {
+    let env = compacted();
+    let file = added(&env, 1);
+    let with = |action: Value, rows: u64| {
+        let mut action = action;
+        if rows > 0 {
+            for body in action.as_object_mut().unwrap().values_mut() {
+                body["deletionVector"] = json!({
+                    "storageType": "i", "pathOrInlineDv": "x", "sizeInBytes": 1, "cardinality": rows,
+                });
+            }
+        }
+        action
+    };
+    for (operation, before, after, want) in [
+        ("RESTORE", 1, 1, None),
+        ("RESTORE", 1, 2, None),
+        ("RESTORE", 0, 1, Some((0, 1))),
+        ("RESTORE", 2, 0, Some((2, 0))),
+        ("DELETE", 1, 2, Some((0, 1))),
+    ] {
+        let mut add = file.clone();
+        add["dataChange"] = json!(true);
+        let commit = [
+            json!({"commitInfo": {"operation": operation, "operationParameters": {}}}),
+            with(removed(&file, true), before),
+            with(json!({ "add": add }), after),
+        ];
+        write_commit(&env, 3, &commit);
+        let changes = changes(&env, &["id"]);
+        let commit = env.block_on(changes.commit(3)).unwrap();
+        assert_eq!(
+            super::counts::rows_changed(&commit),
+            want,
+            "{operation} {before} {after}"
+        );
+    }
+}
+
 /// Without operation metrics, a command that rewrote files does not say how many of their rows changed.
 #[test]
 fn a_rewrite_without_metrics_is_unknown() {

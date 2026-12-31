@@ -9,11 +9,9 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::ivm::{IvmOp, IvmPlan};
-use krishiv_plan::{
-    BoundColumn, Builtin, Expr, LogicalPlan, PlanNode, Scan, normalized_subtree_hash,
-};
+use krishiv_plan::{BoundColumn, Expr, LogicalPlan, PlanNode, Scan, normalized_subtree_hash};
 
-use super::rewrite::{inner_join, join_conjuncts};
+use super::join_condition::maintained_join_condition;
 use crate::expr::{self, AttrMap, Attrs};
 
 /// One arrangement of a ΔQ.
@@ -34,7 +32,8 @@ pub struct Arrangement {
 pub struct ArrangementIdentity {
     /// The hash of the keys over the filtered relation, attribute ids and column aliases left out.
     pub rows: u128,
-    /// Per key, whether the join matches NULL with NULL (`<=>`). `=` stores no row with a NULL key.
+    /// Per key, whether the join matches NULL with NULL (every equality of the key is `<=>`). `=` stores no row
+    /// with a NULL key.
     pub null_safe: Vec<bool>,
 }
 
@@ -43,7 +42,7 @@ pub struct ArrangementIdentity {
 /// written counts as a different arrangement, so equal identities may be missed but never invented.
 ///
 /// # Errors
-/// An internal error for a plan of more operators than ids.
+/// An internal error for a plan of more operators than ids, or with a join the rewrite does not build.
 pub fn arrangements(delta: &IvmPlan) -> Result<Vec<Arrangement>, KrishivError> {
     let operators = delta.operator_ids()?;
     let ids: HashMap<*const IvmPlan, u32> = operators
@@ -52,69 +51,31 @@ pub fn arrangements(delta: &IvmPlan) -> Result<Vec<Arrangement>, KrishivError> {
         .collect();
     let mut out = Vec::new();
     for (join, node) in &operators {
-        let on = match node.op() {
-            IvmOp::DeltaJoin => inner_conjuncts(node.of()),
-            IvmOp::DeltaMatchJoin => match &node.of().node {
-                PlanNode::Join { condition, .. } => join_conjuncts(condition),
-                _ => Vec::new(),
-            },
-            _ => continue,
-        };
-        let null_safe_pairs: Vec<[&Arc<Expr>; 2]> = on
-            .iter()
-            .filter_map(|c| match expr::builtin(c) {
-                Some((Builtin::EqNullSafe, [x, y], _)) => Some([x, y]),
-                _ => None,
-            })
-            .collect();
+        if !matches!(node.op(), IvmOp::DeltaJoin | IvmOp::DeltaMatchJoin) {
+            continue;
+        }
+        // Per key slot, for every input alike: a NULL key is found only when each equality of the slot is `<=>`.
+        let null_safe = maintained_join_condition(node)?.null_safe;
         for input in node.inputs() {
             let (IvmOp::Arrange { keys }, Some(id)) =
                 (input.op(), ids.get(&std::ptr::from_ref(input)))
             else {
                 continue;
             };
-            // A `<=>` of a join below this input is not a condition on its keys.
-            let own: Attrs = input
-                .of()
-                .resolved_output()
-                .unwrap_or_default()
-                .iter()
-                .map(|c| c.id)
-                .collect();
-            let null_safe = keys
-                .iter()
-                .map(|k| {
-                    null_safe_pairs.iter().any(|[x, y]| {
-                        [(x, y), (y, x)].iter().any(|(mine, theirs)| {
-                            expr::same(mine, k) && expr::references(theirs).is_disjoint(&own)
-                        })
-                    })
-                })
-                .collect();
             let (rows, of_scan) = rows_hash(input.of(), keys);
             out.push(Arrangement {
                 id: *id,
                 join: *join,
-                identity: ArrangementIdentity { rows, null_safe },
+                identity: ArrangementIdentity {
+                    rows,
+                    null_safe: null_safe.clone(),
+                },
                 of_scan,
             });
         }
     }
     out.sort_by_key(|a| a.id);
     Ok(out)
-}
-
-/// The conjuncts of every condition in the inner-join tree under `top`.
-fn inner_conjuncts(top: &LogicalPlan) -> Vec<Arc<Expr>> {
-    let mut out = Vec::new();
-    let mut stack = vec![top];
-    while let Some(p) = stack.pop() {
-        if let Some((left, right, on)) = inner_join(p) {
-            out.extend(on);
-            stack.extend([left.as_ref(), right.as_ref()]);
-        }
-    }
-    out
 }
 
 /// The hash of `keys` over the filtered relation under `leaf`, and whether that relation is a scan.

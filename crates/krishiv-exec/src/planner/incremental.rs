@@ -92,7 +92,13 @@ impl Planner<'_> {
                     })
                 })
             }
-            IvmOp::RecomputeGroups(cause) if *cause != RecomputeCause::WindowPartition => {
+            // Windows and grouped Python functions have no operator yet.
+            IvmOp::RecomputeGroups(cause)
+                if !matches!(
+                    cause,
+                    RecomputeCause::WindowPartition | RecomputeCause::GroupedMap
+                ) =>
+            {
                 let child = self.delta_input(node, last)?;
                 self.delta_aggregate(node.of(), child, |plan| {
                     PhysNode::StreamRecomputeGroups(StreamAggregatePlan {

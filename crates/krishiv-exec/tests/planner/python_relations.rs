@@ -489,6 +489,27 @@ fn a_grouped_map_sees_each_key_once_with_all_its_rows() {
     assert_eq!(log.iter().filter(|e| *e == "G").count(), 9, "{log:?}");
 }
 
+/// The rewrite recomputes a grouped map's changed groups, but no operator does so yet: a refresh is refused as not
+/// supported, and the view is recomputed.
+#[test]
+fn a_grouped_map_in_a_refresh_is_not_supported() {
+    use krishiv_optimizer::ivm::{IvmOptions, Rewrite, incrementalize};
+    let env = env();
+    let (input, cols) = input(&env, "SELECT a, b FROM t");
+    let node = LogicalPlan::new(PlanNode::GroupMap {
+        input,
+        keys: vec![col(&cols[0])],
+        udf: udf("count", PythonEvalType::GroupedMapPandas),
+        output: counted(),
+    });
+    let plan = Plan::try_new(node).unwrap();
+    let Rewrite::Incremental(delta) = incrementalize(&plan, &IvmOptions::default()).unwrap() else {
+        panic!("a full refresh");
+    };
+    let e = krishiv_exec::planner::plan_incremental(delta.delta(), &env.cx()).unwrap_err();
+    assert_eq!(e.class(), ErrorClass::KrishivUnsupportedFeature, "{e}");
+}
+
 /// A slow task through the real driver: the window fills, the driver
 /// pauses on `Blocked` and is woken, and every row arrives once.
 #[test]

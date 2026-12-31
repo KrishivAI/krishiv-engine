@@ -152,6 +152,41 @@ fn the_join_order_stays_with_the_state() {
     assert_eq!(w.refresh(CHAIN), [""; 0]);
 }
 
+/// The cheapest order joins the two small tables first, on an inequality no refresh can maintain: the view keeps the
+/// written order instead of being recomputed.
+#[test]
+fn an_order_no_refresh_can_run_leaves_the_written_one() {
+    let query = "SELECT s.v, d.name, e.zone FROM s JOIN d ON s.k = d.k \
+                 JOIN e ON s.v = e.zone AND d.k < e.zone";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    w.ok(&format!(
+        "CREATE TABLE e (name STRING, zone INT) USING delta {FEED}"
+    ));
+    w.ok("INSERT INTO e VALUES ('one', 10)");
+    w.ok("INSERT INTO s SELECT CAST(id % 2 + 1 AS INT), CAST(id % 20 AS INT) FROM range(200)");
+    w.create("INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    w.ok("INSERT INTO s VALUES (2, 10)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("INSERT INTO d VALUES (3, 'three')");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// `regr_count` counts the rows with both arguments, also beside a sum of doubles.
+#[test]
+fn a_count_of_pairs_follows_its_source() {
+    let query =
+        "SELECT k, sum(CAST(v AS DOUBLE)) AS total, regr_count(v, k) AS pairs FROM s GROUP BY k";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO s VALUES (1, NULL), (1, 12), (NULL, 5)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("DELETE FROM s WHERE v = 10");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
 /// State from before the counts were kept was made by the joins as written.
 #[test]
 fn state_without_row_counts_goes_on_in_the_written_order() {

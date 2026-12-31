@@ -109,7 +109,8 @@ impl Session {
         }))
     }
 
-    /// The view's plan with its joins in the order that `rows` give.
+    /// The view's plan with its joins in the order that `rows` give, or as written when a refresh cannot run
+    /// that order: two inputs that only an inequality joins may come first in it. Equal `rows` choose the same.
     async fn ordered(
         &self,
         asked: &Asked<'_>,
@@ -121,7 +122,14 @@ impl Session {
             versions: asked.versions,
             rows,
         })?;
-        self.maintained(asked.analysis, &delta, asked.versions)
+        if let Some(delta) = delta
+            && let Some(maintained) = self
+                .maintained(asked.analysis, &delta, asked.versions)
+                .await?
+        {
+            return Ok(Some(maintained));
+        }
+        self.maintained(asked.analysis, asked.delta.written(), asked.versions)
             .await
     }
 
