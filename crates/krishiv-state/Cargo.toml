@@ -19,7 +19,7 @@ workspace = true
 # The SlateDB backend (ADR 0019). On by default so this crate's own tests and benches run it; dependents take
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
-slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+slatedb = ["dep:async-trait", "dep:krishiv-io", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
 # Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
 # `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.
 test-store = []
@@ -34,6 +34,8 @@ bytes.workspace = true
 chrono = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+# The local store anchored at one open directory (`StateStore::anchored`).
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # The store builder for remote checkpoint locations (its `cloud` feature stays off here).

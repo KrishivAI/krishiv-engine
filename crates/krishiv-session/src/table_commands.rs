@@ -408,17 +408,19 @@ impl Session {
         for t in held.iter().flatten() {
             dirs.extend(self.deletable_dir(t).await?);
         }
-        #[cfg(feature = "delta")]
-        let views = self.views_of(held.as_deref().unwrap_or_default())?;
         // Drops only if the namespace still holds the entries the policy was asked about: a table
         // another session made meanwhile is never removed on an answer about another one.
-        match self
-            .state
-            .catalog
-            .store
-            .drop_namespace_matching(&name, cascade, held.as_deref())
-        {
-            Ok(tables) => {
+        let dropped = self.with_view_names(|| {
+            let store = &self.state.catalog.store;
+            let tables = store.drop_namespace_matching(&name, cascade, held.as_deref())?;
+            let mut forgotten = Ok(());
+            for t in &tables {
+                forgotten = forgotten.and(self.forget_views_of(t));
+            }
+            Ok((tables, forgotten))
+        });
+        match dropped {
+            Ok((tables, forgotten)) => {
                 for t in &tables {
                     self.state
                         .cache
@@ -429,11 +431,7 @@ impl Session {
                 if self.state.catalog.current_namespace() == name {
                     self.state.catalog.use_namespace(DEFAULT_NAMESPACE);
                 }
-                let mut first_error = None;
-                #[cfg(feature = "delta")]
-                if let Err(e) = self.forget_views(&views) {
-                    first_error = Some(e);
-                }
+                let mut first_error = forgotten.err();
                 for dir in dirs {
                     if let Err(e) = remove_dir(&dir) {
                         first_error.get_or_insert(e);

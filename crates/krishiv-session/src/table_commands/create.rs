@@ -1034,20 +1034,20 @@ impl Session {
             }
             // Checked before the metadata goes: a refused delete must not orphan the files.
             let dir = self.deletable_dir(&table).await?;
-            #[cfg(feature = "delta")]
-            let views = self.views_of(std::slice::from_ref(&table))?;
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
-            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+            let forgotten = self.with_view_names(|| {
+                let store = &self.state.catalog.store;
+                (store.drop_table_entry(&table)).map(|_| self.forget_views_of(&table))
+            });
+            let Some(forgotten) = forgotten else {
                 return Ok(false);
-            }
-            // Before the files: when these cannot be deleted, the name is free all the same.
-            #[cfg(feature = "delta")]
-            self.forget_views(&views)?;
+            };
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
+            forgotten?;
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }

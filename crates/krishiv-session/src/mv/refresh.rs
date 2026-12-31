@@ -27,7 +27,7 @@ use krishiv_plan::ivm::reason::IncrementalMode;
 use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
-use krishiv_sql::ast::{Query, Statement};
+use krishiv_sql::ast::Statement;
 
 use crate::dataframe::{Analysis, DataFrame};
 use crate::mv::choose::{Choice, Found, choose, mode_of};
@@ -271,9 +271,8 @@ impl Session {
         let location = self.check_refresh(&entry).await?;
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let (df, analysis) = self.view_query(&entry.definition.query).await?;
-        let query = self.parsed_query(&entry.definition.query)?;
-        self.refuse_session_reads(&quoted(&entry.name), &query, &analysis.env)
+        let (df, analysis) = self
+            .view_query(&entry.definition.query, Some(&quoted(&entry.name)))
             .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
@@ -480,12 +479,13 @@ impl Session {
     }
 
     /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
-    /// for a principal that may read everything it shows and write what it reads.
+    /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
     pub(super) async fn view_query(
         &self,
         query: &str,
+        view: Option<&str>,
     ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
-        let df = self.mv_frame(query).await?.refreshing();
+        let df = self.mv_frame(query, view).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
@@ -493,22 +493,21 @@ impl Session {
         Ok((df, analysis))
     }
 
-    /// The view's query as a frame of this session.
-    async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
+    /// The view's query as a frame of this session. With the quoted name of the recorded `view`, a query that now
+    /// reads something only this session knows is refused.
+    async fn mv_frame(&self, query: &str, view: Option<&str>) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
-        self.parsed_query(query)?;
-        // Boxed: a refresh is itself a statement, so the future would contain itself.
-        Box::pin(self.sql_here_spanned(query, Vec::new())).await
-    }
-
-    /// The syntax tree of a view's stored query.
-    fn parsed_query(&self, query: &str) -> Result<Query, KrishivError> {
         let statement = krishiv_sql::parse_statement(query, &self.parser_options())
             .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        match statement {
-            Statement::Query(query) => Ok(query),
-            _ => Err(unsupported("a materialized view that is not a query")),
+        let Statement::Query(parsed) = statement else {
+            return Err(unsupported("a materialized view that is not a query"));
+        };
+        if let Some(view) = view {
+            let env = self.query_env();
+            Box::pin(self.refuse_session_reads(view, &parsed, &env)).await?;
         }
+        // Boxed: a refresh is itself a statement, so the future would contain itself.
+        Box::pin(self.sql_here_spanned(query, Vec::new())).await
     }
 
     /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed

@@ -234,37 +234,69 @@ fn a_dropped_view_can_be_created_again() {
     assert_eq!(w.ok("SELECT * FROM v"), 2);
 }
 
-/// The record goes with the table, whoever asks for the name next.
+/// A refresh by a session whose temporary view hides the source would fill the view for everyone with its rows.
+#[test]
+fn a_refresh_does_not_read_a_temporary_view_made_later() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("CREATE TEMPORARY VIEW src AS SELECT 7 AS a");
+    for refresh in [
+        "REFRESH MATERIALIZED VIEW v",
+        "REFRESH MATERIALIZED VIEW v FULL",
+    ] {
+        assert_eq!(
+            w.class(refresh),
+            ErrorClass::InvalidTempObjReference,
+            "{refresh}"
+        );
+        assert_eq!(w.ok("SELECT * FROM v WHERE a < 3"), 2);
+    }
+    w.ok("DROP VIEW src");
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v"), 3);
+}
+
+/// A table that takes the name of a dropped view later is nobody's view.
 #[test]
 fn a_dropped_view_leaves_no_record() {
     let w = World::new();
     w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
     w.ok("DROP TABLE v");
     w.assert_absent("v");
-
-    w.ok("CREATE SCHEMA other");
-    w.ok("CREATE MATERIALIZED VIEW other.v INCREMENTAL AUTO AS SELECT a FROM src");
-    let name = (w.session).mv_name(&["other".to_owned(), "v".to_owned()]);
-    let store = &w.session.runtime().mvs.store;
-    assert!(store.get(&name).unwrap().is_some());
-    w.ok("DROP SCHEMA other CASCADE");
-    assert!(store.get(&name).unwrap().is_none());
+    w.ok("CREATE TABLE v (a INT) USING delta");
+    w.ok("INSERT INTO v VALUES (9)");
+    w.err("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE a = 9"), 1);
 }
 
-/// A temporary view made after the view hides its source: its rows never get into the view.
 #[test]
-fn a_refresh_does_not_read_a_temporary_view() {
-    for clauses in ["INCREMENTAL AUTO", "INCREMENTAL NEVER"] {
-        let w = World::new();
-        w.ok(&format!(
-            "CREATE MATERIALIZED VIEW v {clauses} AS SELECT a FROM src"
-        ));
-        w.ok("CREATE TEMPORARY VIEW src AS SELECT 7 AS a");
-        let refused = w.class("REFRESH MATERIALIZED VIEW v");
-        assert_eq!(refused.name(), "INVALID_TEMP_OBJ_REFERENCE");
-        assert_eq!(w.ok("SELECT * FROM v WHERE a = 7"), 0);
-        w.ok("DROP VIEW src");
-        w.ok("REFRESH MATERIALIZED VIEW v");
-        assert_eq!(w.ok("SELECT * FROM v"), 2);
-    }
+fn a_dropped_schema_takes_the_records_of_its_views() {
+    let w = World::new();
+    w.ok("CREATE SCHEMA s");
+    w.ok("CREATE MATERIALIZED VIEW s.v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("DROP SCHEMA s CASCADE");
+    let store = &w.session.runtime().mvs.store;
+    let left: Vec<_> = (store.list().unwrap().into_iter())
+        .map(|stored| stored.entry.name)
+        .collect();
+    assert_eq!(left, [w.session.mv_name(&["v".to_owned()])]);
+    w.ok("CREATE SCHEMA s");
+    w.ok("CREATE TABLE s.v (a INT) USING delta");
+    w.err("REFRESH MATERIALIZED VIEW s.v");
+}
+
+#[test]
+fn a_view_is_not_renamed() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    assert_eq!(
+        w.class("ALTER TABLE v RENAME TO other"),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+    assert_eq!(w.ok("SELECT * FROM v"), 2);
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    // A table is, beside a view that reads it.
+    w.ok("ALTER TABLE src RENAME TO source");
 }

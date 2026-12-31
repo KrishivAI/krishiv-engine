@@ -1072,4 +1072,46 @@ mod durable {
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
+
+    /// The state of a local checkpoint is written below the open directory: a link put in the path later is refused,
+    /// and nothing reaches its target.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_state_stays_in_the_directory_that_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (at, target) = (base.join("query"), base.join("target"));
+        std::fs::create_dir(&at).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let names: Vec<_> = at.iter().skip(1).map(|n| n.to_str().unwrap()).collect();
+        let place = CheckpointLocation::Anchored {
+            store: krishiv_io::BeneathStore::anchor(&at).unwrap(),
+            root: krishiv_io::local_object_path(&names).unwrap(),
+        };
+        let state = QueryState::choose(Some(&place), true, &Config::default()).unwrap();
+        let (budget, pool) = (InstanceBudget::new(4), pool(4096 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 2, snapshots)).await;
+        drop(open.close().await);
+
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(2, 1));
+        drop(open.close().await);
+
+        std::fs::rename(&at, base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&target, &at).unwrap();
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let refused = match start(&log, &config(&state), &checks).await {
+            Ok(started) => checks.open(&started).await.is_err(),
+            Err(_) => true,
+        };
+        assert!(refused);
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    }
 }
