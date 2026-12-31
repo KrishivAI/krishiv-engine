@@ -37,6 +37,14 @@ pub(crate) struct Files {
     pub(in crate::pipelines) faults: std::sync::Arc<super::tests::Faults>,
 }
 
+/// Without the location, which can be private.
+#[cfg(test)]
+impl std::fmt::Debug for Files {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Files").finish_non_exhaustive()
+    }
+}
+
 /// A store that did not do what was asked. The cause goes to the server's log: it can name the location.
 fn unavailable(action: &str, path: &str, cause: &dyn std::fmt::Display) -> KrishivError {
     tracing::warn!("the pipeline catalog could not {action} {path}: {cause}");
