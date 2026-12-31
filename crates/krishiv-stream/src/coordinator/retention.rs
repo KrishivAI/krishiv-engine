@@ -229,17 +229,14 @@ impl Retention {
         }
     }
 
-    /// The retention of a run that restores from `log`, with every checkpoint the log still has,
-    /// whether the listing shows it or not: a sweep reads no checkpoint below the oldest one known
-    /// here, so it would delete the state of one that is missing.
+    /// The retention of the run whose start entry is in slot `start` of `log`, with every checkpoint
+    /// a start may fall back to, whether the listing shows it or not: a sweep reads no checkpoint
+    /// below the oldest one known here, so it would delete the state of one that is missing.
     ///
     /// # Errors
-    /// As [`CheckpointLog::view`].
-    pub async fn read(log: &CheckpointLog, keep: u32) -> Result<Self, KrishivError> {
-        let mut view = log.view().await?;
-        log.extend(&mut view).await?;
-        log.read_to_end(&mut view).await?;
-        Ok(Self::from_log(keep, &view))
+    /// As [`CheckpointLog::whole`].
+    pub async fn read(log: &CheckpointLog, keep: u32, start: u64) -> Result<Self, KrishivError> {
+        Ok(Self::from_log(keep, &log.whole(start).await?))
     }
 
     /// The retention of a run that restores from the log `view` shows, whose entries have all been

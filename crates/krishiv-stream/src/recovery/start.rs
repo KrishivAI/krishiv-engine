@@ -45,7 +45,7 @@ use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
-use crate::checkpoint_level::CHECKPOINT_LEVEL;
+use crate::checkpoint_level::{CHECKPOINT_LEVEL, level_of};
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
@@ -462,15 +462,14 @@ async fn look<C: StartChecks + Sync>(
         .into());
     }
 
-    // The generation of the newest manifest that reads: the runs after it saved nothing.
-    let after = loop {
-        let newest = view
-            .candidates()
-            .find_map(|c| c.manifest.ok().map(|m| m.generation));
+    // The newest manifest that reads: the runs after its generation saved nothing.
+    let newest = loop {
+        let newest = view.candidates().find_map(|c| c.manifest.ok().cloned());
         if newest.is_some() || !log.read_next(&mut view).await? {
             break newest;
         }
     };
+    let after = newest.as_ref().map(|m| m.generation);
     // One more than the runs after it: the checkpoint's own run says which format it wrote.
     let mut generations = log
         .generations(after.and_then(|g| g.checked_sub(1)))
@@ -485,6 +484,14 @@ async fn look<C: StartChecks + Sync>(
                     .ok()?
                     .state_format_in(&config.state_backends)
             })
+            // That run's record can be lost: the checkpoint itself says what it was written in.
+            .chain(
+                newest
+                    .iter()
+                    .flat_map(|m| m.state.values().flatten())
+                    .filter(|s| (config.state_backends.iter()).any(|b| **b == *s.backend))
+                    .map(|s| s.format_version),
+            )
             .max(),
         level_build: CHECKPOINT_LEVEL,
         // A start that died before it wrote its generation record says it in its log entry.
@@ -498,6 +505,7 @@ async fn look<C: StartChecks + Sync>(
                         _ => None,
                     }),
             )
+            .chain(newest.as_ref().map(level_of))
             .max(),
     };
     generations.retain(|g| after.is_none_or(|a| g.generation > a));

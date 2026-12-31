@@ -17,6 +17,7 @@ use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
 use crate::checkpoint_root::CheckpointRoot;
+use crate::coordinator::retention::Inherited;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::log_entry::{
     EntryBody, EntryHeader, EntryKind, LOG_DIR, decode_entry, encode_entry, entry_path, entry_slot,
@@ -188,26 +189,42 @@ impl CheckpointLog {
         Ok(true)
     }
 
-    /// Reads every entry of `view` that was not read yet, and those below its head that the listing
-    /// missed: they are asked for by name, down to the first slot that is empty.
+    /// The whole log, every entry read, for a run whose own start is in slot `start`: the listing may
+    /// miss any entry, also that one and the checkpoint before it.
     ///
-    /// The slots are taken one after the other and a checkpoint's is emptied only below the release
-    /// limit, so an entry below an empty slot holds no checkpoint a start falls back to.
+    /// The slots the listing does not show are asked for by name, from the newest down for as long as
+    /// a checkpoint from the release limit on may be in one. An empty slot does not end that: a
+    /// checkpoint may be lost where the ones below it are not. But each entry says the highest epoch up
+    /// to it, a start entry is never removed, and no epoch has two checkpoints between two starts. So
+    /// every empty slot lowers the epoch the next one can hold by one.
     ///
     /// # Errors
     /// As [`read_next`](Self::read_next).
-    pub async fn read_to_end(&self, view: &mut LogView) -> Result<(), KrishivError> {
-        while self.read_next(view).await? {}
-        for slot in (0..view.head_slot().unwrap_or(0)).rev() {
-            if view.lists(slot) {
-                continue;
+    pub async fn whole(&self, start: u64) -> Result<LogView, KrishivError> {
+        let mut slots = self.slots(None).await?;
+        slots.push(start);
+        let mut view = LogView::new(slots, None);
+        while self.read_next(&mut view).await? {}
+        // The highest epoch the next slot can hold, and that of the newest entry above it that reads.
+        let (mut highest, mut known) = (u64::MAX, u64::MAX);
+        for slot in (0..=view.head_slot().unwrap_or(start)).rev() {
+            if !view.lists(slot) {
+                if highest < Inherited::of(&view).kept_from.0 {
+                    break;
+                }
+                let Some(bytes) = self.root.get(&entry_path(slot)).await? else {
+                    highest = highest.saturating_sub(1);
+                    continue;
+                };
+                view.push_unlisted(slot, &bytes);
             }
-            let Some(bytes) = self.root.get(&entry_path(slot)).await? else {
-                break;
-            };
-            view.push_unlisted(slot, &bytes);
+            // An entry that does not read can be a start, below which the epochs begin again.
+            if let Some(h) = view.header(slot) {
+                known = h.max_epoch.max(h.rebuilt_epoch).unwrap_or(0);
+            }
+            highest = known;
         }
-        Ok(())
+        Ok(view)
     }
 
     /// Whether an entry is in `slot`, asked by its name: a listing can miss one.

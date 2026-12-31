@@ -163,7 +163,7 @@ async fn a_start_with_a_token_raises_the_state_format_only_when_allowed() {
 /// the level before could not read the location any more.
 #[tokio::test]
 async fn a_start_with_a_token_raises_the_checkpoint_level_only_when_allowed() {
-    let (store, log) = ran(&[1]).await;
+    let (store, log) = ran_with(vec![limited(1, None)]).await;
     let old = GenerationStart {
         checkpoint_level: 1,
         ..gen_start(1)
@@ -211,6 +211,35 @@ async fn the_level_of_a_start_that_died_before_its_generation_record_counts() {
     c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
     let s = start(&log, &c, &Fake::default()).await.unwrap();
     assert_eq!(s.formats.level_root, Some(1));
+}
+
+/// The generation record of the newest checkpoint's run is lost or damaged: the checkpoint itself
+/// says in which formats it was written.
+#[tokio::test]
+async fn the_formats_of_a_run_whose_generation_record_is_lost_count() {
+    for damaged in [false, true] {
+        let (store, log) = ran_with(vec![limited(1, None)]).await;
+        let path = Path::from(format!("q/{}", GenerationStart::path(0)));
+        if damaged {
+            put_raw(&store, &GenerationStart::path(0), b"x".to_vec()).await;
+        } else {
+            store.delete(&path).await.unwrap();
+        }
+        let mut c = with_token(5);
+        c.state_format_version = 2;
+        let r = start(&log, &c, &Fake::default()).await;
+        refused_as(
+            r,
+            &format!(
+                "state format from version 1 to 2 and its file formats from version 1 to \
+                 {CHECKPOINT_LEVEL}"
+            ),
+        );
+        assert_eq!(log.slots(None).await.unwrap(), [0, 1]);
+        c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+        let s = start(&log, &c, &Fake::default()).await.unwrap();
+        assert_eq!((s.formats.root, s.formats.level_root), (Some(1), Some(1)));
+    }
 }
 
 #[tokio::test]

@@ -337,7 +337,9 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
-        .with_retention(Retention::read(log, min_epochs_to_retain(&settings)?).await?)
+        .with_retention(
+            Retention::read(log, min_epochs_to_retain(&settings)?, started.start_slot).await?,
+        )
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;

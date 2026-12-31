@@ -269,7 +269,7 @@ async fn an_end_without_its_record_is_damaged_and_named() {
 /// in no defined order, so a `.restore` written during the listing may be missed while the later
 /// `.end` is seen). Reads go to the store as usual.
 #[derive(Debug)]
-struct ListMisses(InMemory, String);
+struct ListMisses(InMemory, Vec<String>);
 
 impl std::fmt::Display for ListMisses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -325,7 +325,7 @@ impl object_store::ObjectStore for ListMisses {
         let mut listed = self.0.list_with_delimiter(prefix).await?;
         listed
             .objects
-            .retain(|m| !m.location.as_ref().ends_with(&self.1));
+            .retain(|m| !self.1.iter().any(|end| m.location.as_ref().ends_with(end)));
         Ok(listed)
     }
 
@@ -343,24 +343,88 @@ impl object_store::ObjectStore for ListMisses {
 /// one before it was removed.
 #[tokio::test]
 async fn the_retention_of_a_start_has_the_checkpoints_the_listing_missed() {
-    let store = Arc::new(ListMisses(InMemory::new(), entry_path(2)));
+    let store = Arc::new(ListMisses(InMemory::new(), vec![entry_path(2)]));
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
     let log = CheckpointLog::new(root, W);
     filled(&log, &[4, 5, 6, 7]).await;
     let removed = Path::from(format!("q/{}", entry_path(1)));
     store.0.delete(&removed).await.unwrap();
     assert_eq!(log.slots(None).await.unwrap(), [0, 3, 4]);
-    let retention = Retention::read(&log, 100).await.unwrap();
+    let retention = Retention::read(&log, 100, 4).await.unwrap();
     assert_eq!(retention.oldest_held_slot(), Some(2));
     let kept: Vec<u64> = retention.retained().map(|e| e.0).collect();
     assert_eq!(kept, [5, 6, 7]);
+}
+
+/// One checkpoint is lost and the listing misses the one below it, which a start may still fall back
+/// to: the newest one says so.
+#[tokio::test]
+async fn the_retention_of_a_start_looks_below_a_lost_checkpoint() {
+    let store = Arc::new(ListMisses(InMemory::new(), vec![entry_path(1)]));
+    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+    let log = CheckpointLog::new(root, W);
+    filled(&log, &[4, 5, 6]).await;
+    let lost = Path::from(format!("q/{}", entry_path(2)));
+    store.0.delete(&lost).await.unwrap();
+    assert_eq!(log.slots(None).await.unwrap(), [0, 3]);
+    let retention = Retention::read(&log, 100, 3).await.unwrap();
+    assert_eq!(retention.oldest_held_slot(), Some(1));
+    let kept: Vec<u64> = retention.retained().map(|e| e.0).collect();
+    assert_eq!(kept, [4, 6]);
+}
+
+/// The listing misses the run's own start, and then the checkpoint below it too.
+#[tokio::test]
+async fn the_retention_of_a_start_has_what_the_listing_missed_at_the_head() {
+    for missed in [vec![entry_path(3)], vec![entry_path(2), entry_path(3)]] {
+        let store = Arc::new(ListMisses(InMemory::new(), missed));
+        let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+        let log = CheckpointLog::new(root, W);
+        let last = filled(&log, &[4, 5]).await.pop().unwrap();
+        let body = EntryBody::Start(StartBody {
+            update_id: None,
+            expected_checkpoint: None,
+            checkpoint_level: CHECKPOINT_LEVEL,
+        });
+        let header = EntryHeader::start(Some(&last), None, 1);
+        assert!(log.create_entry(3, &header, &body).await.unwrap());
+        let retention = Retention::read(&log, 100, 3).await.unwrap();
+        let kept: Vec<u64> = retention.retained().map(|e| e.0).collect();
+        assert_eq!(kept, [4, 5]);
+    }
+}
+
+/// Below the release limit no slot is asked for: the log of a long run has very many.
+#[tokio::test]
+async fn the_retention_of_a_start_stops_at_the_release_limit() {
+    let store = Arc::new(ListMisses(InMemory::new(), vec![entry_path(1)]));
+    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+    let log = CheckpointLog::new(root, W);
+    let mut last = filled(&log, &[1, 2, 3]).await.pop().unwrap();
+    for (slot, epoch) in [(4, 4), (5, 5)] {
+        last = EntryHeader::checkpoint(&last, None, 0, EpochId(epoch));
+        let mut manifest = manifest_at(epoch);
+        manifest.kept_from = Some(EpochId(4));
+        let body = EntryBody::Checkpoint(Box::new(manifest));
+        assert!(log.create_entry(slot, &last, &body).await.unwrap());
+    }
+    // Slot 1 is still there, and nothing looks for it.
+    for slot in 2..=3 {
+        let path = Path::from(format!("q/{}", entry_path(slot)));
+        store.0.delete(&path).await.unwrap();
+    }
+    let view = log.whole(5).await.unwrap();
+    let slots: Vec<u64> = view.entries().map(|(slot, _)| slot).collect();
+    assert_eq!(slots, [5, 4, 0]);
+    let retention = Retention::from_log(100, &view);
+    assert_eq!(retention.oldest_held_slot(), Some(4));
 }
 
 /// Fable r1 P3 3: a generation listed with its `.end` and without its `.restore` is read once
 /// more, so a newer build's generation that restored is not skipped by the downgrade check.
 #[tokio::test]
 async fn an_ended_generation_listed_without_its_restore_is_read_again() {
-    let store = Arc::new(ListMisses(InMemory::new(), ".restore".to_owned()));
+    let store = Arc::new(ListMisses(InMemory::new(), vec![".restore".to_owned()]));
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
     let log = CheckpointLog::new(root, W);
     assert!(log.create_start(1, &start(N + 1)).await.is_ok());

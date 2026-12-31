@@ -490,7 +490,11 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         EpochId::FIRST,
     )
     // As the driver: else the sweep below reads no checkpoint of an earlier process.
-    .with_retention(Retention::read(&log, 100).await.unwrap())
+    .with_retention(
+        Retention::read(&log, 100, started.start_slot)
+            .await
+            .unwrap(),
+    )
     .resume(resume)
     .unwrap();
     let mut now = 1_000_000 * i64::from(generation);
