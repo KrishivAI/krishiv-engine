@@ -186,6 +186,7 @@ fn a_map_is_sized_as_spark_sizes_it() {
 }
 
 /// Iceberg's `fixed(n)` counts as the binary value it is to Spark, at the top level and in a map.
+/// Its nulls count too: the array holds their bytes.
 #[test]
 fn a_fixed_size_binary_is_sized_by_its_length() {
     use arrow_array::builder::{FixedSizeBinaryBuilder, Int32Builder, MapBuilder};
@@ -196,18 +197,55 @@ fn a_fixed_size_binary_is_sized_by_its_length() {
     let values = one(Arc::new(b.finish()));
     // bitset 8 + slot 8 + pad(1001)
     assert_eq!(row_bytes(&values, 0), 16 + 1008);
-    assert_eq!(row_bytes(&values, 1), 16);
+    assert_eq!(row_bytes(&values, 1), 16 + 1008);
 
     let mut b = MapBuilder::new(None, Int32Builder::new(), FixedSizeBinaryBuilder::new(1001));
     b.keys().append_values(&[1, 2], &[true, true]);
     b.values().append_value([7; 1001]).unwrap();
     b.values().append_null();
     b.append(true).unwrap();
-    // keys: 8 + 8 + pad(2 * 4); values: 8 + 8 + slots 16 + pad(1001)
+    // keys: 8 + 8 + pad(2 * 4); values: 8 + 8 + slots 16 + pad(1001) for each
     assert_eq!(
         row_bytes(&one(Arc::new(b.finish())), 0),
-        16 + 8 + 24 + 32 + 1008
+        16 + 8 + 24 + 32 + 2 * 1008
     );
+}
+
+/// A null struct holds the bytes of its fixed-size children.
+#[test]
+fn a_null_struct_is_sized_by_its_fixed_size_children() {
+    use arrow_array::{Array as _, FixedSizeBinaryArray, Int64Array, StructArray};
+
+    let fixed = FixedSizeBinaryArray::try_from(vec![&[7_u8; 1001][..]]).unwrap();
+    let fields = vec![
+        Field::new("f", fixed.data_type().clone(), true),
+        Field::new("n", arrow_schema::DataType::Int64, true),
+    ];
+    let s = StructArray::new(
+        fields.into(),
+        vec![Arc::new(fixed), Arc::new(Int64Array::from(vec![1]))],
+        Some(vec![false].into()),
+    );
+    assert_eq!(row_bytes(&one(Arc::new(s)), 0), 16 + 1008);
+}
+
+/// The other list carriers count as a list, a null of a fixed-size one as the values it holds.
+#[test]
+fn every_list_is_sized() {
+    use arrow_array::builder::{FixedSizeListBuilder, Int64Builder, LargeListBuilder};
+
+    let mut b = LargeListBuilder::new(Int64Builder::new());
+    b.append_value([Some(1), Some(2)]);
+    assert_eq!(row_bytes(&one(Arc::new(b.finish())), 0), 16 + 8 + 8 + 16);
+
+    let mut b = FixedSizeListBuilder::new(Int64Builder::new(), 2);
+    b.values().append_slice(&[1, 2]);
+    b.append(true);
+    b.values().append_nulls(2);
+    b.append(false);
+    let lists = one(Arc::new(b.finish()));
+    assert_eq!(row_bytes(&lists, 0), 16 + 8 + 8 + 16);
+    assert_eq!(row_bytes(&lists, 1), 16 + 16);
 }
 
 /// Iceberg's sample is counted in rows, and ends at the byte limit too.

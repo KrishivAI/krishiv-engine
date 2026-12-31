@@ -112,7 +112,9 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
         // Spark's `rowWriter.write(i, (Decimal) null, p, s)` still grows the
         // row by 16 bytes for a decimal above 18 digits (an array's null
         // element adds nothing: the list arm skips it).
-        return usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
+        let decimal =
+            usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
+        return decimal.saturating_add(null_bytes(a.data_type()));
     }
     match a.data_type() {
         DataType::Utf8 => pad(a.as_string::<i32>().value(i).len()),
@@ -138,6 +140,8 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
                 .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
         }
         DataType::List(_) => array_bytes(a.as_list::<i32>().value(i).as_ref()),
+        DataType::LargeList(_) => array_bytes(a.as_list::<i64>().value(i).as_ref()),
+        DataType::FixedSizeList(..) => array_bytes(a.as_fixed_size_list().value(i).as_ref()),
         // `UnsafeMapData`: the key array's size in 8 bytes, the keys, the values.
         DataType::Map(..) => {
             let entries = a.as_map().value(i);
@@ -152,9 +156,28 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
     }
 }
 
+/// What a null of type `t` holds in a fixed-size array: as much as a value. Spark has no such
+/// arrays and counts nothing, but here the sample keeps those bytes in memory.
+fn null_bytes(t: &DataType) -> usize {
+    match t {
+        DataType::FixedSizeBinary(n) => pad(usize::try_from(*n).unwrap_or(0)),
+        DataType::FixedSizeList(f, n) => {
+            let t = f.data_type();
+            let element = t.primitive_width().unwrap_or(0).max(null_bytes(t));
+            pad(usize::try_from(*n).unwrap_or(0).saturating_mul(element))
+        }
+        // A null struct has a slot in each of its children.
+        DataType::Struct(fields) => fields
+            .iter()
+            .fold(0, |n, f| n.saturating_add(null_bytes(f.data_type()))),
+        _ => 0,
+    }
+}
+
 /// The size of `v` as Spark's `UnsafeArrayData`: an 8-byte count, a null bitset
 /// of whole words, a slot per element (its width, 8 for a variable-length one)
-/// rounded to a word, then the variable-length data.
+/// rounded to a word, then the variable-length data; and what its nulls hold
+/// ([`null_bytes`]).
 fn array_bytes(v: &dyn Array) -> usize {
     let n = v.len();
     // Spark's slot is the type's `defaultSize`: 1 for a boolean, 8 for a
@@ -164,11 +187,11 @@ fn array_bytes(v: &dyn Array) -> usize {
         DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
         t => t.primitive_width().unwrap_or(8),
     };
+    let nulls = v.null_count().saturating_mul(null_bytes(v.data_type()));
+    let fixed = (8 + n.div_ceil(64) * 8 + pad(slot * n)).saturating_add(nulls);
     (0..n)
         .filter(|&j| v.is_valid(j))
-        .fold(8 + n.div_ceil(64) * 8 + pad(slot * n), |m, j| {
-            m.saturating_add(value_bytes(v, j))
-        })
+        .fold(fixed, |m, j| m.saturating_add(value_bytes(v, j)))
 }
 
 /// The unpadded length of a binary value (0 for anything else).
