@@ -9,7 +9,8 @@
 //! It is also the object-store implementation of the coordinator's [`CheckpointStore`] (D7), whose
 //! `create` does the same read-back over the raw answers given here.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
@@ -19,19 +20,52 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
 use crate::checkpoint_file::{concurrent_update, is_own_create};
+use crate::checkpoint_log::HINT_DIR;
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
+use crate::log_entry::LOG_DIR;
+use crate::metadata::METADATA_PATH;
+
+/// The directories of a checkpoint root whose files a run reads. The state store syncs its own, and
+/// a name that is not ours (`lost+found`) is left alone.
+const DIRS: [&str; 6] = [
+    LOG_DIR,
+    HINT_DIR,
+    "epochs",
+    "generations",
+    "commits",
+    "sources",
+];
 
 /// A store whose files can be in place and still be lost in a power failure: a local directory.
 pub trait SyncFound: std::fmt::Debug + Send + Sync {
     /// Makes a file durable that the caller found and did not write: its bytes, and its name in
     /// every directory above it.
     fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>>;
+
+    /// Makes many found files durable: first the bytes of `files`, without those that are gone by
+    /// now, then the names in `dirs` and in every directory above them in the store.
+    fn sync_all(
+        &self,
+        files: Vec<Path>,
+        dirs: Vec<Path>,
+    ) -> BoxFuture<'_, object_store::Result<()>>;
 }
 
 #[cfg(unix)]
 impl SyncFound for krishiv_io::BeneathStore {
     fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
         Box::pin(self.sync_file(path))
+    }
+
+    fn sync_all(
+        &self,
+        files: Vec<Path>,
+        dirs: Vec<Path>,
+    ) -> BoxFuture<'_, object_store::Result<()>> {
+        Box::pin(async move {
+            self.sync_files(files).await?;
+            self.sync_dirs(dirs).await
+        })
     }
 }
 
@@ -42,6 +76,10 @@ pub struct CheckpointRoot {
     store: Arc<dyn ObjectStore>,
     root: Path,
     sync: Option<Arc<dyn SyncFound>>,
+    /// The files known to be durable, by path below the root: those a start synced and those
+    /// created here since. `None` until a start has synced ([`Self::sync_all_found`]). Shared by
+    /// the clones.
+    durable: Arc<Mutex<Option<HashSet<String>>>>,
 }
 
 impl CheckpointRoot {
@@ -52,6 +90,7 @@ impl CheckpointRoot {
             store,
             root,
             sync: None,
+            durable: Arc::default(),
         }
     }
 
@@ -75,6 +114,68 @@ impl CheckpointRoot {
                 .await
                 .map_err(|e| store_error("sync", rel, &e)),
         }
+    }
+
+    /// Makes durable what a start found in the root, before it writes anything that rests on it:
+    /// the names of all files, and their bytes too with `bytes`, for files of a build that did not
+    /// sync them. From then on [`Self::get`] syncs a file that is neither one of these nor created
+    /// here before it returns it. `true` when bytes were synced: the caller reads the files again,
+    /// since only what is read after the sync is known to be on disk. Nothing to do on an object
+    /// store.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_all_found(&self, bytes: bool) -> Result<bool, KrishivError> {
+        let Some(sync) = &self.sync else {
+            return Ok(false);
+        };
+        let mut found = Vec::new();
+        for dir in DIRS {
+            found.extend(CheckpointStore::list(self, &format!("{dir}/")).await?);
+        }
+        match self.store.head(&self.path(METADATA_PATH)).await {
+            Ok(_) => found.push(METADATA_PATH.to_owned()),
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(store_error("read", METADATA_PATH, &e)),
+        }
+        // An earlier start over this root may know some of them. Those it does not know were
+        // written since by a run that may be of any build.
+        let files: Vec<Path> = {
+            let durable = self.durable();
+            let unknown = |rel: &&String| match &*durable {
+                Some(known) => !known.contains(*rel),
+                None => bytes,
+            };
+            found.iter().filter(unknown).map(|r| self.path(r)).collect()
+        };
+        let dirs: HashSet<&str> = found
+            .iter()
+            .map(|rel| rel.rsplit_once('/').map_or("", |(dir, _)| dir))
+            .collect();
+        let dirs = dirs.into_iter().map(|dir| self.path(dir)).collect();
+        let again = !files.is_empty();
+        sync.sync_all(files, dirs)
+            .await
+            .map_err(|e| store_error("sync", "", &e))?;
+        self.durable().get_or_insert_default().extend(found);
+        Ok(again)
+    }
+
+    fn durable(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
+        // Every change is one insert or remove, so a panic elsewhere leaves nothing half done.
+        self.durable.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that `rel` is durable, once a start has synced what it found.
+    fn note_durable(&self, rel: &str) {
+        if let Some(known) = &mut *self.durable() {
+            known.insert(rel.to_owned());
+        }
+    }
+
+    /// Whether `rel` has to be synced before a caller may rely on it.
+    fn needs_sync(&self, rel: &str) -> bool {
+        self.sync.is_some() && self.durable().as_ref().is_some_and(|k| !k.contains(rel))
     }
 
     /// The root's location in its store, for error messages.
@@ -165,7 +266,10 @@ impl CheckpointRoot {
             ..PutOptions::default()
         };
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                self.note_durable(rel);
+                Ok(true)
+            }
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
                     .store
@@ -187,16 +291,36 @@ impl CheckpointRoot {
     /// The store's error (after its retries).
     pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
         match self.store.delete(&self.path(rel)).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => {
+                if let Some(known) = &mut *self.durable() {
+                    known.remove(rel);
+                }
+                Ok(())
+            }
             Err(e) => Err(store_error("delete", rel, &e)),
         }
     }
 
-    /// Reads `rel`; `None` when it does not exist.
+    /// Reads `rel`; `None` when it does not exist. After a start has synced what it found, a file
+    /// that another process added since is synced before it is returned.
     ///
     /// # Errors
     /// The store's error (after its retries).
     pub async fn get(&self, rel: &str) -> Result<Option<Bytes>, KrishivError> {
+        let found = self.read_file(rel).await?;
+        if found.is_none() || !self.needs_sync(rel) {
+            return Ok(found);
+        }
+        self.sync_found(rel).await?;
+        // Again: only what is read after the sync is known to be on disk.
+        let found = self.read_file(rel).await?;
+        if found.is_some() {
+            self.note_durable(rel);
+        }
+        Ok(found)
+    }
+
+    async fn read_file(&self, rel: &str) -> Result<Option<Bytes>, KrishivError> {
         match self.store.get(&self.path(rel)).await {
             Ok(r) => r
                 .bytes()
@@ -259,7 +383,10 @@ impl CheckpointStore for CheckpointRoot {
             };
             let payload = Bytes::copy_from_slice(bytes).into();
             match self.store.put_opts(&self.path(path), payload, opts).await {
-                Ok(_) => Ok(PutOutcome::Written),
+                Ok(_) => {
+                    self.note_durable(path);
+                    Ok(PutOutcome::Written)
+                }
                 Err(object_store::Error::AlreadyExists { .. }) => Ok(PutOutcome::Exists),
                 Err(e) => Err(store_error("create", path, &e)),
             }
@@ -297,12 +424,7 @@ impl CheckpointStore for CheckpointRoot {
     }
 
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move {
-            match self.store.delete(&self.path(path)).await {
-                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-                Err(e) => Err(store_error("delete", path, &e)),
-            }
-        })
+        Box::pin(Self::delete(self, path))
     }
 }
 

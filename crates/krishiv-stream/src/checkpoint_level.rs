@@ -14,6 +14,9 @@
 /// The level this build writes: the number of rows of `LEVELS`.
 pub const CHECKPOINT_LEVEL: u16 = 2;
 
+/// The first level whose builds sync the bytes of every file they write on a local disk.
+pub(crate) const SYNCED_LEVEL: u16 = 2;
+
 /// The format versions of one level.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

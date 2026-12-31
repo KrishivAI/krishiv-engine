@@ -7,7 +7,9 @@
 //!    commit marker above the newest checkpoint, the downgrade check (D5), `maxFailedStarts`
 //!    (D3), then for each candidate its plan features, key groups and snapshot records (D5), the
 //!    plan (D1, D2), `maxAncestors` (D3), the fall-back conditions and the replay. A start refused
-//!    here writes nothing. Then a store that does not refuse a second create is refused.
+//!    here writes nothing. Then, on a local disk, the names of all files found are synced, and
+//!    the bytes of those of a build that did not sync them, after which the checks run again; a
+//!    store that does not refuse a second create is refused.
 //! 2. It creates the next log slot as a `start` entry. A slot already taken starts over; another
 //!    start above it means this one was replaced.
 //! 3. It writes `generations/<g>` with the verify depth it owes (D4), chooses again on the final
@@ -335,6 +337,7 @@ async fn attempt<C: StartChecks + Sync>(
     wrote: &mut bool,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
+    let mut synced = false;
     loop {
         let look = match look(log, config, checks).await {
             Ok(look) => look,
@@ -345,6 +348,13 @@ async fn attempt<C: StartChecks + Sync>(
                 return Ok(Attempt::AlreadyStarted { expected, token });
             }
         };
+        // The start entry must not outlive a power failure that takes back a file it rests on. Once
+        // is enough: from here on a file that is new is synced as it is read.
+        if !std::mem::replace(&mut synced, true)
+            && log.sync_all_found(look.formats.level_root).await?
+        {
+            continue;
+        }
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,

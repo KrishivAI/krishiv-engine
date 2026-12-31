@@ -41,6 +41,10 @@ pub enum Create {
 }
 
 /// The sink's directory in a store. `name` is a file name in the log's directory.
+///
+/// A commit is decided by which files are here, so on a local disk an implementation creates a file durably (its
+/// bytes and its name are synced before `create` returns), and `list` and `read` answer only with files that are
+/// synced: a file a stopped process left can be in place and still be lost with the power.
 pub trait FileLogStore: Send + Sync + fmt::Debug {
     /// The files directly in the log's directory; none when there is no such directory.
     fn list(&self) -> BoxFuture<'_, Result<Vec<LogFile>>>;

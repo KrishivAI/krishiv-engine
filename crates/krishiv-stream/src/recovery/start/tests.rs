@@ -25,6 +25,7 @@ use crate::record::{EpochCut, RecordHeader, encode_record};
 
 mod operator;
 mod rollback;
+mod synced;
 mod token;
 
 const W: WriterId = WriterId([9; 16]);

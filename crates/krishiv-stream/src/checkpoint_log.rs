@@ -16,6 +16,7 @@ use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
+use crate::checkpoint_level::SYNCED_LEVEL;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::log_entry::{
@@ -106,6 +107,17 @@ impl CheckpointLog {
     /// As [`CheckpointRoot::sync_found`].
     pub async fn sync_entry(&self, slot: u64) -> Result<(), KrishivError> {
         self.root.sync_found(&entry_path(slot)).await
+    }
+
+    /// Makes durable what a start found under the root ([`CheckpointRoot::sync_all_found`]):
+    /// `level` is the newest [checkpoint level](crate::checkpoint_level) that wrote there. `true`
+    /// when the caller has to read everything again.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_all_found(&self, level: Option<u16>) -> Result<bool, KrishivError> {
+        let synced = level.is_some_and(|l| l >= SYNCED_LEVEL);
+        self.root.sync_all_found(!synced).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`

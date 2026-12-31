@@ -241,6 +241,15 @@ fn sync_dir(syncs: &Syncs, dir: &File, location: &Path) -> StoreResult<()> {
     syncs.sync(dir, location, may_ignore)
 }
 
+/// A file that was there, opened for a sync.
+struct Found {
+    /// Its directory below the anchor.
+    dir: Vec<String>,
+    /// The directories from the anchor down to its own.
+    chain: Vec<OwnedFd>,
+    file: File,
+}
+
 impl BeneathStore {
     /// This store with durable writes: a write that succeeds is on disk with its name. "Already
     /// exists" means that the found file's name is on disk; its bytes are if a durable store wrote
@@ -405,35 +414,67 @@ impl BeneathStore {
         let location = location.clone();
         blocking(move || {
             store.inner.syncs.usable()?;
-            let failed = |e| errno(&location, e);
-            let mut rel = store.rel(&location)?;
-            let Some(name) = rel.pop() else {
-                return Err(super::violation(
-                    &location,
-                    "the anchor itself is not an object",
-                ));
-            };
-            let chain = store.chain(&rel, false).map_err(failed)?;
-            let Some(parent) = chain.last() else {
-                return Err(failed(Errno::NOENT));
-            };
-            // Non-blocking, so a FIFO is not waited on.
-            let flags = OFlags::RDONLY
-                .union(OFlags::NOFOLLOW)
-                .union(OFlags::NONBLOCK)
-                .union(OFlags::CLOEXEC);
-            let file = openat(parent, name.as_str(), flags, Mode::empty()).map_err(failed)?;
-            let kind = FileType::from_raw_mode(fstat(&file).map_err(failed)?.st_mode);
-            if kind != FileType::RegularFile {
-                return Err(super::violation(&location, "it is not a file"));
-            }
+            let found = store.open_found(&location)?;
             let mut done = HashSet::new();
-            let plan = store.plan(&rel, &chain, Skip::Done(&mut done), &location)?;
-            plan.sync_file(&File::from(file))?;
+            let plan = store.plan(&found.dir, &found.chain, Skip::Done(&mut done), &location)?;
+            plan.sync_file(&found.file)?;
             plan.sync_dirs()?;
             store.sync_to_root()
         })
         .await
+    }
+
+    /// Syncs the bytes of files this process found and did not write, and nothing of their names:
+    /// [`Self::sync_dirs`] does those, once for all files of a directory. A file that is gone by
+    /// now is left out.
+    ///
+    /// # Errors
+    /// As [`Self::sync_file`], but for a file that does not exist.
+    pub async fn sync_files(&self, files: Vec<Path>) -> StoreResult<()> {
+        let store = self.clone();
+        blocking(move || {
+            store.inner.syncs.usable()?;
+            for location in &files {
+                match store.open_found(location) {
+                    Ok(found) => store.inner.syncs.sync(&found.file, location, |_| false)?,
+                    Err(object_store::Error::NotFound { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Opens a file that exists, following no link.
+    fn open_found(&self, location: &Path) -> StoreResult<Found> {
+        let failed = |e| errno(location, e);
+        let mut dir = self.rel(location)?;
+        let Some(name) = dir.pop() else {
+            return Err(super::violation(
+                location,
+                "the anchor itself is not an object",
+            ));
+        };
+        let chain = self.chain(&dir, false).map_err(failed)?;
+        let Some(parent) = chain.last() else {
+            return Err(failed(Errno::NOENT));
+        };
+        // Non-blocking, so a FIFO is not waited on.
+        let flags = OFlags::RDONLY
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::CLOEXEC);
+        let file = openat(parent, name.as_str(), flags, Mode::empty()).map_err(failed)?;
+        let kind = FileType::from_raw_mode(fstat(&file).map_err(failed)?.st_mode);
+        if kind != FileType::RegularFile {
+            return Err(super::violation(location, "it is not a file"));
+        }
+        Ok(Found {
+            dir,
+            chain,
+            file: File::from(file),
+        })
     }
 }
 
