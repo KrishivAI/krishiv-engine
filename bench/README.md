@@ -1006,17 +1006,19 @@ docker compose -f baselines/docker-compose.yml stop spark
   The `apache/spark:4.2.0` image has no Avro module, so Spark's Avro cases are `failed`.
 - **Recorded:** `$KRISHIV_DATA/results/<time>_io_<rows>.json` and `.md`: median seconds, rows and MB per second,
   CPU-seconds, peak memory, engine configs and the load average. Engines take turns, in an order rotated by iteration.
+  Peak memory of DuckDB and Polars is that of the harness process, which hosts them; Krishiv's is its server's.
 
 Not covered yet: Excel, protobuf, Vortex, Iceberg and Hudi tables, object storage and ClickBench on Iceberg.
 
 **Table formats** (`--tables delta,iceberg`): each engine builds its own table from the same Parquet input and runs
 `write`, `append`, `delete`, `scan`, `merge` and `compaction` in order. After each step the engine reads the table back
 and the answer is compared with the one DuckDB computes from the source. A failed or wrong step fails the steps after
-it.
+it. A step's rows per second counts the rows it writes or reads; `delete` and `merge` count the rows of the table they
+start from. A compaction that rewrites no file fails.
 
 - Delta: a path table with deletion vectors; compaction is `OPTIMIZE`.
 - Iceberg: a table of an Iceberg REST catalog (Apache's fixture, warehouse on the compose MinIO) with the default table
-  properties, so `DELETE` and `MERGE` are copy-on-write; compaction is `CALL ... rewrite_data_files`. The Spark side
+  properties, so `DELETE` and `MERGE` are copy-on-write; compaction is `CALL ... rewrite_data_files` with `rewrite-all`. The Spark side
   is 4.1, as Iceberg 1.12.0 has no runtime for 4.2. The tables of a run stay in the MinIO bucket `krishiv-io-bench`.
 
 The two formats need different Spark servers, so run one format at a time. Krishiv needs a build with the features

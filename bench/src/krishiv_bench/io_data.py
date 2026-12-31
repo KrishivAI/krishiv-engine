@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import shutil
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -116,13 +117,21 @@ def generate(rows: int) -> Path:
     out = root_dir(rows)
     if out.is_dir():
         return out
-    tmp = out.with_name(out.name + ".tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
-    table = make_table(rows)
-    for fmt in FORMATS:
-        _write(table, fmt, tmp / f"input.{fmt}")
-    tmp.rename(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # A directory of this call's own, so a run beside it cannot remove or publish a half-written one.
+    tmp = Path(tempfile.mkdtemp(prefix=f"{out.name}.tmp-", dir=out.parent))
+    try:
+        tmp.chmod(0o755)  # mkdtemp's 0700 would hide the files from a Spark container's user
+        table = make_table(rows)
+        for fmt in FORMATS:
+            _write(table, fmt, tmp / f"input.{fmt}")
+        try:
+            tmp.rename(out)
+        except OSError:
+            if not out.is_dir():  # not another run's finished directory
+                raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return out
 
 

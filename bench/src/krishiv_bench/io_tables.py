@@ -69,6 +69,20 @@ def expected(source: Path) -> dict[str, list]:
         }
 
 
+def step_rows(want: dict[str, list], rows: int) -> dict[str, int]:
+    """The rows each step works on, for its rows per second: the rows written, appended or read, and for ``delete``
+    and ``merge`` the rows of the table they start from."""
+    live = {step: want[step][0] for step in STEPS}
+    return {
+        "write": rows,
+        "append": rows,
+        "delete": live["append"],
+        "scan": live["scan"],
+        "merge": live["delete"],
+        "compaction": live["compaction"],
+    }
+
+
 def make_bucket() -> None:
     """The warehouse bucket on the compose MinIO, if it is not there."""
     from pyarrow import fs
@@ -105,10 +119,16 @@ def run_step(spark: Any, fmt: str, step: str, source: str, table: str) -> None:
         ).collect()
     elif step == "compaction":
         if fmt == "delta":
-            spark.sql(f"OPTIMIZE {name}").collect()
+            rewritten = spark.sql(f"OPTIMIZE {name}").collect()[0]["metrics"]["numFilesRemoved"]
         else:
             _, namespace, leaf = table.split(".")
-            spark.sql(f"CALL {CATALOG}.system.rewrite_data_files(table => '{namespace}.{leaf}')").collect()
+            # Without rewrite-all, a group of fewer than five files is left alone and the call does nothing.
+            rewritten = spark.sql(
+                f"CALL {CATALOG}.system.rewrite_data_files(table => '{namespace}.{leaf}', "
+                "options => map('rewrite-all', 'true'))"
+            ).collect()[0]["rewritten_data_files_count"]
+        if not rewritten:
+            raise RuntimeError("compaction rewrote no file: there is nothing to time")
 
 
 def create(spark: Any, fmt: str, table: str) -> None:

@@ -24,10 +24,13 @@ from typing import Any, ClassVar
 
 from . import io_data, io_tables
 from .adapters import Dataset, make_engine
+from .adapters.base import Measure
+from .adapters.proc_mem import LocalProc
 from .paths import data_root, results_dir
 
 OPS = ("scan", "write")
-ENGINES = ("krishiv-connect", "spark-connect", "duckdb", "polars")
+SPARK_ENGINES = ("krishiv-connect", "spark-connect")
+ENGINES = (*SPARK_ENGINES, "duckdb", "polars")
 
 
 class Unsupported(Exception):
@@ -108,6 +111,22 @@ class SparkDriver(Driver):
         super().teardown()
 
 
+class _OwnProcess:
+    """Peak RSS and CPU seconds of this process, without its children."""
+
+    def __init__(self) -> None:
+        self.process = LocalProc("self")
+        self.cpu0 = 0.0
+
+    def begin(self) -> None:
+        self.process.reset()
+        self.cpu0 = self.process.read()[2]
+
+    def end(self) -> Measure:
+        _, peak, cpu = self.process.read()
+        return Measure(peak_rss_bytes=peak, cpu_seconds=cpu - self.cpu0)
+
+
 def _quoted(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
@@ -136,6 +155,13 @@ class DuckDBDriver(Driver):
 
 class PolarsDriver(Driver):
     _FORMATS = ("parquet", "csv", "json", "avro")
+
+    def setup(self, root: Path) -> None:
+        super().setup(root)
+        # Polars runs in this process, and a Krishiv server of the same run is a child of it: measure this process
+        # only, as the DuckDB adapter does, not the adapter's process tree.
+        own = _OwnProcess()
+        self.engine.begin_measure, self.engine.end_measure = own.begin, own.end
 
     def _frame(self, fmt: str, path: str):
         import polars as pl
@@ -169,7 +195,10 @@ class PolarsDriver(Driver):
                 pl.col("amount").count().alias("amounts"),
                 pl.col("id").cast(pl.Int64).sum().alias("ids"),
                 pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
-                (pl.col("amount") * 100).round().cast(pl.Int64).sum().alias("cents"),
+                # SQL's sum of no values is NULL; Polars gives 0.
+                pl.when(pl.col("amount").count() > 0)
+                .then((pl.col("amount") * 100).round().cast(pl.Int64).sum())
+                .alias("cents"),
                 pl.col("category").n_unique().alias("categories"),
                 pl.col("note").str.len_chars().sum().alias("chars"),
                 day.min().alias("first"),
@@ -197,7 +226,7 @@ class PolarsDriver(Driver):
 
 
 def make_driver(name: str) -> Driver:
-    if name in ("krishiv-connect", "spark-connect"):
+    if name in SPARK_ENGINES:
         return SparkDriver(name)
     if name == "duckdb":
         return DuckDBDriver(name)
@@ -261,6 +290,7 @@ def combine(samples: list[dict[str, Any]], rows: int, expected: list, warmup: in
         "status": "ok",
         "seconds": seconds,
         "seconds_all": [s["seconds"] for s in samples],
+        "rows": rows,
         "rows_per_s": rows / seconds,
         "mb_per_s": size / 1e6 / seconds if size is not None else None,
         "bytes": size,
@@ -323,9 +353,10 @@ def run_table_cases(
                 life = io_tables.lifecycle(driver, table, driver.source(source), target, want)
                 for step, sample in life.items():
                     samples[driver.name][step].append(sample)
+        step_rows = io_tables.step_rows(want, rows)
         for step in io_tables.STEPS:
             for driver in drivers:
-                result = combine(samples[driver.name][step], rows, want[step], warmup)
+                result = combine(samples[driver.name][step], step_rows[step], want[step], warmup)
                 out.append({"format": table, "op": step, "engine": driver.name, **result})
                 print(f"{table:8} {step:10} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
     return out
@@ -354,6 +385,12 @@ def markdown(cases: list[dict[str, Any]], rows: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+def report_stem(rows: int) -> Path:
+    """The report's path without its suffix: two runs never share one, even within a second."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    return results_dir() / f"{stamp}_io_{rows}_{os.getpid()}"
+
+
 def _list(text: str, allowed: tuple[str, ...]) -> list[str]:
     names = [n for n in text.split(",") if n]
     if unknown := [n for n in names if n not in allowed]:
@@ -379,7 +416,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.rows < 1 or a.iterations < 1 or a.warmup < 0:
         ap.error("--rows and --iterations must be at least 1, --warmup at least 0")
     root = io_data.generate(a.rows)
-    if "iceberg" in a.tables:
+    if "iceberg" in a.tables and any(name in SPARK_ENGINES for name in a.engines):
         io_tables.make_bucket()
     drivers: list[Driver] = []
     started: dict[str, Any] = {}
@@ -398,9 +435,8 @@ def main(argv: list[str] | None = None) -> None:
             with contextlib.suppress(Exception):
                 driver.teardown()
         shutil.rmtree(data_root() / "tmp" / f"io-bench-{os.getpid()}", ignore_errors=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     results_dir().mkdir(parents=True, exist_ok=True)
-    stem = results_dir() / f"{stamp}_io_{a.rows}"
+    stem = report_stem(a.rows)
     with Path("/proc/loadavg").open() as f:
         load = f.read().strip()
     record = {
@@ -411,9 +447,9 @@ def main(argv: list[str] | None = None) -> None:
         "engines": started,
         "cases": cases,
     }
-    stem.with_suffix(".json").write_text(json.dumps(record, indent=2, default=str) + "\n")
-    stem.with_suffix(".md").write_text(markdown(cases, a.rows))
-    print(f"report: {stem.with_suffix('.md')}")
+    Path(f"{stem}.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
+    Path(f"{stem}.md").write_text(markdown(cases, a.rows))
+    print(f"report: {stem}.md")
     if any(c["status"] == "wrong" for c in cases):
         raise SystemExit("wrong results: see the report")
 
