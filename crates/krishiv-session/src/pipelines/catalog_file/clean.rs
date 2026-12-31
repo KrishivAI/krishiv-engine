@@ -87,8 +87,9 @@ impl CatalogFile {
 /// # Errors
 /// `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` when the store fails; the next cleaning finds what is left.
 pub(crate) async fn delete(files: &Files, paths: &[String]) -> Result<(), KrishivError> {
-    futures::stream::iter(paths)
-        .map(|path| files.delete(path))
+    // Made outside the stream, whose closure would keep this future from being `Send`.
+    let deletes: Vec<_> = paths.iter().map(|path| files.delete(path)).collect();
+    futures::stream::iter(deletes)
         .buffer_unordered(PARALLEL)
         .try_collect()
         .await

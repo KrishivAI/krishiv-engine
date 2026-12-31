@@ -35,7 +35,7 @@ use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
-use super::storage::{canonical_storage, is_managed, located};
+use super::storage::{canonical_storage, holds_catalog, is_managed, located};
 use super::store::{
     DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
@@ -366,7 +366,7 @@ struct Existing {
 /// The pipeline a deploy of `prepared` changes, if it exists.
 fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<Existing> {
     let id = match (&prepared.storage, &prepared.request.key) {
-        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
+        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id),
         (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
             catalog.id_of_name(name).map(str::to_owned)
         }
@@ -589,14 +589,20 @@ async fn attempt(
         if let (PipelineKey::Storage(_), Some(alias), Some(id)) =
             (&request.key, &request.display_name, &existing_id)
         {
-            store.change_pipelines(|catalog| catalog.offer_alias(id, alias.clone()));
+            let (id, alias) = (id.clone(), alias.clone());
+            store
+                .commit_pipelines(move |catalog| catalog.offer_alias(&id, alias))
+                .await?;
         }
         if let (Some(deploy_id), Some(id), Some(version)) =
             (&prepared.deploy_id, &existing_id, version)
         {
-            let recorded = store.change_pipelines(|catalog| {
-                catalog.record_unchanged_deploy(id, deploy_id, version)
-            });
+            let (pipeline, deploy_id) = (id.clone(), deploy_id.clone());
+            let recorded = store
+                .commit_pipelines(move |catalog| {
+                    catalog.record_unchanged_deploy(&pipeline, &deploy_id, version)
+                })
+                .await?;
             if recorded != version {
                 return Ok(Some(repeated(store, id.clone(), recorded)));
             }
@@ -636,7 +642,7 @@ async fn attempt(
             refreshed,
         },
     };
-    match store.deploy_pipeline(write) {
+    match store.deploy_pipeline(write).await? {
         Ok(()) => Ok(Some(plan(
             &changes,
             &shape,
@@ -775,6 +781,11 @@ async fn authorize_pipeline(
     existing: Option<&Existing>,
 ) -> Result<(), KrishivError> {
     let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
+    if let Some(uri) = &prepared.storage
+        && holds_catalog(&session.query_env().config, uri)
+    {
+        return Err(denied());
+    }
     // A direct child of the server's managed storage root needs no `WRITE FILES` (design M4 §6).
     if let Some(uri) = &prepared.storage
         && !is_managed(&session.query_env().config, uri)

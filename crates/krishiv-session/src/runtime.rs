@@ -104,6 +104,8 @@ pub struct EngineRuntime {
     /// The permanent catalog and the managed tables' warehouse, shared by
     /// every session of the runtime (Spark's `SharedState`).
     pub(crate) catalog_store: Arc<InMemoryCatalogStore>,
+    /// Where the durable pipeline catalog is, which no session may reach.
+    pub(crate) catalog_place: Option<crate::access::pipeline_catalog::CatalogPlace>,
     pub(crate) warehouse: Arc<Warehouse>,
     /// The statement-timeout timer, started by the first query with a limit.
     deadlines: OnceLock<Deadlines>,
@@ -609,16 +611,28 @@ impl EngineRuntime {
         let history = Arc::new(QueryHistory::new(capacity).with_events(events));
         let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let work = Arc::new(crate::work_clock::WorkClock::default());
+        let config = Arc::new(config);
+        let catalog_store = Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation)));
+        let pipeline_runs = crate::pipelines::run::RunLocks::new();
+        // Last of what can refuse the start: from here on an older server's pipeline changes fail.
+        let formats = Arc::new(crate::vortex::formats()?);
+        let instance = crate::session::job_uuid();
+        let mut catalog_place = None;
+        if let Some(opened) = crate::pipelines::durable::open(&config, &io, &*executor, &instance)?
+        {
+            catalog_place = Some(opened.place()?);
+            catalog_store.keep_pipelines(opened, &*executor);
+        }
         let runtime = Self {
             pairs,
-            config: Arc::new(config),
+            config,
             runner: QueryRunner::new(Arc::clone(&executor)),
             executor,
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(crate::vortex::formats()?),
-            pipeline_runs: crate::pipelines::run::RunLocks::new(),
+            formats,
+            pipeline_runs,
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
@@ -627,7 +641,8 @@ impl EngineRuntime {
             _sampler: sampler,
             profile_history,
             records,
-            catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
+            catalog_store,
+            catalog_place,
             invalidation,
             warehouse: Arc::new(Warehouse::default()),
             results,

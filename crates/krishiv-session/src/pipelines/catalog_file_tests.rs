@@ -14,7 +14,7 @@ use crate::pipelines::store::{CarriedDecision, PipelineRow, PipelineState};
 
 /// Makes one create of a [`Files`] fail.
 #[derive(Debug, Default)]
-pub(super) struct Faults(Mutex<Option<Fault>>);
+pub(in crate::pipelines) struct Faults(Mutex<Option<Fault>>);
 
 #[derive(Debug, Clone, Copy)]
 struct Fault {
@@ -25,7 +25,7 @@ struct Fault {
 }
 
 impl Faults {
-    fn set(&self, after: usize, written: bool) {
+    pub(in crate::pipelines) fn set(&self, after: usize, written: bool) {
         *self.0.lock().unwrap() = Some(Fault { after, written });
     }
 
@@ -75,7 +75,7 @@ fn places() -> (tempfile::TempDir, [Files; 2]) {
     (dir, [local, remote(Arc::new(InMemory::new()))])
 }
 
-fn run(id: &str, n: u64, open: bool) -> RunRecord {
+pub(in crate::pipelines) fn run(id: &str, n: u64, open: bool) -> RunRecord {
     let mut run = finished();
     run.pipeline_id = id.to_owned();
     run.run_id = format!("{id}-run-{n}");
@@ -87,7 +87,7 @@ fn run(id: &str, n: u64, open: bool) -> RunRecord {
 }
 
 /// A pipeline with `versions` deployments and a value in every field.
-fn image(id: &str, versions: u64) -> PipelineImage {
+pub(in crate::pipelines) fn image(id: &str, versions: u64) -> PipelineImage {
     let own = name(&format!("c.s.{id}"));
     PipelineImage {
         id: id.to_owned(),
@@ -190,7 +190,7 @@ async fn a_commit_without_a_change_writes_nothing() {
         first.commit(&[image("p", 1)]).await.unwrap();
         let before = paths(&files).await;
         first.commit(&[image("p", 1)]).await.unwrap();
-        first.commit(&[]).await.unwrap();
+        first.commit::<PipelineImage>(&[]).await.unwrap();
         assert_eq!(paths(&files).await, before);
         // Nor does the first one after a restart.
         let (mut second, catalog) = open(&files, "two").await;

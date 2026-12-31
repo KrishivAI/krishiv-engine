@@ -35,6 +35,7 @@ mod intersection;
 mod no_paths;
 mod own_refusals;
 mod path_prefix;
+pub(crate) mod pipeline_catalog;
 mod quiet_policy;
 mod read_only;
 mod statement_context;

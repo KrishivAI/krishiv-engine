@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::super::DatasetName;
-use super::super::record::{DefFp, PipelineDeployment};
+use super::super::record::{DefFp, PipelineDeployment, StoredKind};
 use super::super::run_record::RunRecord;
-use super::{PipelineCatalog, PipelineRow, StorageMapping};
+use super::{PipelineCatalog, PipelineRow, PipelineState};
 
-/// Everything the catalog knows of one pipeline, except which runs were asked to stop: a run does not outlive its
+/// Everything the catalog knows of one pipeline, except the display names after its first one and which runs were asked to stop: a run does not outlive its
 /// process, so that is over when the catalog is read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineImage {
@@ -18,7 +18,7 @@ pub(crate) struct PipelineImage {
     pub(crate) row: PipelineRow,
     /// The explicit name of a pipeline keyed by one.
     pub(crate) name: Option<String>,
-    /// The display name of a storage-keyed pipeline.
+    /// The display name a storage-keyed pipeline is shown under.
     pub(crate) alias: Option<String>,
     /// The id in the marker of an adopted location. The location itself is `row.storage`.
     pub(crate) adopted_marker: Option<String>,
@@ -27,12 +27,19 @@ pub(crate) struct PipelineImage {
     pub(crate) deployments: BTreeMap<u64, Arc<PipelineDeployment>>,
     /// Oldest first, in the order they were accepted.
     pub(crate) runs: Vec<RunRecord>,
+    /// The version each member was last refreshed under.
     pub(crate) refreshed: BTreeMap<DatasetName, u64>,
+    /// The definition each member was last refreshed with. A view outside the pipeline can change it without a new
+    /// version.
     pub(crate) refreshed_defs: BTreeMap<DatasetName, DefFp>,
+    /// The last epoch the pipeline committed. Kept apart from `runs`, whose old entries are dropped.
     pub(crate) epoch: Option<u64>,
+    /// The members refreshed since the last epoch, also by runs no longer in `runs`.
     pub(crate) out_of_step: BTreeSet<DatasetName>,
+    /// The last version that removed each member a deploy took out: a run of an older version that is still open
+    /// records no refresh of it.
     pub(crate) removed_at: BTreeMap<DatasetName, u64>,
-    /// Oldest first.
+    /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
     pub(crate) unchanged_deploys: VecDeque<(String, u64)>,
 }
 
@@ -43,32 +50,84 @@ pub(crate) struct ImageConflict {
     pub(crate) pipeline_ids: [String; 2],
 }
 
+impl PipelineImage {
+    /// A pipeline before its first deployment is recorded.
+    pub(super) fn first(
+        deployment: &PipelineDeployment,
+        storage: Option<String>,
+        adopted_marker: Option<String>,
+    ) -> Self {
+        Self {
+            id: deployment.pipeline_id.clone(),
+            row: PipelineRow {
+                current_version: deployment.version,
+                created_at: deployment.deployed_at,
+                owner: deployment.owner.clone(),
+                state: PipelineState::default(),
+                awaiting_owner: None,
+                storage,
+                carried_decisions: BTreeMap::new(),
+                untag_pending: BTreeSet::new(),
+            },
+            name: None,
+            alias: None,
+            adopted_marker,
+            members: BTreeSet::new(),
+            deployments: BTreeMap::new(),
+            runs: Vec::new(),
+            refreshed: BTreeMap::new(),
+            refreshed_defs: BTreeMap::new(),
+            epoch: None,
+            out_of_step: BTreeSet::new(),
+            removed_at: BTreeMap::new(),
+            unchanged_deploys: VecDeque::new(),
+        }
+    }
+
+    /// Drops the refresh state of the members `deployment` no longer has (a temporary view has
+    /// none): a member added again is a new one, refreshed from the start.
+    pub(super) fn forget_removed(&mut self, deployment: &PipelineDeployment) {
+        let kept: BTreeSet<&DatasetName> = deployment
+            .members
+            .iter()
+            .filter(|member| member.kind != StoredKind::TemporaryView)
+            .map(|member| &member.ident)
+            .collect();
+        // An open run may refresh a member it has not recorded yet.
+        let previous = self
+            .deployments
+            .values()
+            .flat_map(|old| old.members.iter().map(|member| &member.ident));
+        for member in self.refreshed.keys().chain(previous) {
+            if !kept.contains(member) {
+                self.removed_at.insert(member.clone(), deployment.version);
+            }
+        }
+        self.refreshed.retain(|member, _| kept.contains(member));
+        self.refreshed_defs
+            .retain(|member, _| kept.contains(member));
+        self.out_of_step.retain(|member| kept.contains(member));
+    }
+}
+
 impl PipelineCatalog {
     /// The pipeline `id` as it is now.
+    #[cfg(test)]
     pub(crate) fn image(&self, id: &str) -> Option<PipelineImage> {
-        let row = self.rows.get(id)?.clone();
-        let mapping = row.storage.as_ref().and_then(|uri| self.storage.get(uri));
-        Some(PipelineImage {
-            id: id.to_owned(),
-            name: self.name_of(id).map(str::to_owned),
-            alias: self.alias_of(id).map(str::to_owned),
-            adopted_marker: mapping.and_then(|mapping| mapping.adopted_marker.clone()),
-            members: self
-                .owners
-                .iter()
-                .filter(|(_, owner)| *owner == id)
-                .map(|(member, _)| member.clone())
-                .collect(),
-            deployments: of(&self.deployments, id),
-            runs: of(&self.runs, id),
-            refreshed: of(&self.refreshed, id),
-            refreshed_defs: of(&self.refreshed_defs, id),
-            epoch: self.epochs.get(id).copied(),
-            out_of_step: of(&self.out_of_step, id),
-            removed_at: of(&self.removed_at, id),
-            unchanged_deploys: of(&self.unchanged_deploys, id),
-            row,
-        })
+        self.pipeline(id).cloned()
+    }
+
+    /// The pipelines that a change of a clone of `old` touched.
+    pub(crate) fn changed_since(&self, old: &Self) -> Vec<Arc<PipelineImage>> {
+        self.pipelines
+            .iter()
+            .filter(|(id, now)| {
+                old.pipelines
+                    .get(*id)
+                    .is_none_or(|before| !Arc::ptr_eq(before, now))
+            })
+            .map(|(_, now)| Arc::clone(now))
+            .collect()
     }
 
     /// The catalog that holds exactly `images`. Its count of taken locations starts again: it only guards a deploy
@@ -87,81 +146,38 @@ impl PipelineCatalog {
     }
 
     fn add_image(&mut self, image: PipelineImage) -> Result<(), ImageConflict> {
-        let PipelineImage {
-            id,
-            row,
-            name,
-            alias,
-            adopted_marker,
-            members,
-            deployments,
-            runs,
-            refreshed,
-            refreshed_defs,
-            epoch,
-            out_of_step,
-            removed_at,
-            unchanged_deploys,
-        } = image;
+        let id = &image.id;
         let conflict = |what, other: &str| {
             Err(ImageConflict {
                 what,
                 pipeline_ids: [other.to_owned(), id.clone()],
             })
         };
-        if self.rows.contains_key(&id) {
-            return conflict("id", &id);
+        if self.pipelines.contains_key(id) {
+            return conflict("id", id);
         }
-        if let Some(uri) = &row.storage {
+        if let Some(uri) = &image.row.storage {
             if let Some(other) = self.storage_conflict(uri) {
                 return conflict("storage location", other);
             }
-            self.storage.insert(
-                uri.clone(),
-                StorageMapping {
-                    pipeline_id: id.clone(),
-                    adopted_marker,
-                },
-            );
+            self.storage.insert(uri.clone(), id.clone());
         }
-        if let Some(name) = name
-            && let Some(other) = self.names.insert(name, id.clone())
+        if let Some(name) = &image.name
+            && let Some(other) = self.names.insert(name.clone(), id.clone())
         {
             return conflict("name", &other);
         }
-        if let Some(alias) = alias
-            && let Some(other) = self.aliases.insert(alias, id.clone())
+        if let Some(alias) = &image.alias
+            && let Some(other) = self.aliases.insert(alias.clone(), id.clone())
         {
             return conflict("display name", &other);
         }
-        for member in members {
-            if let Some(other) = self.owners.insert(member, id.clone()) {
+        for member in &image.members {
+            if let Some(other) = self.owners.insert(member.clone(), id.clone()) {
                 return conflict("dataset", &other);
             }
         }
-        put(&mut self.deployments, &id, deployments);
-        put(&mut self.runs, &id, runs);
-        put(&mut self.refreshed, &id, refreshed);
-        put(&mut self.refreshed_defs, &id, refreshed_defs);
-        put(&mut self.out_of_step, &id, out_of_step);
-        put(&mut self.removed_at, &id, removed_at);
-        put(&mut self.unchanged_deploys, &id, unchanged_deploys);
-        if let Some(epoch) = epoch {
-            self.epochs.insert(id.clone(), epoch);
-        }
-        self.rows.insert(id, row);
+        self.pipelines.insert(id.clone(), Arc::new(image));
         Ok(())
-    }
-}
-
-/// The value of `id`, or an empty one: the maps leave a pipeline out that has nothing to record.
-fn of<T: Clone + Default>(map: &BTreeMap<String, T>, id: &str) -> T {
-    map.get(id).cloned().unwrap_or_default()
-}
-
-/// Records `value` for `id` unless it is empty.
-fn put<T: Default + PartialEq>(map: &mut BTreeMap<String, T>, id: &str, value: T) {
-    if value != T::default() {
-        map.insert(id.to_owned(), value);
     }
 }

@@ -19,6 +19,7 @@ use krishiv_plan::analyzer::FunctionRegistry;
 use krishiv_udf_sdk::UdfLibrary;
 
 use super::{Session, SessionMode, SessionParts, SessionState};
+use crate::access::pipeline_catalog::KeepsPipelineCatalog;
 use crate::admission::Unlimited;
 use crate::cache::RelationCache;
 use crate::catalog::SessionCatalog;
@@ -111,8 +112,11 @@ impl Session {
         runtime: Arc<EngineRuntime>,
         store: Arc<crate::store::InMemoryCatalogStore>,
         config: Config,
-        parts: SessionParts,
+        mut parts: SessionParts,
     ) -> Self {
+        if let Some(place) = &runtime.catalog_place {
+            parts.policy = Arc::new(KeepsPipelineCatalog::new(place.clone(), parts.policy));
+        }
         let catalog = SessionCatalog::over(
             store,
             Arc::clone(&runtime.warehouse),

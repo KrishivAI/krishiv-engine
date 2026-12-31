@@ -98,7 +98,7 @@ fn two_first_deploys_of_one_name_make_one_pipeline() {
 fn a_deploy_prepared_for_the_previous_owner_is_refused() {
     let mut catalog = PipelineCatalog::default();
     catalog.deploy(write("p", 1, &[])).unwrap();
-    catalog.rows.get_mut("p").unwrap().owner = OwnerIdentity {
+    catalog.row_mut("p").owner = OwnerIdentity {
         name: "bob".to_owned(),
         ..ann()
     };
@@ -282,7 +282,7 @@ fn aged_out_full_refresh_still_applied() {
 #[test]
 fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     let mut catalog = history(&[None, KEEP], Some(1));
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.carried_decisions = BTreeMap::from([
         (
             name("c.s.a"),
@@ -303,7 +303,7 @@ fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     let keep = Arc::clone(catalog.deployment("p", 2).unwrap());
     let members = BTreeSet::from([&keep.members[0].ident]);
     let refreshed = BTreeMap::from([(name("c.s.a"), 1)]);
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     carry(row, &[Arc::clone(&keep)], &members, &refreshed);
     assert_eq!(
         row.carried_decisions,
@@ -317,14 +317,24 @@ fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     );
 }
 
-#[test]
-fn a_refused_deploy_leaves_the_catalog_epoch() {
+#[tokio::test]
+async fn a_refused_deploy_leaves_the_catalog_epoch() {
     use crate::store::{CatalogStore, InMemoryCatalogStore};
 
     let store = InMemoryCatalogStore::default();
-    store.deploy_pipeline(write("p", 1, &[])).unwrap();
+    store
+        .deploy_pipeline(write("p", 1, &[]))
+        .await
+        .unwrap()
+        .unwrap();
     let epoch = store.epoch();
-    assert!(store.deploy_pipeline(write("p", 1, &[])).is_err());
+    assert!(
+        store
+            .deploy_pipeline(write("p", 1, &[]))
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert_eq!(store.epoch(), epoch);
     assert_eq!(store.pipelines(|p| p.versions("p").count()), 1);
 }
@@ -350,7 +360,7 @@ fn a_full_refresh_is_pending_until_a_refresh_under_its_version_or_later() {
 fn a_carried_full_refresh_is_pending_too() {
     let a = name("c.s.a");
     let mut catalog = history(&[None], Some(1));
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.carried_decisions = BTreeMap::from([(
         a.clone(),
         CarriedDecision {

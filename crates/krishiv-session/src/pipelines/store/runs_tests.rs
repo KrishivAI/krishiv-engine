@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
 use super::super::super::run_record::tests::finished;
+use super::super::super::run_record::{EntryWrite, FlowRun};
 use super::super::{DeployWrite, Retention};
 use super::*;
 
@@ -43,6 +44,18 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
             },
         })
         .unwrap();
+}
+
+fn flow_run(name: &str) -> FlowRun {
+    FlowRun {
+        flow: name.to_owned(),
+        query_id: "q".to_owned(),
+        checkpoint_root: format!("file:///c/{name}"),
+        start_slot: None,
+        entry: EntryWrite::Written,
+        checkpoint_enforced: true,
+        sinks: BTreeMap::new(),
+    }
 }
 
 fn deployed() -> PipelineCatalog {
@@ -214,8 +227,29 @@ fn history_drops_the_oldest_ended_runs_and_never_an_open_one() {
         catalog.finish_run("p", id, end(RunStatus::Succeeded));
     }
     catalog.queue_run(request("r4", &[]), 2, |_| false).unwrap();
-    let kept: Vec<_> = catalog.runs["p"].iter().map(|run| &run.run_id).collect();
+    let kept: Vec<_> = catalog.runs_of("p").iter().map(|run| &run.run_id).collect();
     assert_eq!(kept, ["open", "r4"]);
+}
+
+#[test]
+fn history_keeps_the_newest_run_of_each_flow() {
+    let mut catalog = deployed();
+    for (id, flows) in [
+        ("both", &["f", "g"][..]),
+        ("f only", &["f"]),
+        ("f again", &["f"]),
+        ("none", &[]),
+    ] {
+        catalog.queue_run(request(id, &[]), 100, |_| false).unwrap();
+        let run = catalog.run_mut("p", id).unwrap();
+        run.flows = flows.iter().map(|name| flow_run(name)).collect();
+        catalog.start_run("p", id, 5).unwrap().unwrap();
+        catalog.finish_run("p", id, end(RunStatus::Succeeded));
+    }
+    catalog.queue_run(request("r", &[]), 1, |_| false).unwrap();
+    let kept: Vec<_> = catalog.runs_of("p").iter().map(|run| &run.run_id).collect();
+    // `both` is the newest run of `g`, `f again` that of `f`.
+    assert_eq!(kept, ["both", "f again", "r"]);
 }
 
 #[test]
@@ -231,7 +265,7 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
     catalog.queue_run(elsewhere, 100, |_| false).unwrap();
     catalog.start_run("p", "live", 5).unwrap().unwrap();
 
-    assert_eq!(catalog.abandon_runs("i-1", |_| abandoned(), 8), 1);
+    assert_eq!(catalog.abandon_runs("i-1", |_, _| abandoned(), 8), 1);
     let left = catalog.run("p", "left").unwrap();
     assert_eq!(
         (left.status, left.ended_at, &left.error),
@@ -290,7 +324,7 @@ fn a_stop_cancels_the_waiting_run_and_ends_the_running_one() {
 fn after_a_transfer_only_the_new_owner_resumes() {
     let mut catalog = deployed();
     let run = running(&mut catalog, "r1");
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.owner = bob();
     row.awaiting_owner = Some(bob());
     assert!(!catalog.run_may_continue(&run));
@@ -390,7 +424,7 @@ fn a_repeated_request_gets_its_run_in_every_state() {
     catalog.finish_run("p", "r1", end(RunStatus::Succeeded));
     assert_eq!(queue(&mut catalog, written("r4", 1, "q1")).unwrap(), "r1");
     assert_eq!(status(&catalog, "r1"), RunStatus::Succeeded);
-    assert_eq!(catalog.runs["p"].len(), 1, "a repeat records nothing");
+    assert_eq!(catalog.runs_of("p").len(), 1, "a repeat records nothing");
 
     // Another token is another start, whatever became of the first one.
     let refused = queue(&mut catalog, written("r5", 2, "q1")).unwrap_err();
@@ -398,7 +432,7 @@ fn a_repeated_request_gets_its_run_in_every_state() {
         matches!(&refused, LifecycleRefused::RequestInUse(id) if id == "q1"),
         "{refused:?}"
     );
-    assert_eq!(catalog.runs["p"].len(), 1);
+    assert_eq!(catalog.runs_of("p").len(), 1);
 }
 
 #[test]

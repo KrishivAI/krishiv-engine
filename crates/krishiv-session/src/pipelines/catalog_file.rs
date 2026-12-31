@@ -13,6 +13,7 @@
 //! nothing. Creating a head is also the fence between two servers: the one that finds its number taken by another has
 //! been replaced, and writes nothing from then on.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures::stream::{StreamExt, TryStreamExt};
@@ -146,7 +147,10 @@ impl CatalogFile {
     /// # Errors
     /// `KRISHIV_PIPELINE_CATALOG_REPLACED` once another server took the catalog over: every later commit fails too.
     /// `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` when the store fails.
-    pub(crate) async fn commit(&mut self, images: &[PipelineImage]) -> Result<(), KrishivError> {
+    pub(crate) async fn commit<I>(&mut self, images: &[I]) -> Result<(), KrishivError>
+    where
+        I: Borrow<PipelineImage> + Sync,
+    {
         if self.replaced {
             return Err(replaced());
         }
@@ -154,6 +158,7 @@ impl CatalogFile {
         let mut uploads = Vec::new();
         let mut written = Vec::new();
         for image in images {
+            let image = image.borrow();
             let old = self.written.get(&image.id).cloned().unwrap_or_default();
             let (record, now, mut own) = plan(image, &old)?;
             let bytes = format::encode(&record)?;
@@ -410,8 +415,13 @@ async fn load(files: &Files, newest: Option<u64>) -> Result<Loaded, KrishivError
     };
     let path = head_path(number);
     let head: Head = format::decode(&path, &read(files, &path).await?)?;
-    let pipelines: Vec<(PipelineImage, Written)> = futures::stream::iter(&head.pipelines)
+    // Made outside the stream, whose closure would keep this future from being `Send`.
+    let loading: Vec<_> = head
+        .pipelines
+        .iter()
         .map(|(id, file)| load_pipeline(files, &path, id, file))
+        .collect();
+    let pipelines: Vec<(PipelineImage, Written)> = futures::stream::iter(loading)
         .buffer_unordered(PARALLEL)
         .try_collect()
         .await?;
@@ -526,4 +536,4 @@ async fn read_checked(files: &Files, path: &str, file: &FileRef) -> Result<Vec<u
 
 #[cfg(test)]
 #[path = "catalog_file_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -34,7 +34,7 @@ enum Place {
 pub(crate) struct Files {
     place: Place,
     #[cfg(test)]
-    pub(super) faults: std::sync::Arc<super::tests::Faults>,
+    pub(in crate::pipelines) faults: std::sync::Arc<super::tests::Faults>,
 }
 
 /// A store that did not do what was asked. The cause goes to the server's log: it can name the location.
