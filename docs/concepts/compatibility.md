@@ -34,9 +34,9 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 212 of 287 PySpark method names and 513 of 552 typed function builders. |
-| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function. |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 518 of 552 functions and 244 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 212 of 287 PySpark method names and 522 of 552 typed function builders. |
+| JavaScript and TypeScript | partial | Has 139 of 287 PySpark method names and 521 of 552 typed function builders; SQL text reaches every SQL function. |
 
 ## Not covered
 
@@ -46,7 +46,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | `pyspark.pandas` (pandas API on Spark) | not yet | Not provided. `toPandas()` and scalar `pandas_udf` work. |
 | `pyspark.ml` and MLlib | not yet | Not provided. |
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
-| Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
+| Spark Streaming and Structured Streaming APIs in Python | partial | Main runs a part of Structured Streaming ([Streaming queries in Python](../guides/streaming-queries-python.md)); DStreams (`pyspark.streaming`) are not provided. |
 | JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |
 | Hive support | not yet | Not provided. |
 
@@ -81,8 +81,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | --- | --- | --- |
 | Rust UDFs | supported |  |
 | Python `@udf` and scalar `pandas_udf` / `arrow_udf` | supported |  |
-| Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused. |
-| Scalar-iterator `pandas_udf` / `arrow_udf` | not yet | Refused as NOT_IMPLEMENTED when embedded. |
+| Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. A grouped-aggregate `pandas_udf` runs over a window too; the iterator form is refused there. |
+| Scalar-iterator `pandas_udf` / `arrow_udf` | supported |  |
 
 ## Spark golden suite
 
@@ -91,8 +91,8 @@ Measured against Apache Spark v4.3.0's own SQL test files (20779 statements in 3
 | Check | Passed | Total | Rate |
 | --- | --- | --- | --- |
 | Parse | 20078 | 20308 | 98.8% |
-| Error class of negative cases | 3949 | 4049 | 97.5% |
-| Result rows | 15878 | 16686 | 95.1% |
+| Error class of negative cases | 3950 | 4049 | 97.5% |
+| Result rows | 15879 | 16686 | 95.1% |
 
 ## Pass rates by area
 
@@ -104,7 +104,7 @@ The same three checks, summed per directory of Spark's test files (`general` is 
 | nonansi | 95.3% | 99.3% | 94.4% |
 | postgreSQL | 100.0% | 99.4% | 99.4% |
 | scripting | 100.0% | n/a | 94.4% |
-| subquery | 100.0% | 86.8% | 97.6% |
+| subquery | 100.0% | 89.4% | 97.6% |
 | timestampNTZ | 100.0% | 100.0% | 98.2% |
 | typeCoercion | 100.0% | 100.0% | 100.0% |
 | udaf | 98.3% | 72.0% | 93.0% |
