@@ -13,14 +13,23 @@ use krishiv_plan::ivm::reason::RefreshReason;
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
+/// What the view's query itself says about its refreshes.
+pub(super) struct PlanReasons {
+    /// Empty when a refresh can run the query incrementally.
+    pub(super) reasons: Vec<RefreshReason>,
+    /// The delta plan of the query; `None` when there are reasons.
+    #[cfg(feature = "streaming-state")]
+    pub(super) delta: Option<krishiv_optimizer::ivm::IncrementalPlan>,
+}
+
 impl Session {
-    /// The reasons in the view query `analysis` itself, for a view with `primary_key`; empty when a refresh can
-    /// run it incrementally.
+    /// The reasons in the view query `analysis` itself, for a view with `primary_key`, and its delta
+    /// plan when there are none.
     pub(super) fn plan_reasons(
         &self,
         analysis: &Analysis,
         primary_key: &[String],
-    ) -> Result<Vec<RefreshReason>, KrishivError> {
+    ) -> Result<PlanReasons, KrishivError> {
         // No statistics: the answer must not change with the data.
         let plan = optimize_with_udfs_options(
             &analysis.analyzed.plan,
@@ -35,12 +44,20 @@ impl Session {
         let options = ivm_options(&plan, key);
         let mut reasons = refresh_reasons_with(&plan, &options).as_slice().to_vec();
         // The rewrite can refuse a plan the classification accepts.
-        if let Rewrite::Full(reason) = incrementalize(&plan, &options)?
-            && !reasons.contains(&reason)
+        let rewrite = incrementalize(&plan, &options)?;
+        if let Rewrite::Full(reason) = &rewrite
+            && !reasons.contains(reason)
         {
-            reasons.push(reason);
+            reasons.push(reason.clone());
         }
-        Ok(reasons)
+        Ok(PlanReasons {
+            #[cfg(feature = "streaming-state")]
+            delta: match rewrite {
+                Rewrite::Incremental(delta) if reasons.is_empty() => Some(delta),
+                _ => None,
+            },
+            reasons,
+        })
     }
 }
 

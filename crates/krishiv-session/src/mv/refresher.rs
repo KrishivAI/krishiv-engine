@@ -51,7 +51,6 @@ impl RefreshRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ran {
     /// From the changes of its sources.
-    #[expect(dead_code, reason = "no refresh runs a delta plan yet")]
     Incremental,
     /// By recomputing the view, for these reasons, the primary one first.
     Full(Vec<RefreshReason>),
@@ -182,6 +181,8 @@ impl MvRefresher {
             refresh_id: crate::session::job_uuid(),
             ran: if skipped {
                 Ran::Nothing
+            } else if reasons.is_empty() {
+                Ran::Incremental
             } else {
                 Ran::Full(reasons.as_slice().to_vec())
             },

@@ -10,7 +10,7 @@ use crate::mv::refresh::internal;
 use crate::mv::store::{AbandonedRoot, MvState, PendingRoot, RootRef, SourceMark};
 
 /// How long an abandoned root is remembered: as long as the view's table keeps a commit's mark.
-const REMEMBER_US: i64 = 14 * 24 * 60 * 60 * 1_000_000;
+pub(super) const REMEMBER_US: i64 = 14 * 24 * 60 * 60 * 1_000_000;
 
 /// What a refresh does about the pending root it finds, before it chooses how to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,26 +21,23 @@ pub(super) enum Pending {
     Abandon,
     /// Its commit is in the view's table, at this version: record it ([`MvState::adopt_pending`]).
     Adopt { table_version: i64 },
-    /// Its first epoch is prepared: let the root's recovery commit it, then record it.
-    Recover,
-    /// Its refresh crashed before that, or still runs in another process, which cannot be told apart: run the
-    /// first epoch on the same root under the same query id, so that only one of the two commits.
+    /// Its refresh crashed before that, or still runs in another process, which cannot be told apart: run it
+    /// again on the same root under the same query id, so that only one of the two commits. The run itself
+    /// finishes an epoch that is already prepared.
     TakeOver,
 }
 
 /// Decides about the pending root of `state` for a refresh whose plan has the fingerprint `plan_fp`.
 ///
-/// `newest_commit` gives the version of the newest commit with the pending root's mark in the view's table, and
-/// `prepared` whether the root has a manifest of epoch 0. Each is asked only when the answer matters, the table
-/// first: a commit that is there needs no recovery.
+/// `newest_commit` gives the version of the newest commit with the pending root's mark in the view's table. It is
+/// asked only when the answer matters.
 ///
 /// # Errors
-/// Those of the two lookups. Nothing may be concluded from a lookup that failed.
+/// Those of the lookup. Nothing may be concluded from a lookup that failed.
 pub(super) async fn resolve(
     state: &MvState,
     plan_fp: &str,
     newest_commit: impl AsyncFnOnce(&PendingRoot) -> Result<Option<i64>, KrishivError>,
-    prepared: impl AsyncFnOnce(&PendingRoot) -> Result<bool, KrishivError>,
 ) -> Result<Pending, KrishivError> {
     let Some(pending) = &state.pending_root else {
         return Ok(Pending::Nothing);
@@ -53,11 +50,7 @@ pub(super) async fn resolve(
     {
         return Ok(Pending::Adopt { table_version });
     }
-    Ok(if prepared(pending).await? {
-        Pending::Recover
-    } else {
-        Pending::TakeOver
-    })
+    Ok(Pending::TakeOver)
 }
 
 /// What a full refresh with saved state has to record once it committed.
