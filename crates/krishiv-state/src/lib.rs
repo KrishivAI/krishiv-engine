@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+#[cfg(feature = "slatedb")]
+mod confined;
 pub mod instances;
 pub mod key;
 pub mod memory;
@@ -18,6 +20,8 @@ pub mod verify;
 pub mod wide;
 
 pub use backend::{StateBackend, StateHandle, SweepReport};
+#[cfg(feature = "slatedb")]
+pub use confined::SyncFile;
 pub use instances::{InstanceBudget, InstanceReservation};
 pub use key::{KeyRef, MAX_KEY_BYTES};
 pub use memory::MemoryBackend;
