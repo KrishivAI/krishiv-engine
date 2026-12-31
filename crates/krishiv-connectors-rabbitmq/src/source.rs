@@ -171,12 +171,17 @@ impl Shared {
     /// The end of the stream `split`, of which the query has read up to `from`.
     async fn end(&self, split: &str, from: Position) -> Result<u64> {
         let (_, mut end, mut time) = self.bounds(split).await?;
+        let replica = !self.options.advertised;
+        let seen = if replica {
+            lock(&self.seen).get(split).copied()
+        } else {
+            None
+        };
+        // Offsets only grow, so the stream must reach the position and, on a replica, the end returned before.
+        let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
         // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
         // success before the replica has the offset would say that nothing is new, and `Trigger.Once` would end.
-        if !self.options.advertised && end < from.0 {
-            let seen = lock(&self.seen).get(split).copied();
-            // The end that was returned before is waited for too, so that its message can be looked at.
-            let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
+        if replica {
             let mut attempt = 0;
             while end < wanted {
                 // Kept over calls, so that a caller that gives up and asks again does not wait anew.
@@ -191,22 +196,21 @@ impl Shared {
                 attempt = attempt.saturating_add(1);
                 (_, end, time) = self.bounds(split).await?;
             }
-            if end >= from.0 {
+            // Also without waiting: an earlier call may have been given up while it waited.
+            if end >= wanted {
                 lock(&self.behind).remove(split);
-                if let Some((seen, seen_time)) = seen
-                    && end >= seen
-                    && self.replaced(split, seen, seen_time).await?
-                {
-                    let available = format!("the stream was created again and ends at {end}");
-                    self.data_loss(split, &from.0.to_string(), &available)?;
-                }
             }
         }
-        if end < from.0 {
-            // Offsets only grow, also when the broker removes messages. So this is a new stream with the old name.
+        let replaced = match seen {
+            Some((seen, time)) if end >= seen => self.replaced(split, seen, time).await?,
+            _ => false,
+        };
+        if end < wanted || replaced {
+            // So this is a new stream with the old name.
             let available = format!("the stream was created again and ends at {end}");
             self.data_loss(split, &from.0.to_string(), &available)?;
-        } else if let Some(time) = time {
+        }
+        if let Some(time) = time {
             lock(&self.seen).insert(split.to_owned(), (end, time));
         }
         Ok(end)

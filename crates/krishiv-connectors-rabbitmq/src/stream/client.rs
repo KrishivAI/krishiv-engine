@@ -21,6 +21,8 @@ use crate::error::{RabbitError, response};
 const CREDIT: u16 = 10;
 /// The only subscription of a connection.
 const SUBSCRIPTION: u8 = 1;
+/// A second one, to look at the end of the stream on the same connection.
+const PROBE: u8 = 2;
 /// How often a quiet subscription asks the broker whether it is still there.
 const POLL: Duration = Duration::from_secs(1);
 
@@ -65,6 +67,8 @@ pub(crate) struct Client {
     number: u32,
     /// Chunks that came while something else was waited for.
     chunks: VecDeque<Bytes>,
+    /// The chunk that came for [`PROBE`].
+    probed: Option<Bytes>,
 }
 
 impl Client {
@@ -77,6 +81,7 @@ impl Client {
             timeout,
             number: 0,
             chunks: VecDeque::new(),
+            probed: None,
         };
         let about = [
             ("product", "krishiv"),
@@ -169,6 +174,10 @@ impl Client {
         self.writer.flush().await?;
         match self.reader.read().await? {
             Frame::Answer(number, _, code, answer) => return Ok(Some((number, code, answer))),
+            Frame::Deliver {
+                subscription: PROBE,
+                chunk,
+            } => self.probed = Some(chunk),
             Frame::Deliver { chunk, .. } => self.chunks.push_back(chunk),
             Frame::Request(number, Request::Close { .. }) => {
                 let key = Request::Close {
@@ -242,6 +251,22 @@ impl Client {
         let chunk = self.chunks.pop_front().map(Chunk::decode).transpose()?;
         self.close().await;
         Ok((chunk, stats))
+    }
+
+    /// The first and the end offset of `stream` as the broker of this connection has it. Behind a load balancer
+    /// another connection can reach another replica.
+    async fn end_here(mut self, stream: &str) -> Result<(u64, u64), RabbitError> {
+        self.ask(Request::Subscribe {
+            subscription: PROBE,
+            stream: stream.to_owned(),
+            begin: Begin::Last,
+            credit: 1,
+        })
+        .await?;
+        let first = self.stats(stream).await?.first;
+        let chunk = self.probed.take().map(Chunk::decode).transpose()?;
+        self.close().await;
+        Ok((first, chunk.map_or(first, |chunk| chunk.next)))
     }
 
     async fn close(mut self) {
@@ -494,8 +519,9 @@ impl Subscription {
             && grace
                 .since
                 .is_some_and(|since| since.elapsed() >= grace.limit)
+            && let Some(link) = self.link.take()
         {
-            let (first, end, _) = bounds(&self.broker, self.advertised, &self.stream).await?;
+            let (first, end) = link.client.end_here(&self.stream).await?;
             grace.since = None;
             if end < self.next {
                 step = Step::Lost {

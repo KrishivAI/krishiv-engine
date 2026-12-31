@@ -327,20 +327,16 @@ async fn a_replica_that_stays_behind_is_reported_to_the_reader_as_lost_data() {
     let broker = Arc::clone(&behind.shared.broker);
     let mut reading = Subscription::new(broker, false, "orders".into(), 1_000);
     // Only a chunk that ends before the offset shows that the broker does not have it. One comes, then no more.
-    let publish = async {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        add(&fake, "orders", 2, &["more"]);
-    };
-    let read = async {
+    // The first quiet step says that the subscription is there, so that the chunk is sent to it.
+    assert!(matches!(reading.next().await.unwrap(), Step::Quiet));
+    add(&fake, "orders", 2, &["more"]);
+    let step = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let step = reading.next().await.unwrap();
             if !matches!(step, Step::Quiet) {
                 return step;
             }
         }
-    };
-    let (step, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(read, publish)
     })
     .await
     .unwrap();
@@ -387,6 +383,28 @@ async fn a_stream_created_again_that_reaches_the_offset_during_the_grace_is_lost
             assert_eq!(of(&end.unwrap(), "orders"), 2);
         }
     }
+}
+
+#[tokio::test]
+async fn a_shorter_stream_than_the_one_seen_is_lost_data_also_past_the_position() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b", "c"]);
+    let source = source(
+        &fake,
+        &[
+            ORDERS,
+            ("advertisedAddresses", "false"),
+            ("reconnectTimeoutMs", "100"),
+        ],
+    );
+    assert_eq!(of(&cut(&source, &at(0)).await, "orders"), 3);
+    fake.delete("orders");
+    add(&fake, "orders", 2, &["d", "e"]);
+    let error = source.latest_offset(&at(1), &ReadLimit::All).await;
+    assert_eq!(
+        error.unwrap_err().error_class(),
+        ErrorClass::KrishivStreamSourceDataLoss
+    );
 }
 
 #[tokio::test]
