@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use krishiv_state::{Restore, StateSlots, SweepReport, VerifyDepth, VerifyError};
+use krishiv_state::StateSnapshot;
+use krishiv_state::{Restore, StateNamespace, StateSlots, SweepReport, VerifyDepth, VerifyError};
 
 use super::*;
 
@@ -226,4 +227,38 @@ async fn ranges_wider_than_their_share_join_as_in_turn() {
             }
         }
     }
+}
+
+/// The driver reserves the budget: however many reads run together, a slice passes it by one entry at most.
+#[tokio::test]
+async fn the_reads_of_a_slice_stay_within_its_budget() {
+    // Each of the eleven buckets that a row probes holds more than one share.
+    let left: Vec<Row> = (0..8)
+        .flat_map(|key| (0..1_650).map(move |i| row(key, i % 11, 10_000 * key + i)))
+        .collect();
+    let right: Vec<Row> = (0..8).map(|key| row(key, 10, 100_000 + key)).collect();
+    let right = batch(&right);
+    let (mut run, scans) = over(StreamJoinType::Inner, &left).await;
+    let budget = PROBE_CONCURRENCY * PROBE_SHARE;
+    let mut joined = 0;
+    loop {
+        let input = Right.input();
+        let step = run.op.prefetch(input, &right, budget, &mut run.local);
+        let step = step.await.expect("prefetch");
+        let task = task_of(&mut run.local).expect("the join's state");
+        let pinned = &task.cursor.as_ref().expect("a slice").pinned;
+        let bytes = |pair: &Pinned| pair.key.len() + pair.value.len();
+        let most = pinned.iter().map(bytes).max().unwrap_or(0);
+        let all: usize = pinned.iter().map(bytes).sum();
+        assert!(all <= budget + most, "{all} bytes of {budget}");
+        joined += pinned.len();
+        run.op
+            .process(input, &right, &mut run.local)
+            .expect("process");
+        if step == PrefetchStep::Ready {
+            break;
+        }
+    }
+    assert_eq!(joined, left.len());
+    assert_eq!(scans.most.load(Ordering::SeqCst), PROBE_CONCURRENCY);
 }

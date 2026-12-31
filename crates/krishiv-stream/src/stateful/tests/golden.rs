@@ -411,7 +411,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         initial_state_key_ordinals: vec![],
         event_time: Some(2),
         backend: Arc::new(MemoryBackend::new()),
-        restore: vec![],
+        restore: None,
         restored_variables: vec![],
         callers: Arc::new(move || {
             Ok(Box::new(Scripted {

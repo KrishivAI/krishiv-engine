@@ -97,24 +97,37 @@ given. `write` must return a `WriterCommitMessage` (or a subclass); anything els
 
 ## Limits
 
-- Embedded sessions only. A Spark Connect client cannot register or use a Python data source yet.
+- A Spark Connect client can register a source and read from it with `spark.read.format(...)`. Its class runs on the
+  server's Python UDF workers, so the server needs them and the user needs the privilege to run Python UDFs. Writing
+  through a source works in embedded sessions only.
+  A checkpoint made with `eager=False` that is never read keeps its source object until the session closes.
+- SQL cannot name a Python source: `CREATE TABLE ... USING` with its name raises `DATA_SOURCE_NOT_FOUND`.
 - Batch only. `streamReader` and `streamWriter` raise `NOT_IMPLEMENTED`; the streaming classes arrive after 0.3.
-- Partitions run one after the other in the calling process, not in parallel.
-- The rows of a read are held in memory while the scan runs. The cap is a fixed 1 GiB; a read that holds
-  more fails.
-- Filter pushdown is off, as in Spark 4.3 (`spark.sql.python.filterPushdown.enabled`). A reader that overrides
-  `pushFilters` fails with `DATA_SOURCE_PUSHDOWN_DISABLED`; with the key on, `pushFilters` is still not called and
-  Krishiv applies every filter itself.
+- Partitions are read in parallel on threads of the calling process, so a `read` in pure Python shares the interpreter
+  lock; one that waits on I/O or runs native code gains the most. Rows come in partition order.
+- Batches are handed over one at a time, so a source may be larger than memory. A `read` that yields one very large
+  `pyarrow.RecordBatch` still holds that batch.
+  Expect about one batch in memory for each partition being read, plus what the operators above the read hold.
+- A `LIMIT` stops the readers early, but a reader may produce more rows than the limit asks for. A
+  `LIMIT` of at most 10,000 rows (with its `OFFSET`) directly over the source, with no filter, reads the partitions one
+  after another and never opens the ones it does not need. Any other `LIMIT` (a larger one, or one over a filter, sort,
+  join or aggregate) opens several partitions at once, where Spark starts with one.
+- The reader and its partitions must pickle with the standard `pickle` module.
+  Functions, classes and modules are kept by reference, so partitions share class attributes and closures; in Spark
+  every partition is read in a worker process. Do not use them to pass state between partitions.
+  A partition that cannot be pickled is a `PYTHON_DATA_SOURCE_ERROR` here; Spark raises a `NegativeArraySizeException`.
+- Filter pushdown is off by default, as in Spark 4.3 (`spark.sql.python.filterPushdown.enabled`). A reader that
+  overrides `pushFilters` then fails with `DATA_SOURCE_PUSHDOWN_DISABLED`. With the key on, `pushFilters` gets the
+  filters and Krishiv applies the ones it hands back.
+- `partitions()` runs once per `load`, at the first action, as in Spark. Later actions read the same list, so a source
+  that lists files sees new ones after a new `load`. An action with pushed filters calls `partitions()` again; Spark
+  does too, except when `collect()` is repeated on the same DataFrame.
+- Unused columns are not pruned: `read` gives every column of the schema, as in Spark.
 - One `DataSource` object is created per `load` and reused by every action on that DataFrame.
-  - In Spark, the object is pickled once `load` has its schema (after `schema()` when the schema is inferred; with
-    `.schema(...)` neither Spark nor Krishiv calls `schema()`, so state set there does not exist) and that copy is
-    unpickled for every planning. State set in `__init__` (or in `schema()` when it ran) reaches the reader, and so
-    does state set in the reader's own constructor. State set in `partitions()` does not reach `read()`, because
-    Spark pickles the reader before it calls `partitions()`, and state set during one planning or action does not
-    reach the next.
-  - In Krishiv today, everything runs in one process on one reader object per planning, so state set in
-    `partitions()` does reach `read()`, and the `DataSource` object keeps state from one action to the next.
-  - Write readers for Spark's rules: pass state from `partitions()` in the partition value, and do not carry state
-    from one action to the next. Krishiv will follow Spark's rules once readers run on workers.
+  - In Spark, the object is pickled once `load` has its schema and that copy is unpickled for every planning, so state
+    that `reader()` sets on it does not reach the next action. In Krishiv it does.
+  - The reader is pickled before `partitions()` and every partition is read by its own copy, in Spark and in Krishiv.
+    State set in the reader's constructor reaches `read()`; state set in `partitions()` does not.
+  - Pass state from `partitions()` in the partition value, and do not carry state from one action to the next.
 
 The full API is in the [Python reference](../reference/python/krishiv.sql.datasource.md).

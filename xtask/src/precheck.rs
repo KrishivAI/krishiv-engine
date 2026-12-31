@@ -65,6 +65,7 @@ pub const STEP_IDS: &[&str] = &[
     "layering",
     "deny",
     "machete",
+    "workspace-hack",
     "tokio-console",
     "clippy",
     "doc",
@@ -100,7 +101,7 @@ pub fn mapping(check: &str) -> Option<Mapping> {
         "test" => Mapping::Local(&["nextest"]),
         "deny" => Mapping::Local(&["deny", "tokio-console"]),
         "machete" => Mapping::Local(&["machete"]),
-        "layering" => Mapping::Local(&["layering"]),
+        "layering" => Mapping::Local(&["layering", "workspace-hack"]),
         "docs" => Mapping::Local(&["doc"]),
         "python-quality" => {
             Mapping::Local(&["python-quality", "python-tests", "python-wheel-tests"])
@@ -213,6 +214,8 @@ pub struct Changes {
     pub scope: Scope,
     /// `Cargo.toml` or `Cargo.lock` (root or crate) changed.
     pub manifests: bool,
+    /// `.config/hakari.toml` changed.
+    pub hakari_config: bool,
     /// Something under `.github/` changed.
     pub github: bool,
     /// Something under `python/` changed.
@@ -283,6 +286,7 @@ impl Changes {
         Self {
             scope,
             manifests,
+            hakari_config: any(&|p| p == ".config/hakari.toml"),
             github: any(&|p| p.starts_with(".github/")),
             python: any(&|p| p.starts_with("python/")),
             bench: any(&|p| p.starts_with("bench/")),
@@ -704,6 +708,19 @@ pub fn plan(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool, xtask: &str) -> 
         )
     } else {
         skip("machete", "no Cargo.toml/Cargo.lock change")
+    });
+    steps.push(if ch.manifests || ch.hakari_config {
+        needs(
+            "workspace-hack",
+            "cargo-hakari",
+            has,
+            vec![Cmd::new("cargo", &["hakari", "generate", "--diff"])],
+        )
+    } else {
+        skip(
+            "workspace-hack",
+            "no Cargo.toml/Cargo.lock/.config/hakari.toml change",
+        )
     });
     steps.push(if ch.manifests {
         // The default feature tree must not leak the console subscriber or

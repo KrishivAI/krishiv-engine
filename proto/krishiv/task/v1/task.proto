@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// krishiv.task.v1: the envelope of every message between the nodes of a
+// cluster and of every record in the coordinator's log, and the bodies of the
+// records that release 0.4 writes.
+//
+// The numbers and types here are frozen from 0.4.0-rc.1 on: they are stored on
+// disk. A field added later says in a comment line which class it is:
+//   feature: <name>   the writer adds <name> to required_features when it sets
+//                     the field, and a reader without it refuses the message
+//   ignorable         an older reader may skip the field
+// `Envelope` itself never gets a field without a new protocol version.
+syntax = "proto3";
+
+package krishiv.task.v1;
+
+// The outer message. A reader checks protocol, kind and required_features, in
+// this order, before it reads a byte of the body.
+message Envelope {
+  // The protocol version that the message is written in. 0 is refused.
+  uint32 protocol = 1;
+  // What the body is. 0 is refused. Numbers are never used again:
+  // 1 to 99 and 200 and up are messages, 100 to 199 are stored records.
+  uint32 kind = 2;
+  // Names of what the reader must know to read the body; sorted, each once.
+  repeated string required_features = 3;
+  // The leader's term. The codec returns it; the caller compares it.
+  uint64 term = 4;
+  // W3C trace context, for logs and traces only.
+  string traceparent = 5;
+  bytes body = 6;
+}
+
+// Kind 100: the protocol version in which the cluster writes from here on.
+message ClusterVersion {
+  uint32 protocol = 1;
+}
+
+// One start of one coordinator process.
+message MemberId {
+  // The node id in the Raft group, from 1.
+  uint64 node_id = 1;
+  // 64 random bits, drawn at each process start; never 0. Fixed width, so the
+  // length of a record does not depend on them.
+  fixed64 process_start = 2;
+}
+
+// Kind 102: always the first record of a leader.
+message TermStart {
+  // Equal to the term of the envelope.
+  uint64 term = 1;
+  MemberId member = 2;
+  // The version of the leader's binary, for example "0.4.0"; 1 to 32 bytes.
+  string binary_version = 3;
+}
+
+// Kind 103: where this cluster comes from.
+message ClusterOrigin {
+  // An unknown value is refused.
+  enum How {
+    HOW_UNSPECIFIED = 0;
+    HOW_CREATED_NEW = 1;
+  }
+  How how = 1;
+  // A UUID, 16 bytes.
+  bytes cluster_id = 2;
+  // 1 for a new cluster; a restore raises it.
+  uint64 incarnation = 3;
+}
