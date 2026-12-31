@@ -1830,6 +1830,7 @@ Krishiv raises.
 | [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
 | [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
 | [`KRISHIV_CONNECTOR_UNAVAILABLE`](krishiv.md#krishiv_connector_unavailable) | `0A000` |
+| [`KRISHIV_COORDINATOR_START_REFUSED`](krishiv.md#krishiv_coordinator_start_refused) | `55000` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
 | [`KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_delta_commit_state_unknown) | `40003` |
 | [`KRISHIV_DELTA_VACUUM_PATH_UNREADABLE`](krishiv.md#krishiv_delta_vacuum_path_unreadable) | `22000` |

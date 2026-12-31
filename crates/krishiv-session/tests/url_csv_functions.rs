@@ -596,3 +596,35 @@ fn json_functions_read_map_options() {
         ErrorClass::MalformedRecordInParsingWithoutSuggestion
     );
 }
+
+/// Spark 4.2.0: a schema string with no token is an error, never `STRUCT<>`.
+#[test]
+fn a_schema_without_a_type_is_refused() {
+    let s = session();
+    for (schema, class) in [
+        ("", ErrorClass::ParseEmptyStatement),
+        (" ", ErrorClass::ParseEmptyStatement),
+        ("/* c */", ErrorClass::ParseSyntaxError),
+    ] {
+        for call in ["from_csv('1'", "from_json('{}'", "from_xml('<p/>'"] {
+            let sql = format!("SELECT {call}, '{schema}')");
+            assert_eq!(class_of(&s, &sql), class, "{sql}");
+        }
+    }
+}
+
+/// Spark 4.2.0: `struct<>` is a schema, and each row is an empty struct.
+#[test]
+fn an_empty_struct_schema_gives_one_empty_struct_a_row() {
+    let s = session();
+    for call in ["from_csv('1'", "from_json('{}'", "from_xml('<p/>'"] {
+        let sql = format!("SELECT {call}, 'struct<>') FROM range(2)");
+        let df = block_on(s.sql(&sql)).unwrap();
+        let batches = block_on(df.collect()).unwrap();
+        assert_eq!(
+            batches.iter().map(RecordBatch::num_rows).sum::<usize>(),
+            2,
+            "{sql}"
+        );
+    }
+}

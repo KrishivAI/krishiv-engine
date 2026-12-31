@@ -60,7 +60,7 @@ use crate::error::{self, ParseError};
 use crate::keywords::{
     CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw, keyword_ends_operand,
 };
-use crate::lexer::{Sym, Token, TokenKind, tokenize, unescape_string, unquote_ident};
+use crate::lexer::{self, Sym, Token, TokenKind, tokenize, unescape_string, unquote_ident};
 use crate::{MAX_DEPTH, ParserOptions, validate};
 use krishiv_common::sql_path::PathElement as PathEl;
 
@@ -521,6 +521,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.adjacent_quoted_literals {
+        toks = lexer::split_doubled_quotes(src, &toks, opts.double_quoted_identifiers);
+    }
     if opts.spark_3_5_grammar {
         toks = split_pipe_operators(toks);
     }
