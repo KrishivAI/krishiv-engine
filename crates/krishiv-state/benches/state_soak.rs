@@ -134,7 +134,7 @@ impl Role {
         })
     }
 
-    /// The slot of a state. One reference holds the rows of both of q8's, so theirs differ.
+    /// The slot of a state. q8's two differ, so that a row of the wrong operator shows in a scan.
     fn slot(self) -> StateSlot {
         StateSlot(match self {
             Self::Q5 | Self::Persons => 0,
@@ -545,38 +545,44 @@ struct Done {
 }
 
 /// Compares what each epoch read with the rows the epochs before it left, then applies the epoch to those rows.
-/// Returns how many lookups and scanned rows it compared.
+/// Each instance has its own reference: the scan of all its key groups must return its rows and no other
+/// operator's. Returns how many lookups and scanned rows it compared.
 fn check(q5: bool, epochs: &std::sync::mpsc::Receiver<Done>) -> Res<u64> {
-    let mut reference = Reference::default();
+    let mut references: Vec<Reference> = Vec::new();
     for (n, done) in epochs.iter().enumerate() {
-        for seen in &done.seen {
+        references.resize_with(done.seen.len(), Reference::default);
+        for (reference, seen) in references.iter_mut().zip(&done.seen) {
             reference
                 .check(seen)
                 .map_err(|e| format!("wrong row in the state of epoch {n}: {e}"))?;
         }
-        for op in done.ops.into_iter().flatten() {
-            match op {
-                Op::Count { auction, time } => {
-                    for key in count_keys(auction, time) {
-                        let n = count_of(reference.get(&key)) + 1;
-                        reference.put(key, Bytes::copy_from_slice(&n.to_be_bytes()));
+        for (reference, ops) in references.iter_mut().zip(done.ops) {
+            for op in ops {
+                match op {
+                    Op::Count { auction, time } => {
+                        for key in count_keys(auction, time) {
+                            let n = count_of(reference.get(&key)) + 1;
+                            reference.put(key, Bytes::copy_from_slice(&n.to_be_bytes()));
+                        }
                     }
+                    Op::Person { id, time } => reference.put(person_key(id, time), row_of(id, 200)),
+                    Op::Auction { id, seller, time } => {
+                        reference.put(auction_key(id, seller, time), row_of(id, 500));
+                    }
+                    Op::FindPerson { .. } | Op::FindAuctions { .. } => {}
                 }
-                Op::Person { id, time } => reference.put(person_key(id, time), row_of(id, 200)),
-                Op::Auction { id, seller, time } => {
-                    reference.put(auction_key(id, seller, time), row_of(id, 500));
-                }
-                Op::FindPerson { .. } | Op::FindAuctions { .. } => {}
             }
         }
         let closed = closed(q5, done.watermark);
         // The window's end follows the key group and the slot.
-        reference.retain(|key| {
-            let end = key.get(4..12).and_then(|end| end.try_into().ok());
-            end.is_some_and(|end| decode_ordered_i64(end) > closed)
-        });
+        for reference in &mut references {
+            reference.retain(|key| {
+                let end = key.get(4..12).and_then(|end| end.try_into().ok());
+                end.is_some_and(|end| decode_ordered_i64(end) > closed)
+            });
+        }
     }
-    Ok(reference.compared())
+    Ok(references.iter().map(Reference::compared).sum())
 }
 
 /// One query's open loop: epoch `e` starts at its scheduled close (or when `e - 1` ends, if later).
