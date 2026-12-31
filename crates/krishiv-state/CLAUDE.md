@@ -42,6 +42,10 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
   (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else
   `KRISHIV_STATE_INSTANCE_LIMIT` (54000).
+- `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
+  query. `types.rs`: what the commit side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`,
+  `Version`, `MergeJob`, the trait `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and
+  `StoreError`. Nothing implements the two traits yet.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):

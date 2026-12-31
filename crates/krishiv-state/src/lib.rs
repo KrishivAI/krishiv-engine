@@ -11,6 +11,8 @@ pub mod backend;
 pub mod instances;
 pub mod key;
 pub mod memory;
+#[cfg(feature = "native")]
+pub mod native;
 pub mod schema_id;
 #[cfg(feature = "slatedb")]
 pub mod slate;
