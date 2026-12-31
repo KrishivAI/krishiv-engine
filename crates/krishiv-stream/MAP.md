@@ -318,6 +318,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
+  `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one),
+  `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
+  starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
+  view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
+  full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
 - `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
   releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
   `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace
