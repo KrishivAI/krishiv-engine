@@ -408,6 +408,40 @@ async fn a_shorter_stream_than_the_one_seen_is_lost_data_also_past_the_position(
 }
 
 #[tokio::test]
+async fn a_shorter_stream_is_lost_data_with_the_advertised_addresses_too() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b", "c"]);
+    let source = source(&fake, &[ORDERS]);
+    assert_eq!(of(&cut(&source, &at(0)).await, "orders"), 3);
+    fake.delete("orders");
+    add(&fake, "orders", 2, &["d", "e"]);
+    let error = source.latest_offset(&at(1), &ReadLimit::All).await;
+    assert_eq!(
+        error.unwrap_err().error_class(),
+        ErrorClass::KrishivStreamSourceDataLoss
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_loss_leaves_no_time_that_has_run_out() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["new"]);
+    let options = [
+        ORDERS,
+        GO_ON,
+        ("advertisedAddresses", "false"),
+        ("reconnectTimeoutMs", "200"),
+    ];
+    let source = source(&fake, &options);
+    for _ in 0..2 {
+        let asked = std::time::Instant::now();
+        assert_eq!(of(&cut(&source, &at(7)).await, "orders"), 1);
+        // A later lag waits as long as the first.
+        assert!(asked.elapsed() >= std::time::Duration::from_millis(200));
+    }
+}
+
+#[tokio::test]
 async fn a_broken_connection_repeats_and_loses_nothing() {
     let fake = orders().await;
     let source = source(&fake, &[ORDERS]);

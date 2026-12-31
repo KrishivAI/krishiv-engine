@@ -85,11 +85,12 @@ async fn bounds(shared: &Shared, split: &str, ending: &Starting) -> Result<Optio
     {
         return Ok(None);
     }
-    let from = shared.resolve("startingOffsets", split, start).await?;
+    // The end first: a message written while the start is looked up, older than `startingTimestamp`, is past it.
     let to = match end {
         Start::Earliest => return Err(internal("a RabbitMQ read cannot end at `earliest`")),
         end => shared.resolve("endingOffsets", split, end).await?,
     };
+    let from = shared.resolve("startingOffsets", split, start).await?;
     unit(SplitId::new(split), &from.encode(), Some(&to.encode()))
 }
 

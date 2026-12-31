@@ -172,11 +172,7 @@ impl Shared {
     async fn end(&self, split: &str, from: Position) -> Result<u64> {
         let (_, mut end, mut time) = self.bounds(split).await?;
         let replica = !self.options.advertised;
-        let seen = if replica {
-            lock(&self.seen).get(split).copied()
-        } else {
-            None
-        };
+        let seen = lock(&self.seen).get(split).copied();
         // Offsets only grow, so the stream must reach the position and, on a replica, the end returned before.
         let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
         // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
@@ -196,13 +192,26 @@ impl Shared {
                 attempt = attempt.saturating_add(1);
                 (_, end, time) = self.bounds(split).await?;
             }
-            // Also without waiting: an earlier call may have been given up while it waited.
-            if end >= wanted {
-                lock(&self.behind).remove(split);
-            }
         }
         let replaced = match seen {
-            Some((seen, time)) if end >= seen => self.replaced(split, seen, time).await?,
+            Some((seen, time)) if end >= seen => {
+                let mut attempt = 0;
+                loop {
+                    if let Some(other) = self.replaced(split, seen, time).await? {
+                        break other;
+                    }
+                    // The broker asked does not have the message: a replica behind the one that gave the end.
+                    let since = *lock(&self.behind)
+                        .entry(split.to_owned())
+                        .or_insert_with(Instant::now);
+                    let left = self.broker.settings.reconnect.checked_sub(since.elapsed());
+                    let Some(left) = left.filter(|left| replica && !left.is_zero()) else {
+                        break true;
+                    };
+                    sleep(pause(attempt).min(left)).await;
+                    attempt = attempt.saturating_add(1);
+                }
+            }
             _ => false,
         };
         if end < wanted || replaced {
@@ -210,16 +219,21 @@ impl Shared {
             let available = format!("the stream was created again and ends at {end}");
             self.data_loss(split, &from.0.to_string(), &available)?;
         }
-        if let Some(time) = time {
-            lock(&self.seen).insert(split.to_owned(), (end, time));
-        }
+        // The stream has caught up, or the loss is accepted: a later lag gets its own time. Kept until here, because
+        // an earlier call may have been given up while it waited.
+        lock(&self.behind).remove(split);
+        match time {
+            Some(time) => lock(&self.seen).insert(split.to_owned(), (end, time)),
+            None => lock(&self.seen).remove(split),
+        };
         Ok(end)
     }
 
-    /// Whether the chunk that ended at `end`, written at `time`, is another one now.
-    async fn replaced(&self, split: &str, end: u64, time: i64) -> Result<bool> {
+    /// Whether the chunk that ended at `end`, written at `time`, is another one now; `None` when the broker asked does
+    /// not have it.
+    async fn replaced(&self, split: &str, end: u64, time: i64) -> Result<Option<bool>> {
         let Some(last) = end.checked_sub(1) else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         let (chunk, _) = peek(
             &self.broker,
@@ -230,7 +244,7 @@ impl Shared {
         .await
         .map_err(|e| client_error("look at a message of a stream", &e))?;
         // A chunk that begins after `last` says nothing: the broker may have removed the old one.
-        Ok(chunk.is_some_and(|c| c.first <= last && (c.next != end || c.time != time)))
+        Ok(chunk.map(|c| c.first <= last && (c.next != end || c.time != time)))
     }
 }
 
