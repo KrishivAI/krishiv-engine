@@ -110,7 +110,8 @@ Paths are relative to this crate.
   While a `foreachBatch` callback of an owner runs, the owner's requests (any may come from inside it) pass the
   other owners' waiters ahead: those may wait for the callback's own slot. Waiters of the same owner keep their
   turn, so later requests never starve the callback's, except one that callbacks and streaming queries leave no
-  room for (`served_by_waiting`). The callback's slot itself is taken in arrival order, so the passed waiters get
+  room for (`served_by_waiting`) and the owner's next callbacks (they may wait behind an owner that waits for the
+  running one). The callback's slot itself is taken in arrival order, so the passed waiters get
   their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
   (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`

@@ -1102,16 +1102,14 @@ async fn prepared_plan(
     let decompressed = decompressed(plan, limits).await?;
     // Inline Python UDFs are typed, never registered: analysis runs none of them. A Python data
     // source is loaded, after its own `Usage` check (`translate_locals_memo`).
-    // The operation id names the request's own statement (its frame), not what translation runs.
-    let helper = options.clone().without_operation_id();
     let mut udfs = InlineUdfs::analysis(entry.python())
-        .with_session(entry.session().for_request(helper.clone())?);
+        .with_session(entry.session().for_request(options.clone())?);
     let (translated, cached) = translate_locals_memo(
         entry,
         Input::Plan(plan),
         decompressed.as_deref(),
         &mut udfs,
-        &helper,
+        options,
         &mut memo,
     )
     .await?;
@@ -1142,12 +1140,10 @@ pub(crate) async fn request_relation(
     relation: &pb::Relation,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
-    // The operation id names the request's own statement (its frame), not what translation runs.
-    let helper = options.clone().without_operation_id();
     let mut udfs = InlineUdfs::analysis(entry.python())
-        .with_session(entry.session().for_request(helper.clone())?);
+        .with_session(entry.session().for_request(options.clone())?);
     let (translated, cached) =
-        translate_locals(entry, Input::Relation(relation), None, &mut udfs, &helper).await?;
+        translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
         Translated::Relation(logical) => {
             analysis_udtfs(udfs, entry.session()).await?;

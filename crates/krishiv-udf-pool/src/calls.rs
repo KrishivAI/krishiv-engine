@@ -121,8 +121,21 @@ pub(crate) enum SlotTake {
     TooMany,
 }
 
+/// Who asks for slots ([`CallThreads::queue_slots`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asker {
+    /// A task of an owner with no callback running.
+    Task,
+    /// A task of an owner with a callback running: it may come from inside that callback.
+    Inside,
+    /// A callback, for its own slot.
+    Callback,
+}
+
 /// One operator waiting for slots.
 struct Waiter {
+    /// It waits for a callback's own slot.
+    callback: bool,
     id: u64,
     owner: Owner,
     /// The slots it waits for.
@@ -455,7 +468,7 @@ impl CallThreads {
         // An owner with a callback running may be asking from inside it: what could be granted only after
         // that callback ends is refused, not waited for. (A request of the same owner from elsewhere is
         // refused too: the two cannot be told apart here.)
-        let inside = {
+        let asker = {
             let queue = self.shared.lock();
             let held = queue.callback_slots.get(owner).copied().unwrap_or(0);
             let all: usize = queue.callback_slots.values().sum();
@@ -473,9 +486,9 @@ impl CallThreads {
             {
                 return (SlotTake::TooMany, Vec::new());
             }
-            held > 0
+            if held > 0 { Asker::Inside } else { Asker::Task }
         };
-        self.queue_slots(owner, n, ticket, waker, inside)
+        self.queue_slots(owner, n, ticket, waker, asker)
     }
 
     /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it.
@@ -485,16 +498,10 @@ impl CallThreads {
         loop {
             // One slot is within every limit ([`Self::slot_limit_for`] is at least 1).
             if let Some(slot) = self
-                .queue_slots(owner, 1, &mut ticket, &waker, false)
+                .queue_slots(owner, 1, &mut ticket, &waker, Asker::Callback)
                 .1
                 .pop()
             {
-                *self
-                    .shared
-                    .lock()
-                    .callback_slots
-                    .entry(owner.clone())
-                    .or_default() += 1;
                 return CallbackSlot(slot);
             }
             std::thread::park();
@@ -502,18 +509,20 @@ impl CallThreads {
     }
 
     /// [`Self::take_slots`] for a request within the owner's limit. One made while a callback of the owner runs
-    /// (`inside`: it may come from that callback) passes the other owners' waiters ahead: they may be waiting
-    /// for the callback's own slot, which is free only once this request was served. Its own owner's waiters
-    /// keep their turn (one of them may be the callback's request, which later ones must not starve), but for
-    /// one that cannot be served by waiting ([`Self::served_by_waiting`]). A callback itself takes its slot in
-    /// arrival order, so the waiters it passed get their turn.
+    /// ([`Asker::Inside`]: it may come from that callback) passes the other owners' waiters ahead: they may be
+    /// waiting for the callback's own slot, which is free only once this request was served. Its own owner's
+    /// waiters keep their turn (one of them may be the callback's request, which later ones must not starve),
+    /// but for one that cannot be served by waiting ([`Self::served_by_waiting`]) and for the owner's next
+    /// callbacks: those keep arrival order, so they may themselves wait behind another owner that waits for
+    /// the running callback. A callback takes its slot in arrival order, so the waiters it passed get their
+    /// turn.
     fn queue_slots(
         &self,
         owner: &Owner,
         n: usize,
         ticket: &mut Option<TaskTicket>,
         waker: &Waker,
-        inside: bool,
+        asker: Asker,
     ) -> (SlotTake, Vec<TaskSlot>) {
         let mut queue = self.shared.lock();
         let at = ticket.as_ref().and_then(|t| {
@@ -527,7 +536,7 @@ impl CallThreads {
         let arrived = at
             .and_then(|i| queue.waiting_slots.get(i))
             .map_or(queue.next_ticket, |w| w.id);
-        if !self.grantable(&queue, owner, n, ahead, arrived, inside) {
+        if !self.grantable(&queue, owner, n, ahead, arrived, asker) {
             match at.and_then(|i| queue.waiting_slots.get_mut(i)) {
                 Some(w) => {
                     if !w.waker.will_wake(waker) {
@@ -538,6 +547,7 @@ impl CallThreads {
                     let id = queue.next_ticket;
                     queue.next_ticket += 1;
                     queue.waiting_slots.push_back(Waiter {
+                        callback: asker == Asker::Callback,
                         id,
                         owner: owner.clone(),
                         n,
@@ -561,6 +571,10 @@ impl CallThreads {
         *queue.slots.entry(owner.clone()).or_default() += n;
         group_add(&mut queue.slots_by_group, owner, n);
         queue.slots_total += n;
+        if asker == Asker::Callback {
+            // With the grant, before a waiter is woken: the owner's requests count as inside it from now on.
+            *queue.callback_slots.entry(owner.clone()).or_default() += n;
+        }
         // The new head may be served now.
         let wakers = queue.slot_wakers();
         drop(queue);
@@ -587,7 +601,7 @@ impl CallThreads {
             1,
             queue.waiting_slots.len(),
             queue.next_ticket,
-            false,
+            Asker::Task,
         ) {
             return None;
         }
@@ -613,7 +627,7 @@ impl CallThreads {
     }
 
     /// Whether `n` slots can go to `owner`, behind the first `ahead` waiters, for a request that arrived as
-    /// number `arrived` ([`Queue::next_ticket`]), `inside` a callback or not ([`Self::queue_slots`]).
+    /// number `arrived` ([`Queue::next_ticket`]), from `asker` ([`Self::queue_slots`]).
     fn grantable(
         &self,
         queue: &Queue,
@@ -621,13 +635,13 @@ impl CallThreads {
         n: usize,
         ahead: usize,
         arrived: u64,
-        inside: bool,
+        asker: Asker,
     ) -> bool {
         // A waiter ahead holds this request back if it is the same owner's, or if its owner has room (it waits
         // for room in all, which this request would take).
         let held_back = queue.waiting_slots.iter().take(ahead).any(|w| {
-            if inside {
-                &w.owner == owner && self.served_by_waiting(queue, owner, w.n)
+            if asker == Asker::Inside {
+                &w.owner == owner && !w.callback && self.served_by_waiting(queue, owner, w.n)
             } else {
                 &w.owner == owner
                     || w.owner.same_group(owner)
@@ -865,6 +879,35 @@ mod tests {
         assert_eq!(take, SlotTake::Taken);
         drop(slots);
         let (take, _slots) = calls.take_slots(&a, 1, &mut later, Waker::noop());
+        assert_eq!(take, SlotTake::Taken);
+    }
+
+    /// Review of #1782: a session's second callback that waits behind another session does not hold back what
+    /// the first asks for from inside: the other session waits for the first callback's slot. The second
+    /// callback is served in its turn.
+    #[test]
+    fn a_callbacks_request_passes_its_sessions_next_callback() {
+        let calls = CallThreads::new(3, 4, Duration::from_secs(60));
+        let (a, b) = (owner("a"), owner("b"));
+        let first = calls.take_callback_slot(&a);
+        let mut other = None;
+        let (take, _) = calls.take_slots(&b, 2, &mut other, Waker::noop());
+        assert_eq!(take, SlotTake::Wait, "the callback holds one of the two");
+        let mut second = None;
+        let (take, _) =
+            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
+        assert_eq!(take, SlotTake::Wait, "behind the other session");
+        let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+        assert_eq!(take, SlotTake::Taken, "from inside the first callback");
+        drop((slots, first));
+        let (take, _) =
+            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
+        assert_eq!(take, SlotTake::Wait, "still behind it");
+        let (take, slots) = calls.take_slots(&b, 2, &mut other, Waker::noop());
+        assert_eq!(take, SlotTake::Taken);
+        drop(slots);
+        let (take, _slots) =
+            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
         assert_eq!(take, SlotTake::Taken);
     }
 
