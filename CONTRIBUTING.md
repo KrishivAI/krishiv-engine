@@ -293,11 +293,10 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   when the wheels can change, the dbt, Prefect and Iceberg interop suites when their paths change, clippy, docs and
   layering, so `main` stays green; `deny` only when the group changes a lock file or `deny.toml`. A failing gate takes
   the pull request out of the queue.
-- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, full coverage (`coverage-main.yml`),
-  the full wheel matrix, the binaries, the image, the npm packages and the publish dry run (`main-push.yml`).
+- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, full coverage (`coverage-main.yml`).
 - **Nightly and release branches:** each feature checked on its own (`hack`, `cargo hack check --each-feature`),
-  MSRV, all Miri jobs, fuzz builds, every wheel target, `--all-features`, the golden profiles, the PySpark suites,
-  compatibility runs, the binaries, the image, the npm packages and the release dry run; the Security and OSV scans
+  MSRV, all Miri jobs, fuzz builds, the full wheel matrix, `--all-features`, the golden profiles, the PySpark suites,
+  compatibility runs, the binaries, the image, the npm packages and the release dry run (`main-push.yml` runs the package builds and the dry run by hand); the Security and OSV scans
   run daily. A failed nightly opens an issue and is fixed first the next morning, in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
 
