@@ -194,7 +194,7 @@ fn dml_and_alter_table_sign_every_storage_request() {
         ),
         ("ALTER TABLE lake.db.t ADD COLUMN extra INT", vec![1, 2, 3]),
         (
-            "ALTER TABLE lake.db.t SET TBLPROPERTIES ('owner' = 'me')",
+            "ALTER TABLE lake.db.t SET TBLPROPERTIES ('team' = 'me')",
             vec![1, 2, 3],
         ),
     ] {
@@ -235,7 +235,7 @@ fn procedures_sign_every_storage_request() {
     s3.put("bucket/wh/db/t/data/orphan.parquet", vec![0]);
     s3.clear_seen();
     let orphans = "CALL lake.system.remove_orphan_files(table => 'db.t', \
-                   older_than => TIMESTAMP '9999-01-01 00:00:00')";
+                   older_than => TIMESTAMP '2026-11-20 00:00:00')";
     run(&s, orphans);
     assert!(!changes(&s3, orphans).is_empty());
     assert!(
@@ -257,7 +257,7 @@ fn a_listing_the_signer_refuses_names_the_signer() {
     let e = call(
         &s,
         "CALL lake.system.remove_orphan_files(table => 'db.t', \
-         older_than => TIMESTAMP '9999-01-01 00:00:00')",
+         older_than => TIMESTAMP '2026-11-20 00:00:00')",
     );
     assert!(e.to_string().contains("request signer"), "{e}");
     assert!(changes(&s3, "refused").is_empty());
@@ -268,7 +268,7 @@ fn a_listing_the_signer_refuses_names_the_signer() {
     );
 }
 
-/// A signer that lets the caller read only: the write fails, names the signer and commits nothing.
+/// A signer that lets the caller read only: the write fails, its cause names the signer, and nothing is committed.
 #[test]
 fn a_write_the_signer_refuses_commits_nothing() {
     let (s3, server, s) = signed(Signing {
@@ -276,7 +276,12 @@ fn a_write_the_signer_refuses_commits_nothing() {
         ..Signing::default()
     });
     let e = call(&s, "INSERT INTO lake.db.t VALUES (9, 'x')");
-    assert!(e.to_string().contains("request signer"), "{e}");
+    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed, "{e}");
+    // The reason of a failed write is for operators: it is the cause, not the client's message.
+    assert!(
+        e.causes().any(|c| c.to_string().contains("request signer")),
+        "{e:?}"
+    );
     assert!(changes(&s3, "refused").is_empty());
     assert_eq!(commits(&server), 0);
     assert_eq!(ids(&s), vec![1, 2, 3]);
@@ -298,10 +303,11 @@ fn a_retried_write_is_signed_again() {
 #[test]
 fn each_part_of_a_large_file_is_signed() {
     let (s3, server, s) = signed(Signing::default());
-    // 1.5 million random longs do not compress: 12 MB, over the 8 MiB part.
+    // One writer, and 1.5 million random longs do not compress: 12 MB in one file, over the 8 MiB part.
+    s.conf().set("krishiv.query.maxCores", "1").unwrap();
     run(
         &s,
-        "INSERT INTO lake.db.t SELECT /*+ COALESCE(1) */ xxhash64(id), CAST(NULL AS STRING) FROM range(1500000)",
+        "INSERT INTO lake.db.t SELECT xxhash64(id), CAST(NULL AS STRING) FROM range(1500000)",
     );
     let changed = changes(&s3, "multipart");
     let of = |method: &str, query: &str| {
