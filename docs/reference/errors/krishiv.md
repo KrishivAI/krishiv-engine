@@ -1044,22 +1044,6 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
-## KRISHIV_PARQUET_DECRYPTION_FAILED
-
-SQLSTATE `KD001`.
-
-~~~text
-The encrypted Parquet file could not be decrypted: <reason>.
-~~~
-
-## KRISHIV_PARQUET_KEY_UNAVAILABLE
-
-SQLSTATE `42704`.
-
-~~~text
-The encryption key <keyId> of a Parquet file is not available: <reason>.
-~~~
-
 ## KRISHIV_PIPELINE_AWAITING_OWNER
 
 SQLSTATE `55000`.
