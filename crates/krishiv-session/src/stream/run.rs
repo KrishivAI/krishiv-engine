@@ -23,7 +23,7 @@ use krishiv_memory::{SpillConfig, SpillManager, SystemClock};
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
-use krishiv_stream::coordinator::drive::SourceFacts;
+use krishiv_stream::coordinator::drive::{DriveEnd, SourceFacts};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
@@ -327,6 +327,10 @@ pub(super) async fn start(
         if let Some(flow) = flow {
             flow.ended();
         }
+        let ended = match ended {
+            Err(_) if launch.is_session_gone() => Ok(DriveEnd::Stopped),
+            ended => ended,
+        };
         if let Some(temp) = temp
             && ended.is_err()
             && started.get()
