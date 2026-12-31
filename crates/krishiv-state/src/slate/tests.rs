@@ -375,7 +375,7 @@ async fn a_long_range_delete_is_spread_over_epochs() {
         h.put(key(0, &format!("{i:02}")), Bytes::from_static(b"old"));
         h.put(key(1, &format!("{i:02}")), Bytes::from_static(b"kept"));
     }
-    let mut commit = async |h: &mut Box<dyn StateHandle>, epoch| {
+    let commit = async |h: &mut Box<dyn StateHandle>, epoch| {
         h.commit_epoch(EpochId(epoch))
             .await
             .unwrap_or_else(|e| panic!("{e}"))

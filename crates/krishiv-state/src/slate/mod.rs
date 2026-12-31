@@ -48,7 +48,7 @@ use ::slatedb::config::{
 use ::slatedb::db_cache::DbCache;
 use ::slatedb::{
     CloneSourceSpec, CloseReason, CompactorBuilder, Db, DbIterator, DbSnapshot, ErrorKind,
-    WriteBatch,
+    KeyValue, WriteBatch,
 };
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
