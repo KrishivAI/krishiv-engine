@@ -4722,8 +4722,15 @@ fn identity_follows_a_credential_url_but_not_its_password() {
         let value = krishiv_common::secret::OptionValue::from_user("url", url);
         table.source =
             krishiv_plan::ReadSource::connector("range", [("url".to_owned(), value)].into());
-        krishiv_plan_codec::identity(&plan_of(root)).unwrap()
+        krishiv_plan_codec::identity(&plan_of(root))
     };
+    // Redaction hides the bucket here: refused, never the bytes of another bucket.
+    for bucket in ["one", "two"] {
+        let err = of(&format!("s3://user:canary-value@{bucket}/dir@file")).unwrap_err();
+        assert!(err.to_string().contains("`url`"), "{err}");
+        assert!(!err.to_string().contains("canary-value"), "{err}");
+    }
+    let of = |url: &str| of(url).unwrap();
     let bytes = of("kafka://user:canary-value@one:9092/t");
     assert_eq!(bytes, of("kafka://user:rotated@one:9092/t"));
     assert_ne!(bytes, of("kafka://user:canary-value@two:9092/t"));
@@ -4866,4 +4873,30 @@ fn the_encoder_refuses_a_lookup_join_without_its_source() {
         encode(&plan_of(PhysNode::StreamLookupJoin(base))).unwrap_err(),
         CodecError::Unsupported("a lookup join without a relation or a source column".to_owned()),
     );
+}
+
+/// The place of an expression in the SQL text travels with a plan and is no part of its identity:
+/// an inlined SQL function gets another source id in the next process.
+#[test]
+fn identity_leaves_out_where_the_text_stood() {
+    use krishiv_plan::{Origin, SourceId, Span};
+    let of = |source: u32| {
+        let mut root = cases()
+            .into_iter()
+            .find(|(n, _)| n == "filter")
+            .unwrap()
+            .1
+            .root()
+            .clone();
+        let PhysNode::Filter { predicate, .. } = &mut root else {
+            panic!("not a filter");
+        };
+        let origin = Origin::sql(SourceId(source), Span::new(5, 9));
+        *predicate = std::sync::Arc::new((**predicate).clone().with_origin(origin));
+        plan_of(root)
+    };
+    let (one, two) = (of(3), of(4));
+    assert_ne!(encode(&one).unwrap(), encode(&two).unwrap());
+    let identity = krishiv_plan_codec::identity;
+    assert_eq!(identity(&one).unwrap(), identity(&two).unwrap());
 }

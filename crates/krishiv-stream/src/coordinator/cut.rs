@@ -82,6 +82,22 @@ impl Assignment {
         Ok(*task)
     }
 
+    /// Gives `split` to `task`, as the record of a replayed epoch says; another task's hold on it
+    /// ends.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `task` is not a live source task.
+    pub fn place(&mut self, split: &SourceSplit, task: TaskId) -> Result<(), KrishivError> {
+        if !self.tasks.contains_key(&task) {
+            return Err(internal(format!(
+                "split {split:?} was read by {task:?}, which is not a live source task"
+            )));
+        }
+        self.retire(split);
+        self.tasks.entry(task).or_default().insert(split.clone());
+        Ok(())
+    }
+
     /// Takes `split` away (it ended, R3's split end); its task keeps getting `StartEpoch`.
     pub fn retire(&mut self, split: &SourceSplit) {
         for splits in self.tasks.values_mut() {

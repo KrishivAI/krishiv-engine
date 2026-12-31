@@ -2,7 +2,7 @@
 //! The wire form of read and write options: plain text and secret references
 //! only (ADR 0038).
 
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretUrl, SecretValue, UrlPart};
 
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
@@ -23,6 +23,29 @@ pub(crate) fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
             "the option `{key}` is a URL with credentials (use a secret reference)"
         ))),
     }
+}
+
+/// A URL with credentials in [`crate::identity`] bytes: its `Display` keeps the
+/// location and redacts the credentials. Redaction hides everything up to the
+/// last `@`, so in `s3://user:password@bucket/a@b` the bucket too; that URL is
+/// refused, or another bucket would have the same bytes.
+pub(crate) fn identity_url(key: &str, url: &SecretUrl) -> Result<pb::OptionValue> {
+    for part in url.parts() {
+        match part {
+            // The parameters follow; a hidden value there holds no location.
+            UrlPart::Text(text) if text.contains(['?', '#']) => break,
+            UrlPart::Text(_) => {}
+            UrlPart::Secret(secret) if secret.expose_secret().contains('/') => {
+                return Err(CodecError::Unsupported(format!(
+                    "the location in the option `{key}` cannot be told from its credentials: write \
+                     `/` in the credentials as `%2F` and `@` in the path as `%40`, or give the \
+                     credentials in their own options"
+                )));
+            }
+            UrlPart::Secret(_) => {}
+        }
+    }
+    option(key, &OptionValue::Plain(url.to_string()))
 }
 
 /// A plan carries plain text and `secret(scope, key)` references only.

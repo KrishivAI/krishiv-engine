@@ -14,7 +14,7 @@ use krishiv_common::config::{SparkDefault, spark_default};
 use krishiv_types::stream::{
     DurableRef, EpochContext, EpochId, EpochRecord, MarkTarget, ProfileKind, RecordId,
     RecordReplay, ReplayFacts, SinkFacts, SinkId, SourceEntry, SourceId, SourceOffset, SourceSplit,
-    SplitId, StaticVersion, WatermarkView,
+    SplitId, StaticVersion, TaskId, WatermarkView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ use crate::checkpoint_file::{self, CheckpointFileError, Decoded, RawFile, Writer
 use crate::source_ids::check_sources;
 
 /// The record format version this build writes; it reads this one and the one before (ADR 0026).
-/// Version 2 added `replay` (the record's id and what its replay depends on).
+/// Version 2 added `replay` (the record's id, what its replay depends on and each split's task).
 pub const RECORD_FORMAT_VERSION: u16 = 2;
 /// The oldest record format version this build reads.
 pub const RECORD_MIN_FORMAT_VERSION: u16 = 1;
@@ -342,6 +342,17 @@ mod wire {
         fingerprint: String,
         stages: Vec<u32>,
         sinks: Vec<SinkFactsJson>,
+        owners: Vec<OwnerJson>,
+    }
+
+    /// The source task that reads one split.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OwnerJson {
+        source: u32,
+        split: String,
+        fragment: u32,
+        partition: u32,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -378,6 +389,16 @@ mod wire {
                         }),
                     })
                     .collect(),
+                owners: r
+                    .owners
+                    .iter()
+                    .map(|(s, t)| OwnerJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        fragment: t.fragment,
+                        partition: t.partition,
+                    })
+                    .collect(),
             }
         }
 
@@ -407,6 +428,21 @@ mod wire {
                         }),
                     )?,
                 },
+                owners: unique(
+                    "owners",
+                    self.owners.into_iter().map(|o| {
+                        Ok((
+                            SourceSplit {
+                                source: SourceId(o.source),
+                                split: SplitId::new(&o.split),
+                            },
+                            TaskId {
+                                fragment: o.fragment,
+                                partition: o.partition,
+                            },
+                        ))
+                    }),
+                )?,
             })
         }
     }

@@ -137,13 +137,14 @@ pub struct LoopConfig {
 }
 
 impl LoopConfig {
-    /// The replay facts of one new record, under a random record id: two records of one epoch
-    /// number, written by two generations, never share an id.
+    /// The replay facts of one new record, still without its splits' tasks, under a random record
+    /// id: two records of one epoch number, written by two generations, never share an id.
     #[must_use]
     pub fn new_record_replay(&self) -> Option<RecordReplay> {
         self.replay.as_ref().map(|facts| RecordReplay {
             id: RecordId(uuid::Uuid::new_v4().as_u128()),
             facts: facts.clone(),
+            owners: BTreeMap::new(),
         })
     }
 }
@@ -806,6 +807,22 @@ impl<'a> EpochBatchedLoop<'a> {
         self.core.source_committed(epoch).await
     }
 
+    /// Gives every split of `ends` that no live task reads to one.
+    fn assign_all(&mut self, ends: &Offsets) -> Result<(), KrishivError> {
+        for split in ends.keys() {
+            if self.core.assignment.owner(split).is_none() {
+                let _task = self.core.assignment.assign(split.clone())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The task that reads each split of `ends`.
+    fn owners_of(&self, ends: &Offsets) -> BTreeMap<SourceSplit, TaskId> {
+        let owner = |s: &SourceSplit| Some((s.clone(), self.core.assignment.owner(s)?));
+        ends.keys().filter_map(owner).collect()
+    }
+
     async fn epoch(
         &mut self,
         batch_timestamp_us: i64,
@@ -817,7 +834,7 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         // A restart's pending record is replayed as it is (R2: no start asked again, no new cut,
         // its batch timestamp and watermark kept); otherwise the epoch is cut now.
-        let (record, written) = match self.replay.pop_front() {
+        let (mut record, written) = match self.replay.pop_front() {
             Some(record) => (record, true),
             None => match self.cut(epoch, batch_timestamp_us, operators).await? {
                 Ok(record) => (record, false),
@@ -841,7 +858,23 @@ impl<'a> EpochBatchedLoop<'a> {
         // prepare them at the next checkpoint barrier.
         let checkpoint = record.checkpoint && self.b_max.is_none_or(|b| epoch > b);
         self.core.tracker.open(epoch, checkpoint)?;
+        // Before the record is written, which keeps who reads what; a replay repeats it.
+        if written && let Some(replay) = &record.replay {
+            for split in ends.keys() {
+                let task = replay.owners.get(split).ok_or_else(|| {
+                    internal(format!(
+                        "epoch {} record has no task for split {split:?}",
+                        epoch.0
+                    ))
+                })?;
+                self.core.assignment.place(split, *task)?;
+            }
+        }
+        self.assign_all(&ends)?;
         if !written {
+            if let Some(replay) = &mut record.replay {
+                replay.owners = self.owners_of(&ends);
+            }
             // R1: the record, created once.
             let header = RecordHeader::new(self.core.config.start_slot, self.prev_epoch);
             let bytes = encode_record(&record, &header, self.core.config.writer)
@@ -856,11 +889,16 @@ impl<'a> EpochBatchedLoop<'a> {
                 return Ok(EpochOutcome::Cancelled);
             };
         }
-        // R3: every live source task gets `StartEpoch`, its units in split order.
-        for split in ends.keys() {
-            if self.core.assignment.owner(split).is_none() {
-                let _task = self.core.assignment.assign(split.clone())?;
-            }
+        // R3: every live source task gets `StartEpoch`, its units in split order. A task that ended
+        // during the write left its splits.
+        self.assign_all(&ends)?;
+        if let Some(replay) = &record.replay
+            && replay.owners != self.owners_of(&ends)
+        {
+            return Err(internal(format!(
+                "a source task ended while the record of epoch {} was written",
+                epoch.0
+            )));
         }
         let context = Arc::new(record.context);
         let io = self.core.io;
