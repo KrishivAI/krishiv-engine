@@ -138,6 +138,7 @@ impl Session {
             // Per session, as Spark's `spark.udf.register`: a new session does
             // not see another's Python UDFs.
             python_udfs: crate::python_udfs::PythonUdfLibrary::new(),
+            wasm_udfs: crate::wasm_udfs::WasmUdfLibrary::default(),
             python_runtime: None,
             sql_functions: SqlFunctions::default(),
             relations: RelationStore::new(),
@@ -207,14 +208,18 @@ impl Session {
         });
         let udfs = seed.udfs;
         let python_udfs = Arc::new(seed.python_udfs);
+        let wasm_udfs = Arc::new(seed.wasm_udfs);
         let base_functions = parts.functions;
         let functions = match base_functions.clone() {
             Some(f) => Arc::new(
                 SessionFunctions::with_registry(f, Arc::clone(&udfs))
-                    .with_python(Arc::clone(&python_udfs)),
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
             None => Arc::new(
-                SessionFunctions::new(Arc::clone(&udfs)).with_python(Arc::clone(&python_udfs)),
+                SessionFunctions::new(Arc::clone(&udfs))
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
         };
         let session = Self::of_state(Arc::new(SessionState {
@@ -235,6 +240,7 @@ impl Session {
             base_functions,
             udfs,
             python_udfs,
+            wasm_udfs,
             python_runtime: Mutex::new(seed.python_runtime),
             persisted_functions: Mutex::new(None),
             connectors: Arc::new(seed.connectors),
@@ -874,6 +880,12 @@ impl Session {
             } else {
                 state.python_udfs.copy()
             },
+            // WebAssembly and JavaScript functions are user code too.
+            wasm_udfs: if read_only {
+                crate::wasm_udfs::WasmUdfLibrary::default()
+            } else {
+                state.wasm_udfs.copy()
+            },
             python_runtime,
             sql_functions,
             // Shared: the copied memory tables hold their leases in this
@@ -1494,6 +1506,7 @@ struct Seed {
     variables: SessionVariables,
     udfs: Arc<UdfLibrary>,
     python_udfs: crate::python_udfs::PythonUdfLibrary,
+    wasm_udfs: crate::wasm_udfs::WasmUdfLibrary,
     python_runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     sql_functions: SqlFunctions,
     relations: Arc<RelationStore>,

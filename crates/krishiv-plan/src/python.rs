@@ -82,9 +82,9 @@ pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
             },
             Node::Expr(e) => match &e.node {
                 ExprNode::Resolved(ResolvedExpr::Function(f)) => match &f.id {
-                    FunctionId::Udf { name, .. } | FunctionId::PythonUdf { name, .. } => {
-                        Some(name.as_str())
-                    }
+                    FunctionId::Udf { name, .. }
+                    | FunctionId::PythonUdf { name, .. }
+                    | FunctionId::WasmUdf { name, .. } => Some(name.as_str()),
                     FunctionId::Builtin(_) | FunctionId::Registry { .. } => None,
                 },
                 _ => None,
