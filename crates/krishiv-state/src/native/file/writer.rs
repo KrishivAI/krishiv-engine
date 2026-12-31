@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::block::BlockBuilder;
+use super::block::{self, BlockBuilder, MAX_COMPRESSED_BODY};
 use super::cuts::CutsBuilder;
 use super::index::{BlockAt, CutsAt, FilterAt, Index};
 use super::{CURRENT_VERSION, Footer, FormatError, KNOWN_FEATURES, filter, header};
@@ -33,14 +33,15 @@ struct Chunks {
 }
 
 impl Chunks {
-    fn push(&mut self, bytes: Vec<u8>) {
+    fn push(&mut self, bytes: impl Into<Bytes>) {
+        let bytes = bytes.into();
         self.len += bytes.len() as u64;
         if self.open.len() + bytes.len() > CHUNK_BYTES {
             self.end_chunk();
         }
         if bytes.len() >= CHUNK_BYTES / 4 {
             self.end_chunk();
-            self.done.push(Bytes::from(bytes));
+            self.done.push(bytes);
         } else {
             self.open.extend_from_slice(&bytes);
         }
@@ -103,6 +104,8 @@ pub(crate) struct FileWriter {
     cuts: CutsBuilder,
     /// Bytes of filter parts and index entries.
     side_bytes: usize,
+    /// The index entries among them.
+    index_bytes: usize,
     rows: u64,
     deletes: u64,
     largest_block: u32,
@@ -133,24 +136,30 @@ impl FileWriter {
         self.side_bytes + self.cuts.bytes() + 8 * self.hashes.len()
     }
 
+    /// The bytes of the index entries of blocks, about.
+    pub(crate) const fn index_bytes(&self) -> usize {
+        self.index_bytes
+    }
+
     /// Adds a range delete.
     pub(crate) fn add_cut(&mut self, cut: &Cut) {
         self.cuts.add(cut);
     }
 
-    /// Adds a row; its full key must be above the last one.
-    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), FormatError> {
+    /// Adds a row; its full key must be above the last one. A large value is kept as it is, not copied.
+    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&Bytes>) -> Result<(), FormatError> {
         let (Some(slot), Some(user)) = (slot_of(key), key.get(KEY_HEAD_BYTES..)) else {
             return Err(FormatError::Unsorted("a key without key group and slot"));
         };
         if self.rows > 0 && key <= &self.last_key[..] {
             return Err(FormatError::Unsorted("keys that do not ascend"));
         }
-        let row = key.len() + value.map_or(0, <[u8]>::len);
+        let row = key.len() + value.map_or(0, Bytes::len);
         if !self.block.is_empty() && self.block.body_bytes() + row > BLOCK_BYTES {
             self.end_block()?;
         }
         if self.block.is_empty() {
+            self.index_bytes += key.len() + INDEX_ENTRY_BYTES;
             self.side_bytes += key.len() + INDEX_ENTRY_BYTES;
             self.index.blocks.push(BlockAt {
                 first_key: Bytes::copy_from_slice(key),
@@ -158,8 +167,18 @@ impl FileWriter {
                 at: 0..0,
             });
         }
-        self.block.add(key, value)?;
         self.hashes.push(filter::key_hash(key));
+        match value.filter(|v| v.len() > MAX_COMPRESSED_BODY) {
+            Some(value) => {
+                let (before, behind, body) = block::around(key, value)?;
+                let from = self.out.len;
+                self.out.push(before);
+                self.out.push(value.clone());
+                self.out.push(behind);
+                self.block_added(from, body);
+            }
+            None => self.block.add(key, value.map(|v| &v[..]))?,
+        }
         self.rows += 1;
         self.deletes += u64::from(value.is_none());
         self.last_key.clear();
@@ -173,17 +192,22 @@ impl FileWriter {
 
     fn end_block(&mut self) -> Result<(), FormatError> {
         let (stored, body) = self.block.finish()?;
-        self.largest_block = self.largest_block.max(body);
-        self.filter_rows_bytes += body as usize;
         let from = self.out.len;
         self.out.push(stored);
+        self.block_added(from, body);
+        Ok(())
+    }
+
+    /// Notes the block that starts at `from` and is the last of `out`.
+    fn block_added(&mut self, from: u64, body: u32) {
+        self.largest_block = self.largest_block.max(body);
+        self.filter_rows_bytes += body as usize;
         if let Some(block) = self.index.blocks.last_mut() {
             block.at = from..self.out.len;
         }
         if self.filter_rows_bytes >= FILTER_ROWS_BYTES {
             self.end_filter();
         }
-        Ok(())
     }
 
     fn end_filter(&mut self) {
@@ -351,7 +375,7 @@ mod tests {
         // One row far above the size of a block.
         rows.push((key(5, 1, b"big"), Some(Bytes::from(vec![9u8; 3 << 20]))));
         for (k, v) in &rows {
-            writer.add_row(k, v.as_deref()).unwrap();
+            writer.add_row(k, v.as_ref()).unwrap();
         }
         let cut = Cut {
             slot: StateSlot(2),

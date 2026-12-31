@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use krishiv_common::error::{CannotLoadStateStoreUnexpectedVersion, KrishivError};
 
+use super::budget::Stop;
 use super::file::reader::AHEAD_BYTES;
 use super::files::StoreError;
 use super::read::{Reader, permit};
@@ -16,8 +17,9 @@ use crate::backend::internal;
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// Files checked at a time: half of the requests, so that a check in the background leaves the rest to the readers.
-/// Each holds about three times [`AHEAD_BYTES`] at most.
 const MAX_FILES: usize = 8;
+/// What one of them takes at most, about: three times [`AHEAD_BYTES`] and the index.
+const FILE_BYTES: usize = 7 << 20;
 
 impl From<StoreError> for VerifyError {
     fn from(e: StoreError) -> Self {
@@ -82,19 +84,43 @@ pub(crate) async fn verify(
             files.push(entry);
         }
     }
-    check_all(reader, files, depth, MAX_FILES).await?;
-    check_all(reader, large, depth, 1).await
+    let mut charge = reader.budget().charge();
+    if files.len() > 1 && charge.grow(FILE_BYTES * files.len().min(MAX_FILES)).is_ok() {
+        check_all(reader, files, depth).await?;
+    } else {
+        check_alone(reader, files, depth).await?;
+    }
+    drop(charge);
+    check_alone(reader, large, depth).await
+}
+
+/// Checks file by file in the reserve of the narrow reads, which get it in between.
+async fn check_alone(
+    reader: &Reader,
+    entries: Vec<Arc<FileEntry>>,
+    depth: VerifyDepth,
+) -> Result<(), StoreError> {
+    let budget = reader.budget();
+    for entry in entries {
+        let _reserve = budget.narrow().await;
+        let mut largest = budget.must(FILE_BYTES);
+        if depth == VerifyDepth::Full {
+            let bytes = usize::try_from(entry.largest_block).unwrap_or(usize::MAX);
+            largest.grow(bytes).map_err(Stop::from)?;
+        }
+        check_file(reader, &entry, depth).await?;
+    }
+    Ok(())
 }
 
 async fn check_all(
     reader: &Reader,
     entries: Vec<Arc<FileEntry>>,
     depth: VerifyDepth,
-    at_once: usize,
 ) -> Result<(), StoreError> {
     stream::iter(entries)
         .map(|entry| async move { check_file(reader, &entry, depth).await })
-        .buffered(at_once)
+        .buffered(MAX_FILES)
         .try_collect()
         .await
 }

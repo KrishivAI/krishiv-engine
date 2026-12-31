@@ -233,6 +233,23 @@ mod tests {
     }
 
     #[test]
+    fn only_a_cut_without_an_end_hides_all_up_to_the_next_head() {
+        let cut = |to: Option<&'static [u8]>| Cut {
+            slot: StateSlot(0),
+            groups: 0..4,
+            from: Bytes::new(),
+            to: to.map(Bytes::from_static),
+            at: CutStamp::Fixed(at(5)),
+        };
+        let key = |group, slot| encode_key(KeyGroup::new(group).unwrap(), StateSlot(slot), b"");
+        let hides =
+            |to, next: &[u8]| CutIndex::new(vec![cut(to)]).hides(&key(1, 0), next, false, at(4));
+        assert!(hides(None, &key(1, 1)));
+        assert!(!hides(None, &key(2, 0)), "the slots between them");
+        assert!(!hides(Some(b"\xff\xff"), &key(1, 1)));
+    }
+
+    #[test]
     fn a_cut_is_limited_to_the_valid_part_of_its_file() {
         let cut = Cut {
             slot: StateSlot(1),

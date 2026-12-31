@@ -50,7 +50,10 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
   reader, blocks, filter and index; `output.rs`: rows to files of a limited size; `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
-  and merges; `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge; `cuts.rs`: which
+  and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
+  two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
+  `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge, which without memory gives its
+  inputs back a level higher, under their names; `cuts.rs`: which
   rows the range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so
   the cuts of a file are cached without it. `verify.rs`: the check of all files before a start, and `Pins`, the files in
   use, which nobody may delete. `model.rs`: all of it against a `BTreeMap`, with late merges and rescales.

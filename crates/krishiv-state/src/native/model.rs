@@ -14,6 +14,7 @@ use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
 use proptest::prelude::*;
 
+use super::budget::{Budget, RESERVED, Sizes};
 use super::cache::Cache;
 use super::cuts::{split, stamp};
 use super::data::Data;
@@ -117,6 +118,8 @@ struct World {
     part: u32,
     fill: u8,
     merges: usize,
+    /// Keys of a lookup: with a full pool their values must have room.
+    lookup: usize,
 }
 
 fn meet(a: &Range<u32>, b: &Range<u32>) -> Range<u32> {
@@ -149,15 +152,31 @@ fn valid_of(slots: &[BTreeSet<u32>]) -> Valid {
 
 impl World {
     fn new() -> Self {
+        Self::with(1 << 30, Sizes::default(), usize::MAX)
+    }
+
+    /// With room for a few files and one or two large rows besides the reserves.
+    fn tight() -> Self {
+        let sizes = Sizes {
+            batch: 3_000,
+            inputs: 12_000,
+        };
+        Self::with(RESERVED + 60_000, sizes, 2)
+    }
+
+    fn with(pool_bytes: usize, sizes: Sizes, lookup: usize) -> Self {
         let files = Arc::new(MemFiles::default());
         let pool = TreePool::new(&MemoryConfig {
-            limit: Some(1 << 30),
+            limit: Some(pool_bytes),
+            quantum: 1,
+            spill_scratch_reserve: 0,
             ..MemoryConfig::default()
         });
         let cache = Arc::new(Cache::new(pool, 300_000));
         let limits = OutputLimits {
             rows: 25_000,
             side: 3_000,
+            merged_rows: 25_000,
         };
         let next = AtomicU32::new(0);
         let names: NextName =
@@ -168,7 +187,11 @@ impl World {
             cuts: Arc::from([]),
         };
         Self {
-            data: Data::new(Arc::<MemFiles>::clone(&files), cache, limits),
+            data: Data::new(
+                Arc::<MemFiles>::clone(&files),
+                Budget::with_sizes(cache, sizes).unwrap(),
+                limits,
+            ),
             files,
             names,
             workers: vec![Worker {
@@ -181,6 +204,7 @@ impl World {
             part: 0,
             fill: 0,
             merges: 0,
+            lookup,
         }
     }
 
@@ -389,9 +413,11 @@ impl World {
                 .collect();
             for step in [1, 7] {
                 let keys: Vec<&[u8]> = keys.iter().step_by(step).map(|k| &k[..]).collect();
-                let found = block_on(self.data.get(&worker.version, &keys)).unwrap();
-                for (key, found) in keys.iter().zip(&found) {
-                    assert_eq!(found.as_ref(), self.rows.get(*key), "{key:?}");
+                for keys in keys.chunks(self.lookup.min(keys.len())) {
+                    let found = block_on(self.data.get(&worker.version, keys)).unwrap();
+                    for (key, found) in keys.iter().zip(&found) {
+                        assert_eq!(found.as_ref(), self.rows.get(*key), "{key:?}");
+                    }
                 }
             }
             for (group, slot) in slots() {
@@ -425,26 +451,48 @@ impl World {
     }
 }
 
+/// Runs `steps`, comparing all answers after each.
+fn compare(mut world: World, steps: &[Step]) -> Result<(), TestCaseError> {
+    for step in steps {
+        world.run(step);
+        world.check();
+    }
+    // A run alone only moves up; what several runs become holds nothing that was replaced or deleted.
+    let runs = |w: &Worker| {
+        w.version
+            .files
+            .iter()
+            .map(|f| f.at)
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    let merged: Vec<bool> = world.workers.iter().map(|w| runs(w) > 1).collect();
+    world.run(&Step::All);
+    world.check();
+    world.check_files();
+    for (worker, _) in world
+        .workers
+        .iter()
+        .zip(merged)
+        .filter(|(_, merged)| *merged)
+    {
+        let own = |key: &&Bytes| worker.groups.contains(&split(key).unwrap().0.0);
+        let stored: u64 = worker.version.files.iter().map(|f| f.rows).sum();
+        prop_assert_eq!(stored, world.rows.keys().filter(own).count() as u64);
+        prop_assert!(worker.version.files.iter().all(|f| f.cuts == 0));
+    }
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn files_answer_like_a_map(steps in proptest::collection::vec(step(), 1..24)) {
-        let mut world = World::new();
-        for step in &steps {
-            world.run(step);
-            world.check();
-        }
-        // A run alone only moves up; what several runs become holds nothing that was replaced or deleted.
-        let runs = |w: &Worker| w.version.files.iter().map(|f| f.at).collect::<BTreeSet<_>>().len();
-        let merged: Vec<bool> = world.workers.iter().map(|w| runs(w) > 1).collect();
-        world.run(&Step::All);
-        world.check();
-        world.check_files();
-        for (worker, _) in world.workers.iter().zip(merged).filter(|(_, merged)| *merged) {
-            let own = |key: &&Bytes| worker.groups.contains(&split(key).unwrap().0.0);
-            let stored: u64 = worker.version.files.iter().map(|f| f.rows).sum();
-            prop_assert_eq!(stored, world.rows.keys().filter(own).count() as u64);
-            prop_assert!(worker.version.files.iter().all(|f| f.cuts == 0));
-        }
+        compare(World::new(), &steps)?;
+    }
+
+    #[test]
+    fn files_answer_like_a_map_with_a_full_pool(steps in proptest::collection::vec(step(), 1..24)) {
+        compare(World::tight(), &steps)?;
     }
 }
 

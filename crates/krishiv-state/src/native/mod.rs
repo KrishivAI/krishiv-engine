@@ -3,6 +3,11 @@
 //! through one store, whose data files hold the rows of many handles and whose one manifest an epoch makes the
 //! epoch durable. Under construction: no setting selects it yet.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "under construction: lane C will use it")
+)]
+pub(crate) mod budget;
 #[expect(dead_code, reason = "under construction: `verify` will use the rest")]
 pub(crate) mod cache;
 #[cfg_attr(
@@ -22,6 +27,7 @@ pub mod files;
 pub(crate) mod merge;
 #[cfg(test)]
 mod model;
+mod narrow;
 #[cfg_attr(
     not(test),
     expect(

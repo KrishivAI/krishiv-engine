@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::block::Block;
+use super::block::{Block, MAX_COMPRESSED_BODY};
 use super::index::{CutsAt, Index};
 use super::{Footer, FormatError, HEADER_BYTES, TAIL_BYTES, check_header, cuts, filter};
 use crate::backend::internal;
@@ -129,8 +129,16 @@ impl DataFile {
         self.index.block_of(key)
     }
 
-    /// The blocks that may have keys of `[from, to)`.
-    pub(crate) fn blocks_in(&self, from: &[u8], to: &[u8]) -> Range<usize> {
+    /// The memory that walking the rows takes, about: a block as stored and decoded (each less than twice the block
+    /// size, except for a large row) and copies of its longest key.
+    pub(crate) fn walk_bytes(&self) -> usize {
+        // A key above the block size makes its row a block, whose first key it is.
+        let longest = self.index.blocks.iter().map(|b| b.first_key.len()).max();
+        (64 << 10) + 3 * longest.unwrap_or_default()
+    }
+
+    /// The blocks that may have keys of `[from, to)`, or of all from `from` on.
+    pub(crate) fn blocks_in(&self, from: &[u8], to: Option<&[u8]>) -> Range<usize> {
         self.index.blocks_in(from, to)
     }
 
@@ -177,6 +185,16 @@ impl DataFile {
             return Err(of(FormatError::damaged("a block", why)));
         }
         Ok(block)
+    }
+
+    /// Block `n`, which is a large row, to be read on its own.
+    pub(crate) fn large_row(&self, n: usize) -> Option<LargeRow> {
+        let block = self.index.blocks.get(n).filter(|b| b.large)?;
+        Some(LargeRow {
+            file: Arc::clone(&self.name),
+            at: block.at.clone(),
+            largest: self.footer.largest_block,
+        })
     }
 
     /// Checks the stored bytes of a filter part.
@@ -261,6 +279,48 @@ impl DataFile {
             Ok(())
         } else {
             Err(damaged("its rows or cuts differ from its footer or index"))
+        }
+    }
+}
+
+/// Where a row larger than a block is. It does not keep the file open.
+#[derive(Debug, Clone)]
+pub(crate) struct LargeRow {
+    pub(crate) file: Arc<str>,
+    pub(crate) at: Range<u64>,
+    largest: u32,
+}
+
+impl LargeRow {
+    /// The memory that reading it takes: the stored bytes, and the decoded ones if they may be compressed.
+    pub(crate) fn bytes(&self) -> usize {
+        let of = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let stored = of(self.at.end.saturating_sub(self.at.start));
+        let decoded = of(self.largest.into()).min(MAX_COMPRESSED_BODY);
+        if stored > MAX_COMPRESSED_BODY {
+            stored
+        } else {
+            stored + decoded
+        }
+    }
+
+    /// Checks and decodes the stored bytes of the row.
+    pub(crate) fn open(&self, stored: &Bytes) -> Result<Block, StoreError> {
+        Block::open(stored, self.largest).map_err(|e| e.of(&self.file))
+    }
+
+    /// The value in `block`, `None` for a delete mark. The row must be its only one and have `key`.
+    pub(crate) fn value(&self, block: &Block, key: &[u8]) -> Result<Option<Bytes>, StoreError> {
+        let of = |e: FormatError| e.of(&self.file);
+        let mut cursor = block.cursor();
+        let value = cursor.advance().map_err(of)?;
+        let value = value.filter(|(found, _)| *found == key).map(|(_, v)| v);
+        match (value, cursor.advance().map_err(of)?) {
+            (Some(value), None) => Ok(value),
+            _ => {
+                let why = "it is not the one row the index says";
+                Err(of(FormatError::damaged("a block", why)))
+            }
         }
     }
 }
@@ -377,8 +437,8 @@ mod tests {
     fn sample(rows: u32, value: usize) -> (MemFiles, FileEntry) {
         let mut writer = FileWriter::new();
         for i in 0..rows {
-            let value = vec![i.to_le_bytes()[0]; value];
-            let value = (i % 7 != 0).then_some(&value[..]);
+            let value = Bytes::from(vec![i.to_le_bytes()[0]; value]);
+            let value = (i % 7 != 0).then_some(&value);
             writer.add_row(&key(i), value).unwrap();
         }
         writer.add_cut(&cut(CutStamp::OfFile { part: 3 }));

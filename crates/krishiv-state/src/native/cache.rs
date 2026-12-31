@@ -139,6 +139,21 @@ impl Cache {
         Some(entry.part.clone())
     }
 
+    pub(super) fn pool(&self) -> &Arc<dyn MemoryPool> {
+        &self.pool
+    }
+
+    /// Returns `bytes` to the pool, if the cache has as many, and drops the parts not used for longest for that.
+    pub(super) fn give_back(&self, bytes: usize) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(rest) = inner.reservation.size().checked_sub(bytes) else {
+            return false;
+        };
+        inner.evict_until(rest);
+        inner.reservation.shrink(bytes);
+        true
+    }
+
     /// Keeps `part`, if the memory for it can be had.
     pub(crate) fn put(&self, file: &Arc<str>, at: u64, part: Part) {
         let bytes = part.bytes();

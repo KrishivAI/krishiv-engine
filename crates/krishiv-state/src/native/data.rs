@@ -9,11 +9,12 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt, TryFutureExt};
 use futures::stream::{self, BoxStream, StreamExt};
 
-use super::cache::Cache;
+use super::budget::Budget;
 use super::files::{StateFiles, StoreError};
 use super::merge;
 use super::output::{self, OutputLimits};
 use super::read::Reader;
+use super::rows::Value;
 use super::types::{DataFiles, FileEntry, Fragment, MergeJob, NextName, Stamp, Version};
 use super::verify;
 use crate::verify::VerifyDepth;
@@ -26,9 +27,14 @@ pub(crate) struct Data {
 }
 
 impl Data {
-    pub(crate) fn new(files: Arc<dyn StateFiles>, cache: Arc<Cache>, limits: OutputLimits) -> Self {
+    /// `budget` is the store's own and has its block cache.
+    pub(crate) fn new(
+        files: Arc<dyn StateFiles>,
+        budget: Arc<Budget>,
+        limits: OutputLimits,
+    ) -> Self {
         Self {
-            reader: Reader::new(files, cache),
+            reader: Reader::new(files, budget),
             limits,
         }
     }
@@ -70,16 +76,15 @@ impl DataFiles for Data {
         let rows = async move {
             let rows = self.reader.scan(&version, range).await?;
             Ok(stream::try_unfold(rows, |mut rows| async move {
-                loop {
-                    match rows.next().await? {
-                        Some((key, Some(value))) => {
-                            let row = (Bytes::copy_from_slice(key), value);
-                            return Ok(Some((row, rows)));
-                        }
-                        Some((_, None)) => {}
-                        None => return Ok(None),
+                while let Some(value) = rows.next().await? {
+                    if !matches!(value, Value::Deleted)
+                        && let Some(value) = rows.value(value).await?
+                    {
+                        let row = (Bytes::copy_from_slice(rows.key()), value);
+                        return Ok(Some((row, rows)));
                     }
                 }
+                Ok(None)
             }))
         };
         rows.try_flatten_stream().boxed()

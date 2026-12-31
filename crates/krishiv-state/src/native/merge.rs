@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::cuts::{split, stamp};
+use super::budget::{Charge, Stop};
+use super::cuts::{CutIndex, split, stamp};
 use super::files::StoreError;
+use super::narrow::{Memory, Rows};
 use super::output::{OutputLimits, Outputs};
 use super::read::Reader;
-use super::rows::SortedRows;
+use super::rows::{Bounds, Value};
 use super::types::{Cut, FileEntry, MergeJob, NextName, SlotBounds, Stamp, Valid, Version};
 use crate::key::StateSlot;
 
@@ -27,6 +29,8 @@ const PRESSED: usize = 64;
 const TRIED: usize = 16;
 /// The most files with only cuts that a job takes along.
 const CUT_FILES: usize = 64;
+/// From this level on a merge without the memory it needs fails instead of moving its inputs up.
+const TOP: u8 = 32;
 
 fn ranges_meet<T: Ord>(a: &Range<T>, b: &Range<T>) -> bool {
     a.start < b.end && b.start < a.end
@@ -275,7 +279,8 @@ fn tidy(mut cuts: Vec<Cut>) -> Vec<Cut> {
 }
 
 /// Runs `job` ([`DataFiles::merge`](super::types::DataFiles::merge)). A job of one run only gives its files the new
-/// level: they keep their names and valid parts, and nothing is read.
+/// level: they keep their names and valid parts, and nothing is read. So does one whose cuts or largest row the pool
+/// has no memory for, because a seal may wait for the level to get empty. One merge of a store runs at a time.
 pub(crate) async fn merge(
     reader: &Reader,
     job: MergeJob,
@@ -286,18 +291,48 @@ pub(crate) async fn merge(
         return Ok(Vec::new());
     };
     if job.inputs.iter().all(|f| f.at == at && f.rows > 0) {
-        let moved = |f: &Arc<FileEntry>| FileEntry {
-            level: job.level,
-            ..FileEntry::clone(f)
-        };
-        return Ok(job.inputs.iter().map(moved).collect());
+        return Ok(moved_up(&job));
     }
+    match rewrite(reader, &job, at, names, limits).await {
+        Ok(files) => Ok(files),
+        Err(Stop::Memory(_)) if job.level < TOP && job.inputs.iter().any(|f| f.rows > 0) => {
+            Ok(moved_up(&job))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
 
-    let with_cuts = |files: &[Arc<FileEntry>]| {
-        let with_cuts = files.iter().filter(|f| f.cuts > 0);
-        with_cuts.cloned().collect::<Vec<_>>()
+fn moved_up(job: &MergeJob) -> Vec<FileEntry> {
+    let moved = |f: &Arc<FileEntry>| FileEntry {
+        level: job.level,
+        ..FileEntry::clone(f)
     };
-    let own = reader.cuts(with_cuts(&job.inputs), |_, _| true).await?;
+    job.inputs.iter().map(moved).collect()
+}
+
+/// Writes what is left of the inputs of `job`. Nothing is written yet when it stops for memory.
+async fn rewrite(
+    reader: &Reader,
+    job: &MergeJob,
+    at: Stamp,
+    names: &NextName,
+    mut limits: OutputLimits,
+) -> Result<Vec<FileEntry>, Stop> {
+    let budget = reader.budget();
+    let _reserve = budget.merge().await;
+    let bytes = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let mut more = budget.charge();
+    let extra = limits.merged_rows.saturating_sub(limits.rows);
+    if more.grow(bytes(extra)).is_ok() {
+        limits.rows = limits.merged_rows.max(limits.rows);
+    }
+    // A row larger than the area is alone in it.
+    let largest = job.inputs.iter().map(|f| f.largest_block).max();
+    let mut largest_row = budget.must(bytes(limits.rows));
+    largest_row.grow(bytes(largest.unwrap_or_default().into()))?;
+
+    let with_cuts = job.inputs.iter().filter(|f| f.cuts > 0).cloned();
+    let (own, _own_charge) = reader.cuts(with_cuts.collect(), |_, _| true).await?;
     let wanted = |slots: (StateSlot, StateSlot), groups: &Range<u32>| {
         (job.inputs.iter()).any(|f| {
             f.rows > 0
@@ -305,7 +340,7 @@ pub(crate) async fn merge(
                 && f.slots.iter().any(|b| b.from <= slots.1 && slots.0 <= b.to)
         })
     };
-    let mut cuts = reader.cuts(job.cut_files.clone(), wanted).await?;
+    let (mut cuts, cut_charge) = reader.cuts(job.cut_files.clone(), wanted).await?;
     cuts.extend(job.cuts.iter().cloned());
 
     let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
@@ -317,15 +352,26 @@ pub(crate) async fn merge(
     }
     cuts.extend(own);
 
+    let bounds = Bounds::merge(CutIndex::new(tidy(cuts)));
     let inputs = job.inputs.clone();
     let mut older = Older::new(&job.older);
-    let mut rows = Box::pin(SortedRows::merge(reader.clone(), inputs, tidy(cuts))).await?;
-    while let Some((key, value)) = rows.next().await? {
-        if value.is_some() || older.may_hold(key) {
-            out.row(key, value.as_deref()).await?;
+    // The area of the output has the room for a large row.
+    let memory = Memory {
+        large: Charge::fixed(usize::MAX),
+        cuts: cut_charge,
+    };
+    let charge = Charge::fixed(budget.sizes.inputs);
+    let mut rows = Box::pin(Rows::new(reader.clone(), inputs, bounds, charge, memory)).await?;
+    while let Some(value) = rows.next().await? {
+        if let Value::Large(row) = &value {
+            out.room_for(row.bytes()).await?;
+        }
+        let value = rows.value(value).await?;
+        if value.is_some() || older.may_hold(rows.key()) {
+            out.row(rows.key(), value.as_ref()).await?;
         }
     }
-    out.finish().await
+    Ok(out.finish().await?)
 }
 
 #[cfg(test)]

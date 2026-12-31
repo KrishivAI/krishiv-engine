@@ -8,6 +8,7 @@ use krishiv_types::stream::EpochId;
 
 use super::*;
 use crate::key::{StateSlot, encode_key};
+use crate::native::budget::Budget;
 use crate::native::cache::Cache;
 use crate::native::file::writer::FileWriter;
 use crate::native::testing::MemFiles;
@@ -19,7 +20,9 @@ fn file(files: &MemFiles, name: &str, rows: u32, value: usize) -> Arc<FileEntry>
     let mut writer = FileWriter::new();
     for i in 0..rows {
         let key = encode_key(KeyGroup::new(1).unwrap(), StateSlot(2), &i.to_be_bytes());
-        writer.add_row(&key, Some(&vec![7; value])).unwrap();
+        writer
+            .add_row(&key, Some(&Bytes::from(vec![7; value])))
+            .unwrap();
     }
     let built = writer.finish().unwrap();
     files.put(name, Bytes::from(built.chunks.concat()));
@@ -31,9 +34,12 @@ fn file(files: &MemFiles, name: &str, rows: u32, value: usize) -> Arc<FileEntry>
 }
 
 fn reader(files: &Arc<MemFiles>) -> Reader {
-    let pool = TreePool::new(&MemoryConfig::default());
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 30),
+        ..MemoryConfig::default()
+    });
     let cache = Arc::new(Cache::new(pool, 16 << 20));
-    Reader::new(Arc::<MemFiles>::clone(files), cache)
+    Reader::new(Arc::<MemFiles>::clone(files), Budget::new(cache).unwrap())
 }
 
 fn check(

@@ -9,6 +9,7 @@ use futures::stream::TryStreamExt;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
 
+use super::super::budget::Budget;
 use super::super::cache::Cache;
 use super::super::data::Data;
 use super::super::testing::MemFiles;
@@ -65,7 +66,7 @@ impl Store {
         Self {
             data: Data::new(
                 Arc::<MemFiles>::clone(&files),
-                Arc::new(Cache::new(pool, 8 << 20)),
+                Budget::new(Arc::new(Cache::new(pool, 8 << 20))).unwrap(),
                 OutputLimits::default(),
             ),
             files,
