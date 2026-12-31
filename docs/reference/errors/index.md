@@ -1872,6 +1872,7 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_refs_commit_state_unknown) | `40003` |
 | [`KRISHIV_IDEMPOTENCY_KEY_REUSED`](krishiv.md#krishiv_idempotency_key_reused) | `22023` |
 | [`KRISHIV_IMPERSONATION_DATA_ONLY`](krishiv.md#krishiv_impersonation_data_only) | `42501` |
+| [`KRISHIV_INGEST_CONNECTION_LOST`](krishiv.md#krishiv_ingest_connection_lost) | `08006` |
 | [`KRISHIV_INGEST_FENCED`](krishiv.md#krishiv_ingest_fenced) | `55000` |
 | [`KRISHIV_INGEST_HISTORY_GAP`](krishiv.md#krishiv_ingest_history_gap) | `55000` |
 | [`KRISHIV_INGEST_IDLE`](krishiv.md#krishiv_ingest_idle) | `HY008` |

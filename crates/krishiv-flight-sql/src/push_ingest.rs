@@ -23,8 +23,8 @@ use futures::future::{Either, select};
 use futures::stream::{self, Peekable, Stream};
 use futures::{StreamExt as _, TryStreamExt as _};
 use krishiv_common::error::{
-    KrishivError, KrishivIngestIdle, KrishivIngestInvalidMessage, KrishivIngestLimit,
-    KrishivIngestOffset, KrishivServerDraining, OperationCanceled,
+    KrishivError, KrishivIngestConnectionLost, KrishivIngestIdle, KrishivIngestInvalidMessage,
+    KrishivIngestLimit, KrishivIngestOffset, KrishivServerDraining, OperationCanceled,
 };
 use krishiv_connect_server::{Operation, SessionEntry, SessionOwner};
 use krishiv_session::auth::Authenticated;
@@ -188,6 +188,32 @@ struct Staged {
     bytes: u64,
 }
 
+/// Whether `e` is a failure of the connection and not of what the client sent.
+///
+/// tonic keeps the HTTP/2 or I/O error as the source of a status it made of one. Its own complaints
+/// about a message (too large, no protobuf, a bad frame) have no source.
+fn connection_lost(e: &FlightError) -> bool {
+    let FlightError::Tonic(status) = e else {
+        return false;
+    };
+    std::error::Error::source(status.as_ref()).is_some()
+        || matches!(
+            status.code(),
+            Code::Unavailable | Code::Unknown | Code::DeadlineExceeded | Code::Aborted
+        )
+}
+
+/// The engine's error for a stream that `status` ended: the connection was `lost`, or the client
+/// sent what the server cannot take. `None` for a client that went away, which cancelled the call.
+fn cause_of_break(stream: &str, status: &Status, lost: bool) -> Option<KrishivError> {
+    let (stream_id, reason) = (stream.to_owned(), status.message().to_owned());
+    match status.code() {
+        Code::Cancelled => None,
+        _ if lost => Some(KrishivIngestConnectionLost { stream_id, reason }.into()),
+        _ => Some(KrishivIngestInvalidMessage { stream_id, reason }.into()),
+    }
+}
+
 /// What a wait for the next message found.
 enum Wake {
     Message(Option<Result<DecodedFlightData, FlightError>>),
@@ -276,16 +302,15 @@ impl Source {
     /// `status` ends the stream because of what the client sent; its message goes to
     /// `system.ingest_streams` too.
     fn invalid(&mut self, status: Status) -> Status {
-        // A client that went away has cancelled the call.
-        if status.code() != Code::Cancelled {
-            self.cause = Some(
-                KrishivIngestInvalidMessage {
-                    stream_id: self.offsets.stream.clone(),
-                    reason: status.message().to_owned(),
-                }
-                .into(),
-            );
-        }
+        self.cause = cause_of_break(&self.offsets.stream, &status, false);
+        status
+    }
+
+    /// The stream broke: its connection was lost, or its bytes are no message.
+    fn broken(&mut self, e: FlightError) -> Status {
+        let lost = connection_lost(&e);
+        let status = broken_stream(e);
+        self.cause = cause_of_break(&self.offsets.stream, &status, lost);
         status
     }
 
@@ -320,9 +345,7 @@ impl Source {
     async fn read(&mut self, until: Instant) -> Result<Read, Status> {
         while self.ended.is_none() {
             let message = match self.wake(until).await {
-                Wake::Message(Some(message)) => {
-                    message.map_err(|e| self.invalid(broken_stream(e)))?
-                }
+                Wake::Message(Some(message)) => message.map_err(|e| self.broken(e))?,
                 Wake::Message(None) => {
                     self.ended = Some(End::Closed);
                     break;
@@ -688,6 +711,38 @@ mod tests {
         assert!(o.accept(at(Some(9), 12)).unwrap());
         // Accepted by this call, not held at its start: the client sent it twice.
         assert!(o.accept(at(Some(9), 12)).is_err());
+    }
+
+    #[test]
+    fn a_lost_connection_is_not_a_bad_message() {
+        let class = |e: FlightError| {
+            let lost = connection_lost(&e);
+            cause_of_break("s", &broken_stream(e), lost).map(|e| e.error_class())
+        };
+        let tonic = |status: Status| FlightError::Tonic(Box::new(status));
+        let reset = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let mut internal = Status::internal("h2 protocol error");
+        internal.set_source(Arc::new(reset()));
+        for lost in [
+            Status::unavailable("the peer is gone"),
+            Status::from_error(Box::new(reset())),
+            internal,
+        ] {
+            let found = class(tonic(lost.clone()));
+            assert_eq!(
+                found,
+                Some(ErrorClass::KrishivIngestConnectionLost),
+                "{lost:?}"
+            );
+        }
+        for bad in [
+            FlightError::DecodeError("no batch".to_owned()),
+            tonic(Status::out_of_range("the message is too large")),
+            tonic(Status::internal("failed to decode Protobuf message")),
+        ] {
+            assert_eq!(class(bad), Some(ErrorClass::KrishivIngestInvalidMessage));
+        }
+        assert_eq!(class(tonic(Status::cancelled("gone"))), None);
     }
 
     #[test]

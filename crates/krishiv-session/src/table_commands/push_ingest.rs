@@ -138,6 +138,8 @@ impl PushIngest {
         &mut self,
         batches: impl Stream<Item = Result<(RecordBatch, i64), KrishivError>> + Send + 'static,
     ) -> Result<u64, KrishivError> {
+        // Taken before any refusal: the other streams of the joined commit wait for it.
+        let member = self.member.take();
         if std::mem::replace(&mut self.ended, true) {
             return Err(crate::session::internal(
                 "a group for a push ingest stream that has ended".to_owned(),
@@ -157,10 +159,7 @@ impl PushIngest {
             over: self.call.watch(),
             record: Arc::clone(self.listed.record()),
         };
-        let member = self
-            .member
-            .take()
-            .unwrap_or_else(|| Member::alone(self.call.lane(), &self.session));
+        let member = member.unwrap_or_else(|| Member::alone(self.call.lane(), &self.session));
         let batches = Box::pin(batches);
         let written = self
             .session

@@ -228,12 +228,19 @@ mod handed_in {
 
     #[test]
     fn a_drain_takes_no_new_stream_or_group_and_commits_the_one_it_has() {
+        // The clock of the timeouts below: `block_on` here has none.
+        let clock = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let _entered = clock.enter();
         block_on(async {
             let (s, _dir) = table().await;
             let (mut a, mut b) = (open(&s, "a").await, open(&s, "b").await);
             let _clocks = (a.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
             let draining = ErrorClass::KrishivServerDraining;
-            let (landed, ()) = futures::join!(append(&mut a, 1), async {
+            let both = futures::future::join(append(&mut a, 1), async {
                 window_with_a_group(&s).await;
                 s.state.runtime.set_draining(true);
                 let refused = append(&mut b, 2).await.unwrap_err();
@@ -246,13 +253,27 @@ mod handed_in {
                 };
                 let refused = s.open_push(target, rows(), PushStart::New).await;
                 assert_eq!(refused.unwrap_err().error_class(), draining);
-                // The commit waits for `b` no longer.
-                drop(b);
             });
+            // The commit waits for `b` no longer, though its caller still holds the stream.
+            let (landed, ()) = tokio::time::timeout(Duration::from_secs(60), both)
+                .await
+                .unwrap();
             assert_eq!(landed.unwrap(), 1);
-            assert_eq!(append(&mut a, 3).await.unwrap_err().error_class(), draining);
             s.state.runtime.set_draining(false);
-            assert_eq!(ids(&s).await, [1]);
+            // Nor for a stream that has ended and joins again.
+            let _clocks = (a.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
+            let both = futures::future::join(append(&mut a, 2), async {
+                window_with_a_group(&s).await;
+                append(&mut b, 3).await.unwrap_err();
+            });
+            let (landed, ()) = tokio::time::timeout(Duration::from_secs(60), both)
+                .await
+                .unwrap();
+            assert_eq!(landed.unwrap(), 1);
+            s.state.runtime.set_draining(true);
+            assert_eq!(append(&mut a, 4).await.unwrap_err().error_class(), draining);
+            s.state.runtime.set_draining(false);
+            assert_eq!(ids(&s).await, [1, 2]);
         });
     }
 

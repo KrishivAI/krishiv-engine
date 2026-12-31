@@ -556,6 +556,14 @@ SQLSTATE `42501`.
 This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
+## KRISHIV_INGEST_CONNECTION_LOST
+
+SQLSTATE `08006`.
+
+~~~text
+The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers.
+~~~
+
 ## KRISHIV_INGEST_FENCED
 
 SQLSTATE `55000`.

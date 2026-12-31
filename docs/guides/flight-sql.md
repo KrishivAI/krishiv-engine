@@ -163,7 +163,8 @@ After any error, open the stream again and go on after `Opened.committed`.
   `KRISHIV_INGEST_FENCED`; across servers a commit fails with it when the table's offset is no longer the one its
   stream knows.
 - `system.ingest_streams` lists the open and recent streams with their offsets, rows and errors. A message the server
-  cannot take, such as a second schema, is `KRISHIV_INGEST_INVALID_MESSAGE` there. Names and messages are cut at 2 KiB.
+  cannot take, such as a second schema, is `KRISHIV_INGEST_INVALID_MESSAGE` there; a connection that broke is
+  `KRISHIV_INGEST_CONNECTION_LOST`. Names and messages are cut at 2 KiB.
 - A server that drains commits the group it holds and takes no new stream or group (`KRISHIV_SERVER_DRAINING`).
 - A batch without rows moves the offset on, but it is committed and answered only with the next rows.
 - A server that shuts down commits and answers the rows it has read, then ends the call with

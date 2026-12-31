@@ -423,6 +423,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_INGEST_CONNECTION_LOST" : {
+    "message" : [
+      "The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers."
+    ],
+    "sqlState" : "08006"
+  },
   "KRISHIV_INGEST_FENCED" : {
     "message" : [
       "Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers."
