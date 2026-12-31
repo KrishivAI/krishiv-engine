@@ -245,6 +245,23 @@ pub(super) async fn finish_at(
     }
 }
 
+/// Deletes every row in `ranges`, which are made as they are scanned and never held.
+pub(super) async fn delete_ranges(
+    db: &Db,
+    ranges: impl Iterator<Item = (Bytes, Bytes)>,
+    unflushed: &mut Unflushed,
+) -> Result<(), ::slatedb::Error> {
+    let mut all = stream::iter(ranges)
+        .map(|(from, to)| steps(db, from, to, DELETE_BATCH))
+        .flatten_unordered(DELETE_SCAN_CONCURRENCY);
+    while let Some(step) = all.try_next().await? {
+        if step.rows > 0 {
+            unflushed.write(db, step.deletes, step.rows).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn delete_rows(
     db: &Db,
     pending: &mut Pending,

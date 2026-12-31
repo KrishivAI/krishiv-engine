@@ -1122,8 +1122,8 @@ async fn grouped_delete_ranges_keep_their_place_among_puts() {
     assert_eq!(keys, vec![key(3, "new")]);
 }
 
-/// No compactor, no garbage collector (its first pass starts at the open and reads manifests) and no poll of the
-/// manifest, so that only the test's own reads reach the store.
+/// No compactor and no garbage collector, so that no other reads of data files reach the store. SlateDB still polls the
+/// manifest once right after the open, whatever the interval.
 fn no_background_reads(s: &mut Settings) {
     s.compactor_options = None;
     s.garbage_collector_options = None;

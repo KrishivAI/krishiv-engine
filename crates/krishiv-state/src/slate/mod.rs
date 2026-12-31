@@ -69,7 +69,7 @@ use uuid::Uuid;
 use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
-use self::pending::{Pending, delete_some, finish_at};
+use self::pending::{Pending, delete_ranges, delete_some, finish_at};
 pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
@@ -465,7 +465,7 @@ impl SlateDbBackend {
             snapshots.push_back((epoch, View { snap, hidden }));
         }
         let admin = Arc::new(self.admin(self.full(&rel)));
-        let mut handle = SlateDbHandle {
+        let handle = SlateDbHandle {
             db,
             admin,
             releasing: None,
@@ -473,6 +473,7 @@ impl SlateDbBackend {
             ns: ns.clone(),
             groups,
             slots: slots.clone(),
+            retire: restored.is_some(),
             snapshots,
             called: entered.into_iter().collect(),
             stored: None,
@@ -493,12 +494,6 @@ impl SlateDbBackend {
             broken: None,
             closed: false,
         };
-        // Deleted from the first commit on, as any other range.
-        if restored.is_some() {
-            for (from, to) in slots.retired_ranges(handle.groups.clone()) {
-                handle.push_range(from, to);
-            }
-        }
         Ok(Box::new(handle))
     }
 }
@@ -719,6 +714,9 @@ struct SlateDbHandle {
     ns: StateNamespace,
     groups: Range<u32>,
     slots: StateSlots,
+    /// Whether the first flush still has the rows of the retired slots to delete. There is a range per key
+    /// group and slot, so they are made as they are deleted, never buffered.
+    retire: bool,
     /// The snapshots that reads at the epochs of `called` need, oldest first, each with the epoch that stored it
     /// (the restored one with the checkpoint's).
     snapshots: VecDeque<(EpochId, View)>,
@@ -922,6 +920,12 @@ impl SlateDbHandle {
         let ops = std::mem::take(&mut self.buffer);
         self.buffered = 0;
         let applied = async {
+            if self.retire {
+                // At once and not as pending ranges: there can be millions. No live state writes to these slots.
+                let ranges = self.slots.retired_ranges(self.groups.clone());
+                delete_ranges(&self.db, ranges, &mut self.unflushed).await?;
+                self.retire = false;
+            }
             apply(&self.db, ops, &mut self.pending, &mut self.unflushed).await?;
             while !self.pending.fits() {
                 self.delete_some().await?;

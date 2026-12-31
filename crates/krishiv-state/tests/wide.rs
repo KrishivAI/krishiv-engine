@@ -17,7 +17,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_state::key::{KEY_HEAD_BYTES, slot_end, slot_start};
+use krishiv_state::key::{KEY_HEAD_BYTES, MAX_KEY_BYTES, slot_end, slot_start};
 use krishiv_state::wide::encode::{
     header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64, take_escaped,
 };
@@ -610,6 +610,32 @@ async fn barrier_reports_wide_and_hot_keys() {
         "counters reset per barrier"
     );
     assert_eq!(r.rows, 0);
+}
+
+/// The range that deletes the longest key ends one byte past what a key may have, and the next take starts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn expiry_index_takes_the_longest_key() -> Result<()> {
+    let rest = vec![0xff; MAX_KEY_BYTES - KEY_HEAD_BYTES - 8];
+    for (name, be) in backends() {
+        let mut x = Index::new(open(&*be, "longest", None).await, 0..1);
+        x.put(g0(), 1, &rest);
+        x.put(g0(), 2, b"b");
+        x.put(g0(), 3, b"kept");
+        x.commit_epoch(EpochId(1)).await?;
+        for want in [&rest[..], b"b"] {
+            let got = x.take_expired(2, 1).await?;
+            assert_eq!(got.len(), 1, "{name}");
+            assert_eq!(&got[0].rest[..], want, "{name}");
+        }
+        assert!(x.take_expired(2, 1).await?.is_empty(), "{name}");
+        let at = x.commit_epoch(EpochId(2)).await?;
+        drop(x);
+        let mut x = Index::new(open(&*be, "longest", Some(&at)).await, 0..1);
+        let left = x.take_expired(i64::MAX, 9).await?;
+        assert_eq!(left.len(), 1, "{name}");
+        assert_eq!(&left[0].rest[..], b"kept", "{name}");
+    }
+    Ok(())
 }
 
 /// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed

@@ -222,7 +222,19 @@ impl InvalidWrite {
                 key_bytes: key.len(),
                 namespace: format!("{ns:?}"),
             })
-        } else if !in_groups(key, groups) {
+        } else {
+            Self::check_place(key, groups, slots, ns)
+        }
+    }
+
+    /// Why `key` does not lie in one of `groups` and one of the live `slots`, if it does not.
+    fn check_place(
+        key: &[u8],
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        ns: &StateNamespace,
+    ) -> Option<Self> {
+        if !in_groups(key, groups) {
             Some(Self::Misplaced(format!(
                 "state write of a key outside key groups {groups:?} of {ns:?}"
             )))
@@ -238,7 +250,8 @@ impl InvalidWrite {
     }
 
     /// Why the handle cannot delete `[from, to)`, if it cannot: the range must stay in one live
-    /// slot of one of its key groups. An empty range is fine.
+    /// slot of one of its key groups. An empty range is fine. A bound is never stored, so it may be longer than
+    /// a key: the range that ends after the longest key ends one byte past [`MAX_KEY_BYTES`].
     pub(crate) fn check_range(
         from: &[u8],
         to: &[u8],
@@ -249,9 +262,9 @@ impl InvalidWrite {
         if from >= to {
             return None;
         }
-        let why = match Self::check(from, groups, slots, ns) {
+        let why = match Self::check_place(from, groups, slots, ns) {
             Some(Self::Misplaced(why)) => why,
-            Some(too_large) => return Some(too_large),
+            Some(other) => return Some(other),
             None => {
                 let end = key_group_of(from).zip(slot_of(from));
                 if end.is_some_and(|(g, s)| to <= &slot_end(g, s)[..]) {
