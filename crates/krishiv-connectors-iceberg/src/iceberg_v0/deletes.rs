@@ -93,8 +93,7 @@ impl FileSelections for DeleteSelections {
 /// # Errors
 /// The store's error for a delete file that is missing or unreadable;
 /// `KRISHIV_ICEBERG_INVALID_DELETES` for a corrupt DV or a negative or null
-/// position; `KRISHIV_UNSUPPORTED_FEATURE` for an Avro or ORC position
-/// delete file; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
+/// position; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
 pub(super) async fn load(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),

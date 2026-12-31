@@ -56,6 +56,7 @@ mod kind {
     pub(super) const STRUCT: u64 = 12;
     pub(super) const DECIMAL: u64 = 14;
     pub(super) const DATE: u64 = 15;
+    pub(super) const TIMESTAMP_INSTANT: u64 = 18;
 }
 
 type SignedInts<N> = RleV2Encoder<N, SignedEncoding>;
@@ -108,6 +109,15 @@ enum Values {
     Struct(Vec<ColumnWriter>),
 }
 
+/// Whose files these are: it decides the ORC types and the attributes of the columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Style {
+    /// Spark's: a type ORC lacks is named by `spark.sql.catalyst.type`.
+    Spark,
+    /// An Iceberg table's: every column has its field id, and Iceberg's types.
+    Iceberg,
+}
+
 /// Writes one column. Ids follow the order of ORC: a parent before its children.
 pub(super) struct ColumnWriter {
     id: u64,
@@ -124,9 +134,13 @@ fn lengths() -> Lengths {
 
 impl ColumnWriter {
     /// The writer of the whole row: a struct of `fields`. Their `Type` messages go to `types`.
-    pub(super) fn root(fields: &[Arc<Field>], types: &mut Vec<Message>) -> FormatResult<Self> {
+    pub(super) fn root(
+        fields: &[Arc<Field>],
+        style: Style,
+        types: &mut Vec<Message>,
+    ) -> FormatResult<Self> {
         let id = reserve(types);
-        let (values, ty) = struct_of(fields, types)?;
+        let (values, ty) = struct_of(fields, style, types)?;
         put(types, id, ty);
         Ok(Self::with(id, values, TypedStats::None))
     }
@@ -142,12 +156,18 @@ impl ColumnWriter {
     }
 
     /// The writer of a column or nested field.
-    fn new(field: &Field, types: &mut Vec<Message>) -> FormatResult<Self> {
+    fn new(field: &Field, style: Style, types: &mut Vec<Message>) -> FormatResult<Self> {
         if let ArrowType::Dictionary(_, value) = field.data_type() {
-            return Self::new(&field.clone().with_data_type(value.as_ref().clone()), types);
+            let field = field.clone().with_data_type(value.as_ref().clone());
+            return Self::new(&field, style, types);
         }
         let refused = || unsupported_column("ORC", field);
-        let mut spark = DataType::from_arrow_field(field).map_err(|_| refused())?;
+        let iceberg = style == Style::Iceberg;
+        let mut spark = match field.data_type() {
+            // Iceberg's `uuid` and `fixed`: ORC has only binaries.
+            ArrowType::FixedSizeBinary(_) if iceberg => DataType::Binary,
+            _ => DataType::from_arrow_field(field).map_err(|_| refused())?,
+        };
         if matches!(spark, DataType::Udt(_)) {
             spark = DataType::from_arrow(field.data_type()).map_err(|_| refused())?;
         }
@@ -172,19 +192,39 @@ impl ColumnWriter {
         // Spark's own name of a type that ORC lacks, or has with another meaning
         // (`OrcUtils.orcTypeDescription`).
         let tagged = |kind: u64, name: &str| {
-            let mut attribute = Message::default();
-            attribute
-                .bytes(1, CATALYST_TYPE.as_bytes())
-                .bytes(2, name.as_bytes());
+            if iceberg {
+                return simple(kind);
+            }
             let mut ty = simple(kind);
-            ty.message(7, &attribute);
+            ty.message(7, &attribute(CATALYST_TYPE, name));
             ty
         };
         // A string may be stored as binary (bytes that need not be UTF-8): the type, not
         // the storage, says it is a string.
         let string = matches!(spark, DataType::String | DataType::CollatedString(_));
         let name = spark.type_name();
-        let (values, typed, ty) = match field.data_type() {
+        let instants = || {
+            Values::Timestamp(TimestampEncoder::new(
+                ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH,
+                Box::new(SignedInts::<i64>::new()),
+                Box::new(Lengths::new()),
+            ))
+        };
+        let (values, typed, mut ty) = match field.data_type() {
+            // Spark writes a TIMESTAMP as ORC's local one; Iceberg gives each its own type.
+            ArrowType::Timestamp(TimeUnit::Microsecond, zone) if iceberg => (
+                instants(),
+                TypedStats::Timestamp { range: None },
+                simple(if zone.is_some() {
+                    kind::TIMESTAMP_INSTANT
+                } else {
+                    kind::TIMESTAMP
+                }),
+            ),
+            // Iceberg's Spark writer has neither (`time` and intervals are no Spark types there).
+            ArrowType::Time64(_) | ArrowType::Duration(_) | ArrowType::Interval(_) if iceberg => {
+                return Err(refused());
+            }
             ArrowType::Binary | ArrowType::LargeBinary | ArrowType::BinaryView if string => (
                 Values::Bytes {
                     data: BytesMut::new(),
@@ -236,11 +276,7 @@ impl ColumnWriter {
                 tagged(kind::LONG, &name),
             ),
             ArrowType::Timestamp(TimeUnit::Microsecond, Some(_)) => (
-                Values::Timestamp(TimestampEncoder::new(
-                    ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH,
-                    Box::new(SignedInts::<i64>::new()),
-                    Box::new(Lengths::new()),
-                )),
+                instants(),
                 TypedStats::Timestamp { range: None },
                 tagged(kind::TIMESTAMP, &name),
             ),
@@ -263,7 +299,10 @@ impl ColumnWriter {
                 // Every string type, collated or not, is Spark's plain `string` here.
                 tagged(kind::STRING, "string"),
             ),
-            ArrowType::Binary | ArrowType::LargeBinary | ArrowType::BinaryView => (
+            ArrowType::Binary
+            | ArrowType::LargeBinary
+            | ArrowType::BinaryView
+            | ArrowType::FixedSizeBinary(_) => (
                 Values::Bytes {
                     data: BytesMut::new(),
                     lengths: lengths(),
@@ -288,7 +327,7 @@ impl ColumnWriter {
                 )
             }
             ArrowType::List(f) | ArrowType::LargeList(f) => {
-                let child = Box::new(Self::new(f, types)?);
+                let child = Box::new(Self::new(f, style, types)?);
                 let mut ty = simple(kind::LIST);
                 ty.packed(2, [child.id]);
                 (
@@ -307,8 +346,8 @@ impl ColumnWriter {
                 let [k, v] = fields.as_ref() else {
                     return Err(refused());
                 };
-                let key = Box::new(Self::new(k, types)?);
-                let value = Box::new(Self::new(v, types)?);
+                let key = Box::new(Self::new(k, style, types)?);
+                let value = Box::new(Self::new(v, style, types)?);
                 let mut ty = simple(kind::MAP);
                 ty.packed(2, [key.id, value.id]);
                 (
@@ -322,11 +361,16 @@ impl ColumnWriter {
                 )
             }
             ArrowType::Struct(fields) => {
-                let (values, ty) = struct_of(fields, types)?;
+                let (values, ty) = struct_of(fields, style, types)?;
                 (values, TypedStats::None, ty)
             }
             _ => return Err(refused()),
         };
+        if iceberg {
+            for (name, value) in super::iceberg::attributes(field)? {
+                ty.message(7, &attribute(name, &value));
+            }
+        }
         put(types, id, ty);
         Ok(Self::with(id, values, typed))
     }
@@ -441,6 +485,8 @@ impl ColumnWriter {
                 } else if let Some(a) = array.as_binary_opt::<i32>() {
                     a.iter().flatten().for_each(add);
                 } else if let Some(a) = array.as_binary_opt::<i64>() {
+                    a.iter().flatten().for_each(add);
+                } else if let Some(a) = array.as_fixed_size_binary_opt() {
                     a.iter().flatten().for_each(add);
                 } else {
                     return Err(wrong());
@@ -614,11 +660,22 @@ fn put(types: &mut [Message], id: u64, ty: Message) {
     }
 }
 
+/// A `StringPair` of a type's attributes.
+fn attribute(name: &str, value: &str) -> Message {
+    let mut pair = Message::default();
+    pair.bytes(1, name.as_bytes()).bytes(2, value.as_bytes());
+    pair
+}
+
 /// The children and the type of a struct of `fields`.
-fn struct_of(fields: &[Arc<Field>], types: &mut Vec<Message>) -> FormatResult<(Values, Message)> {
+fn struct_of(
+    fields: &[Arc<Field>],
+    style: Style,
+    types: &mut Vec<Message>,
+) -> FormatResult<(Values, Message)> {
     let children = fields
         .iter()
-        .map(|f| ColumnWriter::new(f, types))
+        .map(|f| ColumnWriter::new(f, style, types))
         .collect::<FormatResult<Vec<_>>>()?;
     let mut ty = Message::default();
     ty.uint(1, kind::STRUCT)
