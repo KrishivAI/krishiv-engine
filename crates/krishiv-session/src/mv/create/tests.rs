@@ -298,6 +298,7 @@ fn a_view_is_not_renamed() {
     );
     assert_eq!(w.ok("SELECT * FROM v"), 2);
     w.ok("REFRESH MATERIALIZED VIEW v");
-    // A table is, beside a view that reads it.
-    w.ok("ALTER TABLE src RENAME TO source");
+    // A table of files is, beside a view.
+    w.ok("CREATE TABLE plain (a INT) USING parquet");
+    w.ok("ALTER TABLE plain RENAME TO moved");
 }

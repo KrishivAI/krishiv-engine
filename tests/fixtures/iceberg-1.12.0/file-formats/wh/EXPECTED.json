@@ -1,0 +1,2099 @@
+{
+ "_oracle": {
+  "iceberg": "1.12.0",
+  "spark": "4.1.0"
+ },
+ "avro_blocks": {
+  "columns": [
+   "id",
+   "s"
+  ],
+  "count": 5787,
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 6000
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "AVRO",
+    "record_count": 213
+   }
+  ],
+  "deleted": [
+   0,
+   999,
+   1000,
+   1999,
+   2000,
+   2999,
+   3000,
+   3100,
+   3101,
+   3102,
+   3103,
+   3104,
+   3105,
+   3106,
+   3107,
+   3108,
+   3109,
+   3110,
+   3111,
+   3112,
+   3113,
+   3114,
+   3115,
+   3116,
+   3117,
+   3118,
+   3119,
+   3120,
+   3121,
+   3122,
+   3123,
+   3124,
+   3125,
+   3126,
+   3127,
+   3128,
+   3129,
+   3130,
+   3131,
+   3132,
+   3133,
+   3134,
+   3135,
+   3136,
+   3137,
+   3138,
+   3139,
+   3140,
+   3141,
+   3142,
+   3143,
+   3144,
+   3145,
+   3146,
+   3147,
+   3148,
+   3149,
+   3150,
+   3151,
+   3152,
+   3153,
+   3154,
+   3155,
+   3156,
+   3157,
+   3158,
+   3159,
+   3160,
+   3161,
+   3162,
+   3163,
+   3164,
+   3165,
+   3166,
+   3167,
+   3168,
+   3169,
+   3170,
+   3171,
+   3172,
+   3173,
+   3174,
+   3175,
+   3176,
+   3177,
+   3178,
+   3179,
+   3180,
+   3181,
+   3182,
+   3183,
+   3184,
+   3185,
+   3186,
+   3187,
+   3188,
+   3189,
+   3190,
+   3191,
+   3192,
+   3193,
+   3194,
+   3195,
+   3196,
+   3197,
+   3198,
+   3199,
+   3200,
+   3201,
+   3202,
+   3203,
+   3204,
+   3205,
+   3206,
+   3207,
+   3208,
+   3209,
+   3210,
+   3211,
+   3212,
+   3213,
+   3214,
+   3215,
+   3216,
+   3217,
+   3218,
+   3219,
+   3220,
+   3221,
+   3222,
+   3223,
+   3224,
+   3225,
+   3226,
+   3227,
+   3228,
+   3229,
+   3230,
+   3231,
+   3232,
+   3233,
+   3234,
+   3235,
+   3236,
+   3237,
+   3238,
+   3239,
+   3240,
+   3241,
+   3242,
+   3243,
+   3244,
+   3245,
+   3246,
+   3247,
+   3248,
+   3249,
+   3250,
+   3251,
+   3252,
+   3253,
+   3254,
+   3255,
+   3256,
+   3257,
+   3258,
+   3259,
+   3260,
+   3261,
+   3262,
+   3263,
+   3264,
+   3265,
+   3266,
+   3267,
+   3268,
+   3269,
+   3270,
+   3271,
+   3272,
+   3273,
+   3274,
+   3275,
+   3276,
+   3277,
+   3278,
+   3279,
+   3280,
+   3281,
+   3282,
+   3283,
+   3284,
+   3285,
+   3286,
+   3287,
+   3288,
+   3289,
+   3290,
+   3291,
+   3292,
+   3293,
+   3294,
+   3295,
+   3296,
+   3297,
+   3298,
+   3299,
+   3300,
+   3999,
+   4000,
+   4999,
+   5000,
+   5999
+  ],
+  "metadata": "file:/wh/db/avro_blocks/metadata/v3.metadata.json",
+  "snapshots": [
+   1532968596420314897,
+   1819151271829326228
+  ]
+ },
+ "avro_codecs": {
+  "columns": [
+   "id",
+   "s"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 5
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 5
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 5
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 5
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_codecs/metadata/v9.metadata.json",
+  "snapshots": [
+   2402522465928708354,
+   777892964196030457,
+   3395369223505967480,
+   6439240718794600526
+  ],
+  "text": [
+   [
+    "0",
+    "uncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompressed"
+   ],
+   [
+    "1",
+    "uncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompressed"
+   ],
+   [
+    "100",
+    "gzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzip"
+   ],
+   [
+    "101",
+    "gzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzip"
+   ],
+   [
+    "102",
+    "gzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzip"
+   ],
+   [
+    "103",
+    "gzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzip"
+   ],
+   [
+    "104",
+    "gzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzipgzip"
+   ],
+   [
+    "2",
+    "uncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompressed"
+   ],
+   [
+    "200",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "201",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "202",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "203",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "204",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "3",
+    "uncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompressed"
+   ],
+   [
+    "300",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "301",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "302",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "303",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "304",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "4",
+    "uncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompresseduncompressed"
+   ]
+  ]
+ },
+ "avro_defaults": {
+  "columns": [
+   "id",
+   "s",
+   "c_int",
+   "c_string",
+   "c_dec"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 2
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_defaults/metadata/v4.metadata.json",
+  "snapshots": [
+   2017494420508555390,
+   2528518272190137299
+  ],
+  "text": [
+   [
+    "1",
+    "{1, 7}",
+    "34",
+    "iceberg",
+    "14.20"
+   ],
+   [
+    "2",
+    null,
+    "34",
+    "iceberg",
+    "14.20"
+   ],
+   [
+    "3",
+    "{3, 33}",
+    "1",
+    "stored",
+    "1.23"
+   ]
+  ]
+ },
+ "avro_dvs": {
+  "columns": [
+   "id",
+   "name"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 30
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 2
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "PUFFIN",
+    "record_count": 9
+   }
+  ],
+  "metadata": "file:/wh/db/avro_dvs/metadata/v4.metadata.json",
+  "snapshots": [
+   1753164034522022359,
+   7326586784374908679,
+   1932680100120733409
+  ],
+  "text": [
+   [
+    "1",
+    "new"
+   ],
+   [
+    "10",
+    "n10"
+   ],
+   [
+    "11",
+    "n11"
+   ],
+   [
+    "13",
+    "n13"
+   ],
+   [
+    "14",
+    "n14"
+   ],
+   [
+    "15",
+    "n15"
+   ],
+   [
+    "17",
+    "n17"
+   ],
+   [
+    "18",
+    "n18"
+   ],
+   [
+    "19",
+    "n19"
+   ],
+   [
+    "2",
+    "new"
+   ],
+   [
+    "21",
+    "n21"
+   ],
+   [
+    "22",
+    "n22"
+   ],
+   [
+    "23",
+    "n23"
+   ],
+   [
+    "25",
+    "n25"
+   ],
+   [
+    "26",
+    "n26"
+   ],
+   [
+    "27",
+    "n27"
+   ],
+   [
+    "29",
+    "n29"
+   ],
+   [
+    "3",
+    "n3"
+   ],
+   [
+    "30",
+    "n30"
+   ],
+   [
+    "5",
+    "n5"
+   ],
+   [
+    "6",
+    "n6"
+   ],
+   [
+    "7",
+    "n7"
+   ],
+   [
+    "9",
+    "n9"
+   ]
+  ]
+ },
+ "avro_evolved": {
+  "columns": [
+   "id",
+   "f",
+   "dec",
+   "renamed",
+   "st",
+   "ls",
+   "gone"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 2
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_evolved/metadata/v13.metadata.json",
+  "snapshots": [
+   2573902599667395327,
+   7207522683336818860
+  ],
+  "text": [
+   [
+    "1",
+    "1.25",
+    "1.10",
+    "10",
+    "{1, y1, null}",
+    "[{1, null}]",
+    null
+   ],
+   [
+    "2",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   [
+    "3",
+    "0.1",
+    "123456789012345678.90",
+    "9999999999",
+    "{3, y3, 33}",
+    "[{3, n3}]",
+    "g3"
+   ]
+  ]
+ },
+ "avro_nested": {
+  "columns": [
+   "id",
+   "st",
+   "arr",
+   "m",
+   "mi",
+   "ls",
+   "ms"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 3
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_nested/metadata/v2.metadata.json",
+  "snapshots": [
+   8016711598744401689
+  ],
+  "text": [
+   [
+    "1",
+    "{1, x, {1.5, 2024-05-06}}",
+    "[1, null, 3]",
+    "{k -> 1, n -> null}",
+    "{7 -> seven, -1 -> null}",
+    "[{5, [p, null]}, null, {null, null}]",
+    "{one -> {1, 1.25}, none -> null}"
+   ],
+   [
+    "2",
+    null,
+    "[]",
+    "{}",
+    "{}",
+    "[]",
+    "{}"
+   ],
+   [
+    "3",
+    "{null, z, null}",
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "avro_partitioned": {
+  "columns": [
+   "id",
+   "region",
+   "ts",
+   "v"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_partitioned/metadata/v2.metadata.json",
+  "snapshots": [
+   5553351703530264256
+  ],
+  "text": [
+   [
+    "1",
+    "eu",
+    "2024-03-01 10:00:00",
+    "1"
+   ],
+   [
+    "2",
+    "eu",
+    "2024-03-02 10:00:00",
+    "2"
+   ],
+   [
+    "3",
+    "us",
+    "2024-03-01 11:00:00",
+    "3"
+   ],
+   [
+    "4",
+    null,
+    "2024-03-03 12:00:00",
+    "4"
+   ]
+  ]
+ },
+ "avro_pos_deletes": {
+  "columns": [
+   "id",
+   "name",
+   "v"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 4
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 20
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "AVRO",
+    "record_count": 4
+   },
+   {
+    "content": 1,
+    "file_format": "AVRO",
+    "record_count": 3
+   }
+  ],
+  "metadata": "file:/wh/db/avro_pos_deletes/metadata/v4.metadata.json",
+  "snapshots": [
+   6884572830081271336,
+   2244108772506536932,
+   6855199956390893552
+  ],
+  "text": [
+   [
+    "1",
+    "n1",
+    "10"
+   ],
+   [
+    "10",
+    "n10",
+    "-1"
+   ],
+   [
+    "12",
+    "n12",
+    "120"
+   ],
+   [
+    "13",
+    "n13",
+    "130"
+   ],
+   [
+    "14",
+    "n14",
+    "140"
+   ],
+   [
+    "15",
+    "n15",
+    "-1"
+   ],
+   [
+    "16",
+    "n16",
+    "160"
+   ],
+   [
+    "17",
+    "n17",
+    "170"
+   ],
+   [
+    "18",
+    "n18",
+    "180"
+   ],
+   [
+    "19",
+    "n19",
+    "190"
+   ],
+   [
+    "2",
+    "n2",
+    "20"
+   ],
+   [
+    "20",
+    "n20",
+    "-1"
+   ],
+   [
+    "4",
+    "n4",
+    "40"
+   ],
+   [
+    "5",
+    "n5",
+    "-1"
+   ],
+   [
+    "6",
+    "n6",
+    "60"
+   ],
+   [
+    "8",
+    "n8",
+    "80"
+   ],
+   [
+    "9",
+    "n9",
+    "90"
+   ]
+  ]
+ },
+ "avro_types": {
+  "columns": [
+   "id",
+   "b",
+   "i",
+   "l",
+   "f",
+   "d",
+   "dec9",
+   "dec18",
+   "dec38",
+   "dt",
+   "ts",
+   "ntz",
+   "s",
+   "bin"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 3
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_types/metadata/v3.metadata.json",
+  "snapshots": [
+   7204319831029404346,
+   5791145251249245149
+  ],
+  "text": [
+   [
+    "1",
+    "true",
+    "10",
+    "5000000000",
+    "1.5",
+    "2.5",
+    "12.34",
+    "1234567890.123456",
+    "12345678901234567890.0123456789",
+    "2024-01-02",
+    "2024-01-02 03:04:05.123456",
+    "2024-01-02 03:04:05.654321",
+    "one",
+    "01"
+   ],
+   [
+    "2",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   [
+    "3",
+    "false",
+    "-2147483648",
+    "-9223372036854775808",
+    "NaN",
+    "-0.0",
+    "-0.01",
+    "-0.000001",
+    "-0.0000000001",
+    "1969-12-31",
+    "1969-12-31 23:59:59.999999",
+    "1900-01-01 00:00:00.000001",
+    "three, \"quoted\"",
+    ""
+   ],
+   [
+    "4",
+    "true",
+    "2147483647",
+    "9223372036854775807",
+    "-Infinity",
+    "Infinity",
+    "9999999.99",
+    "999999999999.999999",
+    "9999999999999999999999999999.9999999999",
+    "9999-12-31",
+    "2100-12-31 00:00:00",
+    "2100-12-31 23:59:59.999999",
+    "\u00fcn\u00ef",
+    "ff00"
+   ]
+  ]
+ },
+ "avro_uuid_fixed": {
+  "columns": [
+   "id",
+   "u",
+   "fx"
+  ],
+  "data_files": [
+   {
+    "file_format": "AVRO",
+    "record_count": 2
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/avro_uuid_fixed/metadata/v3.metadata.json",
+  "snapshots": [
+   5331037001001027304
+  ],
+  "text": [
+   [
+    "1",
+    "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "0001feff"
+   ],
+   [
+    "2",
+    null,
+    null
+   ]
+  ]
+ },
+ "mixed": {
+  "columns": [
+   "id",
+   "b",
+   "s",
+   "extra"
+  ],
+  "data_files": [
+   {
+    "file_format": "PARQUET",
+    "record_count": 3
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 3
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 3
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/mixed/metadata/v9.metadata.json",
+  "snapshots": [
+   2662584543310778840,
+   3591747391868722820,
+   2975295471127166244
+  ],
+  "text": [
+   [
+    "1",
+    "10",
+    "p1",
+    null
+   ],
+   [
+    "2",
+    null,
+    "p2",
+    null
+   ],
+   [
+    "3",
+    "30",
+    null,
+    null
+   ],
+   [
+    "4",
+    "40",
+    "a1",
+    null
+   ],
+   [
+    "5",
+    null,
+    "a2",
+    null
+   ],
+   [
+    "6",
+    "60",
+    null,
+    null
+   ],
+   [
+    "7",
+    "70",
+    "o1",
+    "0.5"
+   ],
+   [
+    "8",
+    null,
+    "o2",
+    null
+   ],
+   [
+    "9",
+    "9999999999",
+    null,
+    "1.5"
+   ]
+  ]
+ },
+ "mixed_deletes": {
+  "columns": [
+   "id",
+   "b",
+   "s",
+   "extra"
+  ],
+  "data_files": [
+   {
+    "file_format": "PARQUET",
+    "record_count": 3
+   },
+   {
+    "file_format": "AVRO",
+    "record_count": 3
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 3
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "PARQUET",
+    "record_count": 1
+   },
+   {
+    "content": 1,
+    "file_format": "AVRO",
+    "record_count": 1
+   },
+   {
+    "content": 1,
+    "file_format": "ORC",
+    "record_count": 1
+   }
+  ],
+  "metadata": "file:/wh/db/mixed_deletes/metadata/v15.metadata.json",
+  "snapshots": [
+   3538351403422332853,
+   7747245308759446530,
+   3311356118149325412,
+   1501431495153801613,
+   7227032904214592925,
+   8625028898579887849
+  ],
+  "text": [
+   [
+    "2",
+    null,
+    "p2",
+    null
+   ],
+   [
+    "3",
+    "30",
+    null,
+    null
+   ],
+   [
+    "4",
+    "40",
+    "a1",
+    null
+   ],
+   [
+    "6",
+    "60",
+    null,
+    null
+   ],
+   [
+    "7",
+    "70",
+    "o1",
+    "0.5"
+   ],
+   [
+    "8",
+    null,
+    "o2",
+    null
+   ]
+  ]
+ },
+ "orc_blocks": {
+  "columns": [
+   "id",
+   "s"
+  ],
+  "count": 5787,
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 6000
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "ORC",
+    "record_count": 213
+   }
+  ],
+  "deleted": [
+   0,
+   999,
+   1000,
+   1999,
+   2000,
+   2999,
+   3000,
+   3100,
+   3101,
+   3102,
+   3103,
+   3104,
+   3105,
+   3106,
+   3107,
+   3108,
+   3109,
+   3110,
+   3111,
+   3112,
+   3113,
+   3114,
+   3115,
+   3116,
+   3117,
+   3118,
+   3119,
+   3120,
+   3121,
+   3122,
+   3123,
+   3124,
+   3125,
+   3126,
+   3127,
+   3128,
+   3129,
+   3130,
+   3131,
+   3132,
+   3133,
+   3134,
+   3135,
+   3136,
+   3137,
+   3138,
+   3139,
+   3140,
+   3141,
+   3142,
+   3143,
+   3144,
+   3145,
+   3146,
+   3147,
+   3148,
+   3149,
+   3150,
+   3151,
+   3152,
+   3153,
+   3154,
+   3155,
+   3156,
+   3157,
+   3158,
+   3159,
+   3160,
+   3161,
+   3162,
+   3163,
+   3164,
+   3165,
+   3166,
+   3167,
+   3168,
+   3169,
+   3170,
+   3171,
+   3172,
+   3173,
+   3174,
+   3175,
+   3176,
+   3177,
+   3178,
+   3179,
+   3180,
+   3181,
+   3182,
+   3183,
+   3184,
+   3185,
+   3186,
+   3187,
+   3188,
+   3189,
+   3190,
+   3191,
+   3192,
+   3193,
+   3194,
+   3195,
+   3196,
+   3197,
+   3198,
+   3199,
+   3200,
+   3201,
+   3202,
+   3203,
+   3204,
+   3205,
+   3206,
+   3207,
+   3208,
+   3209,
+   3210,
+   3211,
+   3212,
+   3213,
+   3214,
+   3215,
+   3216,
+   3217,
+   3218,
+   3219,
+   3220,
+   3221,
+   3222,
+   3223,
+   3224,
+   3225,
+   3226,
+   3227,
+   3228,
+   3229,
+   3230,
+   3231,
+   3232,
+   3233,
+   3234,
+   3235,
+   3236,
+   3237,
+   3238,
+   3239,
+   3240,
+   3241,
+   3242,
+   3243,
+   3244,
+   3245,
+   3246,
+   3247,
+   3248,
+   3249,
+   3250,
+   3251,
+   3252,
+   3253,
+   3254,
+   3255,
+   3256,
+   3257,
+   3258,
+   3259,
+   3260,
+   3261,
+   3262,
+   3263,
+   3264,
+   3265,
+   3266,
+   3267,
+   3268,
+   3269,
+   3270,
+   3271,
+   3272,
+   3273,
+   3274,
+   3275,
+   3276,
+   3277,
+   3278,
+   3279,
+   3280,
+   3281,
+   3282,
+   3283,
+   3284,
+   3285,
+   3286,
+   3287,
+   3288,
+   3289,
+   3290,
+   3291,
+   3292,
+   3293,
+   3294,
+   3295,
+   3296,
+   3297,
+   3298,
+   3299,
+   3300,
+   3999,
+   4000,
+   4999,
+   5000,
+   5999
+  ],
+  "metadata": "file:/wh/db/orc_blocks/metadata/v3.metadata.json",
+  "snapshots": [
+   2187477238623460717,
+   5113577930833520813
+  ]
+ },
+ "orc_codecs": {
+  "columns": [
+   "id",
+   "s"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 5
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_codecs/metadata/v14.metadata.json",
+  "refused": {
+   "brotli": {
+    "class": null,
+    "java_class": "org.apache.spark.SparkException",
+    "message": "Job aborted due to stage failure: Task 0 in stage 66.0 failed 1 times, most recent failure: Lost task 0.0 in stage 66.0 (TID 54) (aaeaf18e3662 executor driver): java.lang.IllegalArgumentException: Unsupported compression codec: brotli",
+    "parameters": {},
+    "sqlstate": null
+   }
+  },
+  "snapshots": [
+   4906150722174186140,
+   8272328706388706886,
+   4469882929764287637,
+   7749368035191902184,
+   2174715902492964001,
+   4668186219080882436
+  ],
+  "text": [
+   [
+    "0",
+    "nonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenone"
+   ],
+   [
+    "1",
+    "nonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenone"
+   ],
+   [
+    "100",
+    "zlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlib"
+   ],
+   [
+    "101",
+    "zlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlib"
+   ],
+   [
+    "102",
+    "zlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlib"
+   ],
+   [
+    "103",
+    "zlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlib"
+   ],
+   [
+    "104",
+    "zlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlibzlib"
+   ],
+   [
+    "2",
+    "nonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenone"
+   ],
+   [
+    "200",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "201",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "202",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "203",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "204",
+    "snappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappysnappy"
+   ],
+   [
+    "3",
+    "nonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenone"
+   ],
+   [
+    "300",
+    "lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4"
+   ],
+   [
+    "301",
+    "lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4"
+   ],
+   [
+    "302",
+    "lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4"
+   ],
+   [
+    "303",
+    "lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4"
+   ],
+   [
+    "304",
+    "lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4lz4"
+   ],
+   [
+    "4",
+    "nonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenonenone"
+   ],
+   [
+    "400",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "401",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "402",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "403",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "404",
+    "zstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstdzstd"
+   ],
+   [
+    "500",
+    "lzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzo"
+   ],
+   [
+    "501",
+    "lzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzo"
+   ],
+   [
+    "502",
+    "lzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzo"
+   ],
+   [
+    "503",
+    "lzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzo"
+   ],
+   [
+    "504",
+    "lzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzolzo"
+   ]
+  ]
+ },
+ "orc_defaults": {
+  "columns": [
+   "id",
+   "s",
+   "c_int",
+   "c_string",
+   "c_dec"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 2
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_defaults/metadata/v4.metadata.json",
+  "refused": {
+   "read": {
+    "class": null,
+    "java_class": "org.apache.spark.SparkException",
+    "message": "Job aborted due to stage failure: Task 0 in stage 263.0 failed 1 times, most recent failure: Lost task 0.0 in stage 263.0 (TID 194) (aaeaf18e3662 executor driver): java.lang.UnsupportedOperationException: ORC cannot read default value for field s.b (long): 7",
+    "parameters": {},
+    "sqlstate": null
+   }
+  },
+  "snapshots": [
+   478055287756712476,
+   4752555042316307441
+  ]
+ },
+ "orc_dvs": {
+  "columns": [
+   "id",
+   "name"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 30
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 2
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "PUFFIN",
+    "record_count": 9
+   }
+  ],
+  "metadata": "file:/wh/db/orc_dvs/metadata/v4.metadata.json",
+  "snapshots": [
+   8047739496275656282,
+   5926672992610825102,
+   2395175086215332264
+  ],
+  "text": [
+   [
+    "1",
+    "new"
+   ],
+   [
+    "10",
+    "n10"
+   ],
+   [
+    "11",
+    "n11"
+   ],
+   [
+    "13",
+    "n13"
+   ],
+   [
+    "14",
+    "n14"
+   ],
+   [
+    "15",
+    "n15"
+   ],
+   [
+    "17",
+    "n17"
+   ],
+   [
+    "18",
+    "n18"
+   ],
+   [
+    "19",
+    "n19"
+   ],
+   [
+    "2",
+    "new"
+   ],
+   [
+    "21",
+    "n21"
+   ],
+   [
+    "22",
+    "n22"
+   ],
+   [
+    "23",
+    "n23"
+   ],
+   [
+    "25",
+    "n25"
+   ],
+   [
+    "26",
+    "n26"
+   ],
+   [
+    "27",
+    "n27"
+   ],
+   [
+    "29",
+    "n29"
+   ],
+   [
+    "3",
+    "n3"
+   ],
+   [
+    "30",
+    "n30"
+   ],
+   [
+    "5",
+    "n5"
+   ],
+   [
+    "6",
+    "n6"
+   ],
+   [
+    "7",
+    "n7"
+   ],
+   [
+    "9",
+    "n9"
+   ]
+  ]
+ },
+ "orc_evolved": {
+  "columns": [
+   "id",
+   "f",
+   "dec",
+   "renamed",
+   "st",
+   "ls",
+   "gone"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 2
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_evolved/metadata/v13.metadata.json",
+  "snapshots": [
+   1065037409126641580,
+   4051523519559702978
+  ],
+  "text": [
+   [
+    "1",
+    "1.25",
+    "1.10",
+    "10",
+    "{1, y1, null}",
+    "[{1, null}]",
+    null
+   ],
+   [
+    "2",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   [
+    "3",
+    "0.1",
+    "123456789012345678.90",
+    "9999999999",
+    "{3, y3, 33}",
+    "[{3, n3}]",
+    "g3"
+   ]
+  ]
+ },
+ "orc_nested": {
+  "columns": [
+   "id",
+   "st",
+   "arr",
+   "m",
+   "mi",
+   "ls",
+   "ms"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 3
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_nested/metadata/v2.metadata.json",
+  "snapshots": [
+   1006180334433742120
+  ],
+  "text": [
+   [
+    "1",
+    "{1, x, {1.5, 2024-05-06}}",
+    "[1, null, 3]",
+    "{k -> 1, n -> null}",
+    "{7 -> seven, -1 -> null}",
+    "[{5, [p, null]}, null, {null, null}]",
+    "{one -> {1, 1.25}, none -> null}"
+   ],
+   [
+    "2",
+    null,
+    "[]",
+    "{}",
+    "{}",
+    "[]",
+    "{}"
+   ],
+   [
+    "3",
+    "{null, z, null}",
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "orc_partitioned": {
+  "columns": [
+   "id",
+   "region",
+   "ts",
+   "v"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_partitioned/metadata/v2.metadata.json",
+  "snapshots": [
+   6732141359709772211
+  ],
+  "text": [
+   [
+    "1",
+    "eu",
+    "2024-03-01 10:00:00",
+    "1"
+   ],
+   [
+    "2",
+    "eu",
+    "2024-03-02 10:00:00",
+    "2"
+   ],
+   [
+    "3",
+    "us",
+    "2024-03-01 11:00:00",
+    "3"
+   ],
+   [
+    "4",
+    null,
+    "2024-03-03 12:00:00",
+    "4"
+   ]
+  ]
+ },
+ "orc_pos_deletes": {
+  "columns": [
+   "id",
+   "name",
+   "v"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 20
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 4
+   }
+  ],
+  "delete_files": [
+   {
+    "content": 1,
+    "file_format": "ORC",
+    "record_count": 7
+   }
+  ],
+  "metadata": "file:/wh/db/orc_pos_deletes/metadata/v4.metadata.json",
+  "snapshots": [
+   3378755373203809066,
+   4262286921910481859,
+   39874957475236731
+  ],
+  "text": [
+   [
+    "1",
+    "n1",
+    "10"
+   ],
+   [
+    "10",
+    "n10",
+    "-1"
+   ],
+   [
+    "12",
+    "n12",
+    "120"
+   ],
+   [
+    "13",
+    "n13",
+    "130"
+   ],
+   [
+    "14",
+    "n14",
+    "140"
+   ],
+   [
+    "15",
+    "n15",
+    "-1"
+   ],
+   [
+    "16",
+    "n16",
+    "160"
+   ],
+   [
+    "17",
+    "n17",
+    "170"
+   ],
+   [
+    "18",
+    "n18",
+    "180"
+   ],
+   [
+    "19",
+    "n19",
+    "190"
+   ],
+   [
+    "2",
+    "n2",
+    "20"
+   ],
+   [
+    "20",
+    "n20",
+    "-1"
+   ],
+   [
+    "4",
+    "n4",
+    "40"
+   ],
+   [
+    "5",
+    "n5",
+    "-1"
+   ],
+   [
+    "6",
+    "n6",
+    "60"
+   ],
+   [
+    "8",
+    "n8",
+    "80"
+   ],
+   [
+    "9",
+    "n9",
+    "90"
+   ]
+  ]
+ },
+ "orc_types": {
+  "columns": [
+   "id",
+   "b",
+   "i",
+   "l",
+   "f",
+   "d",
+   "dec9",
+   "dec18",
+   "dec38",
+   "dt",
+   "ts",
+   "ntz",
+   "s",
+   "bin"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 3
+   },
+   {
+    "file_format": "ORC",
+    "record_count": 1
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_types/metadata/v3.metadata.json",
+  "snapshots": [
+   3924430315245601939,
+   2416268525345247743
+  ],
+  "text": [
+   [
+    "1",
+    "true",
+    "10",
+    "5000000000",
+    "1.5",
+    "2.5",
+    "12.34",
+    "1234567890.123456",
+    "12345678901234567890.0123456789",
+    "2024-01-02",
+    "2024-01-02 03:04:05.123456",
+    "2024-01-02 03:04:05.654321",
+    "one",
+    "01"
+   ],
+   [
+    "2",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   [
+    "3",
+    "false",
+    "-2147483648",
+    "-9223372036854775808",
+    "NaN",
+    "-0.0",
+    "-0.01",
+    "-0.000001",
+    "-0.0000000001",
+    "1969-12-31",
+    "1970-01-01 00:00:00.999999",
+    "1900-01-01 00:00:00.000001",
+    "three, \"quoted\"",
+    ""
+   ],
+   [
+    "4",
+    "true",
+    "2147483647",
+    "9223372036854775807",
+    "-Infinity",
+    "Infinity",
+    "9999999.99",
+    "999999999999.999999",
+    "9999999999999999999999999999.9999999999",
+    "9999-12-31",
+    "2100-12-31 00:00:00",
+    "2100-12-31 23:59:59.999999",
+    "\u00fcn\u00ef",
+    "ff00"
+   ]
+  ]
+ },
+ "orc_uuid_fixed": {
+  "columns": [
+   "id",
+   "u",
+   "fx"
+  ],
+  "data_files": [
+   {
+    "file_format": "ORC",
+    "record_count": 2
+   }
+  ],
+  "delete_files": [],
+  "metadata": "file:/wh/db/orc_uuid_fixed/metadata/v3.metadata.json",
+  "snapshots": [
+   6058405146560494498
+  ],
+  "text": [
+   [
+    "1",
+    "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "0001feff"
+   ],
+   [
+    "2",
+    null,
+    null
+   ]
+  ]
+ }
+}
