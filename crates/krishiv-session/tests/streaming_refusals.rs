@@ -691,7 +691,7 @@ fn a_memory_query_with_a_reserved_view_name_never_starts() {
 #[test]
 fn drop_duplicates_on_a_stream_is_refused_at_the_start() {
     let dir = tempfile::tempdir().unwrap();
-    for (id, subset) in [("some", &["value"][..]), ("all", &[])] {
+    for (id, subset) in [("some", &["value"][..]), ("all", &[][..])] {
         let checkpoint = dir.path().join(id);
         let error = block_on(async {
             let stream = session().await?.table("s").drop_duplicates(subset);
