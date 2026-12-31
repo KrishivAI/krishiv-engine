@@ -258,10 +258,19 @@ impl Reservation {
                 h.shrank(bytes);
                 let parked = cap.map_or(0, |cap| h.add_credit_up_to(bytes, cap));
                 if bytes > parked {
-                    self.pool.release(self.id, bytes - parked);
+                    self.release_to_pool(bytes - parked);
                 }
             }
-            None => self.pool.release(self.id, bytes),
+            None => self.release_to_pool(bytes),
+        }
+    }
+
+    /// Spill scratch goes back exactly, as it was granted.
+    fn release_to_pool(&self, bytes: usize) {
+        if self.scratch {
+            self.pool.release_scratch(self.id, bytes);
+        } else {
+            self.pool.release(self.id, bytes);
         }
     }
 

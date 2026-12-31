@@ -1117,6 +1117,52 @@ fn a_reservation_releasing_to_credit_up_to_a_cap_returns_the_rest_to_the_pool() 
     assert_eq!(root.reserved(), 0);
 }
 
+/// Scratch is granted exactly and goes back exactly: with a quantum larger
+/// than the frame, none of it stays as slack of a consumer that holds other
+/// memory, with and without a loan, on a shrink and on a drop.
+#[test]
+fn released_scratch_leaves_no_quantum_slack() {
+    const KIB: usize = 1 << 10;
+    let root = root(Some(64 << 20), 64 * KIB);
+    let q: Arc<dyn MemoryPool> = root.child("q", None);
+    let h = ConsumerHandle::register(Arc::clone(&q), "op", None);
+    // 321 KiB held without slack: exact grants, as after a trim.
+    let mut table = h.reservation().for_spill_scratch();
+    table.try_grow(321 * KIB).unwrap();
+    assert_eq!(root.reserved(), 321 * KIB);
+    let mut scratch = h.reservation().for_spill_scratch();
+    scratch.try_grow(32 * KIB).unwrap();
+    assert_eq!(root.reserved(), 353 * KIB);
+    scratch.shrink(32 * KIB);
+    assert_eq!(root.reserved(), 321 * KIB, "shrink");
+    scratch.try_grow(32 * KIB).unwrap();
+    drop(scratch);
+    assert_eq!(root.reserved(), 321 * KIB, "drop");
+    // Of a frame above the loan, the loan stays as credit.
+    table.shrink_to_credit(8 * KIB);
+    let mut lent = h
+        .reservation()
+        .for_spill_scratch()
+        .releasing_to_credit_up_to(8 * KIB);
+    lent.try_grow(40 * KIB).unwrap();
+    assert_eq!(root.reserved(), 353 * KIB);
+    lent.shrink(40 * KIB);
+    assert_eq!((h.credit(), root.reserved()), (8 * KIB, 321 * KIB), "loan");
+    // Slack of ordinary memory from before the frame is not touched.
+    drop(lent);
+    h.release_credit();
+    drop(table);
+    let mut table = h.reservation();
+    table.try_grow(321 * KIB).unwrap();
+    assert_eq!(root.reserved(), 384 * KIB);
+    let mut scratch = h.reservation().for_spill_scratch();
+    scratch.try_grow(100 * KIB).unwrap();
+    drop(scratch);
+    assert!((321 * KIB..=384 * KIB).contains(&root.reserved()));
+    drop(table);
+    assert_eq!(root.reserved(), 0);
+}
+
 #[test]
 fn grant_credit_is_taken_once_and_refunded_on_failure() {
     let root = root(Some(1000), 1);

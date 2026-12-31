@@ -1011,8 +1011,11 @@ async fn another_consumer_cannot_take_the_lent_headroom() {
         scope.set_test_writer_hook(Arc::new({
             let (hog, root) = (Arc::clone(&hog), Arc::clone(&root));
             move || {
-                let free = LIMIT - root.reserved();
-                hog.lock().unwrap().try_grow(free).unwrap();
+                // Writers may start on several threads: the lock is held
+                // over the look and the growth, and a writer that reserves
+                // scratch in between makes this look again.
+                let mut hog = hog.lock().unwrap();
+                while hog.try_grow(LIMIT - root.reserved()).is_err() {}
             }
         }));
         let mut sp = spec(&s, vec![0], grouped_aggs(&s));
