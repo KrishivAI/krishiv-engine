@@ -445,13 +445,16 @@ mod planned {
 
 /// A source read partition by partition (`SourceRead::Partitions`).
 mod partitioned {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::task::{Context, Waker};
 
     use arrow_array::cast::AsArray;
     use arrow_array::types::Int32Type;
     use krishiv_common::error::InternalError;
-    use krishiv_session::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+    use krishiv_session::{
+        PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+    };
 
     use super::*;
 
@@ -625,6 +628,93 @@ mod partitioned {
                 dropped: Arc::clone(&self.dropped),
             }))
         }
+    }
+
+    /// A read that waits for a batch until its stop guard is dropped.
+    struct Waiting {
+        waiting: mpsc::Sender<()>,
+        stopped: mpsc::Receiver<()>,
+        ended: mpsc::Sender<()>,
+    }
+
+    impl Iterator for Waiting {
+        type Item = Result<RecordBatch, KrishivError>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.waiting.send(()).ok()?;
+            // The guard is the only sender: its drop ends the wait.
+            assert!(self.stopped.recv().is_err());
+            self.ended.send(()).ok();
+            None
+        }
+    }
+
+    struct WaitingSource(std::sync::Mutex<Option<(Waiting, mpsc::Sender<()>)>>);
+
+    struct Waits(Arc<WaitingSource>);
+
+    impl PartitionedSource for Waits {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Ok(Arc::clone(&self.0) as Arc<dyn PlannedPartitions>)
+        }
+    }
+
+    impl PlannedPartitions for WaitingSource {
+        fn count(&self) -> usize {
+            1
+        }
+
+        fn open(&self, _partition: usize) -> Result<PartitionBatches, KrishivError> {
+            unreachable!("the scan asks for a stoppable read")
+        }
+
+        fn open_stoppable(
+            &self,
+            _partition: usize,
+        ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
+            let taken = self.0.lock().ok().and_then(|mut slot| slot.take());
+            let Some((read, stop)) = taken else {
+                unreachable!("the one partition is opened once")
+            };
+            Ok((Box::new(read), Some(Box::new(stop))))
+        }
+    }
+
+    /// A dropped query stops a read that is waiting for its next batch.
+    #[test]
+    fn a_dropped_query_stops_a_read_that_waits() {
+        let (waiting, is_waiting) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let (ended, has_ended) = mpsc::channel();
+        let read = Waiting {
+            waiting,
+            stopped,
+            ended,
+        };
+        let source = Arc::new(WaitingSource(std::sync::Mutex::new(Some((read, stop)))));
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let session = Session::new().unwrap();
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(Waits(source))),
+                None,
+            )
+            .unwrap();
+        let limit = std::time::Duration::from_secs(10);
+        let df = block_on(session.sql("SELECT k FROM numbers")).unwrap();
+        let mut query = Box::pin(df.collect());
+        let mut context = Context::from_waker(Waker::noop());
+        let end = std::time::Instant::now() + limit;
+        while is_waiting.try_recv().is_err() {
+            assert!(std::time::Instant::now() < end, "the read never started");
+            assert!(query.as_mut().poll(&mut context).is_pending());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(query);
+        has_ended.recv_timeout(limit).expect("the read went on");
     }
 
     /// A reader may hold things tied to its thread (a `sqlite3` connection): it is opened, read
