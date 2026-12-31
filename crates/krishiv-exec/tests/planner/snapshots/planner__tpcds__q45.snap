@@ -1,0 +1,35 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [ca_zip#61 ASC NULLS FIRST, ca_city#58 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [ca_zip#61 ASC NULLS FIRST, ca_city#58 ASC NULLS FIRST]
+      +- Project [ca_zip#61, ca_city#58, sum(ws_sales_price#21)#4611686018427388025 AS sum(ws_sales_price)#137]
+         +- HashAggregate keys=[ca_zip#61, ca_city#58], functions=[sum(ws_sales_price#21)]
+            +- Exchange hashpartitioning(ca_zip#61, ca_city#58)
+               +- PartialHashAggregate keys=[ca_zip#61, ca_city#58], functions=[sum(ws_sales_price#21)]
+                  +- Project [ws_sales_price#21, ca_city#58, ca_zip#61]
+                     +- Filter ((substring(ca_zip#61, 1, 5) IN ('85669', '86197', '88274', '83405', '86475', '85392', '85460', '80348', '81792')) or exists#138)
+                        +- HashJoin Existence, [i_item_id#94] = [i_item_id#116]
+                           :- Project [ca_city#58, ca_zip#61, i_item_id#94, ws_sales_price#21]
+                           :  +- HashJoin Inner, [ca_address_sk#52] = [c_current_addr_sk#38], RuntimeFilter #4: ca_address_sk#52 -> spark_catalog.default.customer_address.ca_address_sk
+                           :     :- Scan spark_catalog.default.customer_address [ca_address_sk#52, ca_city#58, ca_zip#61], PushedFilters: [isnotnull(ca_address_sk#52)]
+                           :     +- BroadcastExchange
+                           :        +- Project [c_current_addr_sk#38, i_item_id#94, ws_sales_price#21]
+                           :           +- HashJoin Inner, [c_customer_sk#34] = [ws_bill_customer_sk#4], RuntimeFilter #3: c_customer_sk#34 -> spark_catalog.default.customer.c_customer_sk
+                           :              :- Scan spark_catalog.default.customer [c_customer_sk#34, c_current_addr_sk#38], PushedFilters: [(isnotnull(c_customer_sk#34) and isnotnull(c_current_addr_sk#38))]
+                           :              +- BroadcastExchange
+                           :                 +- Project [i_item_id#94, ws_bill_customer_sk#4, ws_sales_price#21]
+                           :                    +- HashJoin Inner, [i_item_sk#93] = [ws_item_sk#3], RuntimeFilter #2: i_item_sk#93 -> spark_catalog.default.item.i_item_sk
+                           :                       :- Scan spark_catalog.default.item [i_item_sk#93, i_item_id#94], PushedFilters: [isnotnull(i_item_sk#93)]
+                           :                       +- BroadcastExchange
+                           :                          +- Project [ws_item_sk#3, ws_bill_customer_sk#4, ws_sales_price#21]
+                           :                             +- HashJoin Inner, [ws_sold_date_sk#0] = [d_date_sk#65], RuntimeFilter #1: ws_sold_date_sk#0 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                           :                                :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_bill_customer_sk#4, ws_sales_price#21], PushedFilters: [((isnotnull(ws_bill_customer_sk#4) and isnotnull(ws_sold_date_sk#0)) and isnotnull(ws_item_sk#3))]
+                           :                                +- BroadcastExchange
+                           :                                   +- Project [d_date_sk#65]
+                           :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#65, d_year#71, d_qoy#75], PushedFilters: [(((d_qoy#75 == 2) and (d_year#71 == 2001)) and isnotnull(d_date_sk#65))]
+                           +- BroadcastExchange
+                              +- Project [i_item_id#116]
+                                 +- Scan spark_catalog.default.item [i_item_sk#93, i_item_id#94], PushedFilters: [(i_item_sk#93 IN (2, 3, 5, 7, 11, 13, 17, 19, 23, 29))] (ids +22)
