@@ -37,6 +37,7 @@ function fake(opts: { messages?: object[]; hang?: boolean; fail?: Error } = {}) 
     setConf: () => {},
     getConf: () => null,
     close: () => {},
+    memoryUsage: () => ({ reservedBytes: 0, peakReservedBytes: 0 }),
     async pipelineSpec(request) {
       if (opts.fail) throw opts.fail;
       log.requests.push(JSON.parse(request));
