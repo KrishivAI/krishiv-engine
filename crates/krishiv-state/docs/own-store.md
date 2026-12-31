@@ -112,12 +112,14 @@ It returns a snapshot in both cases, with epoch *n* and the manifest of *n* (or,
 provisional snapshot by the sealed one, if an earlier seal in the lane has already taken it. The rows of an ended
 handle stay as long as the list names it.
 
-**Ended tasks after a restart in the same process.** The coordinator keeps the acks of ended tasks over a restart
-(`EpochTracker::restart`) and goes on repeating them (`carried_acks`), but the store object is a new one and knows none
-of the old provisional snapshots. So before the first new epoch, the restart replaces the snapshots in every kept ack
-by those that the durable checkpoint names for the same operator and key groups. The checkpoint always has them,
-because only tasks that ended at or before it are kept; if one is missing, the restart fails. No handle is opened for
-such a task, so its rows are not in the new store's version. `seal` therefore accepts a third kind:
+**Ended tasks after a restart in the same process.** Today a restart builds a new `EpochTracker`, and every task runs
+again from the checkpoint, so all handles are opened. But the tracker also has a `restart` that keeps the acks of ended
+tasks, and `carried_acks` goes on repeating them; so far only tests call it. With it, the store object would be a new one
+that knows none of the old provisional snapshots. So whoever first uses it must do this before the first new epoch:
+replace the snapshots in every kept ack by those that the durable checkpoint names for the same operator and key
+groups. The checkpoint always has them, because only tasks that ended at or before it are kept; if one is missing, the
+restart fails. No handle is opened for such a task, so its rows are not in the new store's version. `seal` therefore
+accepts a third kind from the start:
 
 - a sealed snapshot of an earlier generation whose key groups no handle of this store covers for that operator. It
   returns it **unchanged**, with its older epoch and manifest. The checkpoint then names that manifest, so the sweep
