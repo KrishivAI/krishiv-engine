@@ -15,14 +15,20 @@ use krishiv_session::stream::OwnThread;
 use krishiv_udf_pool::{ForeachRpc, RpcFailure};
 use prost::Message;
 
-use crate::execute::{self, InboundTrace, ResponseBudget};
+use crate::execute::{self, InboundTrace, ResponseBudget, ResponseStream};
 use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 
 /// gRPC status codes of the refusals made here.
 const INVALID_ARGUMENT: i32 = 3;
+const RESOURCE_EXHAUSTED: i32 = 8;
 const UNIMPLEMENTED: i32 = 12;
 const UNAVAILABLE: i32 = 14;
+
+/// The part of the server's response budget one answer may take. An answer is held whole, up to
+/// three times at once (the responses, the pool's copy and the file the worker reads), and the
+/// operation holds some of the budget too.
+const BUDGET_SHARE: usize = 4;
 
 /// What serves the calls of one streaming query's `foreachBatch` function.
 #[derive(Clone)]
@@ -60,7 +66,7 @@ impl Loopback {
             "ExecutePlan" => {
                 let request: Decoded<pb::ExecutePlanRequest> = decode(&entry, bytes)?;
                 same_session(&entry, &request.session_id)?;
-                let mut responses = Box::pin(execute::execute_plan(
+                let responses = Box::pin(execute::execute_plan(
                     &entry,
                     &request,
                     &self.limits,
@@ -69,11 +75,7 @@ impl Loopback {
                 ))
                 .await
                 .map_err(|e| failure(&entry, &e))?;
-                let mut out = Vec::new();
-                while let Some(response) = responses.next().await {
-                    out.push(response.map_err(|s| status_failure(&s))?.encode_to_vec());
-                }
-                Ok(out)
+                self.whole_answer(&entry, responses).await
             }
             "AnalyzePlan" => {
                 let request: Decoded<pb::AnalyzePlanRequest> = decode(&entry, bytes)?;
@@ -107,6 +109,47 @@ impl Loopback {
                 &format!("{other} is not supported inside a foreachBatch function"),
             )),
         }
+    }
+
+    /// Every response of an operation, encoded, within the call's share of the response budget. It
+    /// never waits for the budget: the operation holds a part of it until this returns.
+    async fn whole_answer(
+        &self,
+        entry: &SessionEntry,
+        mut responses: ResponseStream,
+    ) -> Result<Vec<Vec<u8>>, RpcFailure> {
+        let limit = self.budget.cap() / BUDGET_SHARE;
+        let mut held = 0_usize;
+        let mut out = Vec::new();
+        let mut operation = None;
+        let answer = loop {
+            let response = match responses.next().await {
+                None => break Ok(out),
+                Some(Err(status)) => break Err(status_failure(&status)),
+                Some(Ok(response)) => response,
+            };
+            operation.get_or_insert_with(|| response.operation_id.clone());
+            held = held.saturating_add(response.encoded_len());
+            if held > limit {
+                break Err(refusal(
+                    RESOURCE_EXHAUSTED,
+                    &format!(
+                        "the result of a query inside a foreachBatch function is over {limit} \
+                         bytes, a quarter of krishiv.connect.maxResponseBytes: collect fewer rows, \
+                         or write them from the DataFrame"
+                    ),
+                ));
+            }
+            out.push(response.encode_to_vec());
+        };
+        // Nothing is kept for reattach, so a reattachable operation ends here too, and its query with
+        // it. Dropping the stream ends any other.
+        drop(responses);
+        let operations = entry.operations();
+        if let Some(op) = operation.and_then(|id| operations.get(&id)) {
+            operations.close_and_remove(&op);
+        }
+        answer
     }
 }
 
@@ -143,5 +186,106 @@ fn refusal(code: i32, message: &str) -> RpcFailure {
         code,
         message: message.to_owned(),
         details: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests block on their runtime"
+)]
+mod tests {
+    use std::time::Duration;
+
+    use krishiv_common::principal::Principal;
+    use krishiv_connect::proto::v4_3::execute_plan_request::RequestOption as ReqOpt;
+    use krishiv_connect::proto::v4_3::execute_plan_request::request_option::RequestOption;
+    use krishiv_session::Session;
+    use krishiv_session::auth::{Authenticated, Method};
+
+    use super::*;
+    use crate::{SessionLimits, SessionManager};
+
+    const SESSION: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
+
+    /// `spark.range(rows).collect()`.
+    fn range(rows: i64, reattachable: bool) -> Vec<u8> {
+        pb::ExecutePlanRequest {
+            session_id: SESSION.to_owned(),
+            plan: Some(pb::Plan {
+                op_type: Some(pb::plan::OpType::Root(Box::new(pb::Relation {
+                    rel_type: Some(pb::relation::RelType::Range(pb::Range {
+                        end: rows,
+                        step: 1,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                }))),
+            }),
+            request_options: vec![ReqOpt {
+                request_option: Some(RequestOption::ReattachOptions(pb::ReattachOptions {
+                    reattachable,
+                })),
+            }],
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_over_its_share_of_the_budget_is_refused_and_the_next_call_works() {
+        let manager =
+            SessionManager::from_base(Session::new().expect("session"), SessionLimits::default());
+        let caller = Authenticated::new(Principal::local_user(), None, Method::None);
+        let entry = manager
+            .get_or_create(&caller, SESSION, None, "u")
+            .expect("session");
+        let limits = ExecuteLimits {
+            ahead_bytes: 64 * 1024,
+            retry_buffer_size: 64 * 1024,
+            max_batch_size: 16 * 1024,
+            max_response_bytes: 256 * 1024,
+            ..ExecuteLimits::default()
+        };
+        let budget = ResponseBudget::new(limits.max_response_bytes);
+        let loopback = Loopback {
+            entry: Arc::downgrade(&entry),
+            limits,
+            budget: budget.clone(),
+            inbound: InboundTrace::default(),
+            runtime: tokio::runtime::Handle::current(),
+            own: OwnThread::default(),
+        };
+        for reattachable in [false, true] {
+            // 8 MB of rows: far over the 64 KiB the call may take, and over the whole budget.
+            let refused = loopback
+                .serve("ExecutePlan", &range(1_000_000, reattachable))
+                .await
+                .expect_err("over the limit");
+            assert_eq!(refused.code, RESOURCE_EXHAUSTED, "{}", refused.message);
+            assert!(
+                refused.message.contains("krishiv.connect.maxResponseBytes"),
+                "{}",
+                refused.message
+            );
+            assert!(entry.operations().is_empty(), "the operation is stopped");
+
+            let answer = loopback
+                .serve("ExecutePlan", &range(10, reattachable))
+                .await
+                .expect("a small answer after a refused one");
+            assert!(!answer.is_empty());
+            assert!(
+                entry.operations().is_empty(),
+                "nothing is kept for reattach"
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while budget.available() < budget.cap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("every operation gives its budget back");
     }
 }
