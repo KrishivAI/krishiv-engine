@@ -133,6 +133,8 @@ class FakeSpark(Chain):
     def answer(self, sql, source, unique):
         if "percentile" in sql:
             return [[[1_000_000, 3_000_000]]]
+        if "max(id)" in sql:
+            return [[7]]
         if "min(CASE" in sql:
             return [[int((time.time() + 1) * 1e6)]]
         found = connect_bench.expected(self.rows - (self.lost if source == "sink" else 0))
@@ -480,8 +482,8 @@ def test_no_new_file_is_no_recovery_yet():
     none = SimpleNamespace(collect=lambda: [[None]])
     sink = SimpleNamespace(selectExpr=lambda _: none)
     spark = SimpleNamespace(read=SimpleNamespace(parquet=lambda _: sink))
-    assert connect_bench.written_after(spark, "/x", 0.0) is None
-    assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0) is None
+    assert connect_bench.written_after(spark, "/x", 0.0, -1) is None
+    assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0, -1) is None
 
 
 @pytest.mark.parametrize(("kept", "status"), [(True, "ok"), (False, "wrong")])
@@ -517,3 +519,34 @@ def test_the_krishiv_jdbc_write_goes_to_the_published_port_with_an_empty_path(se
     assert spark.options["url"] == "jdbc:postgresql://127.0.0.1:19999/bench"
     assert checked == [(connect_bench.POSTGRES, "tcp://127.0.0.1:19999", 5432)]
     assert saved == [("",)]
+
+
+def test_only_rows_above_those_before_the_kill_are_new_output():
+    spark = FakeSpark()
+    connect_bench.written_after(spark, "/x", 1.0, connect_bench.highest_id(spark, "/x"))
+    assert "AND id > 7 THEN" in spark.selected[-1]
+
+
+def test_a_query_that_fails_before_it_is_stopped_fails_the_case(servers, monkeypatch):
+    spark = FakeSpark()
+    real = connect_bench.stop
+
+    def stop(query):
+        spark.failure = "broker gone"
+        real(query)
+
+    monkeypatch.setattr(connect_bench, "stop", stop)
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    with pytest.raises(RuntimeError, match="broker gone"):
+        connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
+
+
+@pytest.mark.parametrize(("end", "status"), [(3, "wrong"), (4, "ok")])
+def test_half_of_an_odd_window_is_rounded_up(servers, monkeypatch, end, status):
+    read = iter((1, end))  # first output, at the stop
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    fake = driver(spark=FakeSpark(rows=60))
+    rows = iter((1, 10, 40))  # first output, then both ends of the window
+    monkeypatch.setattr(connect_bench, "committed", lambda spark, sink: next(rows))
+    assert connect_bench.kafka_case(fake, "delay", 60, 10, 5.0, "s")["status"] == status

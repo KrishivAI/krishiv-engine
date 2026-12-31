@@ -73,6 +73,8 @@ SUMMARY_SQL = (
 TEXT_SUMMARY_SQL = (
     "count(*)",
     "sum(length(value))",
+    # A line that lost its number leaves every sum of the numbers as it was when the number was 0.
+    "count(cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT))",
     # The number each line ends with: the same lengths and words may carry other numbers.
     "sum(cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT))",
     # The squares tell a lost line and a second copy of another from the two lines: 10 and 12 are not 11 and 11.

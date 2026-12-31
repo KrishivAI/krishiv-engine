@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import shutil
 import statistics
@@ -200,9 +201,16 @@ def finish(query: Any, seconds: float = 600) -> None:
 
 def check_running(queries: list) -> None:
     """Fails the case when a stream ended on its own: the final drain would hide it."""
+    check_failed(queries)
     for name, query in zip(("producer", "consumer"), queries, strict=True):
-        error = query.exception()
-        if error is not None or not query.isActive:
+        if not query.isActive:
+            raise RuntimeError(f"the {name} query stopped")
+
+
+def check_failed(queries: list) -> None:
+    """Fails the case when a stream has an error, also one from the time before it was stopped."""
+    for name, query in zip(("producer", "consumer"), queries, strict=True):
+        if (error := query.exception()) is not None:
             raise RuntimeError(f"the {name} query stopped: {error}")
 
 
@@ -246,8 +254,13 @@ def wait_for(done, seconds: float, what: str, pause: float = 0.2) -> None:
 
 
 def committed(spark: Any, sink: str) -> int:
-    """Rows in the sink so far. A read that fails raises: a count of 0 would pass old rows off as new ones."""
-    return spark.read.parquet(f"{sink}/out").count()
+    """Different rows in the sink so far: a row written again is no progress. A read that fails raises: a count of 0
+    would pass old rows off as new ones."""
+    return spark.read.parquet(f"{sink}/out").select("id").distinct().count()
+
+
+def highest_id(spark: Any, sink: str) -> int:
+    return spark.read.parquet(f"{sink}/out").selectExpr("max(id) AS m").collect()[0][0]
 
 
 def has_output(spark: Any, sink: str) -> bool:
@@ -262,12 +275,15 @@ def stop(query: Any) -> None:
     wait_for(lambda: query.stop() or True, 60, "the query did not stop")
 
 
-def written_after(spark: Any, sink: str, since: float) -> float | None:
-    """When the first file of the sink written after ``since`` was modified; None while there is none."""
+def written_after(spark: Any, sink: str, since: float, above: int) -> float | None:
+    """When the first file of the sink written after ``since`` that holds an id above ``above`` was modified; None
+    while there is none. A file of rows sent again is not new output."""
     at = "unix_micros(_metadata.file_modification_time)"
     try:
         rows = spark.read.parquet(f"{sink}/out")
-        first = rows.selectExpr(f"min(CASE WHEN {at} > {int(since * 1e6)} THEN {at} END) AS m").collect()[0][0]
+        first = rows.selectExpr(
+            f"min(CASE WHEN {at} > {int(since * 1e6)} AND id > {above} THEN {at} END) AS m"
+        ).collect()[0][0]
     except Exception:  # the new server does not read the sink yet
         return None
     return None if first is None else first / 1e6
@@ -353,6 +369,7 @@ def stream_case(
     if op == "recovery":
         acked = produced(queries[0], rate)
         moved = [acked - first, late - early]
+        seen = highest_id(driver.engine.spark, sink)
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
@@ -360,7 +377,7 @@ def stream_case(
         resumed = [query.id for query in queries] == ids
 
         def recovered() -> bool:
-            if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed)):
+            if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed, seen)):
                 extra["recovery_s"] = at - killed
             # past the batch that is only sent again: the producer has new rows of its own
             return "recovery_s" in extra and produced(queries[0], rate) > acked
@@ -373,6 +390,7 @@ def stream_case(
     stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
     stop(queries[1])
+    check_failed(queries)
     spark = driver.engine.spark
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     finish(queries[-1])
@@ -385,7 +403,7 @@ def stream_case(
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
     # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
-    least = max(1, int(seconds) // 2) * rate
+    least = max(1, math.ceil(seconds / 2)) * rate
     ok = ok and min(*moved, completed - first, late - early) >= least
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
