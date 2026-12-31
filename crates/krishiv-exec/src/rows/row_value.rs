@@ -102,6 +102,19 @@ pub fn encode_row(
     out: &mut Vec<u8>,
 ) -> Result<(), RowValueError> {
     out.push(ROW_VALUE_V1);
+    encode_row_body(columns, row, out)
+}
+
+/// Appends row `row` of `columns` to `out` without the format byte, for a value that puts bytes of its own between
+/// [`ROW_VALUE_V1`] and the row.
+///
+/// # Errors
+/// Those of [`encode_row`].
+pub fn encode_row_body(
+    columns: &[ArrayRef],
+    row: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), RowValueError> {
     let arrays: Vec<&dyn Array> = columns.iter().map(AsRef::as_ref).collect();
     encode_body(&arrays, row, out)
 }
@@ -255,15 +268,35 @@ fn fixed_width(data_type: &DataType) -> Option<usize> {
 /// [`RowValueError`] when a value is truncated, has trailing bytes or an unknown format byte, a string is not
 /// UTF-8, a field type has no encoding, or the decoded arrays do not satisfy the schema.
 pub fn decode_rows(fields: &Fields, values: &[&[u8]]) -> Result<Vec<ArrayRef>, RowValueError> {
+    let bodies = values.iter().map(|value| match value.split_first() {
+        Some((&ROW_VALUE_V1, body)) => Ok(body),
+        Some((&version, _)) => Err(RowValueError::UnknownVersion(version)),
+        None => Err(RowValueError::Truncated),
+    });
+    decode_bodies(fields, bodies)
+}
+
+/// As [`decode_rows`], from rows that [`encode_row_body`] wrote.
+///
+/// # Errors
+/// Those of [`decode_rows`].
+pub fn decode_row_bodies(
+    fields: &Fields,
+    bodies: &[&[u8]],
+) -> Result<Vec<ArrayRef>, RowValueError> {
+    decode_bodies(fields, bodies.iter().map(|body| Ok(*body)))
+}
+
+fn decode_bodies<'a>(
+    fields: &Fields,
+    bodies: impl Iterator<Item = Result<&'a [u8], RowValueError>>,
+) -> Result<Vec<ArrayRef>, RowValueError> {
     let mut columns: Vec<Column> = fields
         .iter()
         .map(|f| Column::new(f.data_type()))
         .collect::<Result<_, _>>()?;
-    for value in values {
-        let (&version, rest) = value.split_first().ok_or(RowValueError::Truncated)?;
-        if version != ROW_VALUE_V1 {
-            return Err(RowValueError::UnknownVersion(version));
-        }
+    for body in bodies {
+        let rest = body?;
         let mut reader = Reader { bytes: rest, at: 0 };
         decode_body(&mut columns, &mut reader)?;
         if reader.at != rest.len() {

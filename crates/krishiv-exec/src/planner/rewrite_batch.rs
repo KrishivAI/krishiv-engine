@@ -258,11 +258,13 @@ impl Call<'_> {
         self.commits += 1;
         self.outcome.added_files += commit.added_files;
         self.outcome.rewritten_files += self.files(groups);
-        self.outcome.rewritten_bytes += groups
+        // Saturating: the commit is made, so a count too large to hold must not fail it.
+        self.outcome.rewritten_bytes = groups
             .iter()
             .filter_map(|&g| self.groups.get(g))
-            .map(|g| g.input_bytes)
-            .sum::<i64>();
+            .fold(self.outcome.rewritten_bytes, |n, g| {
+                n.saturating_add(g.input_bytes)
+            });
     }
 
     fn files(&self, groups: &[usize]) -> usize {
