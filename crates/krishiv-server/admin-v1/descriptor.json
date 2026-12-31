@@ -582,11 +582,59 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "writer_request_id": {
+          "jsonName": "writerRequestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
         }
       }
     },
     "GetPipelineRunResponse": {
       "fields": {
+        "at_work": {
+          "jsonName": "atWork",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "ended_by": {
+          "jsonName": "endedBy",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "enforced": {
+          "jsonName": "enforced",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "flows": {
+          "jsonName": "flows",
+          "label": "repeated",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRunFlow"
+        },
+        "instance": {
+          "jsonName": "instance",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
         "run": {
           "jsonName": "run",
           "label": "singular",
@@ -594,6 +642,14 @@
           "oneof": null,
           "optional": false,
           "type": "message:PipelineRun"
+        },
+        "writer": {
+          "jsonName": "writer",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRunWriter"
         }
       }
     },
@@ -1428,6 +1484,122 @@
           "jsonName": "version",
           "label": "singular",
           "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
+    "PipelineRunFlow": {
+      "fields": {
+        "checkpoint_enforced": {
+          "jsonName": "checkpointEnforced",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "checkpoint_root": {
+          "jsonName": "checkpointRoot",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "enforced": {
+          "jsonName": "enforced",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "entry": {
+          "jsonName": "entry",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "flow": {
+          "jsonName": "flow",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "sinks": {
+          "jsonName": "sinks",
+          "label": "repeated",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRunSink"
+        },
+        "start_slot": {
+          "jsonName": "startSlot",
+          "label": "singular",
+          "number": 4,
+          "oneof": "_start_slot",
+          "optional": true,
+          "type": "int64"
+        }
+      }
+    },
+    "PipelineRunSink": {
+      "fields": {
+        "enforced": {
+          "jsonName": "enforced",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "sink_id": {
+          "jsonName": "sinkId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "PipelineRunWriter": {
+      "fields": {
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "scope": {
+          "jsonName": "scope",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "token": {
+          "jsonName": "token",
+          "label": "singular",
+          "number": 1,
           "oneof": null,
           "optional": false,
           "type": "int64"
@@ -2947,5 +3119,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 10
+  "revision": 11
 }

@@ -31,6 +31,8 @@ pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
+pub use run_record::{EndedBy, EntryWrite};
+pub use run_state::{AtWork, FlowState, RunRef, RunState};
 pub use writer::RunWriter;
 
 mod analysis;
@@ -47,6 +49,7 @@ mod record;
 mod refresh;
 pub(crate) mod run;
 mod run_record;
+mod run_state;
 mod storage;
 
 pub(crate) use analysis::{case_sensitivity, folded};
@@ -766,6 +769,19 @@ impl Pipelines<'_> {
         limit: usize,
     ) -> Result<Vec<RunRecord>, KrishivError> {
         lifecycle::runs(self.session, key, limit).await
+    }
+
+    /// One run of a pipeline, open or ended, with its writer and what its streaming flows recorded. `None` when the
+    /// catalog has no such run, or no longer keeps it: that says nothing about whether it still writes.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn run_state(
+        &self,
+        key: &PipelineKey,
+        run: &RunRef,
+    ) -> Result<Option<RunState>, KrishivError> {
+        run_state::run_state(self.session, key, run).await
     }
 }
 

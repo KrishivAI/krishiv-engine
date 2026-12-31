@@ -870,17 +870,82 @@ pub struct ListPipelineRunsResponse {
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
 }
+/// Names the run by exactly one of `run_id` and `writer_request_id`.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetPipelineRunRequest {
     #[prost(string, tag = "1")]
     pub pipeline_id: ::prost::alloc::string::String,
+    /// Empty or `-` with `writer_request_id`; over REST the path needs the `-`.
     #[prost(string, tag = "2")]
     pub run_id: ::prost::alloc::string::String,
+    /// The request id of the writer the run was started for (`krishiv.pipelines.requestId`).
+    #[prost(string, tag = "3")]
+    pub writer_request_id: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetPipelineRunResponse {
     #[prost(message, optional, tag = "1")]
     pub run: ::core::option::Option<PipelineRun>,
+    /// Unset for a run that was started without a writer.
+    #[prost(message, optional, tag = "2")]
+    pub writer: ::core::option::Option<PipelineRunWriter>,
+    /// The streaming flows that recorded their start.
+    #[prost(message, repeated, tag = "3")]
+    pub flows: ::prost::alloc::vec::Vec<PipelineRunFlow>,
+    /// The writer token holds for the whole run: it has flows, and each one is enforced.
+    #[prost(bool, tag = "4")]
+    pub enforced: bool,
+    /// `run`, or `abandoned` when another server process closed it; empty while it is open.
+    #[prost(string, tag = "5")]
+    pub ended_by: ::prost::alloc::string::String,
+    /// The server process that holds or held the run.
+    #[prost(string, tag = "6")]
+    pub instance: ::prost::alloc::string::String,
+    /// Whether the run may still write: `yes`, `no`, or `unknown` when this server cannot tell.
+    #[prost(string, tag = "7")]
+    pub at_work: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PipelineRunWriter {
+    #[prost(int64, tag = "1")]
+    pub token: i64,
+    /// The id of the pipeline the token is valid for.
+    #[prost(string, tag = "2")]
+    pub scope: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PipelineRunFlow {
+    #[prost(string, tag = "1")]
+    pub flow: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub query_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub checkpoint_root: ::prost::alloc::string::String,
+    /// The number of the start's entry in the checkpoint log.
+    #[prost(int64, optional, tag = "4")]
+    pub start_slot: ::core::option::Option<i64>,
+    /// Whether that entry is in the log: `not_written`, `written`, or `unknown` when the store's
+    /// answer was lost.
+    #[prost(string, tag = "5")]
+    pub entry: ::prost::alloc::string::String,
+    /// The checkpoint store refuses an older writer.
+    #[prost(bool, tag = "6")]
+    pub checkpoint_enforced: bool,
+    #[prost(message, repeated, tag = "7")]
+    pub sinks: ::prost::alloc::vec::Vec<PipelineRunSink>,
+    /// The checkpoint and every sink refuse an older writer; false for a flow without a sink.
+    #[prost(bool, tag = "8")]
+    pub enforced: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PipelineRunSink {
+    #[prost(string, tag = "1")]
+    pub sink_id: ::prost::alloc::string::String,
+    /// It refuses an older writer.
+    #[prost(bool, tag = "2")]
+    pub enforced: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RunPipelineRequest {

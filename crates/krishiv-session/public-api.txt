@@ -2820,6 +2820,21 @@ pub fn krishiv_session::pipeline_graph::parse_name(&str, &krishiv_sql::ParserOpt
 pub fn krishiv_session::pipeline_graph::parse_schema(&str, &krishiv_sql::ParserOptions) -> core::result::Result<krishiv_types::nested::StructType, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::register_sql(&mut krishiv_session::pipeline_graph::PipelineGraphBuilder, &str, &str, &krishiv_sql::ParserOptions) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub mod krishiv_session::pipelines
+#[non_exhaustive] pub enum krishiv_session::pipelines::AtWork
+pub krishiv_session::pipelines::AtWork::No
+pub krishiv_session::pipelines::AtWork::Unknown
+pub krishiv_session::pipelines::AtWork::Yes
+impl krishiv_session::pipelines::AtWork
+pub fn krishiv_session::pipelines::AtWork::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::pipelines::AtWork
+pub fn krishiv_session::pipelines::AtWork::clone(&self) -> krishiv_session::pipelines::AtWork
+impl core::cmp::Eq for krishiv_session::pipelines::AtWork
+impl core::cmp::PartialEq for krishiv_session::pipelines::AtWork
+pub fn krishiv_session::pipelines::AtWork::eq(&self, &krishiv_session::pipelines::AtWork) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::AtWork
+pub fn krishiv_session::pipelines::AtWork::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::AtWork
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::AtWork
 #[non_exhaustive] pub enum krishiv_session::pipelines::Decision
 pub krishiv_session::pipelines::Decision::FullRefresh
 pub krishiv_session::pipelines::Decision::Keep
@@ -2863,6 +2878,43 @@ impl core::fmt::Debug for krishiv_session::pipelines::Effect
 pub fn krishiv_session::pipelines::Effect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::pipelines::Effect
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Effect
+#[non_exhaustive] pub enum krishiv_session::pipelines::EndedBy
+pub krishiv_session::pipelines::EndedBy::Abandoned
+pub krishiv_session::pipelines::EndedBy::Run
+impl krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::clone(&self) -> krishiv_session::pipelines::EndedBy
+impl core::cmp::Eq for krishiv_session::pipelines::EndedBy
+impl core::cmp::PartialEq for krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::eq(&self, &krishiv_session::pipelines::EndedBy) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::EndedBy
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::EndedBy
+impl serde_core::ser::Serialize for krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::pipelines::EndedBy
+pub fn krishiv_session::pipelines::EndedBy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum krishiv_session::pipelines::EntryWrite
+pub krishiv_session::pipelines::EntryWrite::NotWritten
+pub krishiv_session::pipelines::EntryWrite::Unknown
+pub krishiv_session::pipelines::EntryWrite::Written
+impl krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::clone(&self) -> krishiv_session::pipelines::EntryWrite
+impl core::cmp::Eq for krishiv_session::pipelines::EntryWrite
+impl core::cmp::PartialEq for krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::eq(&self, &krishiv_session::pipelines::EntryWrite) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::EntryWrite
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::EntryWrite
+impl serde_core::ser::Serialize for krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::pipelines::EntryWrite
+pub fn krishiv_session::pipelines::EntryWrite::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum krishiv_session::pipelines::LifecycleState
 pub krishiv_session::pipelines::LifecycleState::Active
 pub krishiv_session::pipelines::LifecycleState::Paused
@@ -2940,6 +2992,17 @@ impl serde_core::ser::Serialize for krishiv_session::pipelines::RefreshKind
 pub fn krishiv_session::pipelines::RefreshKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::pipelines::RefreshKind
 pub fn krishiv_session::pipelines::RefreshKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum krishiv_session::pipelines::RunRef
+pub krishiv_session::pipelines::RunRef::Id(alloc::string::String)
+pub krishiv_session::pipelines::RunRef::Request(alloc::string::String)
+impl core::clone::Clone for krishiv_session::pipelines::RunRef
+pub fn krishiv_session::pipelines::RunRef::clone(&self) -> krishiv_session::pipelines::RunRef
+impl core::cmp::Eq for krishiv_session::pipelines::RunRef
+impl core::cmp::PartialEq for krishiv_session::pipelines::RunRef
+pub fn krishiv_session::pipelines::RunRef::eq(&self, &krishiv_session::pipelines::RunRef) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RunRef
+pub fn krishiv_session::pipelines::RunRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunRef
 #[non_exhaustive] pub enum krishiv_session::pipelines::RunStatus
 pub krishiv_session::pipelines::RunStatus::Cancelled
 pub krishiv_session::pipelines::RunStatus::Failed
@@ -3049,6 +3112,23 @@ pub fn krishiv_session::pipelines::FlowSpec::eq(&self, &krishiv_session::pipelin
 impl core::fmt::Debug for krishiv_session::pipelines::FlowSpec
 pub fn krishiv_session::pipelines::FlowSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::FlowSpec
+#[non_exhaustive] pub struct krishiv_session::pipelines::FlowState
+pub krishiv_session::pipelines::FlowState::checkpoint_enforced: bool
+pub krishiv_session::pipelines::FlowState::checkpoint_root: alloc::string::String
+pub krishiv_session::pipelines::FlowState::enforced: bool
+pub krishiv_session::pipelines::FlowState::entry: krishiv_session::pipelines::EntryWrite
+pub krishiv_session::pipelines::FlowState::flow: alloc::string::String
+pub krishiv_session::pipelines::FlowState::query_id: alloc::string::String
+pub krishiv_session::pipelines::FlowState::sinks: alloc::collections::btree::map::BTreeMap<alloc::string::String, bool>
+pub krishiv_session::pipelines::FlowState::start_slot: core::option::Option<u64>
+impl core::clone::Clone for krishiv_session::pipelines::FlowState
+pub fn krishiv_session::pipelines::FlowState::clone(&self) -> krishiv_session::pipelines::FlowState
+impl core::cmp::Eq for krishiv_session::pipelines::FlowState
+impl core::cmp::PartialEq for krishiv_session::pipelines::FlowState
+pub fn krishiv_session::pipelines::FlowState::eq(&self, &krishiv_session::pipelines::FlowState) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::FlowState
+pub fn krishiv_session::pipelines::FlowState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::FlowState
 #[non_exhaustive] pub struct krishiv_session::pipelines::MemberPlan
 pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::MemberClass
 pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
@@ -3164,6 +3244,7 @@ pub async fn krishiv_session::pipelines::Pipelines<'_>::list(&self) -> core::res
 pub async fn krishiv_session::pipelines::Pipelines<'_>::pause(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::resume(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::run(&self, krishiv_session::pipelines::RunRequest, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<krishiv_session::pipelines::PipelineRun, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::run_state(&self, &krishiv_session::pipelines::PipelineKey, &krishiv_session::pipelines::RunRef) -> core::result::Result<core::option::Option<krishiv_session::pipelines::RunState>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::runs(&self, &krishiv_session::pipelines::PipelineKey, usize) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::RunRecord>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipelines::Pipelines<'_>::select(&self, krishiv_session::pipelines::RunRequest, bool, &[alloc::string::String], &[alloc::string::String]) -> core::result::Result<krishiv_session::pipelines::RunRequest, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::start(&self, krishiv_session::pipelines::RunRequest) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
@@ -3222,6 +3303,22 @@ impl core::clone::Clone for krishiv_session::pipelines::RunRequest
 pub fn krishiv_session::pipelines::RunRequest::clone(&self) -> krishiv_session::pipelines::RunRequest
 impl core::fmt::Debug for krishiv_session::pipelines::RunRequest
 pub fn krishiv_session::pipelines::RunRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::RunState
+pub krishiv_session::pipelines::RunState::at_work: krishiv_session::pipelines::AtWork
+pub krishiv_session::pipelines::RunState::ended_by: core::option::Option<krishiv_session::pipelines::EndedBy>
+pub krishiv_session::pipelines::RunState::enforced: bool
+pub krishiv_session::pipelines::RunState::flows: alloc::vec::Vec<krishiv_session::pipelines::FlowState>
+pub krishiv_session::pipelines::RunState::instance: alloc::string::String
+pub krishiv_session::pipelines::RunState::run: krishiv_session::pipelines::RunRecord
+pub krishiv_session::pipelines::RunState::writer: core::option::Option<krishiv_session::pipelines::RunWriter>
+impl core::clone::Clone for krishiv_session::pipelines::RunState
+pub fn krishiv_session::pipelines::RunState::clone(&self) -> krishiv_session::pipelines::RunState
+impl core::cmp::Eq for krishiv_session::pipelines::RunState
+impl core::cmp::PartialEq for krishiv_session::pipelines::RunState
+pub fn krishiv_session::pipelines::RunState::eq(&self, &krishiv_session::pipelines::RunState) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RunState
+pub fn krishiv_session::pipelines::RunState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunState
 #[non_exhaustive] pub struct krishiv_session::pipelines::RunWriter
 pub krishiv_session::pipelines::RunWriter::request_id: alloc::string::String
 pub krishiv_session::pipelines::RunWriter::scope: alloc::string::String

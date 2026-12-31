@@ -65,6 +65,11 @@ impl RunLocks {
         }
     }
 
+    /// The name of this process in the run records it writes.
+    pub(super) fn instance(&self) -> &str {
+        &self.instance
+    }
+
     fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(pipeline.to_owned()).or_default())

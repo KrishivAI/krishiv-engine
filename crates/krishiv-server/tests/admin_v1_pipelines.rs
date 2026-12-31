@@ -20,7 +20,8 @@ use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
 use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
 use krishiv_session::auth::{Authenticated, Method, Role};
 use krishiv_session::pipelines::{
-    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
+    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
+    RunTrigger, RunWriter, Surface,
 };
 use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 use serde_json::Value;
@@ -66,7 +67,7 @@ impl Guard for Roles {
 struct Server {
     app: Router,
     id: String,
-    _owner: Session,
+    owner: Session,
     _dir: tempfile::TempDir,
 }
 
@@ -113,7 +114,7 @@ impl Server {
         Self {
             app: router(Arc::new(admin), Arc::new(Roles), config),
             id: plan.pipeline_id.unwrap(),
-            _owner: owner,
+            owner,
             _dir: dir,
         }
     }
@@ -197,6 +198,8 @@ async fn a_hidden_pipeline_is_not_found() {
     for (method, suffix) in [
         ("GET", ""),
         ("GET", "/runs"),
+        ("GET", "/runs/r-1"),
+        ("GET", "/runs/-?writerRequestId=req-1"),
         ("POST", ":run"),
         ("POST", ":stop"),
         ("POST", ":pause"),
@@ -266,6 +269,71 @@ async fn a_run_is_recorded_with_who_started_it() {
         .get(OWNER, &format!("/pipelines/{}/runs/none", server.id))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// A run started for a writer is found by its id and by the writer's request id, with the same answer; a caller learns
+/// "not known" as an error, never as an empty run.
+#[tokio::test]
+async fn a_run_is_found_by_its_writers_request() {
+    let server = Server::new().await;
+    let mut request = RunRequest::new(PipelineKey::Id(server.id.clone()), RunTrigger::Manual);
+    let (scope, by) = (Some(server.id.clone()), Some("req-1".to_owned()));
+    request.writer = RunWriter::from_parts(Some(7), scope, by).unwrap();
+    let run = server
+        .owner
+        .pipelines()
+        .run(request, &mut |_| {})
+        .await
+        .unwrap();
+
+    let runs = format!("/pipelines/{}/runs", server.id);
+    let mut answers = Vec::new();
+    for path in [
+        format!("{runs}/{}", run.run_id),
+        format!("{runs}/-?writerRequestId=req-1"),
+        format!("{runs}/-?writer_request_id=req-1"),
+    ] {
+        let (status, body) = server.get(OWNER, &path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        answers.push(body);
+    }
+    let body = &answers[0];
+    assert_eq!(body["run"]["runId"], run.run_id.as_str(), "{body}");
+    assert_eq!(body["writer"]["scope"], server.id.as_str(), "{body}");
+    assert_eq!(body["writer"]["requestId"], "req-1", "{body}");
+    assert!(
+        ["7", "\"7\""].contains(&body["writer"]["token"].to_string().as_str()),
+        "{body}"
+    );
+    assert!(!body["instance"].as_str().unwrap().is_empty(), "{body}");
+    // No streaming flow recorded its start, so nothing vouches for the token.
+    assert_ne!(body["enforced"], true, "{body}");
+    // The end of a run does not say that all its work had stopped.
+    assert_eq!(body["atWork"], "unknown", "{body}");
+    assert_eq!(answers[1], answers[0]);
+    assert_eq!(answers[2], answers[0]);
+
+    for (path, status) in [
+        (
+            format!("{runs}/-?writerRequestId=req-2"),
+            StatusCode::NOT_FOUND,
+        ),
+        (format!("{runs}/-"), StatusCode::BAD_REQUEST),
+        (
+            format!("{runs}/{}?writerRequestId=req-1", run.run_id),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (got, body) = server.get(OWNER, &path).await;
+        assert_eq!(got, status, "{path}: {body}");
+        assert!(body["run"].is_null(), "{path}: {body}");
+    }
+    let (status, body) = server.post(OWNER, "run", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["runId"].as_str().unwrap();
+    server.ended(OWNER, run_id).await;
+    let (_, body) = server.get(OWNER, &format!("{runs}/{run_id}")).await;
+    assert!(body["writer"].is_null(), "started for no writer: {body}");
 }
 
 #[tokio::test]

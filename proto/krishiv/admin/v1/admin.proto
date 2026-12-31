@@ -744,13 +744,58 @@ message ListPipelineRunsResponse {
   string next_page_token = 2;
 }
 
+// Names the run by exactly one of `run_id` and `writer_request_id`.
 message GetPipelineRunRequest {
   string pipeline_id = 1;
+  // Empty or `-` with `writer_request_id`; over REST the path needs the `-`.
   string run_id = 2;
+  // The request id of the writer the run was started for (`krishiv.pipelines.requestId`).
+  string writer_request_id = 3;
 }
 
 message GetPipelineRunResponse {
   PipelineRun run = 1;
+  // Unset for a run that was started without a writer.
+  PipelineRunWriter writer = 2;
+  // The streaming flows that recorded their start.
+  repeated PipelineRunFlow flows = 3;
+  // The writer token holds for the whole run: it has flows, and each one is enforced.
+  bool enforced = 4;
+  // `run`, or `abandoned` when another server process closed it; empty while it is open.
+  string ended_by = 5;
+  // The server process that holds or held the run.
+  string instance = 6;
+  // Whether the run may still write: `yes`, `no`, or `unknown` when this server cannot tell.
+  string at_work = 7;
+}
+
+message PipelineRunWriter {
+  int64 token = 1;
+  // The id of the pipeline the token is valid for.
+  string scope = 2;
+  string request_id = 3;
+}
+
+message PipelineRunFlow {
+  string flow = 1;
+  string query_id = 2;
+  string checkpoint_root = 3;
+  // The number of the start's entry in the checkpoint log.
+  optional int64 start_slot = 4;
+  // Whether that entry is in the log: `not_written`, `written`, or `unknown` when the store's
+  // answer was lost.
+  string entry = 5;
+  // The checkpoint store refuses an older writer.
+  bool checkpoint_enforced = 6;
+  repeated PipelineRunSink sinks = 7;
+  // The checkpoint and every sink refuse an older writer; false for a flow without a sink.
+  bool enforced = 8;
+}
+
+message PipelineRunSink {
+  string sink_id = 1;
+  // It refuses an older writer.
+  bool enforced = 2;
 }
 
 message RunPipelineRequest {

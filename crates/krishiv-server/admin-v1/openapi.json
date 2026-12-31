@@ -362,14 +362,38 @@
           },
           "runId": {
             "type": "string"
+          },
+          "writerRequestId": {
+            "type": "string"
           }
         },
         "type": "object"
       },
       "GetPipelineRunResponse": {
         "properties": {
+          "atWork": {
+            "type": "string"
+          },
+          "endedBy": {
+            "type": "string"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "flows": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineRunFlow"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "type": "string"
+          },
           "run": {
             "$ref": "#/components/schemas/PipelineRun"
+          },
+          "writer": {
+            "$ref": "#/components/schemas/PipelineRunWriter"
           }
         },
         "type": "object"
@@ -842,6 +866,65 @@
             "type": "string"
           },
           "version": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineRunFlow": {
+        "properties": {
+          "checkpointEnforced": {
+            "type": "boolean"
+          },
+          "checkpointRoot": {
+            "type": "string"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "entry": {
+            "type": "string"
+          },
+          "flow": {
+            "type": "string"
+          },
+          "queryId": {
+            "type": "string"
+          },
+          "sinks": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineRunSink"
+            },
+            "type": "array"
+          },
+          "startSlot": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineRunSink": {
+        "properties": {
+          "enforced": {
+            "type": "boolean"
+          },
+          "sinkId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineRunWriter": {
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "token": {
             "format": "int64",
             "type": "string"
           }
@@ -1413,7 +1496,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "10"
+    "version": "11"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1857,6 +1940,14 @@
             "in": "path",
             "name": "run_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "writerRequestId",
+            "required": false,
             "schema": {
               "type": "string"
             }
