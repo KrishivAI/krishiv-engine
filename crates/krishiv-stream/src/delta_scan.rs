@@ -251,7 +251,8 @@ fn offset_of(version: Option<TableVersion>) -> SourceOffset {
     }
 }
 
-fn version_of(offset: &SourceOffset) -> Result<Option<TableVersion>> {
+/// The version a scan has read up to at `offset`.
+pub(crate) fn version_of(offset: &SourceOffset) -> Result<Option<TableVersion>> {
     if offset.version == OFFSET_VERSION {
         if offset.bytes.is_empty() {
             return Ok(None);

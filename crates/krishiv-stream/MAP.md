@@ -323,6 +323,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
   full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
+  `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a
+  crash left comes first and is then all it does (`RefreshEnd::finished_open`): a table commit whose marker is missing, or
+  an epoch with a record and no checkpoint, at that record's versions; `RefreshRun::source_versions` names those. A scan
+  goes on where the checkpoint is, whatever `range.from` says; `to` below that is an internal error. With no newer version
+  no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
+  resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
+  commits them with its own, in one table commit. A failure to delete old staged files is a warning.
+  `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
+  holds yet, `open` while held and as a group once it is to be committed.
+  `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a
+  view table in memory.
 - `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
   releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
   `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace
