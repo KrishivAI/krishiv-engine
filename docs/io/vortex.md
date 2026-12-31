@@ -18,7 +18,8 @@ df.write.format("vortex").mode("overwrite").save("out/")
 spark.sql("CREATE TABLE t USING vortex AS SELECT * FROM vortex.`out/`")
 ```
 
-- **Versions.** Files are written for one fixed edition of the format, `core2026.08.3`. A file that uses an encoding this build
+- **Versions.** Files are written for one fixed edition of the format, `core2026.08.2`. Krishiv builds on Vortex 0.93; files that earlier development builds wrote at
+  `core2026.08.3` read too. A file that uses an encoding this build
   does not know is refused with `KRISHIV_UNSUPPORTED_FEATURE`, which names it.
 - **Schema.** The columns of all files are merged by default, by exact name, and only when a column has the same type in every file;
   otherwise the read fails with `CANNOT_MERGE_SCHEMAS`. Set `vortex.mergeSchema` to `false` to take the columns of one file.
@@ -29,7 +30,10 @@ spark.sql("CREATE TABLE t USING vortex AS SELECT * FROM vortex.`out/`")
   other; and a timestamp as either timestamp type or as `BIGINT` (microseconds since 1970). Any other type is
   `FAILED_READ_FILE.NO_HINT`: an `INT` column does not read as `BIGINT`, unlike in Parquet.
 - **Types.** Intervals, `VARIANT` and `VOID` (an untyped `NULL` column) cannot be stored: `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE`.
-- **Memory.** A writer gathers up to about 4 MB of compressed data per column, less from 65 columns on, before it writes.
+- **Memory.** A writer gathers up to about 4 MB of compressed data per column before it writes, so a wide table needs more
+  memory to write (some 4 GB at 1,000 columns, at most).
+- **Build size.** Vortex 0.93 uses Arrow 59, so a build with `vortex` compiles that beside the Arrow the engine uses. Data
+  moves between the two without being copied.
 - **Speed.** Only the columns a query uses are read. Filters are applied after decoding: no part of a file is skipped yet.
 
 ## Options

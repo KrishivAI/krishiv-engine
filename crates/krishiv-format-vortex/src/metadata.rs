@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use futures::FutureExt as _;
+use krishiv_arrow_bridge::schema_59_to_60;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::{
     FileMetadata, FileRef, FileStatistics, FormatError, FormatResult, IoContext, Precision,
@@ -180,6 +181,8 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
             .arrow()
             .to_arrow_schema(footer.dtype())
             .map_err(|e| vortex_error("Vortex schema", FormatError::CorruptFooter, &e))?;
+        let schema =
+            schema_59_to_60(&schema).map_err(|e| FormatError::CorruptFooter(e.to_string()))?;
         let sizes = footer
             .compressed_field_sizes()
             .map_err(|e| vortex_error("Vortex layout", FormatError::CorruptFooter, &e))?;

@@ -22,7 +22,7 @@ use krishiv_types::DataType as SparkType;
 use crate::VortexFormat;
 use crate::reader_tests::Opened;
 use crate::tests::batch;
-use crate::writer::{VortexEncoder, column_buffer_bytes};
+use crate::writer::VortexEncoder;
 
 /// A finished file: its bytes, what `finish` returned and the most the
 /// encoder held.
@@ -37,7 +37,7 @@ fn encode(schema: &SchemaRef, batches: &[RecordBatch]) -> FormatResult<File> {
 }
 
 fn encode_as(schema: &SchemaRef, batches: &[RecordBatch], compact: bool) -> FormatResult<File> {
-    let mut e = VortexEncoder::new(Arc::clone(schema), compact)?;
+    let mut e = VortexEncoder::new(schema, compact)?;
     let (mut bytes, mut peak) = (Vec::new(), 0);
     for b in batches {
         e.write(b)?;
@@ -135,7 +135,7 @@ fn a_file_without_rows_keeps_its_schema() {
 #[test]
 fn between_calls_the_encoder_is_idle_and_accounts_for_its_rows() {
     let rows = batch(200_000);
-    let mut e = VortexEncoder::new(rows.schema(), false).unwrap();
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
     let mut before = 0;
     for i in 0..10 {
         e.write(&rows.slice(i * 20_000, 20_000)).unwrap();
@@ -248,7 +248,7 @@ fn a_comment_does_not_make_a_column_unwritable() {
 #[test]
 fn after_a_failed_write_every_call_repeats_the_error_and_nothing_is_held() {
     let rows = batch(50_000);
-    let mut e = VortexEncoder::new(rows.schema(), false).unwrap();
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
     e.write(&rows).unwrap();
     // A batch of another shape: the framework never sends one.
     let other = nullable(&[("id", Arc::new(Int64Array::from(vec![1])))]);
@@ -292,12 +292,4 @@ fn a_compact_file_is_smaller_and_holds_the_same_rows() {
     assert!(ids.values().iter().copied().eq(0..ROWS));
     let got = got.column(1).as_string_view().iter();
     assert!(got.eq(rows.column(1).as_string_view().iter()));
-}
-
-#[test]
-fn the_buffers_of_a_wide_schema_are_smaller() {
-    assert_eq!(column_buffer_bytes(0), 2 << 20);
-    assert_eq!(column_buffer_bytes(64), 2 << 20);
-    assert_eq!(column_buffer_bytes(256), 512 << 10);
-    assert_eq!(column_buffer_bytes(1_000_000), 128 << 10);
 }
