@@ -38,7 +38,10 @@ fn session(root: &PhysNode) -> (Vec<&PhysNode>, &StreamSessionPlan, Vec<&PhysNod
             _ => panic!("one input: {node:?}"),
         }
     }
-    (above, found.expect("a session aggregate"), below)
+    let Some(found) = found else {
+        panic!("a session aggregate: {root:?}")
+    };
+    (above, found, below)
 }
 
 fn refusal(sql: &str) -> String {
