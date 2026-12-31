@@ -211,7 +211,9 @@ fn schema_name_names_the_message_for_viewers() {
     let back = env.read(&file, &o).unwrap();
     assert_eq!(back.num_rows(), 1);
 
+    let long = format!("a.{}", "B".repeat(254));
     for bad in [
+        long.as_str(),
         "Message",
         "foxglove.",
         ".Log",

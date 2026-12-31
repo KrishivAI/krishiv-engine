@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import importlib
 import os
+import tempfile
 from typing import Any
 
 __all__ = ["to_rrd"]
 
-_QUATERNION = ["w", "x", "y", "z"]
+_QUATERNION = ["x", "y", "z", "w"]
 _POINT = ["x", "y", "z"]
 
 
@@ -64,22 +65,27 @@ def to_rrd(
             raise ValueError(f"to_rrd: {argument} names no column {column!r}; the columns are {', '.join(names)}")
 
     writer = _Writer(rr, pa, _parts(entity))
-    recording = rr.RecordingStream(application_id)
-    recording.save(os.fspath(path))
+    target = os.path.abspath(os.fspath(path))
     rows = 0
-    try:
-        for batch in reader:
-            times = writer.times(batch, time, rows)
-            rows += batch.num_rows
-            columns = [(n, _plain(pa, batch.column(i))) for i, n in enumerate(names) if n not in (time, by)]
-            for parts, mask in writer.split(batch, by):
-                for name, column in columns:
-                    values = column if mask is None else column.filter(mask)
-                    stamps = times[1] if mask is None else times[1][mask.to_numpy(zero_copy_only=False)]
-                    writer.log(recording, [*parts, name], (times[0], stamps), values)
-        recording.flush()
-    finally:
-        recording.disconnect()
+    # Written beside the target and renamed: a failed export leaves an existing recording as it was.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".to_rrd-") as scratch:
+        written = os.path.join(scratch, "recording.rrd")
+        recording = rr.RecordingStream(application_id)
+        recording.save(written)
+        try:
+            for batch in reader:
+                times = writer.times(batch, time, rows)
+                rows += batch.num_rows
+                columns = [(n, _plain(pa, batch.column(i))) for i, n in enumerate(names) if n not in (time, by)]
+                for parts, picked in writer.split(batch, by):
+                    for name, column in columns:
+                        values = column if picked is None else column.take(picked)
+                        stamps = times[1] if picked is None else times[1][picked]
+                        writer.log(recording, [*parts, name], (times[0], stamps), values)
+            recording.flush()
+        finally:
+            recording.disconnect()
+        os.replace(written, target)
     return rows
 
 
@@ -102,6 +108,14 @@ def _plain(pa: Any, array: Any) -> Any:
 def _is_number(pa: Any, kind: Any) -> bool:
     types = pa.types
     return bool(types.is_integer(kind) or types.is_floating(kind) or types.is_decimal(kind))
+
+
+def _is_string(pa: Any, kind: Any) -> bool:
+    return bool(pa.types.is_string(kind) or pa.types.is_large_string(kind))
+
+
+def _is_binary(pa: Any, kind: Any) -> bool:
+    return bool(pa.types.is_binary(kind) or pa.types.is_large_binary(kind))
 
 
 class _Writer:
@@ -130,17 +144,24 @@ class _Writer:
         return column, nanos.astype("datetime64[ns]")
 
     def split(self, batch: Any, column: str | None) -> list[tuple[list[str], Any]]:
-        """The entity path and row mask (``None``: every row) of each group of rows."""
+        """The entity path and row indices (``None``: every row) of each group of rows."""
         if column is None:
             return [(self.base, None)]
         keys = _plain(self.pa, batch.column(batch.schema.get_field_index(column)))
-        if not (self.pa.types.is_string(keys.type) or self.pa.types.is_large_string(keys.type)):
+        if not _is_string(self.pa, keys.type):
             raise TypeError(f"to_rrd: the by column {column!r} is {keys.type}, not a string")
-        groups = []
-        for key in self.compute.unique(keys):
-            mask = self.compute.fill_null(self.compute.equal(keys, key), False) if key.is_valid else keys.is_null()
-            groups.append((self.base + _parts(key.as_py() or ""), mask))
-        return groups
+        if not len(keys):
+            return []
+        # One sort, not a mask per key: there may be as many keys as rows.
+        encoded = self.compute.dictionary_encode(keys, null_encoding="encode")
+        codes = encoded.indices.to_numpy(zero_copy_only=False)
+        order = self.numpy.argsort(codes, kind="stable")
+        ends = self.numpy.cumsum(self.numpy.bincount(codes, minlength=len(encoded.dictionary)))
+        groups = self.numpy.split(order, ends[:-1])
+        return [
+            (self.base + _parts(key.as_py() or ""), picked)
+            for key, picked in zip(encoded.dictionary, groups, strict=True)
+        ]
 
     def log(self, recording: Any, parts: list[str], times: tuple[str, Any], values: Any) -> None:
         """Log ``values`` at the entity ``parts``, leaving out the nulls."""
@@ -158,16 +179,16 @@ class _Writer:
         if _is_number(pa, kind) or pa.types.is_boolean(kind):
             floats = values.cast(pa.float64(), safe=False).to_numpy(zero_copy_only=False)
             self.send(recording, parts, times, rr.Scalars.columns(scalars=floats))
-        elif pa.types.is_string(kind) or pa.types.is_large_string(kind):
+        elif _is_string(pa, kind):
             self.send(recording, parts, times, rr.TextLog.columns(text=values.to_pylist()))
         else:
-            self.send(recording, parts, times, rr.AnyValues.columns(value=values))
+            # Rerun holds one type per component name, so each column and type has its own.
+            component = {f"{'/'.join(parts)}: {kind}": values}
+            self.send(recording, parts, times, rr.AnyValues.columns(**component))
 
     def struct(self, recording: Any, parts: list[str], times: tuple[str, Any], values: Any) -> None:
         """Log a struct with no null row: the shapes Rerun can draw, then its other fields."""
-        names = [field.name for field in values.type]
-        # `flatten` carries the struct's validity into the children, which `field` does not.
-        children = {name: _plain(self.pa, child) for name, child in zip(names, values.flatten(), strict=True)}
+        children = self.members(values)
         used = self.shape(recording, parts, times, children)
         for name, child in children.items():
             if name not in used:
@@ -183,17 +204,23 @@ class _Writer:
             self.send(recording, parts, _where(times, points[1]), rr.Points3D.columns(positions=points[0]))
             return set(_POINT)
         if "position" in children and "orientation" in children:
-            position = self.vectors(self.members(children["position"]), _POINT)
-            orientation = self.vectors(self.members(children["orientation"]), [*_QUATERNION[1:], "w"])
+            positions = self.members(children["position"])
+            orientations = self.members(children["orientation"])
+            position = self.vectors(positions, _POINT)
+            orientation = self.vectors(orientations, _QUATERNION)
             if position is None or orientation is None:
                 return set()
             valid = position[2] & orientation[2]
             columns = rr.Transform3D.columns(translation=position[3][valid], quaternion=orientation[3][valid])
             self.send(recording, parts, _where(times, valid), columns)
+            for group, members, used in (("position", positions, _POINT), ("orientation", orientations, _QUATERNION)):
+                for name, child in members.items():
+                    if name not in used:
+                        self.log(recording, [*parts, group, name], times, child)
             return {"position", "orientation"}
         data, image_format = children.get("data"), children.get("format")
-        if data is not None and image_format is not None and pa.types.is_binary(data.type):
-            if not pa.types.is_string(image_format.type):
+        if data is not None and image_format is not None and _is_binary(pa, data.type):
+            if not _is_string(pa, image_format.type):
                 return set()
             valid = self.all_valid(data, image_format)
             blobs = data.filter(pa.array(valid)).to_pylist()
@@ -211,9 +238,15 @@ class _Writer:
         return set()
 
     def members(self, array: Any) -> dict[str, Any]:
+        """The fields of a struct array by name; empty if ``array`` is not a struct."""
         if not self.pa.types.is_struct(array.type):
             return {}
-        return {field.name: child for field, child in zip(array.type, array.flatten(), strict=True)}
+        names = [field.name for field in array.type]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"to_rrd needs distinct field names in a struct; repeated: {', '.join(repeated)}")
+        # `flatten` carries the struct's validity into the children, which `field` does not.
+        return {name: _plain(self.pa, child) for name, child in zip(names, array.flatten(), strict=True)}
 
     def all_valid(self, *arrays: Any) -> Any:
         valid = self.numpy.ones(len(arrays[0]), dtype=bool)

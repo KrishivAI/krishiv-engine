@@ -10,6 +10,9 @@ use bytes::Bytes;
 use krishiv_types::DataType as SparkType;
 
 use super::encode::{McapEncoder, Message, nanos, refuse, sequence, text};
+use super::typed::{
+    MAX_SCHEMA_BYTES, PROTOBUF_FIELD_NAME_BYTES, PROTOBUF_MAX_FIELDS, PROTOBUF_NAME_BYTES,
+};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Encoder, WrittenFile};
 use crate::options::FormatOptions;
@@ -17,6 +20,9 @@ use crate::protobuf::{self, DescriptorSet};
 
 const DEFAULT_NAME: &str = "krishiv.Message";
 const ENCODING: &str = "protobuf";
+
+/// The longest `schemaName`: it is repeated in the name of every nested message.
+const MAX_NAME: usize = 255;
 
 const COLUMNS: &[&str] = &["topic", "log_time", "publish_time", "sequence", "message"];
 
@@ -29,6 +35,12 @@ pub(super) fn is_typed(schema: &Schema) -> bool {
 /// Foxglove picks a panel by this name (`foxglove.CompressedImage`, ...).
 fn message_name(o: &FormatOptions) -> FormatResult<(&str, &str)> {
     let full = o.str("schemaName").unwrap_or(DEFAULT_NAME);
+    if full.len() > MAX_NAME {
+        return Err(refuse(format!(
+            "with a `schemaName` of {} bytes (at most {MAX_NAME})",
+            full.len()
+        )));
+    }
     let identifier = |part: &str| {
         let mut chars = part.chars();
         chars
@@ -102,7 +114,23 @@ fn plan(schema: &Schema, o: &FormatOptions) -> FormatResult<Plan> {
     let name = format!("{package}.{message}");
     let descriptor = protobuf::descriptor_set(package, message, fields, "message")
         .map_err(|why| refuse(format!("the column {why}")))?;
-    let parsed = DescriptorSet::parse(&descriptor).map_err(FormatError::Other)?;
+    // What a typed read refuses is not written.
+    if descriptor.len() > MAX_SCHEMA_BYTES {
+        return Err(refuse(format!(
+            "a `message` whose schema takes {} bytes (a typed read parses at most {MAX_SCHEMA_BYTES})",
+            descriptor.len()
+        )));
+    }
+    let parsed = DescriptorSet::parse_bounded(&descriptor, PROTOBUF_NAME_BYTES)
+        .map_err(FormatError::Other)?;
+    protobuf::Decoder::for_full_name(
+        &parsed,
+        &name,
+        std::iter::empty(),
+        PROTOBUF_MAX_FIELDS,
+        PROTOBUF_FIELD_NAME_BYTES,
+    )
+    .map_err(FormatError::Other)?;
     let messages = protobuf::Encoder::new(&parsed, &name, &spark).map_err(FormatError::Other)?;
     Ok(Plan {
         name,

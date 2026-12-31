@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,16 +41,101 @@ def _robot_table() -> pa.Table:
     )
 
 
+def _chunks(path: Path) -> dict[str, str]:
+    """Each entity of the recording with what ``rerun rrd print`` shows of it: components, times and values."""
+    command = [sys.executable, "-m", "rerun", "rrd", "print", "-vvv", str(path)]
+    text = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+    chunks: dict[str, str] = {}
+    for chunk in re.split(r"^Chunk\(", text, flags=re.MULTILINE)[1:]:
+        entity = re.search(r"entity_path: (\S+)", chunk)
+        assert entity is not None
+        if entity[1] != "/__properties":
+            chunks[entity[1]] = chunks.get(entity[1], "") + chunk
+    return chunks
+
+
 def test_writes_every_shape_and_counts_rows(tmp_path: Path) -> None:
     out = tmp_path / "out.rrd"
     assert to_rrd(_robot_table(), out, entity="robot") == 2
-    assert out.stat().st_size > 0
+    chunks = _chunks(out)
+    shapes = {
+        "speed": "Scalars:scalars",
+        "ok": "Scalars:scalars",
+        "note": "TextLog:text",
+        "point": "Points3D:positions",
+        "pose": "Transform3D:translation",
+        "camera": "EncodedImage:blob",
+        "gps": "GeoPoints:positions",
+        "ranges": "robot/a/ranges: list<item: float>",
+    }
+    # Topic `/b` holds only nulls but for `ok`.
+    assert sorted(chunks) == sorted([f"/robot/a/{name}" for name in shapes] + ["/robot/b/ok"])
+    for name, component in shapes.items():
+        assert component in chunks[f"/robot/a/{name}"]
+    assert "1970-01-01T00:00:00.000000001" in chunks["/robot/a/speed"]
+    assert "[1.5]" in chunks["/robot/a/speed"]
+    assert "1970-01-01T00:00:00.000000002" in chunks["/robot/b/ok"]
 
 
 def test_without_time_or_topic_columns(tmp_path: Path) -> None:
     out = tmp_path / "rows.rrd"
     assert to_rrd(pa.table({"v": [1, 2, 3]}), out) == 3
-    assert out.stat().st_size > 0
+    chunks = _chunks(out)
+    assert list(chunks) == ["/v"]
+    assert "index_name: row" in chunks["/v"]
+    assert "[3.0]" in chunks["/v"]
+
+
+def test_rows_of_many_keys_keep_their_order(tmp_path: Path) -> None:
+    keys = [None, "b", "a", "b", None, "a"]
+    out = tmp_path / "keys.rrd"
+    assert to_rrd(pa.table({"topic": keys, "v": [10, 11, 12, 13, 14, 15]}), out, entity="k") == 6
+    chunks = _chunks(out)
+    assert sorted(chunks) == ["/k/a/v", "/k/b/v", "/k/v"]
+    for entity, values in {"/k/a/v": [12, 15], "/k/b/v": [11, 13], "/k/v": [10, 14]}.items():
+        assert [float(v) for v in re.findall(r"\[(\d+\.0)\]", chunks[entity])] == values
+
+
+def test_keeps_the_other_fields_of_a_pose_and_reads_large_types(tmp_path: Path) -> None:
+    position = {"x": 1.0, "y": 2.0, "z": 3.0, "accuracy": 0.5}
+    orientation = {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0, "drift": 0.25}
+    image = pa.struct([("format", pa.large_string()), ("data", pa.large_binary())])
+    table = pa.table(
+        {
+            "pose": [{"position": position, "orientation": orientation}],
+            "camera": pa.array([{"format": "png", "data": b"\x89PNG"}], image),
+        }
+    )
+    out = tmp_path / "pose.rrd"
+    to_rrd(table, out)
+    chunks = _chunks(out)
+    assert sorted(chunks) == ["/camera", "/pose", "/pose/orientation/drift", "/pose/position/accuracy"]
+    assert "EncodedImage:blob" in chunks["/camera"]
+    assert "[0.5]" in chunks["/pose/position/accuracy"]
+
+
+def test_two_columns_of_different_types_without_a_shape(tmp_path: Path) -> None:
+    table = pa.table({"raw": pa.array([b"ab"]), "ranges": pa.array([[1.0]], pa.list_(pa.float32()))})
+    out = tmp_path / "any.rrd"
+    to_rrd(table, out)
+    chunks = _chunks(out)
+    assert "raw: binary" in chunks["/raw"]
+    assert "ranges: list<item: float>" in chunks["/ranges"]
+
+
+def test_refuses_repeated_struct_fields(tmp_path: Path) -> None:
+    repeated = pa.StructArray.from_arrays([pa.array([1]), pa.array([2])], names=["a", "a"])
+    with pytest.raises(ValueError, match="distinct field names"):
+        to_rrd(pa.table({"s": repeated}), tmp_path / "bad.rrd")
+
+
+def test_a_failed_export_leaves_an_existing_recording(tmp_path: Path) -> None:
+    out = tmp_path / "kept.rrd"
+    out.write_bytes(b"an older recording")
+    with pytest.raises(ValueError, match="has a null"):
+        to_rrd(pa.table({"t": pa.array([None], pa.int64())}), out, time="t")
+    assert out.read_bytes() == b"an older recording"
+    assert list(tmp_path.iterdir()) == [out]
 
 
 @pytest.mark.parametrize(
