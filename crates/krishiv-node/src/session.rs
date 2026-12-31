@@ -50,6 +50,12 @@ impl NativeSession {
         Ok(self.session()?.conf().get(key))
     }
 
+    /// The engine memory pool's bytes now and at their highest.
+    pub(crate) fn pool_bytes(&self) -> Result<(usize, usize), KrishivError> {
+        let session = self.session()?;
+        Ok((session.memory_reserved(), session.memory_peak_reserved()))
+    }
+
     pub(crate) fn shut(&self) {
         self.inner.close();
     }

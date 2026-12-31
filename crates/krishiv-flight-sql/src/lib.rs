@@ -23,6 +23,8 @@ pub mod sessions;
 pub mod sql_info;
 mod statement;
 pub mod status;
+#[cfg(feature = "delta")]
+mod subscribe;
 mod update;
 mod xdbc_info;
 
