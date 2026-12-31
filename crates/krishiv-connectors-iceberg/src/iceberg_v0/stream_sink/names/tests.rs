@@ -18,14 +18,20 @@ fn staged(generation: u32, epoch: u64) -> Staged {
 fn a_name_reads_back() {
     let sink = SinkId::parse("a-b_1").unwrap();
     let file = staged(3, 12);
-    let name = file_name(4, 99, &file.write_id(QUERY, &sink), 100_001);
-    assert_eq!(Staged::parse(&name, QUERY, &sink), Some(file));
+    for format in ["parquet", "avro", "orc"] {
+        let name = file_name(4, 99, &file.write_id(QUERY, &sink), 100_001, format);
+        assert_eq!(
+            Staged::parse(&name, QUERY, &sink).as_ref(),
+            Some(&file),
+            "{name}"
+        );
+    }
 }
 
 #[test]
 fn names_of_others_are_not_read() {
     let sink = SinkId::parse("a").unwrap();
-    let name = file_name(0, 1, &staged(0, 0).write_id(QUERY, &sink), 1);
+    let name = file_name(0, 1, &staged(0, 0).write_id(QUERY, &sink), 1, "parquet");
     assert!(Staged::parse(&name, QUERY, &sink).is_some());
     assert_eq!(Staged::parse(&name, QueryId(0xabd), &sink), None);
     assert_eq!(
@@ -39,6 +45,8 @@ fn names_of_others_are_not_read() {
         "",
         &name.replace(".parquet", "-deletes.parquet"),
         &name.replace("-g0", "-gx"),
+        &name.replace(".parquet", ".puffin"),
+        name.trim_end_matches(".parquet"),
     ] {
         assert_eq!(Staged::parse(other, QUERY, &sink), None, "{other}");
     }

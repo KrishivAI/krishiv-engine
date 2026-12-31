@@ -34,7 +34,10 @@ impl Staged {
 
     /// Reads the name of a data file; `None` when `sink` of `query` did not stage it.
     pub(super) fn parse(name: &str, query: QueryId, sink: &SinkId) -> Option<Self> {
-        let (stem, number) = name.strip_suffix(".parquet")?.rsplit_once('-')?;
+        let (name, format) = name.rsplit_once('.')?;
+        // The table's `write.format.default` at the time of the write.
+        matches!(format, "parquet" | "avro" | "orc").then_some(())?;
+        let (stem, number) = name.rsplit_once('-')?;
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }

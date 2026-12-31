@@ -65,8 +65,12 @@ fn options() -> StreamSinkOptions {
 
 impl Fixture {
     fn new(partitioned: bool) -> Self {
+        Self::with(partitioned, &[])
+    }
+
+    fn with(partitioned: bool, properties: &[(&str, &str)]) -> Self {
         let env = env();
-        let catalog = Catalog::new(&create(&env, ixn_schema(), partitioned, &[]));
+        let catalog = Catalog::new(&create(&env, ixn_schema(), partitioned, properties));
         let lossy = Arc::new(Lossy {
             inner: Arc::clone(&catalog),
             lose: AtomicBool::new(false),
@@ -163,6 +167,26 @@ impl Fixture {
 
     fn files(&self) -> usize {
         parquet_files(&self.env, false).len()
+    }
+
+    /// The Avro files that are not manifests.
+    fn avro_files(&self) -> usize {
+        fn count(dir: &std::path::Path) -> usize {
+            let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+            entries
+                .map(|p| {
+                    if p.is_dir() {
+                        return if p.ends_with("metadata") {
+                            0
+                        } else {
+                            count(&p)
+                        };
+                    }
+                    usize::from(p.extension().is_some_and(|x| x == "avro"))
+                })
+                .sum()
+        }
+        count(self.env.dir.path())
     }
 
     fn snapshots(&self) -> usize {
@@ -263,6 +287,30 @@ fn a_crash_before_the_checkpoint_deletes_the_files_and_the_epoch_runs_again() {
     let again = f.prepare(&second, 2, 1, (10, 20));
     f.commit(&second, 1, false, &[again]).unwrap();
     assert_eq!(f.rows(), expected(0..20));
+}
+
+/// A restart knows the sink's files by name in the table's format too: it commits the ones of the
+/// checkpoint and deletes the others.
+#[test]
+fn a_restart_commits_and_deletes_avro_files() {
+    let f = Fixture::with(false, &[("write.format.default", "avro")]);
+    let first = f.sink(options());
+    let pending = f.prepare(&first, 1, 0, (0, 10));
+    let ctx = context(1);
+    ctx.released.raise(EpochId(0));
+    let mut writer = first.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(10, 20))).await.unwrap();
+        writer.prepare(EpochId(1)).await.unwrap()
+    });
+    assert_eq!((f.avro_files(), f.files()), (2, 0));
+
+    let second = f.sink(options());
+    let left = f.recover(&second, 2, None, std::slice::from_ref(&pending));
+    assert_eq!(left, LeftStaged::default());
+    assert_eq!(f.avro_files(), 1);
+    f.commit(&second, 0, true, &[pending]).unwrap();
+    assert_eq!(f.rows(), expected(0..10));
 }
 
 #[test]
