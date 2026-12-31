@@ -15,7 +15,6 @@ use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, slot_end, slot_start};
 use crate::native::files::StateFiles;
 use crate::native::plain::PlainFiles;
-use crate::native::testing::SimpleFiles;
 use crate::native::{NativeBackend, NativeOptions, spill};
 use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
@@ -33,9 +32,8 @@ fn ns(operator: u32) -> StateNamespace {
 fn setup() -> (NativeBackend, Arc<dyn StateFiles>) {
     let store = StateStore::for_tests(Arc::new(InMemory::new()));
     let files: Arc<dyn StateFiles> = Arc::new(PlainFiles::new(store, Path::from("root")));
-    let data = Arc::new(SimpleFiles::new(Arc::clone(&files)));
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let backend = NativeBackend::new(Arc::clone(&files), data, pool, NativeOptions::default());
+    let backend = NativeBackend::new(Arc::clone(&files), pool, NativeOptions::default());
     (backend, files)
 }
 

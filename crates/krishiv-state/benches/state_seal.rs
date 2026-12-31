@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What one checkpoint costs in our shared store: every handle commits, then one `seal`, over an in-memory object store
-//! with the soak's S3-like delays. Nothing is merged, and the data files are the plain ones of `native::testing`.
+//! with the soak's S3-like delays. Nothing is merged.
 //!
 //! `cargo bench -p krishiv-state --features native --bench state_seal -- [--handles N] [--epochs N] [--rows N]
 //! [--row-bytes N] [--latency SCALE]`. The rows are per handle and epoch.
@@ -22,7 +22,6 @@ use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_window_key, slot_start, window_bound};
 use krishiv_state::native::files::StateFiles;
 use krishiv_state::native::plain::PlainFiles;
-use krishiv_state::native::testing::SimpleFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSlot,
@@ -34,12 +33,11 @@ use object_store::path::Path;
 use support::store::{Latency, SoakStore};
 use support::{Hist, mix};
 
-const SLOT: StateSlot = StateSlot(1);
 /// The epochs before the first one that is measured.
 const WARM_UP: u64 = 5;
 /// Windows this many epochs old are deleted.
 const KEEP: u64 = 10;
-/// The key-group ranges of one operator.
+/// The key-group ranges of one operator. Each operator has its own slot.
 const PARTS: u32 = 200;
 
 struct Options {
@@ -84,24 +82,31 @@ fn end_of(epoch: u64) -> i64 {
     i64::try_from(epoch).unwrap_or_else(|_| unreachable!("a small epoch"))
 }
 
+/// `bytes` bytes that do not compress.
+fn value(seed: u64, bytes: usize) -> Bytes {
+    let words = (0..).flat_map(|i| mix(seed ^ i).to_be_bytes());
+    words.take(bytes).collect()
+}
+
 /// One epoch of one task: its rows, the eviction of one window, the commit.
 async fn epoch(
     handle: &mut Box<dyn StateHandle>,
     groups: &std::ops::Range<u32>,
+    slot: StateSlot,
     epoch: u64,
     o: &Options,
 ) -> Duration {
     for i in 0..o.rows {
-        let id = mix(epoch << 32 | u64::from(groups.start) << 16 | i);
+        let id = mix(epoch << 40 | u64::from(slot.0) << 32 | u64::from(groups.start) << 16 | i);
         let width = u64::from(groups.end - groups.start);
         let g = groups.start + u32::try_from(id % width).unwrap_or(0);
-        let key = encode_window_key(group(g), SLOT, end_of(epoch), &id.to_be_bytes());
-        handle.put(key, Bytes::from(vec![0x5a; o.row_bytes]));
+        let key = encode_window_key(group(g), slot, end_of(epoch), &id.to_be_bytes());
+        handle.put(key, value(id, o.row_bytes));
     }
     if epoch > KEEP {
         for g in groups.clone() {
-            let from = slot_start(group(g), SLOT);
-            let to = window_bound(group(g), SLOT, end_of(epoch - KEEP));
+            let from = slot_start(group(g), slot);
+            let to = window_bound(group(g), slot, end_of(epoch - KEEP));
             handle.delete_range(KeyRef(&from), KeyRef(&to));
         }
     }
@@ -122,22 +127,22 @@ async fn main() {
         StateStore::for_tests(Arc::new(store)),
         Path::from("bench"),
     ));
-    let data = Arc::new(SimpleFiles::new(Arc::clone(&files)));
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let backend = NativeBackend::new(files, data, pool, NativeOptions::default());
+    let backend = NativeBackend::new(files, pool, NativeOptions::default());
 
-    let slots = StateSlots::new([SLOT], []);
     let mut handles = Vec::new();
     for i in 0..o.handles {
         let ns = StateNamespace {
             query: QueryId(1),
             operator: StateOperatorId(i / PARTS),
         };
+        let slot = StateSlot(u16::try_from(i / PARTS).unwrap_or(u16::MAX));
+        let slots = StateSlots::new([slot], []);
         let part = i % PARTS;
         let groups = part * KEY_GROUPS / PARTS..(part + 1) * KEY_GROUPS / PARTS;
         let handle = (backend.open(&ns, 1, groups.clone(), &slots, None).await)
             .unwrap_or_else(|e| panic!("open: {e}"));
-        handles.push((handle, groups));
+        handles.push((handle, groups, slot));
     }
 
     let mut total = Hist::default();
@@ -149,11 +154,11 @@ async fn main() {
         if e == WARM_UP + 1 {
             before = counters.counts();
         }
-        for (handle, groups) in &mut handles {
-            slowest = slowest.max(epoch(handle, groups, e, &o).await);
+        for (handle, groups, slot) in &mut handles {
+            slowest = slowest.max(epoch(handle, groups, *slot, e, &o).await);
         }
         let start = Instant::now();
-        let commit = handles.iter_mut().map(|(h, _)| h.commit_epoch(EpochId(e)));
+        let commit = handles.iter_mut().map(|(h, ..)| h.commit_epoch(EpochId(e)));
         let snapshots = try_join_all(commit)
             .await
             .unwrap_or_else(|e| panic!("commit: {e}"));

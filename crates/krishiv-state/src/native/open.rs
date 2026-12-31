@@ -15,9 +15,12 @@ use krishiv_types::stream::EpochId;
 use uuid::Uuid;
 
 use super::buffer::Found;
+use super::cache::Cache;
+use super::data::Data;
 use super::files::{StateFiles, StoreError};
 use super::handle::{self, NATIVE_BACKEND, Target};
 use super::manifest::StoreDir;
+use super::output::OutputLimits;
 use super::seal;
 use super::shared::{Budget, Record, Shared, View, lock};
 use super::spill;
@@ -39,12 +42,15 @@ const BUILD_BYTES: usize = 32 << 20;
 pub struct NativeOptions {
     /// Memory for the writes of all handles that wait for their checkpoint, at least [`MIN_WRITE_BUFFER_BYTES`].
     pub write_buffer_bytes: usize,
+    /// The most memory for blocks of files that were read, given back when others need it.
+    pub cache_bytes: usize,
 }
 
 impl Default for NativeOptions {
     fn default() -> Self {
         Self {
             write_buffer_bytes: 256 << 20,
+            cache_bytes: 256 << 20,
         }
     }
 }
@@ -74,10 +80,12 @@ impl NativeBackend {
     #[must_use]
     pub fn new(
         files: Arc<dyn StateFiles>,
-        data: Arc<dyn DataFiles>,
         pool: Arc<dyn MemoryPool>,
         options: NativeOptions,
     ) -> Self {
+        let cache = Arc::new(Cache::new(Arc::clone(&pool), options.cache_bytes));
+        let limits = OutputLimits::default();
+        let data = Arc::new(Data::new(Arc::clone(&files), cache, limits));
         Self {
             files,
             data,

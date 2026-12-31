@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+//! [`DataFiles`] over the files of a checkpoint store: what the commit side uses.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::future::{BoxFuture, FutureExt, TryFutureExt};
+use futures::stream::{self, BoxStream, StreamExt};
+
+use super::cache::Cache;
+use super::files::{StateFiles, StoreError};
+use super::merge;
+use super::output::{self, OutputLimits};
+use super::read::Reader;
+use super::types::{DataFiles, FileEntry, Fragment, MergeJob, NextName, Stamp, Version};
+
+/// The data files of one store.
+#[derive(Debug, Clone)]
+pub(crate) struct Data {
+    reader: Reader,
+    limits: OutputLimits,
+}
+
+impl Data {
+    pub(crate) fn new(files: Arc<dyn StateFiles>, cache: Arc<Cache>, limits: OutputLimits) -> Self {
+        Self {
+            reader: Reader::new(files, cache),
+            limits,
+        }
+    }
+}
+
+impl DataFiles for Data {
+    fn write<'a>(
+        &'a self,
+        at: Stamp,
+        part: Fragment,
+        names: NextName,
+    ) -> BoxFuture<'a, Result<Vec<FileEntry>, StoreError>> {
+        async move { output::write(self.reader.files(), &names, at, &part, self.limits).await }
+            .boxed()
+    }
+
+    fn get<'a>(
+        &'a self,
+        version: &'a Version,
+        keys: &'a [&'a [u8]],
+    ) -> BoxFuture<'a, Result<Vec<Option<Bytes>>, StoreError>> {
+        self.reader.get(version, keys).boxed()
+    }
+
+    fn scan(
+        &self,
+        version: Arc<Version>,
+        range: Range<Bytes>,
+    ) -> BoxStream<'_, Result<(Bytes, Bytes), StoreError>> {
+        let rows = async move {
+            let rows = self.reader.scan(&version, range).await?;
+            Ok(stream::try_unfold(rows, |mut rows| async move {
+                loop {
+                    match rows.next().await? {
+                        Some((key, Some(value))) => {
+                            let row = (Bytes::copy_from_slice(key), value);
+                            return Ok(Some((row, rows)));
+                        }
+                        Some((_, None)) => {}
+                        None => return Ok(None),
+                    }
+                }
+            }))
+        };
+        rows.try_flatten_stream().boxed()
+    }
+
+    fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob> {
+        merge::pick(version, busy)
+    }
+
+    fn merge(
+        &self,
+        job: MergeJob,
+        names: NextName,
+    ) -> BoxFuture<'_, Result<Vec<FileEntry>, StoreError>> {
+        async move { merge::merge(&self.reader, job, &names, self.limits).await }.boxed()
+    }
+}

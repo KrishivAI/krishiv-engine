@@ -4,16 +4,32 @@
 //! epoch durable. Under construction: no setting selects it yet.
 
 mod buffer;
+#[expect(dead_code, reason = "under construction: `verify` will use the rest")]
+pub(crate) mod cache;
+mod cuts;
+pub(crate) mod data;
+#[expect(dead_code, reason = "under construction: `verify` will use the rest")]
+pub(crate) mod file;
 pub mod files;
 mod handle;
 mod manifest;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "under construction: lane C will use it")
+)]
+pub(crate) mod merge;
+#[cfg(test)]
+mod model;
 mod open;
+pub(crate) mod output;
 pub mod plain;
+pub(crate) mod read;
+mod rows;
 mod seal;
 mod shared;
 mod spill;
-#[cfg(any(test, feature = "test-store"))]
-pub mod testing;
+#[cfg(test)]
+mod testing;
 pub mod types;
 mod version;
 
