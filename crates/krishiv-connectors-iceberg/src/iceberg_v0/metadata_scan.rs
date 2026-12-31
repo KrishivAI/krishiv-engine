@@ -4,12 +4,13 @@
 //! The kinds made from manifest entries are read one manifest per morsel, a batch of entries at a time, so a table of
 //! many files is never held whole. The others (`partitions` groups every entry, the rest are the size of the metadata)
 //! are one morsel. What a driver holds is charged to its reservation: the entries of its manifest by an estimate, the
-//! last batch by its size. Projections are applied to each batch; filters stay above the scan.
+//! last batch by its size; what `partitions` and `all_manifests` read is charged while they read it. Projections are
+//! applied to each batch; filters stay above the scan.
 
 use std::any::Any;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use iceberg::spec::ManifestFile;
@@ -26,15 +27,13 @@ use krishiv_types::StructType;
 use krishiv_types::batch::Batch;
 
 use super::deletes::DELETE_FILE_CONCURRENCY;
-use super::metadata_files::{Entry, Layout};
+use super::metadata_files::{ENTRY_EXPANSION, Entry, Layout};
 use super::metadata_tables::{MetadataTableKind, internal, metadata_schema};
 use super::table::{IcebergMetadata, IcebergTable, pinned_version};
 use super::types::{plain_schema, spark_schema};
+use super::write::retype;
 use crate::plan::snapshot::{VersionSpec, time_travel_error};
 use crate::plan::version::{ReadDialect, ReadRequest, Selector};
-
-/// What a manifest's entries are taken to hold per byte of the manifest, which is compressed Avro.
-const ENTRY_EXPANSION: usize = 4;
 
 impl IcebergMetadata {
     /// The columns of the metadata table `kind` as Spark sees them.
@@ -315,6 +314,19 @@ impl MetadataScan {
         }
     }
 
+    /// `rows` in the scan's schema, which has no field ids: they are not part of the columns the plan declares.
+    fn plain(&self, rows: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+        let columns = rows
+            .columns()
+            .iter()
+            .zip(self.schema.fields())
+            .map(|(column, field)| retype(column, field.data_type(), field.name()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let options = RecordBatchOptions::new().with_row_count(Some(rows.num_rows()));
+        RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &options)
+            .map_err(|e| internal(format!("metadata table rows: {e}")))
+    }
+
     /// Reads morsel `m` into `local`.
     async fn claim(
         &self,
@@ -331,7 +343,7 @@ impl MetadataScan {
                     .metadata_table(self.kind, self.snapshot, &global.pool)
                     .await?;
                 local.held.grow(rows.get_array_memory_size()).await?;
-                local.rest = Rest::Rows(rows);
+                local.rest = Rest::Rows(self.plain(&rows)?);
             }
             Units::Manifests { files, .. } => {
                 let file = files
@@ -388,7 +400,7 @@ impl MetadataScan {
                         .await?;
                     local.out.grow(rows.get_array_memory_size()).await?;
                     *done += some.len();
-                    Some(rows)
+                    Some(self.plain(&rows)?)
                 }
             }
         };

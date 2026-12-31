@@ -535,8 +535,8 @@ impl CallerCatalog for SqlCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        super::iceberg_read::base_ident(id)
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        super::iceberg_read::base_idents(id)
     }
 
     fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {

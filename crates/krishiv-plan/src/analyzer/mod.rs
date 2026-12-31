@@ -72,6 +72,7 @@
 mod access;
 mod aggregate_text;
 mod analytics;
+mod base_tables;
 mod bind;
 mod builtins;
 mod catalog;
@@ -181,6 +182,7 @@ pub use access::{
     allowed, authorize, authorize_quietly, authorize_read, authorize_reported,
     authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
+pub use base_tables::told_of;
 pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{

@@ -19,7 +19,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::analyzer::{
     AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
-    authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
+    authorize_quietly, insufficient_permissions, namespace_parts, table_ident, told_of,
 };
 use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
@@ -30,6 +30,7 @@ use krishiv_sql::{
 
 mod analysis_stage;
 mod audit_records;
+mod base_reads;
 mod guarded_write;
 mod intersection;
 mod no_paths;
@@ -660,16 +661,20 @@ impl Session {
         let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
             return Ok(securable);
         };
-        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+        let bases = catalog.base_tables(ident);
+        if bases.is_empty() {
             return Ok(securable);
-        };
+        }
         let may = async |on: &Securable| {
             authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
                 .await
                 .is_ok()
         };
-        let may_base = may(&base).await;
-        if !may_base && !may(&securable).await {
+        let mut may_ask = may(&securable).await;
+        for base in &bases {
+            may_ask = may_ask || may(&Securable::Table(base.clone())).await;
+        }
+        if !may_ask {
             return Ok(securable);
         }
         let form = NameForm {
@@ -677,16 +682,27 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        match catalog.load_table(ident, TableRead::Current, form).await {
+        let several = bases.len() > 1;
+        let loaded = catalog.load_table(ident, TableRead::Current, form).await;
+        // A table the principal may not write that an answer without a table tells about.
+        let mut closed = None;
+        if loaded.is_err() || several && matches!(loaded, Ok(None)) {
+            for base in told_of(&*catalog, bases, form).await {
+                let base = Securable::Table(base);
+                if closed.is_none() && !may(&base).await {
+                    closed = Some(base);
+                }
+            }
+        }
+        match loaded {
             // The answer names the table the catalog found, whose namespace is shorter than the
             // name's: the base, or for `t.files.branch_b` a real table `t.files`.
             Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => {
                 Ok(Securable::Table(meta.ident))
             }
-            Ok(_) => Ok(securable),
-            Err(e) if may_base => Err(e),
+            Ok(_) => Ok(closed.unwrap_or(securable)),
             // Refused on the table itself, so the failure tells nothing about it.
-            Err(_) => Ok(base),
+            Err(e) => closed.ok_or(e),
         }
     }
 
@@ -762,6 +778,8 @@ impl Session {
         for read in reads {
             let ident =
                 table_ident(catalogs, &read.written).ok_or_else(|| unplaceable("an empty name"))?;
+            // Not a view, so the name may select a version of another table.
+            let is_table = read.view.is_none() && read.declared.is_none() && !read.withheld;
             let mut securables = vec![Securable::Table(ident.clone())];
             if fold {
                 let lower = folded(&ident);
@@ -796,6 +814,10 @@ impl Session {
                 } else {
                     wanted
                 };
+                if is_table && base_reads::reads_base(env, principal, &securable, privilege).await {
+                    checked.push(securable);
+                    continue;
+                }
                 // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`). A row
                 // filter or column mask on a table's `Select` is no refusal here: Bind asks again
                 // and places the barrier over the read (E14). Anything else refuses it.

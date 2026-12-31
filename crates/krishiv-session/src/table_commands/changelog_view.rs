@@ -49,6 +49,40 @@ fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// Java's `String.hashCode`, spread as `java.util.HashMap` does.
+fn java_hash(name: &str) -> u32 {
+    let hash = name.encode_utf16().fold(0_u32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(unit))
+    });
+    hash ^ (hash >> 16)
+}
+
+/// The read options Iceberg makes of the call's map: it puts them into a `java.util.HashMap`, and
+/// that map, in its own order, into one that ignores case. So of two names that differ only in
+/// case, the one later in the hash map's order wins, wherever the call wrote it (goldens
+/// `option_twice_*`).
+fn read_options(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+    let mut distinct: Vec<(&str, &str)> = Vec::with_capacity(pairs.len());
+    for (name, value) in pairs {
+        match distinct.iter_mut().find(|(n, _)| n == name) {
+            Some(kept) => kept.1 = value,
+            None => distinct.push((name, value)),
+        }
+    }
+    let mut buckets = 16_usize;
+    while distinct.len() > buckets / 4 * 3 {
+        buckets *= 2;
+    }
+    let mask = u32::try_from(buckets - 1).unwrap_or(u32::MAX);
+    distinct.sort_by_key(|(name, _)| java_hash(name) & mask);
+    let mut options: Vec<(&str, &str)> = Vec::with_capacity(distinct.len());
+    for (name, value) in distinct {
+        options.retain(|(n, _)| n.to_lowercase() != name.to_lowercase());
+        options.push((name, value));
+    }
+    options
+}
+
 /// The arguments of the call after `table`.
 struct Request {
     view: Option<String>,
@@ -66,9 +100,9 @@ impl Request {
                 _ => None,
             },
             options: match args.get(2) {
-                Some(ProcedureValue::StringMap(pairs)) => pairs
-                    .iter()
-                    .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v.clone())))
+                Some(ProcedureValue::StringMap(pairs)) => read_options(pairs)
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), OptionValue::from_user(k, v.to_owned())))
                     .collect(),
                 _ => BTreeMap::new(),
             },
@@ -454,7 +488,7 @@ impl Session {
             .analyzed
             .output
             .iter()
-            .map(|c| (c.name.to_string(), c.data_type.clone()))
+            .map(|c| (c.name.clone(), c.data_type.clone()))
             .collect();
         let data: Vec<(String, SparkType)> = columns
             .iter()
@@ -525,7 +559,8 @@ impl Session {
             let name = table.last().map_or("", String::as_str);
             quote(&format!("{name}_changes"))
         });
-        rows.df.create_or_replace_temp_view(&view).await?;
+        // Spark's view reads the table as it is at each query.
+        rows.df.create_or_replace_following_view(&view).await?;
         RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new(
                 "changelog_view",

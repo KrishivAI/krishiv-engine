@@ -82,6 +82,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry/declared_key.rs` `DeclaredKey`, a declared table's key in one query
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query
@@ -95,6 +96,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/grants/` the `grants` provider: `Grants` and `GrantsPolicy`
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
+- `src/access/base_reads.rs` `reads_base`: the read of a branch or tag name is its table's to decide
 - `src/access/audit_records.rs` the `krishiv::audit` records
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/analysis_stage.rs` `AnalysisStage`

@@ -50,6 +50,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`
 - `src/analyzer/time_travel.rs` a read's `TimeTravel` at analysis
 - `src/analyzer/ops.rs` the operators of Resolve; `read_qualifier`, what qualifies a table read's columns
+- `src/analyzer/base_tables.rs` `told_of`, the table an answer without a table tells about
 - `src/analyzer/selected.rs` the tables Bind loaded, by name and selector
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree

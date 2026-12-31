@@ -1228,9 +1228,11 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
         let Some((catalog, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
-        let base = catalog.base_table(&ident);
-        let names = [Some(ident), base].into_iter().flatten();
-        for ident in names.flat_map(|i| [fold(&i, cs), i]) {
+        let bases = catalog.base_tables(&ident);
+        for ident in std::iter::once(ident)
+            .chain(bases)
+            .flat_map(|i| [fold(&i, cs), i])
+        {
             let securable = Securable::Table(ident);
             let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
             let item = (securable, privilege);
@@ -1457,14 +1459,15 @@ async fn load(
             // A name that may select a version of another table (`t.branch_x`) is that table's to
             // decide: refused as written, it is loaded when the policy lets `t` be read, and the
             // refusal is raised unless `t` is what the catalog found.
-            let base = catalog.base_table(&ident);
+            let mut bases = catalog.base_tables(&ident);
+            let mut may_base = false;
+            for base in &bases {
+                may_base = may_base || reads_table(ctx, b, base).await;
+            }
             let mut refused = None;
             for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 let first = Securable::Table(first);
-                if let Some(base) = &base
-                    && !reads(ctx, b, &first).await
-                    && reads_table(ctx, b, base).await
-                {
+                if may_base && !reads(ctx, b, &first).await {
                     refused.get_or_insert(first);
                 } else {
                     spellings.push(authorize(ctx, b, &mut checked, first, origin).await?);
@@ -1510,7 +1513,8 @@ async fn load(
                 .await;
             let of_base = match &loaded {
                 Ok(Some(m)) => m.ident.namespace.len() < ident.namespace.len(),
-                Ok(None) => false,
+                // The table told of is asked below, and refused in the words of a version it has.
+                Ok(None) => true,
                 // Names what the table lacks: only for who may read the table.
                 Err(e) => e.error_class() == ErrorClass::KrishivTimeTravelNotFound,
             };
@@ -1519,11 +1523,18 @@ async fn load(
             }
             // An answer without a table still tells of `t`: that it lacks a version (an older Spark's missing
             // tag is no table at all), or that it exists.
-            if !matches!(loaded, Ok(Some(_)))
-                && let Some(base) = base
-            {
-                let base = Securable::Table(securable_ident(&base));
-                authorize(ctx, b, &mut checked, base, origin).await?;
+            if !matches!(loaded, Ok(Some(_))) {
+                if may_base {
+                    let form = form(parts, cs, temporary_only);
+                    bases = super::told_of(&*catalog, bases, form).await;
+                } else {
+                    // Refused on any of them, so none is looked for.
+                    bases = bases.pop().into_iter().collect();
+                }
+                for base in &bases {
+                    let base = Securable::Table(securable_ident(base));
+                    authorize(ctx, b, &mut checked, base, origin).await?;
+                }
             }
             meta = loaded.map_err(failed)?;
             // The catalog answers a pin without knowing which selector chose it.

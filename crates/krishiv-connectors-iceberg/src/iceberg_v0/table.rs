@@ -117,6 +117,10 @@ fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
 }
 
 impl IcebergMetadata {
+    pub(crate) fn of(document: TableMetadata) -> Self {
+        Self(Arc::new(document))
+    }
+
     pub(crate) fn document(&self) -> &TableMetadata {
         &self.0
     }

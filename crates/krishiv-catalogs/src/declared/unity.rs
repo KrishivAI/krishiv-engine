@@ -339,8 +339,8 @@ impl CallerCatalog for UnityDeclared {
         })
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        super::iceberg_read::base_ident(id)
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        super::iceberg_read::base_idents(id)
     }
 
     fn load_table<'a>(

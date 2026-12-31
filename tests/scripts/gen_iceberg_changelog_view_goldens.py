@@ -172,6 +172,12 @@ call("start_unknown", "t", opts(("start-snapshot-id", "42")))
 call("end_unknown", "t", opts(("end-snapshot-id", "42")))
 call("start_not_number", "t", opts(("start-snapshot-id", "x")))
 call("option_case", "t", opts(("START-SNAPSHOT-ID", "{s3}")))
+# Two names of one option that differ only in case: the order of a Java hash map says which one is used.
+SPELLINGS = ["end-snapshot-id", "END-SNAPSHOT-ID", "End-Snapshot-Id", "end-SNAPSHOT-id"]
+for i, first in enumerate(SPELLINGS):
+    for j, second in enumerate(SPELLINGS):
+        if i != j:
+            call(f"option_twice_{i}{j}", "t", opts((first, "{s0}"), (second, "{s1}")))
 call("option_unknown", "t", opts(("no-such-option", "1")))
 for bad in ["snapshot-id", "as-of-timestamp", "branch", "tag"]:
     value = {"snapshot-id": "{s1}", "as-of-timestamp": "{t1}"}.get(bad, "main")

@@ -11,12 +11,12 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Field, Fields, TimeUnit};
+use krishiv_common::error::ErrorClass;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Map, Value, json};
 
-use super::metadata_tables::{MetadataTableKind, metadata_schema};
+use super::metadata_tables::MetadataTableKind;
 use super::oracle_tests::{Oracle, open_at};
-use super::types::arrow_schema;
 
 pub(super) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -277,9 +277,7 @@ fn every_metadata_table_is_what_spark_reads() {
                 }
             };
             compared += 1;
-            // The rows have no field ids; the schema they are made of has.
-            let schema = metadata_schema(oracle.table.table.metadata(), kind).unwrap();
-            let ours = json!(iceberg_fields(arrow_schema(&schema).unwrap().fields()));
+            let ours = json!(iceberg_fields(batch.schema().fields()));
             wrong.extend(difference(
                 &format!("{at} schema"),
                 &ours,
@@ -360,4 +358,40 @@ fn a_metadata_table_is_read_at_a_snapshot_as_spark_reads_it() {
     );
     // Four kinds by id, tag and first id; seven also by branch and a missing id.
     assert_eq!(compared, 4 * 3 + 7 * 5);
+}
+
+/// What a table read from manifests keeps in memory is charged to the query: a pool without room refuses it.
+#[test]
+fn a_metadata_table_without_memory_is_refused() {
+    let oracle = open("part");
+    let read = |kind, limit| {
+        let config = MemoryConfig {
+            limit: Some(limit),
+            ..MemoryConfig::default()
+        };
+        let pool = TreePool::new(&config).child("metadata", None);
+        let read = oracle
+            .rt
+            .block_on(oracle.table.metadata_table(kind, None, &pool));
+        assert_eq!(pool.reserved(), 0, "{}", kind.name());
+        read
+    };
+    for kind in [
+        MetadataTableKind::Files,
+        MetadataTableKind::Partitions,
+        MetadataTableKind::AllManifests,
+    ] {
+        let e = read(kind, 64).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnableToAcquireMemory,
+            "{}: {e}",
+            kind.name()
+        );
+        assert!(
+            read(kind, 16 << 20).unwrap().num_rows() > 0,
+            "{}",
+            kind.name()
+        );
+    }
 }

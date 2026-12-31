@@ -560,7 +560,9 @@ mod tests {
                 let Some(options) = probe["args"].as_str().and_then(map_options) else {
                     continue;
                 };
-                if from_files.contains(&name.as_str())
+                // Which of two spellings of an option counts is the session's to decide, and its test's to check.
+                if name.starts_with("option_twice_")
+                    || from_files.contains(&name.as_str())
                     || (version != "4.1.0" && ignored.contains(&name.as_str()))
                 {
                     continue;

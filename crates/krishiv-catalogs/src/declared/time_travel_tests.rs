@@ -341,3 +341,122 @@ fn a_selector_is_authorized_as_its_base_table() {
         }
     }
 }
+
+/// The parts a version of a metadata table is read under qualify its columns, as for a version of the table.
+#[test]
+fn a_selector_of_a_metadata_table_qualifies_its_columns() {
+    let lake = lake(&[]);
+    let s = session(&lake.server, None);
+    let read = |column: &str| {
+        let sql = format!("SELECT {column} FROM lake.db.t.files.branch_b");
+        block_on(async { s.sql(&sql).await?.collect().await })
+    };
+    for qualifier in [
+        "branch_b",
+        "files.branch_b",
+        "t.files.branch_b",
+        "db.t.files.branch_b",
+    ] {
+        let batches = read(&format!("{qualifier}.record_count"));
+        assert!(batches.is_ok(), "{qualifier}: {batches:?}");
+    }
+    for qualifier in ["files", "t.files", "t"] {
+        let e = read(&format!("{qualifier}.record_count")).unwrap_err();
+        assert!(
+            e.error_class().name().starts_with("UNRESOLVED_COLUMN"),
+            "{qualifier}: {e}"
+        );
+    }
+}
+
+/// Allows the one table with these parts after the catalog, and everything that is no table.
+struct Only(&'static [&'static str]);
+
+impl AccessPolicy for Only {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let allowed = match securable {
+            Securable::Table(t) => t.namespace.iter().chain([&t.name]).eq(self.0.iter()),
+            _ => true,
+        };
+        Box::pin(async move {
+            Ok(if allowed {
+                AccessDecision::Allow
+            } else {
+                AccessDecision::Deny {
+                    reason: "closed".to_owned(),
+                }
+            })
+        })
+    }
+}
+
+/// `t.files.branch_x` is a version of the table `t.files` when there is one, else of a metadata table of `t`: the
+/// right asked is the one on the table it is, and an answer without a table tells nothing of the other one.
+#[test]
+fn a_selector_after_a_metadata_table_name_is_authorized_as_the_table_it_is_of() {
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        let run = |lake: &Lake, only: &'static [&'static str], sql: &str| {
+            let setup = CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(IcebergRestFactory))
+                .setting("krishiv.catalog.lake.type", "iceberg-rest")
+                .setting("krishiv.catalog.lake.uri", lake.server.base.as_str())
+                .setting("krishiv.catalog.lake.storage", "allowed-prefixes")
+                .setting("krishiv.catalog.lake.option.write", "true");
+            let s = Session::builder()
+                .profile(profile)
+                .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+                .access_policy(Arc::new(Only(only)))
+                .build()
+                .unwrap();
+            block_on(async { s.sql(sql).await?.collect().await })
+        };
+        let real = lake(&["files"]);
+        let none = lake(&[]);
+        let files: &[&str] = &["db", "t", "files"];
+        let t: &[&str] = &["db", "t"];
+        let read = |selector: &str| format!("SELECT * FROM lake.db.t.files.{selector}");
+        let write =
+            |selector: &str| format!("INSERT INTO lake.db.t.files.{selector} VALUES (9L, 'n')");
+
+        // Allowed the real `t.files` alone: its branch is read, and a missing one is said to be missing.
+        let rows = run(&real, files, &read("branch_b"));
+        assert!(rows.is_ok(), "{profile:?}: {rows:?}");
+        for sql in [read("branch_none"), read("tag_none"), write("branch_none")] {
+            let e = run(&real, files, &sql).unwrap_err();
+            assert_ne!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+        }
+        // Allowed only `t`: every version of the real `t.files` is refused in the same words.
+        for (statement, one, other) in [
+            (&read as &dyn Fn(&str) -> String, "branch_b", "branch_none"),
+            (&read, "tag_x", "tag_none"),
+            (&write, "branch_b", "branch_none"),
+        ] {
+            let texts = [one, other].map(|selector| {
+                let sql = statement(selector);
+                let e = run(&real, t, &sql).unwrap_err();
+                assert_eq!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+                e.to_string().replace(selector, "?")
+            });
+            assert_eq!(texts[0], texts[1], "{profile:?} {}", statement(one));
+        }
+        // Without a table `t.files` the name is the metadata table of `t`.
+        let rows = run(&none, t, &read("branch_b"));
+        assert!(rows.is_ok(), "{profile:?}: {rows:?}");
+        for sql in [read("branch_none"), read("tag_none"), write("branch_none")] {
+            let e = run(&none, t, &sql).unwrap_err();
+            assert_ne!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+            let e = run(&none, files, &sql).unwrap_err();
+            assert_eq!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+        }
+    }
+}

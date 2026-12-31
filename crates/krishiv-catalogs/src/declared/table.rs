@@ -660,8 +660,8 @@ impl CallerCatalog for RestCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        super::iceberg_read::base_ident(id)
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        super::iceberg_read::base_idents(id)
     }
 
     fn as_views(&self) -> Option<&dyn CallerViews> {
@@ -985,6 +985,22 @@ impl ProcedureTables for RestProcedureTables {
             };
             self.check_writes(&namespace, &table)?;
             self.built(namespace, table, &loaded).await
+        })
+    }
+
+    /// The metadata the catalog answers with: a catalog declared read-only, or one whose files are
+    /// read with remote signing, answers it too.
+    fn metadata<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        Box::pin(async move {
+            let (namespace, table) = self.target(name)?;
+            self.catalog
+                .loaded(&self.caller, &namespace, &table)
+                .await?
+                .map(|l| l.metadata.clone())
+                .ok_or_else(|| self.not_found(name))
         })
     }
 

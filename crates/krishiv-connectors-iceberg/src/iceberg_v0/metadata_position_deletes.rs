@@ -120,7 +120,7 @@ fn unused_ids(metadata: &TableMetadata) -> impl Iterator<Item = i32> + '_ {
     })
 }
 
-/// The rows of the delete file `f`.
+/// The rows of the delete file `f`. A path the caller may not learn is refused by `locate` before any error can name it.
 async fn file_rows(
     io: &IoContext,
     locate: &Locate,
@@ -129,6 +129,7 @@ async fn file_rows(
     f: &ContentFile,
     v3: bool,
 ) -> Result<FileRows, KrishivError> {
+    locate(&f.path)?;
     let mut tail = Vec::with_capacity(6);
     if !layout.partition.is_empty() {
         tail.push(Value::Struct(layout.partition_values(f)?));
@@ -259,4 +260,61 @@ async fn open_parquet(
         ScanOptions::default(),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_memory::{MemoryConfig, TreePool};
+
+    use super::super::metadata_tables::MetadataTableKind;
+    use super::super::metadata_tables_tests::open;
+    use super::*;
+
+    /// A malformed delete file at a path the caller may not learn fails with the locator's refusal, not with a text
+    /// that names the file.
+    #[test]
+    fn a_refused_path_is_in_no_error() {
+        let oracle = open("part");
+        let table = &oracle.table;
+        let layout = Layout::new(table.table.metadata()).unwrap();
+        let pool = TreePool::new(&MemoryConfig::default()).child("test", None);
+        let mem = ConsumerHandle::register(pool, "test", None);
+        let refuse: Locate = Arc::new(|_| Err(invalid("refused".to_owned())));
+        let mut seen = 0;
+        oracle.rt.block_on(async {
+            let manifests = table
+                .manifests_of(MetadataTableKind::PositionDeletes, None)
+                .await;
+            for manifest in manifests.unwrap() {
+                for mut entry in table.manifest_entries(&manifest).await.unwrap() {
+                    entry.file.referenced_data_file = None;
+                    for format in [
+                        FileFormatKind::Puffin,
+                        FileFormatKind::Avro,
+                        FileFormatKind::Parquet,
+                    ] {
+                        entry.file.format = format;
+                        let read = file_rows(
+                            &table.registered.io,
+                            &refuse,
+                            &mem,
+                            &layout,
+                            &entry.file,
+                            false,
+                        );
+                        let Err(e) = read.await else {
+                            panic!("{format:?} was read")
+                        };
+                        let text = e.to_string();
+                        assert!(
+                            text.contains("refused") && !text.contains(&entry.file.path),
+                            "{text}"
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        });
+        assert!(seen > 0);
+    }
 }

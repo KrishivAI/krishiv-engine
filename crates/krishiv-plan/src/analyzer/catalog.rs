@@ -240,13 +240,14 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
-    /// The table whose version or metadata `id` may select by its last part (`t` for Iceberg's
-    /// `t.branch_x`), from the spelling alone; `None` for any other name. Access to such a name is
-    /// the table's: a reader allowed only `t` may load it, and sees nothing unless `t` is what
-    /// [`Self::load_table`] answers with (in [`TableMeta::ident`]).
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+    /// The tables whose version or metadata `id` may select by its last parts, in the order they are
+    /// tried, from the spelling alone: `t` for Iceberg's `t.branch_x`, `t.files` and then `t` for
+    /// `t.files.branch_x`, none for any other name. Access to such a name is the table's: a reader
+    /// allowed only `t` may load it, and sees nothing unless `t` is what [`Self::load_table`] answers
+    /// with (in [`TableMeta::ident`]) or, without a table, tells of ([`super::told_of`]).
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
         let _ = id;
-        None
+        Vec::new()
     }
 
     /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).

@@ -678,7 +678,7 @@ fn declared_metadata_tables_are_read() {
     for (query, want) in [
         ("SELECT sum(record_count), 'x' FROM lake.db.t.files", 3),
         (
-            "SELECT sum(added_rows_count), 'x' FROM lake.db.t.all_manifests",
+            "SELECT sum(added_data_files_count), 'x' FROM lake.db.t.all_manifests",
             3,
         ),
         ("SELECT count(*), 'x' FROM lake.db.t.SNAPSHOTS", snapshots),

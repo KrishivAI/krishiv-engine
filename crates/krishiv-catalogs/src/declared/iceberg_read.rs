@@ -102,16 +102,16 @@ pub(super) fn candidates<'a>(namespace: &'a [String], last: &str) -> Vec<Candida
     found
 }
 
-/// `Catalog::base_table` of a catalog of Iceberg tables: the table a name with a metadata table or a version at its
-/// end belongs to. For `db.t.files.branch_x` that is `db.t`, although a table `db.t.files` comes first when there
-/// is one: the caller asks the policy about the table the catalog found again.
-pub(super) fn base_ident(id: &TableIdent) -> Option<TableIdent> {
-    let base = candidates(&id.namespace, &id.name).pop()?;
-    Some(TableIdent {
+/// `Catalog::base_tables` of a catalog of Iceberg tables: the tables a name with a metadata table or a version at its
+/// end may belong to, in the order they are tried: `db.t.files`, then `db.t` for `db.t.files.branch_x`.
+pub(super) fn base_idents(id: &TableIdent) -> Vec<TableIdent> {
+    let bases = candidates(&id.namespace, &id.name).into_iter();
+    let ident = |base: Candidate<'_>| TableIdent {
         catalog: id.catalog.clone(),
         namespace: base.namespace.to_vec(),
         name: base.table.to_owned(),
-    })
+    };
+    bases.map(ident).collect()
 }
 
 /// A derived table as a declared table opens it.
@@ -390,20 +390,24 @@ mod tests {
     }
 
     #[test]
-    fn the_base_of_a_version_of_a_metadata_table_is_the_table() {
+    fn the_bases_of_a_name_are_the_tables_it_is_tried_as() {
         let base = |namespace: &[&str], name: &str| {
-            base_ident(&TableIdent {
+            base_idents(&TableIdent {
                 catalog: "lake".to_owned(),
                 namespace: namespace.iter().map(|&p| p.to_owned()).collect(),
                 name: name.to_owned(),
             })
-            .map(|b| (b.namespace.join("."), b.name))
+            .iter()
+            .map(|b| format!("{}.{}", b.namespace.join("."), b.name))
+            .collect::<Vec<_>>()
         };
-        let t = Some(("db".to_owned(), "t".to_owned()));
-        assert_eq!(base(&["db", "t"], "files"), t);
-        assert_eq!(base(&["db", "t"], "branch_x"), t);
-        assert_eq!(base(&["db", "t", "files"], "branch_x"), t);
-        assert_eq!(base(&["db"], "files"), None);
+        assert_eq!(base(&["db", "t"], "files"), ["db.t"]);
+        assert_eq!(base(&["db", "t"], "branch_x"), ["db.t"]);
+        assert_eq!(
+            base(&["db", "t", "files"], "branch_x"),
+            ["db.t.files", "db.t"]
+        );
+        assert!(base(&["db"], "files").is_empty());
     }
 
     #[test]

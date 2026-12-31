@@ -62,6 +62,22 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     /// `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, or the catalog's failure.
     fn open<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<IcebergTable, KrishivError>>;
 
+    /// The current metadata of the table `name`, for a procedure that only reads it: no write
+    /// access is needed. The default opens the table to commit; a catalog that can be read-only
+    /// answers without that.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, or the catalog's failure.
+    fn metadata<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        Box::pin(async move {
+            let (committer, _, _) = self.open(name).await?.maintenance_parts(io_clock)?;
+            Ok(IcebergMetadata::of(committer.load(true).await?))
+        })
+    }
+
     /// The other tables of `name`'s namespace as `(name, location)`, for `remove_orphan_files`'s
     /// nested-table check (design 36e §4.4); `None` when the catalog cannot list (the check is
     /// then skipped with a warning).
@@ -702,10 +718,8 @@ impl Maintenance {
 
     /// The names of the table's identifier fields, quoted as SQL writes a column, one per row.
     async fn identifier_fields(&self, table: &str) -> Result<RecordBatch, KrishivError> {
-        let t = self.tables.open(table).await?;
-        let (committer, _, _) = t.maintenance_parts(io_clock)?;
-        let meta = committer.load(true).await?;
-        let schema = meta.current_schema();
+        let meta = self.tables.metadata(table).await?;
+        let schema = meta.document().current_schema();
         // Bare where SQL allows it: the procedure's errors list the names so.
         let quoted = |name: &str| quote_if_needed(name, NameRule::Spark4).into_owned();
         let mut ids: Vec<i32> = schema.identifier_field_ids().collect();

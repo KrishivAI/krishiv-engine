@@ -34,6 +34,7 @@ use crate::iceberg_v0::metadata_scan::IcebergMetadataRead;
 use crate::iceberg_v0::metadata_tables::{internal, unsupported};
 use crate::iceberg_v0::provider::IcebergTableProvider;
 use crate::iceberg_v0::table::{IcebergMetadata, IcebergTable, pinned_version};
+use crate::iceberg_v0::write::retype;
 use crate::plan::snapshot::time_travel_error;
 use crate::plan::{ReadDialect, ReadRequest, TableSnapshot, VersionSpec};
 
@@ -146,12 +147,18 @@ impl ChangesProvider {
         let added = added
             .iter()
             .map(|f| Arc::new(f.data_type().to_arrow_field(f.name(), f.nullable())));
+        // Without the field ids the files are read by: a plan's types have none, and a nested struct's are part of its
+        // Arrow type.
+        let data = data
+            .fields()
+            .iter()
+            .map(|f| {
+                let t = DataType::from_arrow_field(f)?;
+                Ok(Arc::new(t.to_arrow_field(f.name(), f.is_nullable())))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
         let schema = Arc::new(Schema::new(
-            data.fields()
-                .iter()
-                .cloned()
-                .chain(added)
-                .collect::<Vec<_>>(),
+            data.into_iter().chain(added).collect::<Vec<_>>(),
         ));
         let pieces = range_changes_up_to(&table, &options, read.snapshot_id)
             .await?
@@ -332,7 +339,13 @@ impl ChangesScan {
             other => return Err(internal(format!("changes with the weights {other:?}"))),
         };
         let n = data.num_rows();
-        let mut columns: Vec<ArrayRef> = data.columns().to_vec();
+        let at = self.table.table.metadata().location();
+        let mut columns = data
+            .columns()
+            .iter()
+            .zip(self.schema.fields())
+            .map(|(c, f)| retype(c, f.data_type(), at))
+            .collect::<Result<Vec<ArrayRef>, _>>()?;
         columns.push(Arc::new(StringViewArray::from(vec![kind; n])));
         columns.push(Arc::new(Int32Array::from(vec![reading.ordinal; n])));
         columns.push(Arc::new(Int64Array::from(vec![reading.snapshot; n])));

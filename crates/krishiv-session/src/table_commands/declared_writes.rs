@@ -29,7 +29,7 @@ use futures::StreamExt;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
     IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError,
-    KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
+    KrishivMvTableMetadataUnsupported, TableOrViewNotFound, UnsupportedFeatureTableOperation,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::mv_table::MvTarget;
@@ -152,12 +152,14 @@ fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteB
 /// table's current state and a branch take one. A metadata table (`t.files`) takes none.
 fn refuse_version_target(meta: &TableMeta) -> Result<(), KrishivError> {
     match &meta.canonical {
-        Canonical::Metadata { table, .. } => Err(unsupported(&format!(
-            "a write to {} (Cannot write to a metadata table)",
-            krishiv_common::names::quote_parts(
-                &[&meta.ident.parts()[..], &[table.clone()]].concat()
-            )
-        ))),
+        // Spark names the kind of write (`append in batch mode`), which is not known here.
+        Canonical::Metadata { table, .. } => Err(UnsupportedFeatureTableOperation {
+            table_name: krishiv_common::names::quote_parts(
+                &[&meta.ident.parts()[..], std::slice::from_ref(table)].concat(),
+            ),
+            operation: "writes".to_owned(),
+        }
+        .into()),
         Canonical::Snapshot(_) => Err(unsupported(&format!(
             "a write to {} at a fixed version (Cannot write to table with time travel)",
             krishiv_common::names::quote_parts(&meta.ident.parts())
@@ -582,7 +584,7 @@ impl Session {
             return Ok(None);
         };
         refuse_version_target(&meta)?;
-        if catalog.base_table(&id).is_some() {
+        if !catalog.base_tables(&id).is_empty() {
             let resolved = Securable::Table(meta.ident.clone());
             let allowed = authorize(
                 &*self.state.policy,

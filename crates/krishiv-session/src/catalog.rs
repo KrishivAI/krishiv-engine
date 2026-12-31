@@ -1666,6 +1666,7 @@ pub(crate) struct ReadCandidate {
     /// The metric view of a declared catalog the name is.
     pub(crate) declared: Option<TableIdent>,
     /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    /// Without one: whether the catalog failed to say if the name is a view.
     pub(crate) withheld: bool,
 }
 

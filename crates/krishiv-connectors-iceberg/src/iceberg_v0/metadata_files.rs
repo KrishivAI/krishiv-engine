@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::TryStreamExt as _;
+use futures::stream::FuturesOrdered;
 use iceberg::spec::{
     DataContentType, DataFile, ListType, ManifestContentType, ManifestFile, ManifestStatus,
     MapType, NestedField, NestedFieldRef, PrimitiveType, Schema, StructType, TableMetadata,
@@ -16,7 +17,7 @@ use iceberg::spec::{
 };
 use krishiv_common::error::KrishivError;
 use krishiv_io::ScalarValue;
-use krishiv_memory::MemoryPool;
+use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 
 use super::manifest_avro::parse_avro;
 use super::metadata_position_deletes::position_deletes_schema;
@@ -29,6 +30,12 @@ use super::storage::from_iceberg;
 use super::table::IcebergTable;
 use crate::plan::bounds::decode;
 use crate::plan::{ContentFile, PartitionValue};
+
+/// What a manifest's entries are taken to hold per byte of the manifest, which is compressed Avro.
+pub(super) const ENTRY_EXPANSION: usize = 4;
+
+/// The memory consumer of the metadata tables read whole.
+const CONSUMER: &str = "iceberg metadata";
 
 /// The highest field id of a content file's own columns (`content_size_in_bytes`).
 const LAST_FILE_FIELD: i32 = 145;
@@ -482,25 +489,42 @@ impl Layout {
         ])
     }
 
-    fn partition_rows(
+    /// Adds the live files of `entries` to their partitions; the estimated memory of the partitions new in `groups`.
+    fn add_to_partitions(
         &self,
         metadata: &TableMetadata,
         entries: &[Entry],
-    ) -> Result<Vec<Vec<Value>>, KrishivError> {
-        let mut groups: BTreeMap<String, PartitionTotals> = BTreeMap::new();
+        groups: &mut Partitions,
+    ) -> Result<usize, KrishivError> {
+        let mut bytes: usize = 0;
         for entry in entries.iter().filter(|entry| entry.is_live()) {
             let tuple = self.partition_values(&entry.file)?;
+            let key = format!("{tuple:?}");
+            if !groups.contains_key(&key) {
+                // The key spells out the tuple's values, so it is also a bound of their text.
+                bytes = bytes
+                    .saturating_add(size_of::<PartitionTotals>())
+                    .saturating_add(tuple.len().saturating_mul(size_of::<Value>()))
+                    .saturating_add(key.len().saturating_mul(2));
+            }
             groups
-                .entry(format!("{tuple:?}"))
+                .entry(key)
                 .or_insert_with(|| PartitionTotals::new(tuple, entry.file.spec_id))
                 .add(metadata, entry)?;
         }
+        Ok(bytes)
+    }
+
+    fn partition_rows(&self, groups: Partitions) -> Result<Vec<Vec<Value>>, KrishivError> {
         groups
             .into_values()
             .map(|totals| totals.row(!self.partition.is_empty()))
             .collect()
     }
 }
+
+/// The partitions of a table by the text of their tuple.
+type Partitions = BTreeMap<String, PartitionTotals>;
 
 /// The records and files of one content kind.
 #[derive(Debug, Default)]
@@ -634,6 +658,33 @@ fn not_from_entries(kind: MetadataTableKind) -> KrishivError {
     ))
 }
 
+/// What reading `manifest` is taken to hold: its entries' files by the size of the manifest, and the entries the
+/// manifest list counts.
+fn manifest_charge(manifest: &ManifestFile) -> usize {
+    let entries: u64 = [
+        manifest.added_files_count,
+        manifest.existing_files_count,
+        manifest.deleted_files_count,
+    ]
+    .into_iter()
+    .flatten()
+    .map(u64::from)
+    .sum();
+    let entries = usize::try_from(entries).unwrap_or(usize::MAX);
+    usize::try_from(manifest.manifest_length)
+        .unwrap_or(0)
+        .saturating_mul(ENTRY_EXPANSION)
+        .saturating_add(entries.saturating_mul(size_of::<Entry>()))
+}
+
+/// The estimated memory of a row of `all_manifests`: its values, its path and four values per partition field.
+fn manifest_row_bytes(manifest: &ManifestFile) -> usize {
+    let fields = manifest.partitions.as_ref().map_or(0, Vec::len);
+    (14 + 5 * fields)
+        .saturating_mul(size_of::<Value>())
+        .saturating_add(manifest.manifest_path.len())
+}
+
 fn content_id(content: DataContentType) -> i32 {
     match content {
         DataContentType::Data => 0,
@@ -681,12 +732,73 @@ impl IcebergTable {
         pool: &Arc<dyn MemoryPool>,
     ) -> Result<RecordBatch, KrishivError> {
         if kind == MetadataTableKind::AllManifests {
-            return self.all_manifests().await;
+            return self.all_manifests(pool).await;
         }
         let manifests = self.manifests_of(kind, snapshot).await?;
-        let layout = Layout::new(self.table.metadata())?;
-        let entries = self.all_entries(&manifests).await?;
-        self.entry_rows(kind, &layout, &entries, pool).await
+        let metadata = self.table.metadata();
+        let layout = Layout::new(metadata)?;
+        let memory = ConsumerHandle::register(Arc::clone(pool), CONSUMER, None);
+        let mut held = memory.reservation();
+        if kind == MetadataTableKind::Partitions {
+            let mut groups = Partitions::new();
+            self.each_manifest(&manifests, &memory, &mut held, |entries, _| {
+                layout.add_to_partitions(metadata, &entries, &mut groups)
+            })
+            .await?;
+            // The rows and their batch, next to the groups.
+            held.grow(held.size()).await?;
+            let schema = layout.schema_of(metadata, kind)?;
+            return record_batch(&schema, layout.partition_rows(groups)?);
+        }
+        let mut all = Vec::new();
+        self.each_manifest(&manifests, &memory, &mut held, |entries, charged| {
+            all.extend(entries);
+            Ok(charged)
+        })
+        .await?;
+        self.entry_rows(kind, &layout, &all, pool).await
+    }
+
+    /// Reads `manifests` a few at a time and gives the entries of each, in order, to `take` with what they are charged.
+    /// `take` answers how much of the memory it keeps, which `held` then pays for. A manifest is only read ahead when
+    /// the pool has room for it now.
+    async fn each_manifest(
+        &self,
+        manifests: &[ManifestFile],
+        memory: &Arc<ConsumerHandle>,
+        held: &mut Reservation,
+        mut take: impl FnMut(Vec<Entry>, usize) -> Result<usize, KrishivError> + Send,
+    ) -> Result<(), KrishivError> {
+        let mut left = manifests.iter().peekable();
+        let mut reads = FuturesOrdered::new();
+        loop {
+            while reads.len() < MANIFEST_CONCURRENCY
+                && let Some(&manifest) = left.peek()
+            {
+                let bytes = manifest_charge(manifest);
+                let mut charge = memory.reservation();
+                if reads.is_empty() {
+                    charge.grow(bytes).await?;
+                } else if charge.try_grow(bytes).is_err() {
+                    break;
+                }
+                left.next();
+                reads.push_back(async move {
+                    let entries = self.manifest_entries(manifest).await?;
+                    Ok::<_, KrishivError>((entries, charge))
+                });
+            }
+            let Some((entries, mut charge)) = reads.try_next().await? else {
+                return Ok(());
+            };
+            // More than the manifest list counts, when it has no counts.
+            let bytes = entries.len().saturating_mul(size_of::<Entry>());
+            charge.grow(bytes.saturating_sub(charge.size())).await?;
+            let kept = take(entries, charge.size())?;
+            let paid = kept.min(charge.size());
+            charge.shrink(paid);
+            held.grow(kept).await?;
+        }
     }
 
     /// The manifests whose entries are the rows of `kind`, in the order Java reads them.
@@ -721,7 +833,8 @@ impl IcebergTable {
         Ok(manifests)
     }
 
-    /// The rows of `kind` over `entries`: any part of its manifests' entries, but all of them for `partitions`.
+    /// The rows of `kind` over `entries`, any part of its manifests' entries; not for `partitions`, whose rows are made
+    /// from all of them.
     pub(super) async fn entry_rows(
         &self,
         kind: MetadataTableKind,
@@ -736,7 +849,7 @@ impl IcebergTable {
             K::PositionDeletes => {
                 return self.position_deletes(layout, entries, &schema, pool).await;
             }
-            K::Partitions => layout.partition_rows(metadata, entries)?,
+            K::Partitions => return Err(not_from_entries(kind)),
             K::Entries | K::AllEntries => entries
                 .iter()
                 .map(|entry| layout.entry_row(entry))
@@ -764,8 +877,10 @@ impl IcebergTable {
         Ok(manifests)
     }
 
-    async fn all_manifests(&self) -> Result<RecordBatch, KrishivError> {
+    async fn all_manifests(&self, pool: &Arc<dyn MemoryPool>) -> Result<RecordBatch, KrishivError> {
         let metadata = self.table.metadata();
+        let memory = ConsumerHandle::register(Arc::clone(pool), CONSUMER, None);
+        let mut held = memory.reservation();
         let count = |count: Option<u32>| {
             count.map_or(Ok(Value::NULL), |count| {
                 i32::try_from(count)
@@ -775,7 +890,11 @@ impl IcebergTable {
         };
         let mut rows = Vec::new();
         for snapshot in metadata.snapshots() {
-            for manifest in self.manifest_files(snapshot).await? {
+            let manifests = self.manifest_files(snapshot).await?;
+            // Twice: the rows, and the batch made of them.
+            let bytes = manifests.iter().map(manifest_row_bytes).sum::<usize>();
+            held.grow(bytes.saturating_mul(2)).await?;
+            for manifest in manifests {
                 let counts = [
                     count(manifest.added_files_count)?,
                     count(manifest.existing_files_count)?,
@@ -802,18 +921,6 @@ impl IcebergTable {
             }
         }
         record_batch(&all_manifests_schema()?, rows)
-    }
-
-    async fn all_entries(&self, manifests: &[ManifestFile]) -> Result<Vec<Entry>, KrishivError> {
-        let reads: Vec<_> = manifests
-            .iter()
-            .map(|manifest| self.manifest_entries(manifest))
-            .collect();
-        let entries: Vec<Vec<Entry>> = futures::stream::iter(reads)
-            .buffered(MANIFEST_CONCURRENCY)
-            .try_collect()
-            .await?;
-        Ok(entries.into_iter().flatten().collect())
     }
 
     pub(super) async fn manifest_entries(

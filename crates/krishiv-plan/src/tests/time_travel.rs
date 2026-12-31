@@ -76,15 +76,18 @@ impl Catalog for Travelling {
         self.table.epoch()
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        let (name, namespace) = id.namespace.split_last()?;
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        let Some((name, namespace)) = id.namespace.split_last() else {
+            return Vec::new();
+        };
         let selects = !namespace.is_empty()
             && (id.name.starts_with("branch_") || id.name.eq_ignore_ascii_case("files"));
-        selects.then(|| TableIdent {
+        let base = selects.then(|| TableIdent {
             catalog: id.catalog.clone(),
             namespace: namespace.to_vec(),
             name: name.clone(),
-        })
+        });
+        base.into_iter().collect()
     }
 
     fn load_table<'a>(
@@ -94,7 +97,7 @@ impl Catalog for Travelling {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         self.asked.lock().unwrap().push(read.clone());
-        if let Some(base) = self.base_table(id) {
+        if let Some(base) = self.base_tables(id).pop() {
             return Box::pin(async move {
                 if id.name.eq_ignore_ascii_case("files") {
                     // Derived from the version asked for, as the table itself answers it.
