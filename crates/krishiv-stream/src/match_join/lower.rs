@@ -7,11 +7,13 @@ use arrow_schema::SchemaRef;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::physical::StreamMatchJoinPlan;
 use krishiv_exec::{Predicate, Result};
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::StateOperatorId;
 
-use super::StreamMatchJoinSpec;
+use super::{StreamMatchJoin, StreamMatchJoinSpec};
+use crate::delta_join::lower::join_keys;
 use crate::delta_join::{DeltaJoinSide, StreamDeltaJoinSpec};
 use crate::ivm_state::internal;
+use crate::join::lower::JoinState;
 
 /// The spec of `plan` over `inputs`, the schemas of its two inputs. `residual` is `plan`'s, made over `schema`: both
 /// inputs' projected columns, left first.
@@ -24,8 +26,7 @@ pub fn match_join_spec(
     residual: Option<Arc<dyn Predicate>>,
     schema: SchemaRef,
     late: LateRetraction,
-    backend: Arc<dyn StateBackend>,
-    restore: Vec<StateSnapshot>,
+    state: JoinState,
 ) -> Result<StreamMatchJoinSpec> {
     if inputs.len() != plan.inputs.len() {
         let (planned, given) = (plan.inputs.len(), inputs.len());
@@ -51,11 +52,25 @@ pub fn match_join_spec(
         residual,
         schema,
         late,
-        backend,
-        restore,
+        backend: state.backend,
+        layout: state.layout,
+        restore: state.restore,
     };
     Ok(StreamMatchJoinSpec {
         join,
         join_type: plan.join_type,
     })
+}
+
+/// The names of the states of `plan` over inputs of the schemas `inputs`.
+///
+/// # Errors
+/// An internal error for a key column its input does not have; the errors of [`StreamMatchJoin::state_names`].
+pub fn match_join_state_names(
+    plan: &StreamMatchJoinPlan,
+    inputs: &[SchemaRef],
+) -> Result<Vec<String>> {
+    let operator = StateOperatorId(plan.operator_id.0);
+    let keys = join_keys(&plan.inputs, inputs, &plan.null_safe)?;
+    StreamMatchJoin::state_names(operator, plan.join_type, plan.residual.is_some(), &keys)
 }

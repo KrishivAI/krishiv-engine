@@ -8,6 +8,7 @@ use crate::error::ErrorClass;
 
 mod groups;
 mod handled_booleans;
+mod orc;
 mod readiness;
 mod spark_value_errors;
 mod state;
@@ -1858,3 +1859,18 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 
 mod profile_aliases;
 mod stream_and_mcp;
+
+#[test]
+fn image_max_pixels_defaults_and_rejects_zero() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&IO_IMAGE_MAX_PIXELS).and_then(ConfigValue::as_int),
+        Some(1 << 26)
+    );
+    c.set("krishiv.io.image.maxPixels", "1000").unwrap();
+    assert_eq!(
+        c.get(&IO_IMAGE_MAX_PIXELS).and_then(ConfigValue::as_int),
+        Some(1000)
+    );
+    assert!(c.set("krishiv.io.image.maxPixels", "0").is_err());
+}
