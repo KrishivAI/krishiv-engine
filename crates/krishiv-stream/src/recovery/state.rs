@@ -27,9 +27,12 @@ use krishiv_state::{
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
+use object_store::ObjectStore;
+use object_store::path::Path;
 
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
+use crate::checkpoint_root::SyncFound;
 use crate::manifest::Manifest;
 use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
@@ -42,8 +45,19 @@ const OPEN_AT_ONCE: usize = 16;
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
-    /// A directory of this machine that exists.
+    /// A directory of this machine that exists, opened by its name: only for a directory of the engine's own.
     Directory(PathBuf),
+    /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
+    /// Whoever builds it promises that a completed write is on disk, the file and its directories.
+    Anchored {
+        /// The store.
+        store: Arc<dyn ObjectStore>,
+        /// The checkpoint root in `store`.
+        dir: Path,
+        /// The same store as what syncs a file that is already there: a file can be seen before it
+        /// is safe from a power loss, and the state rests on what it reads.
+        sync: Arc<dyn SyncFound>,
+    },
     /// An object store location.
     Remote {
         /// Builds the store.
@@ -53,11 +67,27 @@ pub enum CheckpointLocation {
     },
 }
 
+/// The checkpoint root's sync, for the state's files in the same store.
+#[cfg(feature = "slatedb")]
+#[derive(Debug)]
+struct StateSync(Arc<dyn SyncFound>);
+
+#[cfg(feature = "slatedb")]
+impl krishiv_state::SyncFile for StateSync {
+    fn sync_file<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> futures::future::BoxFuture<'a, object_store::Result<()>> {
+        self.0.sync_found(path)
+    }
+}
+
 impl fmt::Debug for CheckpointLocation {
     /// Without the location's address: it may hold credentials.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            Self::Anchored { dir, .. } => f.debug_tuple("Anchored").field(dir).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -115,6 +145,12 @@ impl QueryState {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::Anchored { store, dir, sync } => SlateDbBackend::new(
+                StateStore::anchored(Arc::clone(store), dir.clone())
+                    .with_synced_reads(Arc::new(StateSync(Arc::clone(sync)))),
+                Path::default(),
+                &options,
+            ),
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
