@@ -1097,6 +1097,63 @@ async fn consecutive_range_deletes_scan_together() {
     h.close().await;
 }
 
+#[test]
+fn equal_keys_are_read_once_and_in_order() {
+    let asked: [&[u8]; 6] = [b"c", b"a", b"c", b"b", b"a", b"c"];
+    let (distinct, places) = distinct_keys(&asked.map(KeyRef));
+    assert_eq!(distinct, [&b"a"[..], b"b", b"c"]);
+    assert_eq!(places, [2, 0, 2, 1, 0, 2]);
+    assert_eq!(distinct_keys(&[]), (Vec::new(), Vec::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_get_answers_in_the_callers_order() {
+    let mut h = backend()
+        .open(&ns(), 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (g, k) in [(1, "a"), (1, "b"), (9, "a")] {
+        h.put(key(g, k), Bytes::from(format!("{g}{k}")));
+    }
+    h.commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let asked = [
+        key(9, "a"),
+        key(1, "none"),
+        key(1, "b"),
+        key(9, "a"),
+        key(1, "a"),
+        key(1, "none"),
+    ];
+    let refs: Vec<KeyRef<'_>> = asked.iter().map(|k| KeyRef(k)).collect();
+    let got = h
+        .multi_get(&refs, EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let want = [Some("9a"), None, Some("1b"), Some("9a"), Some("1a"), None];
+    assert_eq!(got, want.map(|v| v.map(Bytes::from)));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_reads_of_one_multi_get_run_together() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::from_millis(20)));
+    let h = cold(&store).await;
+    // Rows of 2,000 bytes: these are far enough apart that no two share a block.
+    let asked: Vec<Bytes> = (0..40).flat_map(|g| [key(g, "0"), key(g, "4")]).collect();
+    let refs: Vec<KeyRef<'_>> = asked.iter().map(|k| KeyRef(k)).collect();
+    store.most.store(0, Ordering::SeqCst);
+    let got = h
+        .multi_get(&refs, EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(got.iter().all(Option::is_some));
+    let most = store.most.load(Ordering::SeqCst);
+    assert!(most > GET_CONCURRENCY / 2, "{most} reads at once");
+    h.close().await;
+}
+
 /// SlateDB's own limit of 8 files in L0 would hold the ninth commit until a compaction ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn commits_go_on_while_the_compactor_is_behind() {
