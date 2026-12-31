@@ -15,11 +15,11 @@ publish = true
 # `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
 # The engine crates are for the factory alone; the source itself is built on the connector SDK.
 session = [
-  "dep:krishiv-common",
-  "dep:krishiv-exec",
-  "dep:krishiv-session",
-  "dep:krishiv-stream",
-  "dep:krishiv-types",
+    "dep:krishiv-common",
+    "dep:krishiv-exec",
+    "dep:krishiv-session",
+    "dep:krishiv-stream",
+    "dep:krishiv-types",
 ]
 
 [dependencies]

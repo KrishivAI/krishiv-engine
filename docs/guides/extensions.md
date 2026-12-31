@@ -147,7 +147,7 @@ signature. The engine writes a warning to its log. A server does not start with 
 - For a statement that names a file or a web address, the user also needs read access to the package and to its
   signature bundle. Nothing is downloaded before both are allowed. When `krishiv.io.local.allowedRoots` is set, local
   files must be inside those folders, after symbolic links are followed. See
-  [Securing a single-node server](single-node-server-security.md#path-confinement).
+  [Securing a single-node server](../deploy/single-node-server-security.md#path-confinement).
 - `SHOW EXTENSIONS` only reads. It needs no administrator rights.
 
 ## When INSTALL or LOAD fails
