@@ -34,7 +34,7 @@ fn internal(message: String) -> KrishivError {
 /// A seeded map-task failure (design §2.7): the task attempt `attempt` of
 /// map partition `map` fails after `after` writes, in every exchange it
 /// writes. The coordinator reruns it as the next attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fault {
     /// The map partition killed.
     pub map: u32,

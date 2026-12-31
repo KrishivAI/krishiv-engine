@@ -57,6 +57,7 @@ cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObjec
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
 cargo xtask map <crate> | maps-check [--report]   # per-file module doc, line count and public items; missing //! lines, stale CLAUDE.md layout names, files over 2,000 lines (report-only in precheck)
 cargo xtask qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta]  # q-error (estimated vs actual rows per join/aggregate) over TPC-H/TPC-DS: median, p95; generated data by default
+cargo xtask sim [--scenario tpch|generated] [--seeds N] [--seed N] [--case FILE] [--shrink STEPS]   # simulated cluster under message, host and store faults: lost or doubled rows, hangs; every failure repeats from its seed (crates/krishiv-sim/CLAUDE.md)
 cargo xtask dco|changes --base <ref>             # DCO sign-off, Rust-job path filter (no PR size cap)
 taplo fmt --check; typos                         # TOML format, spelling (markdownlint-cli2 for *.md)
 ```
