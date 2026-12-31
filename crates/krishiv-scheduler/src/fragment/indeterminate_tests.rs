@@ -129,7 +129,10 @@ fn a_group_by_a_collated_string_is_marked() {
 fn a_round_robin_of_rows_without_a_hashed_column_is_marked() {
     let array = parse_data_type("ARRAY<INT>").unwrap();
     let marked = |types: &[DataType]| writer(pinned(types), types, Partitioning::RoundRobin);
-    assert_eq!(marked(std::slice::from_ref(&array)), Some(Reason::RowPlaces));
+    assert_eq!(
+        marked(std::slice::from_ref(&array)),
+        Some(Reason::RowPlaces)
+    );
     assert_eq!(marked(&[array, DataType::Integer]), None);
 }
 
