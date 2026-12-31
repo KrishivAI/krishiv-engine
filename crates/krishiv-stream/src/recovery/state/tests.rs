@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the state side of a start (design 0.4-DS, DS-1): the backend that follows from the
 //! checkpoint location, the claim on instances and memory, the partition count of a restart, and
-//! commit, close and restore over a real [`start`]. The durable ones need `test-store`.
+//! commit, close and restore over a real [`start`]. The durable ones need `slatedb` and
+//! `test-store`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -693,11 +694,11 @@ async fn a_dropped_state_is_deleted_and_comes_back_empty() {
     );
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod restart;
 
 /// Durable state, over an in-memory object store.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use futures::TryStreamExt as _;
     use object_store::ObjectStore as _;

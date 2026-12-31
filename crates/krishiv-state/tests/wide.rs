@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and SlateDb): a proptest against a
+//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and, with `slatedb`, SlateDb): a proptest against a
 //! plain model, through `EpochOnly` barriers, commits and restores, with limits small enough that
 //! keys move between the inline and rows forms; and the S8 §3 acceptance cases.
 
-#![cfg(feature = "slatedb")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -27,13 +26,10 @@ use krishiv_state::wide::{
     RowValue, WideKey, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
-    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::ObjectStore;
-use object_store::memory::InMemory;
-use object_store::path::Path;
 use proptest::prelude::*;
 
 #[path = "wide/owned.rs"]
@@ -71,18 +67,54 @@ fn g0() -> KeyGroup {
 }
 
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    vec![
-        ("memory", Arc::new(MemoryBackend::new())),
-        (
+    let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
+        vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.extend(durable::backends());
+    all
+}
+
+/// The durable backends this build has: none.
+#[cfg(not(feature = "slatedb"))]
+mod durable {
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        Vec::new()
+    }
+
+    pub(super) fn local(_: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        panic!("KRISHIV_WIDE_KEY_MB needs the `slatedb` feature")
+    }
+}
+
+/// The durable backends this build has.
+#[cfg(feature = "slatedb")]
+mod durable {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        vec![(
             "slatedb",
             Arc::new(SlateDbBackend::new(
-                StateStore::for_tests(store),
+                StateStore::for_tests(Arc::new(InMemory::new())),
                 Path::from("w"),
                 &SlateDbOptions::default(),
             )),
-        ),
-    ]
+        )]
+    }
+
+    /// The backend of the full-size runs: local files, with a 32 MiB block cache.
+    pub(super) fn local(dir: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        let options = SlateDbOptions {
+            block_cache_bytes: 32 << 20,
+            ..SlateDbOptions::default()
+        };
+        Ok(Arc::new(SlateDbBackend::local(dir, &options)?))
+    }
 }
 
 async fn open(
@@ -796,16 +828,7 @@ async fn one_wide_key_in_bounded_memory() {
     let epochs = mb.unwrap_or(20);
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
-        Arc::new(
-            SlateDbBackend::local(
-                dir.path(),
-                &SlateDbOptions {
-                    block_cache_bytes: 32 << 20,
-                    ..SlateDbOptions::default()
-                },
-            )
-            .unwrap_or_else(|e| panic!("{e}")),
-        )
+        durable::local(dir.path()).unwrap_or_else(|e| panic!("{e}"))
     } else {
         Arc::new(MemoryBackend::new())
     };

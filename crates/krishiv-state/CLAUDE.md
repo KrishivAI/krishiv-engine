@@ -75,9 +75,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
   store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
-  `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that
+  `slate/simulation.rs` (feature `test-slatedb`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
-- Feature `test-store` (tests, benches and krishiv-sim only): `StateStore::for_tests` over any store, and the above.
+- Test features (tests, benches and krishiv-sim only), one per backend: `test-store` is `StateStore::for_tests` over any
+  store and turns no backend on; `test-slatedb` adds the above. The conformance and wide-key suites run `Memory` alone
+  without `slatedb` (`--no-default-features`).
 - `benches/state_idle.rs`: memory, tasks and CPU of 200, 600 and 1,024 idle instances (sizes
   `krishiv.state.maxInstancesPerWorker`).
 - `wide/` (0.4 S8, design `design/0.4-S8-wide-hot-keys.md` in krishiv-internal): state for wide keys that never
@@ -106,8 +108,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.
 
-- `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`): hours-long
-  open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags).
+- `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`):
+  hours-long open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags). The clock
+  starts when every instance is open; `epochs.csv` has the phase times of each epoch's slowest instance.
+- `benches/state_recovery.rs`: kills and reopens the SlateDB backend at a large state (`-- --out DIR --gb GB`), times
+  process start to the first commit and compares every row. Backend only, so a lower bound of a query's recovery.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0019, 0015, 0026
