@@ -4,11 +4,12 @@
 //! the spill headroom lent to a writer and taken back; what a driver's
 //! spill would free, published and judged against a refusal.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
-use krishiv_memory::{Reservation, Spillable as _};
+use krishiv_memory::{ConsumerHandle, Reservation, Spillable as _};
 
-use super::{HEADROOM, HashAggregate, Local, global, sorted_runs};
+use super::{HEADROOM, HashAggregate, Local, Spiller, global, sorted_runs};
 use crate::aggregate::table::Table;
 use crate::context::TaskContext;
 
@@ -73,6 +74,43 @@ pub(super) fn charged_to_writer(
         }
     }
     own.spilling()
+}
+
+/// A table's headroom lent to the writer of its run, as the consumer's
+/// credit and not through the pool: another driver could take it there
+/// before the writer's first frame or between two, and under a small limit
+/// the pool's spill-scratch floor alone is less than one frame's scratch, so
+/// the write, and with it the query, failed (issue #1150). What the writer
+/// leaves goes back to the pool when this drops; credit the consumer held
+/// before stays.
+pub(super) struct LentHeadroom {
+    consumer: Arc<ConsumerHandle>,
+    before: usize,
+}
+
+impl LentHeadroom {
+    /// Lends the headroom of `r` to the run writers of the returned spiller.
+    /// A reservation another consumer kept (a refused transfer) gives it to
+    /// the pool: credit is its consumer's own.
+    pub(super) fn lend(s: &Spiller, r: &mut Reservation) -> (Spiller, Self) {
+        let consumer = Arc::clone(&s.consumer);
+        let before = consumer.credit();
+        if r.consumer() == consumer.id() {
+            r.shrink_to_credit(HEADROOM);
+        } else {
+            r.shrink(HEADROOM);
+        }
+        let mut s = s.clone();
+        s.to_credit = true;
+        (s, Self { consumer, before })
+    }
+}
+
+impl Drop for LentHeadroom {
+    fn drop(&mut self) {
+        let left = self.consumer.credit().saturating_sub(self.before);
+        drop(self.consumer.reservation_from_credit(left));
+    }
 }
 
 /// Releases the headroom of `r` for a spill file's scratch memory (see
