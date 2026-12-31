@@ -243,10 +243,10 @@ async fn the_formats_of_a_run_whose_generation_record_is_lost_count() {
 }
 
 /// A snapshot whose version flipped says nothing about the format: the generation record does, or
-/// when that is lost, the checkpoint the start falls back to.
+/// when that is lost, the checkpoint the start falls back to, also one below the hint.
 #[tokio::test]
 async fn the_format_in_a_damaged_snapshot_does_not_count() {
-    for lost in [false, true] {
+    for (lost, hinted) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut flipped = manifest(2, 0);
         for snapshot in flipped.state.values_mut().flatten() {
             snapshot.format_version = 7;
@@ -256,6 +256,9 @@ async fn the_format_in_a_damaged_snapshot_does_not_count() {
         if lost {
             let path = Path::from(format!("q/{}", GenerationStart::path(0)));
             store.delete(&path).await.unwrap();
+        }
+        if hinted {
+            log.create_hint(2).await.unwrap();
         }
         let mut c = with_token(5);
         c.state_format_version = 2;
