@@ -11,6 +11,7 @@ pub(crate) mod append;
     )
 )]
 pub(crate) mod changelog;
+pub(crate) mod changes;
 pub(crate) mod commit;
 pub(crate) mod data_file;
 mod defaults;

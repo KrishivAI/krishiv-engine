@@ -39,7 +39,9 @@ use krishiv_common::config::{
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::mv_table::MvTarget;
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
     TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
@@ -58,6 +60,7 @@ use krishiv_io::{
 use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
+use super::changes::IcebergChanges;
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
 use super::lazy::{
     self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
@@ -732,6 +735,32 @@ impl TableProvider for IcebergTableProvider {
             self.clone(),
             op,
         )))
+    }
+
+    /// The rows its snapshots added and removed ([`IcebergChanges`]). `None` for a table without a
+    /// committer or read at an older version, and when the read may skip missing or corrupt files, whose
+    /// rows a view could never take back.
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        let options = &self.scan.parts.scan_options;
+        let Some(source) = self.source.as_ref() else {
+            return Ok(None);
+        };
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return Ok(None);
+        }
+        let projection = scan.projection.clone();
+        let schema = self.scan.output_schema(&ScanPushdowns {
+            projection: Some(projection.clone()),
+            ..ScanPushdowns::default()
+        })?;
+        let table = source
+            .table
+            .at_metadata(source.table.table.metadata().clone())?;
+        let changes = IcebergChanges::new(table, source.config.clone(), projection, schema);
+        Ok(Some(Arc::new(changes)))
     }
 
     fn mv_sink(
