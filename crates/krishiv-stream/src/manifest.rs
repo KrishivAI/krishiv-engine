@@ -40,7 +40,7 @@ pub(crate) fn missing_features<'a>(
 }
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
-pub const MANIFEST_FORMAT_VERSION: u16 = 1;
+pub const MANIFEST_FORMAT_VERSION: u16 = 2;
 /// The oldest manifest format version this build reads.
 pub const MANIFEST_MIN_FORMAT_VERSION: u16 = 1;
 const KIND: &str = "manifest";
@@ -111,6 +111,11 @@ pub struct Manifest {
     /// Per split of a source that reports it, the end of what the source held when
     /// `source_offsets` were taken; compared at a restart when there is no identity.
     pub high_water: BTreeMap<SourceSplit, SourceOffset>,
+    /// The release limit, as the lowest epoch that is kept: state only checkpoints below it name
+    /// may be gone, everything from it on is there. Nothing is removed before the limit that
+    /// allows it stands in a durable checkpoint which another durable one follows. It never falls,
+    /// not across restarts either. `None` in a manifest written before the field.
+    pub kept_from: Option<EpochId>,
 }
 
 /// The version of this build, written into every manifest it creates.
@@ -290,6 +295,8 @@ mod wire {
         source_identities: Vec<IdentityJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         high_water: Vec<SplitOffsetJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_from: Option<u64>,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -902,6 +909,7 @@ mod wire {
                     })
                     .collect(),
                 high_water: split_offsets_json(&m.high_water),
+                kept_from: m.kept_from.map(|e| e.0),
             })
         }
 
@@ -1080,6 +1088,7 @@ mod wire {
                     }),
                 )?,
                 high_water: split_offsets("high_water", self.high_water)?,
+                kept_from: self.kept_from.map(EpochId),
             })
         }
     }

@@ -228,6 +228,7 @@ fn gen_start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
 
@@ -266,6 +267,7 @@ fn start_body() -> EntryBody {
     EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     })
 }
 
@@ -541,6 +543,162 @@ async fn an_unreadable_header_below_the_head_is_a_fall_back() {
         (skipped.len(), skipped[0].slot, skipped[0].epoch),
         (1, 2, None)
     );
+}
+
+/// [`manifest`] with the release limit `kept_from`.
+fn limited(epoch: u64, kept_from: Option<u64>) -> Manifest {
+    Manifest {
+        kept_from: kept_from.map(EpochId),
+        ..manifest(epoch, 0)
+    }
+}
+
+/// A fake that finds the state of `epochs` damaged.
+fn damaged(epochs: &[u64]) -> Fake {
+    Fake {
+        bad: epochs.iter().map(|&e| (handle(e), Bad::Damaged)).collect(),
+        ..Fake::default()
+    }
+}
+
+/// The start fails, names the bad file and says `why` nothing older is used.
+async fn refused_fall_back(log: &CheckpointLog, fake: &Fake, why: &str) {
+    let e = start(log, &config(), fake).await.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
+    let text = chain(&e);
+    assert!(text.contains("a start cannot fall back to"), "{text}");
+    assert!(text.contains(why), "{text}");
+}
+
+/// The newest checkpoint says how far older state may be removed, also when its own state is bad.
+#[tokio::test]
+async fn a_start_falls_back_to_the_release_limit_and_not_below_it() {
+    let manifests = || {
+        vec![
+            limited(1, Some(0)),
+            limited(2, Some(1)),
+            limited(3, Some(2)),
+        ]
+    };
+    let (_, log) = ran_with(manifests()).await;
+    let s = start(&log, &config(), &damaged(&[3])).await.unwrap();
+    assert_eq!(s.restored, Some(limited(2, Some(1))));
+
+    let (_, log) = ran_with(manifests()).await;
+    let why = "checkpoint 1: state from before checkpoint 2 may be removed already";
+    refused_fall_back(&log, &damaged(&[2, 3]), why).await;
+}
+
+/// One unreadable checkpoint is allowed for: what its limit allows is not removed before another
+/// durable checkpoint follows it. The limit in the one below holds.
+#[tokio::test]
+async fn an_unreadable_newest_checkpoint_leaves_the_limit_of_the_one_before() {
+    let (store, log) = ran_with(vec![
+        limited(1, Some(0)),
+        limited(2, Some(2)),
+        limited(3, Some(3)),
+    ])
+    .await;
+    started_again(&log, &[1, 2, 3], 1).await;
+    break_header(&store, 3).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.restored, Some(limited(2, Some(2))));
+
+    let (store, log) = ran_with(vec![
+        limited(1, Some(0)),
+        limited(2, Some(2)),
+        limited(3, Some(3)),
+    ])
+    .await;
+    started_again(&log, &[1, 2, 3], 1).await;
+    break_header(&store, 3).await;
+    let why = "state from before checkpoint 2 may be removed already";
+    refused_fall_back(&log, &damaged(&[2]), why).await;
+}
+
+#[tokio::test]
+async fn two_unreadable_newest_checkpoints_leave_the_limit_unknown() {
+    let (store, log) = ran(&[1, 2, 3]).await;
+    started_again(&log, &[1, 2, 3], 1).await;
+    break_header(&store, 2).await;
+    break_header(&store, 3).await;
+    let why = "more than the newest checkpoint cannot be read";
+    refused_fall_back(&log, &Fake::default(), why).await;
+}
+
+/// An entry that is gone above the checkpoint restored counts as one that cannot be read.
+#[tokio::test]
+async fn a_missing_entry_leaves_the_limit_unknown_like_an_unreadable_one() {
+    let gap = async || {
+        let (store, log) = ran(&[1, 2, 3]).await;
+        started_again(&log, &[1, 2, 3], 1).await;
+        store
+            .delete(&Path::from(format!("q/{}", entry_path(2))))
+            .await
+            .unwrap();
+        (store, log)
+    };
+    // The newest one reads and tells the limit: the gap below it does not matter.
+    let (_, log) = gap().await;
+    let s = start(&log, &config(), &damaged(&[3])).await.unwrap();
+    assert_eq!(s.restored, Some(manifest(1, 0)));
+
+    let (store, log) = gap().await;
+    break_header(&store, 3).await;
+    let why = "more than the newest checkpoint cannot be read";
+    refused_fall_back(&log, &Fake::default(), why).await;
+}
+
+/// The builds before the limit removed state without a record of how far.
+#[tokio::test]
+async fn a_checkpoint_of_an_earlier_build_restores_and_is_never_fallen_back_from() {
+    let manifests = || vec![limited(1, None), limited(2, None)];
+    let (_, log) = ran_with(manifests()).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.restored, Some(limited(2, None)));
+
+    let (_, log) = ran_with(manifests()).await;
+    let why = "checkpoint 2 was written by an earlier build";
+    refused_fall_back(&log, &damaged(&[2]), why).await;
+}
+
+/// A listing can leave an entry out for a while. A start that would count it as gone looks it up
+/// by its number, finds it and reads the log again.
+#[tokio::test]
+async fn an_entry_the_listing_left_out_makes_the_start_read_the_log_again() {
+    let name = "00002.json";
+    let (root, hide) = crate::checkpoint_root::tests::root_with_a_late_listing(name);
+    let log = CheckpointLog::new(root.clone(), W);
+    root.create("metadata", b"{}".to_vec()).await.unwrap();
+    let headers = headers(&[1, 2, 3]);
+    append(&log, 0, &headers[0], &start_body()).await;
+    log.create_start(0, &gen_start(1)).await.unwrap();
+    log.create_restore(0, &fresh_restore()).await.unwrap();
+    for (epoch, header) in (1..).zip(&headers[1..]) {
+        let body = EntryBody::Checkpoint(Box::new(manifest(epoch, 0)));
+        if epoch == 3 {
+            // Damaged: its header still reads.
+            let mut bytes = encode_entry(header, &body, W).unwrap();
+            let at = bytes.len() - 2;
+            bytes[at] ^= 1;
+            root.create(&entry_path(epoch), bytes).await.unwrap();
+        } else {
+            append(&log, epoch, header, &body).await;
+        }
+        let record = RecordHeader::new(0, epoch.checked_sub(1).filter(|p| *p > 0).map(EpochId));
+        let bytes = encode_record(&one_source_record(epoch), &record, W).unwrap();
+        root.create(&record_path(EpochId(epoch)), bytes)
+            .await
+            .unwrap();
+    }
+    log.create_end(0, &graceful()).await.unwrap();
+    hide();
+    assert_eq!(log.slots(None).await.unwrap(), [0, 1, 3]);
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.restored, Some(manifest(2, 0)));
 }
 
 #[tokio::test]

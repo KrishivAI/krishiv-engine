@@ -17,6 +17,7 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
@@ -119,6 +120,7 @@ async fn append(log: &TestLog, m: &Manifest) {
             let body = EntryBody::Start(StartBody {
                 update_id: None,
                 expected_checkpoint: None,
+                checkpoint_level: CHECKPOINT_LEVEL,
             });
             assert!(log.create_entry(0, &start, &body).await.unwrap());
             let restore = crate::generation::GenerationRestore {

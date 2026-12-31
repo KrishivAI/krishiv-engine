@@ -15,8 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId};
 use crate::manifest::Manifest;
 
-/// The format version of a log entry this build writes and reads.
-pub const LOG_ENTRY_FORMAT_VERSION: u16 = 1;
+/// The newest format version of a log entry this build writes ([`EntryKind::format_version`]); it
+/// reads this one and the one before.
+pub const LOG_ENTRY_FORMAT_VERSION: u16 = 2;
+/// The oldest format version of a log entry this build reads.
+pub const LOG_ENTRY_MIN_FORMAT_VERSION: u16 = 1;
 
 /// The directory of the entries under the checkpoint location.
 pub const LOG_DIR: &str = "log";
@@ -63,6 +66,16 @@ impl EntryKind {
             Self::Checkpoint => "checkpoint",
             Self::Fence => "fence",
             Self::Sealed => "sealed",
+        }
+    }
+
+    /// The format version this build writes for the kind: the lowest one that can hold it. A fence
+    /// or a seal of a newer build then stays readable for the build it stops.
+    #[must_use]
+    pub fn format_version(self) -> u16 {
+        match self {
+            Self::Start | Self::Checkpoint => LOG_ENTRY_FORMAT_VERSION,
+            Self::Fence | Self::Sealed => LOG_ENTRY_MIN_FORMAT_VERSION,
         }
     }
 }
@@ -208,6 +221,9 @@ pub struct StartBody {
     pub update_id: Option<String>,
     /// The epoch of the checkpoint the caller expects to restore.
     pub expected_checkpoint: Option<u64>,
+    /// The [checkpoint level](crate::checkpoint_level) this build writes.
+    #[serde(default = "crate::checkpoint_level::first_level")]
+    pub checkpoint_level: u16,
 }
 
 /// The body of a fence or a seal.
@@ -273,7 +289,7 @@ pub fn encode_entry(
     let kind = body.kind();
     let name = kind.as_str();
     header.check(kind).map_err(|m| misfit(name, m))?;
-    let version = LOG_ENTRY_FORMAT_VERSION;
+    let version = kind.format_version();
     match body {
         EntryBody::Start(b) => checkpoint_file::encode_with(name, version, writer, header, b),
         EntryBody::Checkpoint(m) => {
@@ -299,7 +315,7 @@ pub fn decode_entry(bytes: &[u8]) -> Result<LogEntry, CheckpointFileError> {
         .into_iter()
         .find(|k| k.as_str() == file.kind());
     let name = kind.map_or(ENTRY, EntryKind::as_str);
-    let versions = LOG_ENTRY_FORMAT_VERSION..=LOG_ENTRY_FORMAT_VERSION;
+    let versions = LOG_ENTRY_MIN_FORMAT_VERSION..=LOG_ENTRY_FORMAT_VERSION;
     // A kind added later comes with a newer version: report that one first.
     file.check_version(name, &versions)?;
     let kind = kind.ok_or_else(|| CheckpointFileError::Kind {

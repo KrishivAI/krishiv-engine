@@ -4,6 +4,7 @@
 use krishiv_common::error::ErrorClass;
 
 use crate::checkpoint_file::CheckpointFileError;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::generation::{
     EndReason, GenerationEnd, GenerationFiles, GenerationStart, OnCorruptCheckpoint, VerifyDepth,
     VerifyOutcome,
@@ -18,6 +19,7 @@ fn start() -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version: 1,
+        checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
 
