@@ -857,15 +857,16 @@ that live long.
 
 **What this changes in the start.** Today `QueryState::choose` runs without the checkpoint, and `recovery::start`
 compares one state format version before it looks at backend names. New order: read the newest readable checkpoint
-without writing, take the store from it, choose, **check the formats**, and only then run the start. The start entry
-records the store beside its format version, and the checks for a downgrade and for the writer token compare versions
-of the same store only. Old start entries mean `slatedb`. The start entry refuses unknown fields, so its own record
-version goes up by one.
+without writing, take the store from it, choose, **check the formats**, and only then run the start. The generation
+record, which has the state format version, records the store beside it, and the checks for a downgrade and for the
+writer token compare versions of the same store only. Old records mean `slatedb`. The record refuses unknown fields, so
+the field belongs to the record version and checkpoint level that the release limit brings (below); both have to be in
+the same release.
 
 **One number stands for everything a store writes.** `WriterClaim::check_format` compares one number, but `native` has
 three versions (handle, manifest, data file) and required features. If only the data file's version rose,
 `stateFormatUpgrade=refuse` would let the new build start, and the previous one could not come back. So the format
-version of `native`, in the start entry and in every snapshot, is a **format level**: it goes up by one with each
+version of `native`, in the generation record and in every snapshot, is a **format level**: it goes up by one with each
 change of any of the three versions, and with each required feature that a build may write for the first time. The
 format page lists what each level contains. A test compares that list with the constants of the code and fails if one
 changed and the level did not.
