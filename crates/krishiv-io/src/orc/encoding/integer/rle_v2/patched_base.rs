@@ -27,26 +27,19 @@ use crate::orc::error::OptionExt;
 
 use super::NInt;
 use crate::orc::encoding::integer::EncodingSign;
-#[cfg(test)]
 use crate::orc::encoding::integer::VarintSerde;
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::EncodingType;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::encode_bit_width;
 use crate::orc::encoding::integer::util::extract_run_length_from_header;
 use crate::orc::encoding::integer::util::get_closest_fixed_bits;
 use crate::orc::encoding::integer::util::read_ints;
 use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::signed_msb_encode;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::write_packed_ints;
 use crate::orc::encoding::util::read_u8;
 use crate::orc::error::OutOfSpecSnafu;
 use crate::orc::error::Result;
-#[cfg(test)]
 use bytes::BufMut;
-#[cfg(test)]
 use bytes::BytesMut;
 
 pub(crate) fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
@@ -192,10 +185,9 @@ fn unsigned_shr_64(x: i64, n: usize) -> i64 {
     shifted as i64
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn derive_patches(
     base_reduced_literals: &mut [i64],
@@ -266,10 +258,9 @@ fn derive_patches(
     (patches, patch_gap_width)
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 pub(crate) fn write_patched_base(
     writer: &mut BytesMut,
