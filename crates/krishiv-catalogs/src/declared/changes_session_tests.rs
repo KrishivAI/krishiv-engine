@@ -606,7 +606,7 @@ fn outcome(lake: &Lake, s: &Session, case: &str, want: &Value) -> Outcome {
     }
 }
 
-/// Cases of the script that other tests here run, or that are not about changes.
+/// Cases of the script that other tests here run.
 fn elsewhere(case: &str) -> bool {
     case == "_oracle"
         || case.starts_with("ancestors_")
@@ -777,6 +777,47 @@ fn the_reader_describe_and_a_later_commit() {
     assert_eq!(json!(rows), golden("view_after_commit_o")["rows"]);
 }
 
+/// `CALL system.ancestors_of` of every profile: the chain of snapshots with their times, or its error.
+#[test]
+fn the_ancestors_are_sparks() {
+    let mut lake = Lake::new();
+    let s = session(&lake.server, SparkProfile::V4_1, None);
+    let inserts = [0, 1, 2, 3, 4].map(|v| format!("INSERT INTO $t VALUES ({v})"));
+    let inserts = inserts.each_ref().map(String::as_str);
+    lake.table(&s, "t", "id BIGINT", &inserts);
+    let snapshots = &lake.snapshots["t"];
+    for (profile, spark, golden) in GOLDENS {
+        let s = session(&lake.server, profile, None);
+        let golden: BTreeMap<String, Value> = serde_json::from_str(golden).unwrap();
+        for (case, want) in golden.iter().filter(|(c, _)| c.starts_with("ancestors_")) {
+            let args = want["args"].as_str().unwrap_or(match case.as_str() {
+                "ancestors_empty_table" => "table => ''",
+                "ancestors_missing_table" => "table => 'db.nope'",
+                "ancestors_unknown_id" => "table => 'db.t', snapshot_id => 42",
+                // Iceberg's own `CALL` grammar of 3.5 takes no NULL; here it is an absent argument, as in 4.0.
+                "ancestors_null_id" => continue,
+                other => panic!("the arguments of {other} are not written here"),
+            });
+            let sql = format!("CALL o.system.ancestors_of({})", lake.fill(args, "t"));
+            match run(&s, &sql) {
+                Ok(batches) => {
+                    let rows = cells(&batches).into_iter().map(|r| {
+                        let id = snapshots.iter().position(|(id, _)| json!(id) == r[0]);
+                        let time = snapshots.iter().position(|(_, ms)| json!(ms) == r[1]);
+                        json!([id, time])
+                    });
+                    assert_eq!(rows.collect::<Value>(), want["rows"], "{spark} {case}");
+                }
+                Err(e) => {
+                    assert!(want["rows"].is_null(), "{spark} {case}: {e}");
+                    let differs = error_differs(&lake, case, &want["error"], &e);
+                    assert_eq!(differs, None, "{spark} {case}");
+                }
+            }
+        }
+    }
+}
+
 /// `rows` without the pairs that only carry a row over to another file.
 fn net(rows: &[Vec<Value>]) -> BTreeSet<String> {
     let of = |r: &[Value], kind: &str| {
@@ -794,10 +835,10 @@ fn net(rows: &[Vec<Value>]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Refuses `SELECT` on `db.t`; anything else is allowed.
-struct NoSelect;
+/// Answers `SELECT` on `db.t` with its decision; anything else is allowed.
+struct SelectOnT(AccessDecision);
 
-impl AccessPolicy for NoSelect {
+impl AccessPolicy for SelectOnT {
     fn version(&self) -> PolicyVersion {
         PolicyVersion(1)
     }
@@ -808,37 +849,47 @@ impl AccessPolicy for NoSelect {
         securable: &'a Securable,
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let denied = privilege == Privilege::Select
+        let asked = privilege == Privilege::Select
             && matches!(securable, Securable::Table(t) if t.name == "t");
-        Box::pin(async move {
-            Ok(if denied {
-                AccessDecision::Deny {
-                    reason: "closed".to_owned(),
-                }
-            } else {
-                AccessDecision::Allow
-            })
-        })
+        let decision = if asked {
+            self.0.clone()
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
     }
 }
 
-/// The changes are the table's rows: they need `SELECT` on the table, by name and through the procedure.
+/// The changes are the table's rows: they need `SELECT` on the table, by name and through the procedure, and are
+/// refused under a row filter or masks, which would not reach the rows a commit deleted.
 #[test]
-fn the_changes_need_select_on_the_table() {
+fn the_changes_need_an_unguarded_select_on_the_table() {
     let mut lake = Lake::new();
     let owner = session(&lake.server, SparkProfile::V4_1, None);
     lake.table(&owner, "t", "id BIGINT", &["INSERT INTO $t VALUES (1)"]);
-    let s = session(&lake.server, SparkProfile::V4_1, Some(Arc::new(NoSelect)));
-    for sql in [
-        "SELECT * FROM o.db.t.changes",
-        "SELECT * FROM o.db.t.CHANGES",
-        "CALL o.system.create_changelog_view(table => 'db.t')",
-    ] {
-        let e = run(&s, sql).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInsufficientPermissions,
-            "{sql}: {e}"
-        );
+    let denied = AccessDecision::Deny {
+        reason: "closed".to_owned(),
+    };
+    let guarded = AccessDecision::AllowWith(krishiv_plan::analyzer::RowColumnPolicy {
+        row_filter: None,
+        column_masks: BTreeMap::new(),
+    });
+    for decision in [denied, guarded] {
+        let what = format!("{decision:?}");
+        let policy = Arc::new(SelectOnT(decision));
+        let s = session(&lake.server, SparkProfile::V4_1, Some(policy));
+        for sql in [
+            "SELECT * FROM o.db.t.changes",
+            "SELECT * FROM o.db.t.CHANGES",
+            "SELECT * FROM o.db.t.files",
+            "CALL o.system.create_changelog_view(table => 'db.t')",
+        ] {
+            let e = run(&s, sql).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivInsufficientPermissions,
+                "{what}: {sql}: {e}"
+            );
+        }
     }
 }

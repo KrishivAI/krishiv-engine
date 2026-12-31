@@ -13,7 +13,7 @@ pub(super) mod rows;
 #[cfg(test)]
 #[cfg(unix)]
 mod spark_tests;
-pub(super) mod table;
+pub(crate) mod table;
 #[cfg(test)]
 #[cfg(unix)]
 mod table_tests;

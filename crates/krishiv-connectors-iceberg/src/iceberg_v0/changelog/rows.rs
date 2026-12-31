@@ -838,8 +838,9 @@ pub(super) mod tests {
         let first = all.pop().unwrap();
         s.changes.extend(first.changes);
         assert!(s.changes.len() > 1);
+        let now = o.table.snapshot(&VersionSpec::Current).unwrap();
         let source =
-            o.rt.block_on(source_of(&o.table, &s, &Config::new()))
+            o.rt.block_on(source_of(&o.table, &s, now, &Config::new()))
                 .unwrap();
         assert_eq!(source.parts.len(), 1);
         let mut rows = Rows::new();

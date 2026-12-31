@@ -47,7 +47,7 @@ const DELETE: &str = "DELETE";
 fn added_columns() -> [StructField; 3] {
     [
         StructField::new("_change_type", DataType::String, false),
-        StructField::new("_change_ordinal", DataType::Int, true),
+        StructField::new("_change_ordinal", DataType::Integer, true),
         StructField::new("_commit_snapshot_id", DataType::Long, true),
     ]
 }
@@ -297,19 +297,21 @@ struct Local {
 }
 
 impl ChangesScan {
-    async fn read(&self, piece: usize, local: &Local) -> krishiv_exec::Result<Reading> {
+    /// Takes what it needs of a driver's [`Local`]: a borrow of that, which is not `Sync`, must not live across an await.
+    async fn read(
+        &self,
+        piece: usize,
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+        op: OperatorId,
+    ) -> krishiv_exec::Result<Reading> {
         let changes = self
             .pieces
             .get(piece)
             .ok_or_else(|| internal(format!("piece {piece} of {}", self.pieces.len())))?;
         let read = self.read.clone();
         let source = snapshot_source_as(&self.table, changes, read, &self.config).await?;
-        let ctx = TaskContext::for_stream(
-            Arc::clone(&local.query),
-            Arc::clone(&local.executor),
-            local.op,
-            "IcebergChanges",
-        );
+        let ctx = TaskContext::for_stream(query, executor, op, "IcebergChanges");
         let global = source.global_state(&ctx)?;
         Ok(Reading {
             local: source.local_state(&ctx, &global)?,
@@ -418,7 +420,16 @@ impl Source for ChangesSource {
                         piece
                     }
                 };
-                local.reading = Some(self.scan.read(piece, local).await?);
+                local.reading = Some(
+                    self.scan
+                        .read(
+                            piece,
+                            Arc::clone(&local.query),
+                            Arc::clone(&local.executor),
+                            local.op,
+                        )
+                        .await?,
+                );
                 local.pending = None;
             };
             let batch = match &self.projection {

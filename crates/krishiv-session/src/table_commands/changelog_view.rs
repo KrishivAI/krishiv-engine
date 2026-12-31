@@ -255,7 +255,7 @@ impl Rows {
     fn add_one(&mut self, e: String) -> Result<String, KrishivError> {
         self.add(&[e])?
             .pop()
-            .ok_or_else(|| internal("a changelog view's helper column is missing"))
+            .ok_or_else(|| internal("a changelog view's helper column is missing".to_owned()))
     }
 
     fn keep(&mut self, condition: &str) -> Result<(), KrishivError> {
@@ -301,7 +301,7 @@ impl Rows {
         let mut names = self.add(&wanted)?;
         let never = names
             .pop()
-            .ok_or_else(|| internal("a changelog view's match column is missing"))?;
+            .ok_or_else(|| internal("a changelog view's match column is missing".to_owned()))?;
         Ok((names.join(", "), never))
     }
 
@@ -318,7 +318,7 @@ impl Rows {
             format!("row_number() OVER ({by}, `{TYPE}` ORDER BY `{TYPE}`)"),
         ])?;
         let [deletes, inserts, n] = names.as_slice() else {
-            return Err(internal("a changelog view's counts are missing"));
+            return Err(internal("a changelog view's counts are missing".to_owned()));
         };
         self.keep(&format!(
             "{never} OR (`{TYPE}` = 'DELETE' AND {n} <= {deletes} - {inserts}) \
@@ -342,7 +342,7 @@ impl Rows {
             format!("sum({sign}) OVER (PARTITION BY {keys})"),
         ])?;
         let [balance, total] = names.as_slice() else {
-            return Err(internal("a changelog view's sums are missing"));
+            return Err(internal("a changelog view's sums are missing".to_owned()));
         };
         let zero = format!("count(CASE WHEN {balance} = 0 THEN 1 END)");
         let names = self.add(&[
@@ -350,7 +350,7 @@ impl Rows {
             format!("{zero} OVER (PARTITION BY {keys})"),
         ])?;
         let [before, zeros] = names.as_slice() else {
-            return Err(internal("a changelog view's groups are missing"));
+            return Err(internal("a changelog view's groups are missing".to_owned()));
         };
         self.keep(&format!(
             "{never} OR ({before} = {zeros} AND `{TYPE}` = \
@@ -362,7 +362,9 @@ impl Rows {
             format!("first_value(`{SNAPSHOT}`) OVER ({walk})"),
         ])?;
         let [copy, ordinal, snapshot] = names.as_slice() else {
-            return Err(internal("a changelog view's first rows are missing"));
+            return Err(internal(
+                "a changelog view's first rows are missing".to_owned(),
+            ));
         };
         self.keep(&format!("{never} OR {copy} <= abs({total})"))?;
         let first =
@@ -396,7 +398,7 @@ impl Rows {
             format!("row_number() OVER ({by}, `{TYPE}` ORDER BY `{TYPE}`)"),
         ])?;
         let [deletes, inserts, n] = names.as_slice() else {
-            return Err(internal("a changelog view's counts are missing"));
+            return Err(internal("a changelog view's counts are missing".to_owned()));
         };
         let message = format!(
             "Cannot compute updates because there are multiple rows with the same identifier \
@@ -423,7 +425,9 @@ fn names_of(batch: &RecordBatch) -> Result<Vec<String>, KrishivError> {
         .columns()
         .first()
         .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-        .ok_or_else(|| internal("create_changelog_view: the identifier fields are no strings"))?;
+        .ok_or_else(|| {
+            internal("create_changelog_view: the identifier fields are no strings".to_owned())
+        })?;
     Ok(names.iter().flatten().map(str::to_owned).collect())
 }
 
@@ -500,7 +504,7 @@ impl Session {
                     .output
                     .first()
                     .map(|c| c.data_type.clone())
-                    .ok_or_else(|| internal("an identifier column has no type"))?;
+                    .ok_or_else(|| internal("an identifier column has no type".to_owned()))?;
                 by.push((name, t));
             }
             rows.remove_carryovers(&data)?;
