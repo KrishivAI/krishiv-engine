@@ -459,7 +459,7 @@ fn accept(
 
 #[cfg(test)]
 mod tests {
-    use krishiv_plan_codec::task::{MAX_BINARY_VERSION, PROTOCOL, Record, encode_record};
+    use krishiv_plan_codec::task::{LOG_PROTOCOL, MAX_BINARY_VERSION, Record, encode_record};
 
     use super::*;
     use crate::entry::{Batch, Campaign, FRAME, MemberId, Membership, Node, encode_frame};
@@ -480,7 +480,9 @@ mod tests {
             binary_version: version.to_owned(),
         }];
         if first {
-            records.push(Record::ClusterVersion { protocol: PROTOCOL });
+            records.push(Record::ClusterVersion {
+                protocol: LOG_PROTOCOL,
+            });
             records.push(Record::ClusterOrigin {
                 cluster_id: [0xFF; 16],
                 incarnation: 1,
@@ -488,7 +490,7 @@ mod tests {
         }
         let records = records
             .iter()
-            .map(|r| encode_record(r, PROTOCOL, term).unwrap())
+            .map(|r| encode_record(r, LOG_PROTOCOL, term).unwrap())
             .collect();
         [
             size(

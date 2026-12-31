@@ -51,7 +51,7 @@ const SCHEMAS: [Schema; 3] = [
         package: ["krishiv", "task", "v1"],
         output: "crates/krishiv-plan-codec/src/task/krishiv.task.v1.pb.rs",
         baseline: "tools/plan-protogen/baseline-task.txt",
-        features: None,
+        features: Some("crates/krishiv-plan-codec/src/task/features.rs"),
     },
     Schema {
         proto: "krishiv/metadata/v1/log.proto",
@@ -98,6 +98,23 @@ fn generate(schema: &Schema, write: bool) -> Result<()> {
     config.boxed(".krishiv.plan.v1.AggregateExpr.mode_value");
     // Still several times the size of the other window functions.
     config.boxed(".krishiv.plan.v1.WindowFunctionPlan.function.aggregate");
+    // An error is many times the size of a version number.
+    config.boxed(".krishiv.task.v1.HelloReply.answer.refused");
+    // These hold a secret or bytes that may hold one: their `Debug` is written
+    // by hand in `krishiv-plan-codec/src/task/secret.rs`.
+    config.skip_debug(
+        [
+            "Envelope",
+            "RunStage",
+            "FetchUdf",
+            "CacheFill",
+            "ConnectorScan",
+            "ConnectorWrite",
+            "TaskSplits",
+            "Done",
+        ]
+        .map(|m| format!(".krishiv.task.v1.{m}")),
+    );
     let requests: Vec<_> = fds
         .file
         .iter()

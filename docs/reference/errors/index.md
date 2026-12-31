@@ -1837,6 +1837,7 @@ Krishiv raises.
 | [`KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`](krishiv.md#krishiv_experimental_feature_disabled) | `0A000` |
 | [`KRISHIV_FILE_CHANGED_DURING_READ`](krishiv.md#krishiv_file_changed_during_read) | `KD001` |
 | [`KRISHIV_FILE_NOT_DECODED`](krishiv.md#krishiv_file_not_decoded) | `58030` |
+| [`KRISHIV_FINALIZE_REFUSED`](krishiv.md#krishiv_finalize_refused) | `55000` |
 | [`KRISHIV_FLIGHT_SQL_FETCH_IDLE`](krishiv.md#krishiv_flight_sql_fetch_idle) | `HY008` |
 | [`KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`](krishiv.md#krishiv_flight_sql_handle_limit) | `53400` |
 | [`KRISHIV_FLIGHT_SQL_INVALID_PARAMETERS`](krishiv.md#krishiv_flight_sql_invalid_parameters) | `07001` |
@@ -1958,6 +1959,9 @@ Krishiv raises.
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_TABLE_STOPPED`](krishiv.md#krishiv_postgres_cdc_table_stopped) | `55000` |
 | [`KRISHIV_PREPARED_COMMIT_CORRUPT`](krishiv.md#krishiv_prepared_commit_corrupt) | `58030` |
+| [`KRISHIV_PROTOCOL_CORRUPT`](krishiv.md#krishiv_protocol_corrupt) | `XX001` |
+| [`KRISHIV_PROTOCOL_FEATURE_UNSUPPORTED`](krishiv.md#krishiv_protocol_feature_unsupported) | `0A000` |
+| [`KRISHIV_PROTOCOL_VERSION_UNSUPPORTED`](krishiv.md#krishiv_protocol_version_unsupported) | `0A000` |
 | [`KRISHIV_PULSAR_CLIENT_ERROR`](krishiv.md#krishiv_pulsar_client_error) | `08000` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
@@ -1969,11 +1973,13 @@ Krishiv raises.
 | [`KRISHIV_PYTHON_WORKER_UNAVAILABLE`](krishiv.md#krishiv_python_worker_unavailable) | `0A000` |
 | [`KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`](krishiv.md#krishiv_query_aborted_out_of_memory) | `53200` |
 | [`KRISHIV_QUERY_KILLED`](krishiv.md#krishiv_query_killed) | `HY008` |
+| [`KRISHIV_QUERY_PAYLOAD_LOST`](krishiv.md#krishiv_query_payload_lost) | `58030` |
 | [`KRISHIV_QUERY_RESULT_LIMIT`](krishiv.md#krishiv_query_result_limit) | `HY008` |
 | [`KRISHIV_QUERY_SCAN_LIMIT`](krishiv.md#krishiv_query_scan_limit) | `HY008` |
 | [`KRISHIV_QUERY_TIMEOUT`](krishiv.md#krishiv_query_timeout) | `HY008` |
 | [`KRISHIV_REDIS_CLIENT_ERROR`](krishiv.md#krishiv_redis_client_error) | `08000` |
 | [`KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED`](krishiv.md#krishiv_regexp_backtrack_limit_exceeded) | `54000` |
+| [`KRISHIV_REMOTE_ERROR`](krishiv.md#krishiv_remote_error) | `XX000` |
 | [`KRISHIV_RESERVED_NAME`](krishiv.md#krishiv_reserved_name) | `42939` |
 | [`KRISHIV_RESERVED_TEMP_VIEW_NAME`](krishiv.md#krishiv_reserved_temp_view_name) | `42602` |
 | [`KRISHIV_RESOURCE_GROUP_CONFIG_INVALID`](krishiv.md#krishiv_resource_group_config_invalid) | `22023` |
@@ -1997,6 +2003,7 @@ Krishiv raises.
 | [`KRISHIV_SQLSERVER_CDC_GAP`](krishiv.md#krishiv_sqlserver_cdc_gap) | `55000` |
 | [`KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_sqlserver_cdc_schema_changed) | `55000` |
 | [`KRISHIV_SQLSERVER_CDC_TABLE_STOPPED`](krishiv.md#krishiv_sqlserver_cdc_table_stopped) | `55000` |
+| [`KRISHIV_STAGE_UNKNOWN`](krishiv.md#krishiv_stage_unknown) | `55000` |
 | [`KRISHIV_STATEMENT_ACCESS_DENIED`](krishiv.md#krishiv_statement_access_denied) | `42501` |
 | [`KRISHIV_STATEMENT_EXPIRED`](krishiv.md#krishiv_statement_expired) | `24000` |
 | [`KRISHIV_STATEMENT_INVALID_REQUEST`](krishiv.md#krishiv_statement_invalid_request) | `22023` |
@@ -2063,6 +2070,7 @@ Krishiv raises.
 | [`KRISHIV_TIME_TRAVEL_NOT_FOUND`](krishiv.md#krishiv_time_travel_not_found) | `42K0E` |
 | [`KRISHIV_UDF_LANGUAGE_DISABLED`](krishiv.md#krishiv_udf_language_disabled) | `0A000` |
 | [`KRISHIV_UDF_NOT_AVAILABLE`](krishiv.md#krishiv_udf_not_available) | `39000` |
+| [`KRISHIV_UDF_PAYLOAD_REFUSED`](krishiv.md#krishiv_udf_payload_refused) | `42501` |
 | [`KRISHIV_UDF_SANDBOX_UNAVAILABLE`](krishiv.md#krishiv_udf_sandbox_unavailable) | `0A000` |
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
 | [`KRISHIV_UNKNOWN_FIELD_IN_RECORD`](krishiv.md#krishiv_unknown_field_in_record) | `22000` |

@@ -66,3 +66,23 @@ Feature `stream_dedup_v1` (Semantic; proto `Node` 44 `StreamDedupNode`, P4-T032)
 Features `stream_limit_v1` and `stream_topn_v1` (Semantic; proto `Node` 45 `StreamLimitNode` and 46 `StreamTopNNode`, P4-T034): LIMIT and the top N of each partition of a stream; an older reader refuses the plan. Same files; goldens `tests/golden/stream_limit_v1/` and `tests/golden/stream_topn_v1/`.
 Feature `lookup_join_v1` (Semantic; proto `Node` 47 `StreamLookupJoinNode`, `LookupCache`, `LookupJoinType`, `LookupOutputMode`; 0.4 S18 part B): a stream plan's lookup join (`StreamLookupJoinPlan`: source name, inner or left outer, ordered or unordered, key columns, capacity, timeout, attempts, retry delay, retry-on-miss, cache, the source's columns). No key column, a capacity of 0 or no attempt is refused on both sides (`decode_stream.rs` `lookup_join_problem`). Golden `tests/golden/lookup_join_v1/`.
 Feature `stream_window_v1` (Semantic; proto `Node` 48 `StreamWindowNode`, P4-T034): the window functions of a stream; an older reader refuses the plan. Its functions list their own features as a batch `Window`'s do. Same files; golden `tests/golden/window/stream_window_{changes,append}.bin`.
+
+## Cluster messages and log records (`src/task/`, `proto/krishiv/task/v1/task.proto`)
+- One frozen `Envelope` (protocol, kind, required features, term, trace context, body). `open` checks size, envelope,
+  protocol, kind and features in this order before the body is read. Protocol 1 is 0.4's log, protocol 2 the 0.5 cluster.
+- Kinds 100 to 199 are stored records (`record.rs`), all others messages (`message.rs`: `encode_message`,
+  `decode_message`, `encode_reports`); `kind.rs` lists them. A record on a connection or a message in the log is refused.
+  `Hello`, `HelloReply` and `Error` are frozen at protocol 1, so that builds of any two releases can tell why they do not
+  work together.
+- A message module (`control`, `stage`, `tasks`, `report`, `error`) has `write` (to protobuf), `check` (on the protobuf
+  form) and `read`. `encode_message` runs the reader's `check`, so what a reader refuses is not sent.
+- A field that an older reader must not skip needs a `TaskFeature` (`features.rs`); its id goes into
+  `required_features` when the body uses it. A body that uses a feature and does not list it is corrupt.
+- `settings.rs` carries every field of `ExecConfig` with a value of its own: a new field does not compile until it is
+  there, and a missing one is refused by name, never replaced by a default.
+- Secrets: `Token` and `OpaqueBytes` print only their length, and the generated types with such fields have their own
+  `Debug` (`skip_debug` in `tools/plan-protogen`). An error never holds a value.
+- `version.rs`: `finalise` (every known node must read the target, also one that is away) and `check_join`.
+- The messages of protocol 2 are not released: they are marked `// ignorable` as a whole in the schema. At the 0.5 freeze
+  they go into a baseline as the plan's do. The records and the frozen kinds are released: their goldens never change.
+- Tests: `task_messages` (one golden per kind in `tests/golden-task/`), `task_records` (the log), fuzz target `task_decode`.

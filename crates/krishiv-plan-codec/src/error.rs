@@ -71,6 +71,44 @@ impl CodecError {
             _ => None,
         }
     }
+
+    /// The engine error of a plan that `node` cannot read because another
+    /// release wrote it, and of every error that has a class of its own;
+    /// `None` for the rest.
+    #[must_use]
+    pub fn krishiv_error_at(&self, node: &str) -> Option<krishiv_common::error::KrishivError> {
+        use krishiv_common::error::{
+            KrishivProtocolFeatureUnsupported, KrishivProtocolVersionUnsupported,
+        };
+        let version = |found: String, max: String| {
+            KrishivProtocolVersionUnsupported {
+                node: node.to_owned(),
+                found,
+                min: "1".to_owned(),
+                max,
+                hint: "The number is that of the plan format: upgrade Krishiv on that node."
+                    .to_owned(),
+            }
+            .into()
+        };
+        match self {
+            Self::TooNew {
+                required,
+                supported,
+            } => Some(version(required.to_string(), supported.to_string())),
+            Self::UnsupportedEpoch { epoch, supported } => {
+                Some(version(epoch.to_string(), supported.to_string()))
+            }
+            Self::UnsupportedFeatures { missing } => Some(
+                KrishivProtocolFeatureUnsupported {
+                    node: node.to_owned(),
+                    features: missing.join(", "),
+                }
+                .into(),
+            ),
+            _ => self.krishiv_error(),
+        }
+    }
 }
 
 /// A [`CodecError::Corrupt`].

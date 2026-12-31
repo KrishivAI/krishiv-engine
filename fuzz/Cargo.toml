@@ -74,6 +74,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "task_decode"
+path = "fuzz_targets/task_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "parquet_read"
 path = "fuzz_targets/parquet_read.rs"
 test = false

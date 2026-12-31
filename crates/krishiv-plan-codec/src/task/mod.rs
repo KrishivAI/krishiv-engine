@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `krishiv.task.v1`: the envelope of cluster messages and of the records in
-//! the coordinator's log, and the records that release 0.4 stores.
+//! the coordinator's log, the messages between coordinator and worker, and
+//! the records that the log stores.
 //!
 //! The schema is `proto/krishiv/task/v1/task.proto`. An envelope says in
 //! which protocol version its body is written, what the body is, and what a
@@ -9,6 +10,10 @@
 //! read, so a message of a newer release is refused by name and never read
 //! as something else.
 //!
+//! Messages ([`Message`]) go over a connection: [`encode_message`] and
+//! [`decode_message`]. The writer runs the reader's checks on what it wrote,
+//! so what a reader refuses is not sent.
+//!
 //! Records ([`Record`]) are on disk from 0.4.0-rc.1 on. Their bytes are
 //! frozen: see the goldens in `tests/task_records.rs`.
 //!
@@ -16,28 +21,67 @@
 //! [`PROTOCOL`] is only what a caller passes when its cluster has not agreed
 //! on another version.
 
+pub mod control;
+pub mod error;
+pub mod features;
+pub mod kind;
+mod message;
+pub mod parts;
 pub mod proto;
 mod record;
+pub mod report;
+mod secret;
+mod settings;
+pub mod stage;
+pub mod tasks;
+pub mod version;
 
 use std::fmt;
 
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivProtocolCorrupt, KrishivProtocolFeatureUnsupported,
+    KrishivProtocolVersionUnsupported,
+};
 use prost::Message as _;
 
+pub use features::FEATURES;
+pub use kind::STORED_KINDS;
+pub use message::{
+    Header, MAX_MESSAGE, Message, REPORT_BATCH, Received, decode_message, encode_message,
+    encode_reports,
+};
 pub use record::{
     MAX_BINARY_VERSION, MemberId, Record, StoredRecord, decode_record, encode_record,
 };
+pub use secret::{OpaqueBytes, Token};
 
-/// The protocol version that this release writes.
-pub const PROTOCOL: u32 = 1;
+/// The protocol version of a cluster of this release.
+pub const PROTOCOL: u32 = 2;
 
 /// The protocol versions that this release reads.
-pub const SUPPORTED: Supported = Supported { min: 1, max: 1 };
+pub const SUPPORTED: Supported = Supported { min: 1, max: 2 };
 
-/// The names of the required features that this release knows: none yet.
-pub const FEATURES: &[&str] = &[];
+/// The protocol version in which a single coordinator writes its log: that of
+/// release 0.4, until the operator finalises the upgrade.
+pub const LOG_PROTOCOL: u32 = 1;
 
-/// The kinds of the records that are stored in the coordinator's log.
-pub const STORED_KINDS: std::ops::RangeInclusive<u32> = 100..=199;
+/// The versions that such a log may be in.
+pub const LOG_SUPPORTED: Supported = Supported { min: 1, max: 1 };
+
+/// What a build can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Build<'a> {
+    /// Its protocol versions.
+    pub supported: Supported,
+    /// The names of its message features.
+    pub features: &'a [&'a str],
+}
+
+/// This build.
+pub const THIS_BUILD: Build<'static> = Build {
+    supported: SUPPORTED,
+    features: FEATURES,
+};
 
 /// A range of protocol versions, both ends included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +154,47 @@ impl TaskError {
             Self::Protocol { .. } | Self::Kind(_) | Self::Features(_)
         )
     }
+
+    /// The error for a user or operator; `node` is the one that could not
+    /// read or write the message.
+    #[must_use]
+    pub fn krishiv_error(&self, node: &str) -> KrishivError {
+        let node = node.to_owned();
+        match self {
+            Self::Protocol { found, supported } => KrishivProtocolVersionUnsupported {
+                node,
+                found: found.to_string(),
+                min: supported.min.to_string(),
+                max: supported.max.to_string(),
+                hint: "Upgrade the older of the two nodes.".to_owned(),
+            }
+            .into(),
+            Self::Kind(kind) => KrishivProtocolFeatureUnsupported {
+                node,
+                features: format!("message kind {kind}"),
+            }
+            .into(),
+            Self::Features(features) => KrishivProtocolFeatureUnsupported {
+                node,
+                features: features.join(", "),
+            }
+            .into(),
+            Self::Corrupt(reason) => KrishivProtocolCorrupt {
+                node,
+                reason: reason.clone(),
+            }
+            .into(),
+            Self::TooLarge { .. } => KrishivProtocolCorrupt {
+                node,
+                reason: self.to_string(),
+            }
+            .into(),
+            Self::Invalid(_) => InternalError {
+                message: format!("a cluster message {self}"),
+            }
+            .into(),
+        }
+    }
 }
 
 /// An envelope that passed every check except the caller's own of the term.
@@ -119,6 +204,8 @@ pub struct Opened {
     pub protocol: u32,
     /// What the body is.
     pub kind: u32,
+    /// The features that the body needs; this build has them all.
+    pub required_features: Vec<String>,
     /// The leader's term.
     pub term: u64,
     /// The trace context, or empty.
@@ -128,7 +215,8 @@ pub struct Opened {
 }
 
 /// Reads an envelope of at most `limit` bytes. `known` says which kinds the
-/// caller takes.
+/// caller takes. The versions that are read depend on the kind
+/// ([`kind::versions_of`]).
 ///
 /// # Errors
 /// [`TaskError`], in the order of the checks: size, envelope, protocol, kind,
@@ -136,7 +224,7 @@ pub struct Opened {
 pub fn open(
     bytes: &[u8],
     limit: usize,
-    supported: Supported,
+    build: Build<'_>,
     known: impl Fn(u32) -> bool,
 ) -> Result<Opened, TaskError> {
     if bytes.len() > limit {
@@ -154,6 +242,7 @@ pub fn open(
     if envelope.protocol == 0 {
         return Err(TaskError::corrupt("the envelope has no protocol version"));
     }
+    let supported = kind::versions_of(envelope.kind, build.supported);
     if !supported.contains(envelope.protocol) {
         return Err(TaskError::Protocol {
             found: envelope.protocol,
@@ -180,8 +269,9 @@ pub fn open(
     }
     let missing: Vec<String> = envelope
         .required_features
-        .into_iter()
-        .filter(|f| !FEATURES.contains(&f.as_str()))
+        .iter()
+        .filter(|f| !build.features.contains(&f.as_str()))
+        .cloned()
         .collect();
     if !missing.is_empty() {
         return Err(TaskError::Features(missing));
@@ -189,8 +279,18 @@ pub fn open(
     Ok(Opened {
         protocol: envelope.protocol,
         kind: envelope.kind,
+        required_features: envelope.required_features,
         term: envelope.term,
         traceparent: envelope.traceparent,
         body: envelope.body,
     })
+}
+
+/// Reads a body.
+fn body<M: prost::Message + Default>(bytes: &[u8]) -> Result<M, TaskError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "no message of this schema contains itself, so the nesting depth is constant"
+    )]
+    M::decode(bytes).map_err(|e| TaskError::corrupt(format!("the body is not protobuf: {e}")))
 }

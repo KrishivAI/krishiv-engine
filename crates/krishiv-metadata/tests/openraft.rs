@@ -20,7 +20,7 @@ use std::time::Duration;
 use futures::{Stream, StreamExt as _};
 use krishiv_metadata::entry::{Batch, Campaign, Entry, MemberId, Membership, Payload};
 use krishiv_metadata::{Coordinator, LogView, NODE_ID, read};
-use krishiv_plan_codec::task::{Record, SUPPORTED, decode_record, encode_record};
+use krishiv_plan_codec::task::{LOG_SUPPORTED, Record, decode_record, encode_record};
 use openraft::errors::{RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::RPCOption;
 use openraft::raft::{
@@ -197,7 +197,7 @@ impl Facts {
                 assert_eq!(b.at, self.next_at, "a batch takes the next `at`");
                 self.next_at = b.at + 1;
                 for bytes in &b.records {
-                    let stored = decode_record(bytes, SUPPORTED).unwrap();
+                    let stored = decode_record(bytes, LOG_SUPPORTED).unwrap();
                     assert_eq!(stored.term, b.term);
                     match stored.record {
                         Record::ClusterVersion { protocol } => self.protocol = Some(protocol),
@@ -559,7 +559,7 @@ async fn opens_a_log_with_a_term_of_only_a_campaign() {
         before
             .records
             .iter()
-            .find_map(|r| match decode_record(r, SUPPORTED).unwrap().record {
+            .find_map(|r| match decode_record(r, LOG_SUPPORTED).unwrap().record {
                 Record::TermStart { member, .. } => Some((before.term, member)),
                 _ => None,
             });

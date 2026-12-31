@@ -2298,6 +2298,7 @@ dependencies = [
  "krishiv-io",
  "krishiv-plan",
  "krishiv-types",
+ "object_store",
  "prost",
  "thiserror",
 ]

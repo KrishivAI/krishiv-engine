@@ -45,6 +45,8 @@ jobs:
             args: -max_len=1048576
           - target: plan_decode
             args: -max_len=262144
+          - target: task_decode
+            args: -max_len=262144
           - target: parquet_read
             args: -max_len=1048576
           - target: connect_artifact_name
@@ -118,6 +120,12 @@ jobs:
               # The codec's golden plans.
               mkdir -p "fuzz/corpus/$TARGET"
               for f in crates/krishiv-plan-codec/tests/golden/*/*.bin; do
+                cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
+              done ;;
+            task_decode)
+              # The codec's golden messages and records.
+              mkdir -p "fuzz/corpus/$TARGET"
+              for f in crates/krishiv-plan-codec/tests/golden-task/*.bin; do
                 cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
               done ;;
             pgoutput_decode)

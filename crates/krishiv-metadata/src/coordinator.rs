@@ -11,7 +11,7 @@ use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use krishiv_plan_codec::task::{
-    MAX_BINARY_VERSION, PROTOCOL, Record, SUPPORTED, TaskError, encode_record,
+    LOG_PROTOCOL, LOG_SUPPORTED, MAX_BINARY_VERSION, Record, TaskError, encode_record,
 };
 use uuid::Uuid;
 
@@ -216,7 +216,7 @@ pub fn read(dir: &Path) -> Result<Option<LogView>, LogError> {
 pub(crate) fn read_with(fs: &dyn Fs, dir: &Path) -> Result<Option<LogView>, LogError> {
     let names = Names::new(dir);
     let files = Files::read(fs, &names)?;
-    Ok(match decide(&files, &names, SUPPORTED)? {
+    Ok(match decide(&files, &names, LOG_SUPPORTED)? {
         Decision::First { .. } => None,
         Decision::Later(log) => Some(LogView {
             vote_term: log.vote.term,
@@ -276,7 +276,7 @@ fn lock(dir: &Path, process_start: u64) -> Result<File, LogError> {
     if let Decision::First { .. } = decide(
         &Files::read(&RealFs, &Names::new(dir))?,
         &Names::new(dir),
-        SUPPORTED,
+        LOG_SUPPORTED,
     )? {
         // Without a log, a file of this name can be somebody else's. What a
         // crash left of ours is at most the number, in digits or zeros.
@@ -310,7 +310,7 @@ pub(crate) fn start(
 ) -> Result<Started, LogError> {
     let files = Files::read(fs, names)?;
     // All checks are over when this returns. Nothing is written before.
-    let decision = decide(&files, names, SUPPORTED)?;
+    let decision = decide(&files, names, LOG_SUPPORTED)?;
     let disk = Disk {
         fs,
         names,
@@ -419,10 +419,12 @@ impl Disk<'_> {
             2,
             term,
             1,
-            PROTOCOL,
+            LOG_PROTOCOL,
             &[
                 self.term_start(),
-                Record::ClusterVersion { protocol: PROTOCOL },
+                Record::ClusterVersion {
+                    protocol: LOG_PROTOCOL,
+                },
                 Record::ClusterOrigin {
                     cluster_id: self.ids.cluster_id,
                     incarnation: 1,
@@ -449,7 +451,7 @@ impl Disk<'_> {
             volume_id,
             cluster_id: self.ids.cluster_id,
             incarnation: 1,
-            protocol: PROTOCOL,
+            protocol: LOG_PROTOCOL,
             term,
             next_at: 2,
             last_index: 2,

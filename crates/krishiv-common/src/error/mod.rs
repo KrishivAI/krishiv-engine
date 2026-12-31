@@ -260,6 +260,37 @@ impl KrishivError {
         Some(Self::from_parts(class, known))
     }
 
+    /// The error of class `class` as another process of this engine made it: `message` stays word
+    /// for word, whatever release or setting worded it, and parameters that the class has in no
+    /// release are left out. `None` when the class is unknown here.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_wire(
+        class: &str,
+        parameters: Vec<(String, String)>,
+        message: String,
+    ) -> Option<Self> {
+        let class = ErrorClass::from_name(class)?;
+        let names = |release| class.parameters_for(release).unwrap_or_default();
+        let parameters = parameters
+            .into_iter()
+            .filter_map(|(name, value)| {
+                names(SparkRelease::V4_3)
+                    .iter()
+                    .chain(names(SparkRelease::V4_2))
+                    .find(|known| **known == name)
+                    .map(|known| (*known, value))
+            })
+            .collect();
+        Some(Self {
+            class,
+            parameters,
+            message,
+            cause: None,
+            extra: None,
+        })
+    }
+
     /// This error with its message worded as `release` words it (the default text is Spark
     /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
     /// parameters that release's message does not have. Unchanged when the class does not exist

@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use krishiv_plan_codec::task::{
-    MAX_BINARY_VERSION, MemberId, PROTOCOL, Record, SUPPORTED, StoredRecord, Supported, TaskError,
-    decode_record, encode_record,
+    LOG_PROTOCOL, LOG_SUPPORTED, MAX_BINARY_VERSION, MemberId, Record, StoredRecord, Supported,
+    TaskError, decode_record, encode_record,
 };
 
 fn term_start() -> Record {
@@ -28,7 +28,9 @@ fn records() -> [(&'static str, Record); 3] {
     [
         (
             "100-cluster-version",
-            Record::ClusterVersion { protocol: PROTOCOL },
+            Record::ClusterVersion {
+                protocol: LOG_PROTOCOL,
+            },
         ),
         ("102-term-start", term_start()),
         (
@@ -42,18 +44,18 @@ fn records() -> [(&'static str, Record); 3] {
 }
 
 fn good() -> Vec<u8> {
-    encode_record(&term_start(), PROTOCOL, 3).unwrap()
+    encode_record(&term_start(), LOG_PROTOCOL, 3).unwrap()
 }
 
 fn refused(bytes: &[u8]) -> TaskError {
-    decode_record(bytes, SUPPORTED).unwrap_err()
+    decode_record(bytes, LOG_SUPPORTED).unwrap_err()
 }
 
 #[test]
 fn the_records_have_not_changed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden-task");
     for (name, record) in records() {
-        let bytes = encode_record(&record, PROTOCOL, 3).unwrap();
+        let bytes = encode_record(&record, LOG_PROTOCOL, 3).unwrap();
         let path = root.join(format!("{name}.bin"));
         if !path.exists() && std::env::var_os("KRISHIV_BLESS_GOLDEN").is_some() {
             std::fs::create_dir_all(&root).unwrap();
@@ -62,7 +64,7 @@ fn the_records_have_not_changed() {
         let golden = std::fs::read(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(bytes, golden, "{name}: the format has changed");
         assert_eq!(
-            decode_record(&golden, SUPPORTED).unwrap(),
+            decode_record(&golden, LOG_SUPPORTED).unwrap(),
             StoredRecord { term: 3, record },
             "{name}"
         );
@@ -72,7 +74,7 @@ fn the_records_have_not_changed() {
 #[test]
 fn a_cut_record_is_never_read_as_another() {
     for (name, record) in records() {
-        let bytes = encode_record(&record, PROTOCOL, 3).unwrap();
+        let bytes = encode_record(&record, LOG_PROTOCOL, 3).unwrap();
         for length in 0..bytes.len() {
             // A cut between two fields is good protobuf, so the fields that
             // are gone must be missed.
@@ -124,8 +126,10 @@ fn another_release_is_told_from_damage() {
 /// one that an older reader may skip.
 #[test]
 fn a_later_field_in_a_body_is_skipped() {
-    let record = Record::ClusterVersion { protocol: PROTOCOL };
-    let mut bytes = encode_record(&record, PROTOCOL, 3).unwrap();
+    let record = Record::ClusterVersion {
+        protocol: LOG_PROTOCOL,
+    };
+    let mut bytes = encode_record(&record, LOG_PROTOCOL, 3).unwrap();
     // The body is the last field of the envelope: its tag, its length, and
     // two bytes.
     assert_eq!(bytes[6..8], [0x32, 2]);
@@ -133,14 +137,21 @@ fn a_later_field_in_a_body_is_skipped() {
     // Field 15.
     bytes.extend([0x78, 1]);
     assert_eq!(
-        decode_record(&bytes, SUPPORTED).unwrap(),
+        decode_record(&bytes, LOG_SUPPORTED).unwrap(),
         StoredRecord { term: 3, record }
     );
 }
 
 #[test]
 fn an_active_version_that_is_not_supported_is_refused() {
-    let bytes = encode_record(&Record::ClusterVersion { protocol: PROTOCOL }, PROTOCOL, 1).unwrap();
+    let bytes = encode_record(
+        &Record::ClusterVersion {
+            protocol: LOG_PROTOCOL,
+        },
+        LOG_PROTOCOL,
+        1,
+    )
+    .unwrap();
     // A later release that has dropped version 1.
     let later = Supported { min: 2, max: 3 };
     let error = decode_record(&bytes, later).unwrap_err();
@@ -148,9 +159,10 @@ fn an_active_version_that_is_not_supported_is_refused() {
         matches!(error, TaskError::Protocol { found: 1, .. }),
         "{error}"
     );
-    let error = encode_record(&term_start(), 2, 1).unwrap_err();
+    // This build writes versions 1 and 2.
+    let error = encode_record(&term_start(), 3, 1).unwrap_err();
     assert!(
-        matches!(error, TaskError::Protocol { found: 2, .. }),
+        matches!(error, TaskError::Protocol { found: 3, .. }),
         "{error}"
     );
 }
@@ -182,13 +194,13 @@ fn a_record_that_breaks_a_rule_is_not_written() {
             incarnation: 0,
         },
     ] {
-        let error = encode_record(&record, PROTOCOL, 1).unwrap_err();
+        let error = encode_record(&record, LOG_PROTOCOL, 1).unwrap_err();
         assert!(
             matches!(error, TaskError::Invalid(_)),
             "{record:?}: {error}"
         );
     }
-    assert!(encode_record(&version("x".repeat(MAX_BINARY_VERSION)), PROTOCOL, 1).is_ok());
-    let error = encode_record(&term_start(), PROTOCOL, 0).unwrap_err();
+    assert!(encode_record(&version("x".repeat(MAX_BINARY_VERSION)), LOG_PROTOCOL, 1).is_ok());
+    let error = encode_record(&term_start(), LOG_PROTOCOL, 0).unwrap_err();
     assert!(matches!(error, TaskError::Invalid(_)), "{error}");
 }

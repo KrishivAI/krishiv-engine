@@ -207,6 +207,13 @@
     ],
     "sqlState" : "58030"
   },
+  "KRISHIV_FINALIZE_REFUSED" : {
+    "message" : [
+      "The cluster cannot move to protocol version <target>: node <node> reads versions up to <max> (reachable: <reachable>). Upgrade every named node, or remove it from the cluster, and run finalise again."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_FLIGHT_SQL_FETCH_IDLE" : {
     "message" : [
       "The client did not read this Arrow Flight SQL result for <timeout>; the query was cancelled. Read results without pausing, or raise \"krishiv.flightSql.fetchIdleTimeout\"."
@@ -945,6 +952,27 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_PROTOCOL_CORRUPT" : {
+    "message" : [
+      "A message from node <node> cannot be read: <reason>."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
+  "KRISHIV_PROTOCOL_FEATURE_UNSUPPORTED" : {
+    "message" : [
+      "Node <node> does not know what a message needs: <features>."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
+  "KRISHIV_PROTOCOL_VERSION_UNSUPPORTED" : {
+    "message" : [
+      "Protocol version <found> is not supported by node <node>, which reads versions <min> to <max>. <hint>"
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
   "KRISHIV_PULSAR_CLIENT_ERROR" : {
     "message" : [
       "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
@@ -1012,6 +1040,13 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_QUERY_PAYLOAD_LOST" : {
+    "message" : [
+      "The <kind> <name> that the query needs cannot be read: <reason>."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_QUERY_RESULT_LIMIT" : {
     "message" : [
       "The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's \"<setting>\", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns."
@@ -1047,6 +1082,13 @@
       "Matching the pattern <pattern> in <functionName> exceeded the backtracking limit of <limit> steps on one input, so the query was stopped. Simplify the pattern (nested or overlapping quantifiers such as `(a+)+` backtrack exponentially). Spark on the JVM has no such limit and would keep running."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_REMOTE_ERROR" : {
+    "message" : [
+      "Another node failed with an error that this release does not know, <class>: <message>"
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
   },
   "KRISHIV_RESERVED_NAME" : {
     "message" : [
@@ -1191,6 +1233,13 @@
       "The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STAGE_UNKNOWN" : {
+    "message" : [
+      "Node <node> does not have stage <stage> of query <query>, or not in the revision that the task needs."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_STATEMENT_ACCESS_DENIED" : {
     "message" : [
@@ -1598,6 +1647,13 @@
       "The user-defined function <name>@<version> is not available on this worker: register it on the executing session before running the plan."
     ],
     "sqlState" : "39000",
+    "audience" : "operator"
+  },
+  "KRISHIV_UDF_PAYLOAD_REFUSED" : {
+    "message" : [
+      "The code of the function <name>, version <version>, is not available to this query."
+    ],
+    "sqlState" : "42501",
     "audience" : "operator"
   },
   "KRISHIV_UDF_SANDBOX_UNAVAILABLE" : {

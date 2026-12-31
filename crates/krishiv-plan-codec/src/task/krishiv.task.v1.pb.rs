@@ -4,6 +4,7 @@
 /// The outer message. A reader checks protocol, kind and required_features, in
 /// this order, before it reads a byte of the body.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct Envelope {
     /// The protocol version that the message is written in. 0 is refused.
     #[prost(uint32, tag = "1")]
@@ -102,6 +103,1088 @@ pub mod cluster_origin {
                 "HOW_CREATED_NEW" => Some(Self::CreatedNew),
                 _ => None,
             }
+        }
+    }
+}
+/// Kind 1: the first message on a connection.
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Hello {
+    #[prost(uint64, tag = "1")]
+    pub node_id: u64,
+    #[prost(string, tag = "2")]
+    pub node_name: ::prost::alloc::string::String,
+    /// An unknown value is refused.
+    #[prost(enumeration = "NodeRole", tag = "3")]
+    pub role: i32,
+    /// The protocol versions that the node reads.
+    #[prost(uint32, tag = "4")]
+    pub min_protocol: u32,
+    #[prost(uint32, tag = "5")]
+    pub max_protocol: u32,
+    #[prost(uint32, tag = "6")]
+    pub plan_epoch: u32,
+    /// The plan features that the node knows; sorted, each once.
+    #[prost(string, repeated, tag = "7")]
+    pub plan_features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Kind 2: the answer to Hello.
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct HelloReply {
+    #[prost(oneof = "hello_reply::Answer", tags = "1, 2")]
+    pub answer: ::core::option::Option<hello_reply::Answer>,
+}
+/// Nested message and enum types in `HelloReply`.
+pub mod hello_reply {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Answer {
+        /// The version of messages that belong to no query, from here on.
+        #[prost(uint32, tag = "1")]
+        ActiveProtocol(u32),
+        #[prost(message, tag = "2")]
+        Refused(::prost::alloc::boxed::Box<super::Error>),
+    }
+}
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ErrorParameter {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub value: ::prost::alloc::string::String,
+}
+/// Where in the query an error comes from.
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ErrorContext {
+    #[prost(enumeration = "error_context::Type", tag = "1")]
+    pub r#type: i32,
+    #[prost(string, tag = "2")]
+    pub fragment: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "3")]
+    pub start: u64,
+    #[prost(uint64, tag = "4")]
+    pub stop: u64,
+    #[prost(string, tag = "5")]
+    pub object_type: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub object_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub call_site: ::prost::alloc::string::String,
+    #[prost(string, tag = "8")]
+    pub summary: ::prost::alloc::string::String,
+}
+/// Nested message and enum types in `ErrorContext`.
+pub mod error_context {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Type {
+        Unspecified = 0,
+        Sql = 1,
+        DataFrame = 2,
+    }
+    impl Type {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "TYPE_UNSPECIFIED",
+                Self::Sql => "TYPE_SQL",
+                Self::DataFrame => "TYPE_DATA_FRAME",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+                "TYPE_SQL" => Some(Self::Sql),
+                "TYPE_DATA_FRAME" => Some(Self::DataFrame),
+                _ => None,
+            }
+        }
+    }
+}
+/// The place in the query text, for an error whose context the coordinator
+/// still has to make.
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ErrorPlace {
+    #[prost(uint32, tag = "1")]
+    pub source: u32,
+    #[prost(uint32, tag = "2")]
+    pub start: u32,
+    #[prost(uint32, tag = "3")]
+    pub end: u32,
+}
+/// Kind 11, and a part of other messages.
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Error {
+    /// The error class; the receiver looks the SQLSTATE and the audience up.
+    #[prost(string, tag = "1")]
+    pub class: ::prost::alloc::string::String,
+    /// In the order of the class.
+    #[prost(message, repeated, tag = "2")]
+    pub parameters: ::prost::alloc::vec::Vec<ErrorParameter>,
+    #[prost(string, tag = "3")]
+    pub message: ::prost::alloc::string::String,
+    #[prost(bool, tag = "4")]
+    pub retryable: bool,
+    /// The node that raised it; empty when it is not known.
+    #[prost(string, tag = "5")]
+    pub node: ::prost::alloc::string::String,
+    /// 16 bytes, or empty when the error belongs to no query.
+    #[prost(bytes = "vec", tag = "6")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, optional, tag = "7")]
+    pub stage: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag = "8")]
+    pub partition: ::core::option::Option<u32>,
+    #[prost(uint64, optional, tag = "9")]
+    pub attempt: ::core::option::Option<u64>,
+    #[prost(message, repeated, tag = "10")]
+    pub contexts: ::prost::alloc::vec::Vec<ErrorContext>,
+    /// The errors below this one, the nearest first.
+    #[prost(message, repeated, tag = "11")]
+    pub causes: ::prost::alloc::vec::Vec<ErrorCause>,
+    #[prost(message, optional, tag = "12")]
+    pub place: ::core::option::Option<ErrorPlace>,
+    /// Spark raises an internal error here too.
+    #[prost(bool, tag = "13")]
+    pub spark_internal: bool,
+}
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ErrorCause {
+    #[prost(string, tag = "1")]
+    pub class: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "2")]
+    pub parameters: ::prost::alloc::vec::Vec<ErrorParameter>,
+    #[prost(string, tag = "3")]
+    pub message: ::prost::alloc::string::String,
+}
+/// Kind 3: what all tasks of a stage share. Never holds a storage credential.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct RunStage {
+    /// A UUID, 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub tenant: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub stage: u32,
+    /// 0 for the plan as it was made; raised when it changes before the start.
+    #[prost(uint32, tag = "4")]
+    pub plan_revision: u32,
+    /// A plan of krishiv.plan.v1.
+    #[prost(bytes = "vec", tag = "5")]
+    pub plan: ::prost::alloc::vec::Vec<u8>,
+    #[prost(message, optional, tag = "6")]
+    pub settings: ::core::option::Option<ExecSettings>,
+    #[prost(message, optional, tag = "7")]
+    pub udfs: ::core::option::Option<UdfManifest>,
+    /// 16 random bytes. Secret.
+    #[prost(bytes = "vec", tag = "8")]
+    pub fetch_token: ::prost::alloc::vec::Vec<u8>,
+    /// The filters that come from another stage.
+    /// feature: remote_values
+    #[prost(message, repeated, tag = "9")]
+    pub filters: ::prost::alloc::vec::Vec<RemoteFilter>,
+    /// The bytes up to which a map task sends its output in the report.
+    /// feature: inline_outputs
+    #[prost(uint64, optional, tag = "10")]
+    pub inline_budget_bytes: ::core::option::Option<u64>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoteFilter {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    #[prost(uint32, tag = "2")]
+    pub build_stage: u32,
+    #[prost(uint64, tag = "3")]
+    pub content: u64,
+}
+/// The settings of the executor. The writer sets every field and the reader
+/// refuses an absent one, so two builds with other defaults run a query alike.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExecSettings {
+    #[prost(uint64, optional, tag = "1")]
+    pub batch_size: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "2")]
+    pub morsel_rows: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "3")]
+    pub result_buffer_per_slot: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "4")]
+    pub stall_threshold_nanos: ::core::option::Option<u64>,
+    #[prost(bool, optional, tag = "5")]
+    pub fail_on_stall: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "7")]
+    pub agg_row_layout: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "8")]
+    pub detailed_metrics: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "9")]
+    pub join_row_layout: ::core::option::Option<bool>,
+    #[prost(uint32, optional, tag = "10")]
+    pub join_radix_bits: ::core::option::Option<u32>,
+    #[prost(bool, optional, tag = "11")]
+    pub sort_hash_buckets: ::core::option::Option<bool>,
+    #[prost(uint64, optional, tag = "12")]
+    pub join_merge_buffer_bytes: ::core::option::Option<u64>,
+    #[prost(bool, optional, tag = "13")]
+    pub deterministic_order: ::core::option::Option<bool>,
+    #[prost(uint64, optional, tag = "15")]
+    pub join_idle_spill_after_nanos: ::core::option::Option<u64>,
+    #[prost(bool, optional, tag = "16")]
+    pub agg_direct_keys: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "17")]
+    pub union_output_partitioning: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "18")]
+    pub coalesce_input: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "19")]
+    pub join_direct_index: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "20")]
+    pub dataflow_scheduling: ::core::option::Option<bool>,
+    #[prost(message, optional, tag = "22")]
+    pub seed: ::core::option::Option<OptionalUint64>,
+    #[prost(message, optional, tag = "23")]
+    pub shared_broadcast_bytes: ::core::option::Option<OptionalUint64>,
+    #[prost(message, optional, tag = "24")]
+    pub max_cores: ::core::option::Option<OptionalUint64>,
+}
+/// A setting for which "none" is a value of its own.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OptionalUint64 {
+    #[prost(oneof = "optional_uint64::Choice", tags = "1, 2")]
+    pub choice: ::core::option::Option<optional_uint64::Choice>,
+}
+/// Nested message and enum types in `OptionalUint64`.
+pub mod optional_uint64 {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Choice {
+        #[prost(message, tag = "1")]
+        None(super::Nothing),
+        #[prost(uint64, tag = "2")]
+        Value(u64),
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Nothing {}
+/// What the user code of a query needs. The payloads are fetched by digest.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UdfManifest {
+    /// Sorted by name and version.
+    #[prost(message, repeated, tag = "1")]
+    pub udfs: ::prost::alloc::vec::Vec<UdfEntry>,
+    /// Absent: no Python files and no archives.
+    #[prost(message, optional, tag = "2")]
+    pub environment: ::core::option::Option<EnvironmentRef>,
+    #[prost(btree_map = "string, string", tag = "3")]
+    pub runner_conf: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(string, tag = "4")]
+    pub process_tz: ::prost::alloc::string::String,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UdfEntry {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub version: u32,
+    /// SHA-256, 32 bytes.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "4")]
+    pub size: u64,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct EnvironmentRef {
+    #[prost(bytes = "vec", tag = "1")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
+    /// In the order of the session.
+    #[prost(message, repeated, tag = "2")]
+    pub artifacts: ::prost::alloc::vec::Vec<Artifact>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Artifact {
+    /// 1 a Python file, 2 an archive, 3 a plain file; another one is refused.
+    #[prost(uint32, tag = "1")]
+    pub kind: u32,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "4")]
+    pub size: u64,
+}
+/// Kind 200: where the inputs of a stage are; once per worker and stage, and
+/// again as a change.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StageInputs {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub stage: u32,
+    #[prost(uint64, tag = "3")]
+    pub exchange: u64,
+    /// From 1 in each term.
+    #[prost(uint64, tag = "4")]
+    pub revision: u64,
+    /// 0: `locations` is the full list. Otherwise it is the change since `base`.
+    #[prost(uint64, tag = "5")]
+    pub base: u64,
+    #[prost(message, repeated, tag = "6")]
+    pub locations: ::prost::alloc::vec::Vec<Location>,
+    /// The ids of the locations that are gone since `base`.
+    #[prost(uint32, repeated, tag = "7")]
+    pub removed: ::prost::alloc::vec::Vec<u32>,
+    /// For a broadcast exchange: which rows the build stage made.
+    #[prost(uint64, optional, tag = "8")]
+    pub content: ::core::option::Option<u64>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Location {
+    /// Names the location within the stage and exchange.
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(message, repeated, tag = "4")]
+    pub members: ::prost::alloc::vec::Vec<Member>,
+    /// For a broadcast exchange: which copy of the content this is.
+    #[prost(uint32, optional, tag = "5")]
+    pub copy: ::core::option::Option<u32>,
+    #[prost(oneof = "location::At", tags = "2, 3")]
+    pub at: ::core::option::Option<location::At>,
+}
+/// Nested message and enum types in `Location`.
+pub mod location {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum At {
+        #[prost(message, tag = "2")]
+        Worker(super::WorkerPlace),
+        /// The name of an object in the exchange's store.
+        #[prost(string, tag = "3")]
+        Object(::prost::alloc::string::String),
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WorkerPlace {
+    #[prost(uint64, tag = "1")]
+    pub node_id: u64,
+    #[prost(uint64, tag = "2")]
+    pub incarnation: u64,
+    #[prost(string, tag = "3")]
+    pub address: ::prost::alloc::string::String,
+}
+/// The output of one map task; the stage attempt differs per map after a
+/// partial rerun.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Member {
+    #[prost(uint32, tag = "1")]
+    pub map: u32,
+    #[prost(uint32, tag = "2")]
+    pub stage_attempt: u32,
+    #[prost(uint64, tag = "3")]
+    pub attempt: u64,
+}
+/// Kind 4: tasks of one stage.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RunTasks {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub stage: u32,
+    #[prost(uint32, tag = "3")]
+    pub plan_revision: u32,
+    #[prost(message, repeated, tag = "4")]
+    pub tasks: ::prost::alloc::vec::Vec<Task>,
+    /// The cache fills that the tasks write or read.
+    /// feature: cache_blocks
+    #[prost(message, repeated, tag = "5")]
+    pub cache_fills: ::prost::alloc::vec::Vec<CacheFill>,
+    /// What the tasks share of each connector scan.
+    /// feature: connector_scan
+    #[prost(message, repeated, tag = "6")]
+    pub connector_scans: ::prost::alloc::vec::Vec<ConnectorScan>,
+    /// The same for a Python data source.
+    /// feature: python_source
+    #[prost(message, repeated, tag = "7")]
+    pub python_scans: ::prost::alloc::vec::Vec<ConnectorScan>,
+    /// feature: connector_write
+    #[prost(message, optional, tag = "8")]
+    pub connector_write: ::core::option::Option<ConnectorWrite>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct CacheFill {
+    #[prost(bytes = "vec", tag = "1")]
+    pub cache_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub fill_id: ::prost::alloc::vec::Vec<u8>,
+    /// 16 random bytes. Secret.
+    #[prost(bytes = "vec", tag = "3")]
+    pub token: ::prost::alloc::vec::Vec<u8>,
+}
+/// Opaque bytes of a connector may hold a password.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct ConnectorScan {
+    #[prost(uint64, tag = "1")]
+    pub scan: u64,
+    #[prost(message, optional, tag = "2")]
+    pub filter: ::core::option::Option<ConnectorFilter>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub state: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    pub shared: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub limit_ok: bool,
+}
+/// The filter as the leader offered it to the connector.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ConnectorFilter {
+    /// One per conjunct: whether the connector applies it. May be empty.
+    #[prost(bool, repeated, tag = "1")]
+    pub pushed: ::prost::alloc::vec::Vec<bool>,
+    /// Compared with the hash of the plan's filter.
+    #[prost(bytes = "vec", tag = "2")]
+    pub hash: ::prost::alloc::vec::Vec<u8>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct ConnectorWrite {
+    #[prost(bytes = "vec", tag = "1")]
+    pub handle: ::prost::alloc::vec::Vec<u8>,
+}
+/// One task. The numbers are those of the simulator's krishiv.task.v1alpha.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Task {
+    #[prost(uint32, tag = "3")]
+    pub partition: u32,
+    #[prost(uint32, tag = "4")]
+    pub partitions: u32,
+    #[prost(uint64, tag = "5")]
+    pub attempt: u64,
+    #[prost(message, repeated, tag = "6")]
+    pub exchanges: ::prost::alloc::vec::Vec<Input>,
+    #[prost(uint32, optional, tag = "7")]
+    pub output: ::core::option::Option<u32>,
+    #[prost(message, repeated, tag = "9")]
+    pub scans: ::prost::alloc::vec::Vec<Scan>,
+    #[prost(message, repeated, tag = "10")]
+    pub filters: ::prost::alloc::vec::Vec<FilterValue>,
+    #[prost(message, repeated, tag = "11")]
+    pub marks: ::prost::alloc::vec::Vec<MarksValue>,
+    #[prost(uint32, tag = "12")]
+    pub stage_attempt: u32,
+    /// The splits of connector and Python scans; a list may be empty, but a scan
+    /// of the batch without its list is refused.
+    #[prost(message, repeated, tag = "13")]
+    pub connector_splits: ::prost::alloc::vec::Vec<TaskSplits>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct TaskSplits {
+    #[prost(uint64, tag = "1")]
+    pub scan: u64,
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub partitions: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Input {
+    #[prost(uint64, tag = "1")]
+    pub exchange: u64,
+    #[prost(uint32, tag = "2")]
+    pub stage_attempt: u32,
+    #[prost(uint32, tag = "3")]
+    pub maps: u32,
+    #[prost(uint32, repeated, tag = "4")]
+    pub reduce: ::prost::alloc::vec::Vec<u32>,
+    /// The revision of StageInputs that the rest belongs to; 0 when the input has
+    /// no StageInputs.
+    #[prost(uint64, tag = "5")]
+    pub revision: u64,
+    #[prost(message, repeated, tag = "6")]
+    pub extents: ::prost::alloc::vec::Vec<Extent>,
+    /// One piece of one reduce partition.
+    /// feature: partition_slices
+    #[prost(message, optional, tag = "7")]
+    pub slice: ::core::option::Option<Slice>,
+    /// The reduce range of single maps, in place of `reduce`.
+    /// feature: map_reduce_ranges
+    #[prost(message, repeated, tag = "8")]
+    pub map_ranges: ::prost::alloc::vec::Vec<MapRange>,
+}
+/// What the task reads at one location.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Extent {
+    #[prost(uint32, tag = "1")]
+    pub location: u32,
+    #[prost(uint64, tag = "2")]
+    pub offset: u64,
+    #[prost(uint64, tag = "3")]
+    pub length: u64,
+    #[prost(uint64, tag = "4")]
+    pub rows: u64,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Slice {
+    #[prost(message, optional, tag = "1")]
+    pub from: ::core::option::Option<Cut>,
+    /// Absent: to the end of the partition.
+    #[prost(message, optional, tag = "2")]
+    pub to: ::core::option::Option<Cut>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Cut {
+    #[prost(uint32, tag = "1")]
+    pub map: u32,
+    #[prost(uint32, tag = "2")]
+    pub sequence: u32,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MapRange {
+    #[prost(uint32, tag = "1")]
+    pub map: u32,
+    #[prost(uint32, tag = "2")]
+    pub start: u32,
+    #[prost(uint32, tag = "3")]
+    pub end: u32,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Scan {
+    #[prost(uint64, tag = "1")]
+    pub scan: u64,
+    #[prost(message, repeated, tag = "2")]
+    pub files: ::prost::alloc::vec::Vec<File>,
+    #[prost(message, repeated, tag = "3")]
+    pub partitions: ::prost::alloc::vec::Vec<FilePartition>,
+    /// Whether a second read gives the same rows; 0 is refused.
+    #[prost(enumeration = "Repeatable", tag = "4")]
+    pub repeatable: i32,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct File {
+    #[prost(string, tag = "1")]
+    pub store: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+    #[prost(int64, optional, tag = "7")]
+    pub modified_micros: ::core::option::Option<i64>,
+    #[prost(oneof = "file::Version", tags = "4, 5, 6")]
+    pub version: ::core::option::Option<file::Version>,
+}
+/// Nested message and enum types in `File`.
+pub mod file {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Version {
+        #[prost(string, tag = "4")]
+        Etag(::prost::alloc::string::String),
+        #[prost(int64, tag = "5")]
+        Modified(i64),
+        /// Never false.
+        #[prost(bool, tag = "6")]
+        Immutable(bool),
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct FilePartition {
+    #[prost(uint64, tag = "1")]
+    pub index: u64,
+    #[prost(message, repeated, tag = "2")]
+    pub splits: ::prost::alloc::vec::Vec<Split>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Split {
+    /// The place in `Scan.files`.
+    #[prost(uint64, tag = "1")]
+    pub file: u64,
+    #[prost(uint64, tag = "2")]
+    pub start: u64,
+    #[prost(uint64, tag = "3")]
+    pub end: u64,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FilterValue {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    /// Absent: the filter is disabled, its producer failed.
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub keys: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+}
+/// Which build rows of a split nested-loop join found a match.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MarksValue {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub bits: ::prost::alloc::vec::Vec<u8>,
+    /// The content number of the build stage whose rows the bits count.
+    #[prost(uint64, tag = "3")]
+    pub content: u64,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TaskKey {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub stage: u32,
+    #[prost(uint32, tag = "3")]
+    pub stage_attempt: u32,
+    #[prost(uint32, tag = "4")]
+    pub partition: u32,
+    #[prost(uint64, tag = "5")]
+    pub attempt: u64,
+}
+/// Kind 5: how tasks ended. Repeated until a ReportsAck names them.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskReports {
+    #[prost(message, repeated, tag = "1")]
+    pub reports: ::prost::alloc::vec::Vec<TaskReport>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskReport {
+    #[prost(message, optional, tag = "1")]
+    pub task: ::core::option::Option<TaskKey>,
+    /// Also for a failed or cancelled attempt.
+    /// feature: task_usage
+    #[prost(message, optional, tag = "4")]
+    pub usage: ::core::option::Option<TaskUsage>,
+    /// Only in the last report of an attempt.
+    /// feature: operator_profile
+    #[prost(bytes = "vec", optional, tag = "5")]
+    pub operator_profile: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    #[prost(oneof = "task_report::End", tags = "2, 3")]
+    pub end: ::core::option::Option<task_report::End>,
+}
+/// Nested message and enum types in `TaskReport`.
+pub mod task_report {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum End {
+        #[prost(message, tag = "2")]
+        Done(super::Done),
+        #[prost(message, tag = "3")]
+        Error(super::Error),
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct Done {
+    #[prost(uint64, tag = "1")]
+    pub bytes_read: u64,
+    #[prost(message, repeated, tag = "2")]
+    pub filters: ::prost::alloc::vec::Vec<FilterValue>,
+    #[prost(message, repeated, tag = "3")]
+    pub marks: ::prost::alloc::vec::Vec<MarksValue>,
+    /// Only when the stage has an output.
+    #[prost(message, optional, tag = "4")]
+    pub output: ::core::option::Option<Output>,
+    /// feature: map_stats
+    #[prost(message, optional, tag = "5")]
+    pub map_stats: ::core::option::Option<MapStats>,
+    /// feature: observed_metrics
+    #[prost(message, repeated, tag = "6")]
+    pub observed_metrics: ::prost::alloc::vec::Vec<ObservedMetrics>,
+    /// A connector's commit message, opaque, at most 1 MiB.
+    /// feature: connector_write
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub connector_commit: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Output {
+    #[prost(uint64, tag = "1")]
+    pub exchange: u64,
+    #[prost(message, repeated, tag = "5")]
+    pub members: ::prost::alloc::vec::Vec<Member>,
+    /// One per reduce partition, in order.
+    #[prost(message, repeated, tag = "6")]
+    pub partitions: ::prost::alloc::vec::Vec<OutputPartition>,
+    /// CRC32C of the footer; absent when there is no file.
+    #[prost(fixed32, optional, tag = "7")]
+    pub footer_checksum: ::core::option::Option<u32>,
+    /// For an output that is written by range.
+    #[prost(uint64, optional, tag = "8")]
+    pub bounds_revision: ::core::option::Option<u64>,
+    #[prost(oneof = "output::At", tags = "2, 3, 4")]
+    pub at: ::core::option::Option<output::At>,
+}
+/// Nested message and enum types in `Output`.
+pub mod output {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum At {
+        #[prost(message, tag = "2")]
+        Worker(super::WorkerPlace),
+        #[prost(string, tag = "3")]
+        Object(::prost::alloc::string::String),
+        /// The frames themselves.
+        /// feature: inline_outputs
+        #[prost(bytes, tag = "4")]
+        Frames(::prost::alloc::vec::Vec<u8>),
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OutputPartition {
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+    #[prost(uint64, tag = "2")]
+    pub length: u64,
+    #[prost(uint64, tag = "3")]
+    pub rows: u64,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MapStats {
+    /// In the order of the reduce partitions; both have the same length.
+    #[prost(uint64, repeated, tag = "1")]
+    pub rows: ::prost::alloc::vec::Vec<u64>,
+    #[prost(uint64, repeated, tag = "2")]
+    pub bytes: ::prost::alloc::vec::Vec<u64>,
+    /// The distinct-key sketch; empty when there is none.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sketch: ::prost::alloc::vec::Vec<u8>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ObservedMetrics {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// The partial aggregates, one IPC stream.
+    #[prost(bytes = "vec", tag = "2")]
+    pub partial: ::prost::alloc::vec::Vec<u8>,
+}
+/// Not measured is absent and never 0.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TaskUsage {
+    #[prost(uint64, optional, tag = "1")]
+    pub cpu_ns: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "2")]
+    pub slot_ns: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "3")]
+    pub wall_ns: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "4")]
+    pub rows_in: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "5")]
+    pub rows_out: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "6")]
+    pub bytes_scanned: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "7")]
+    pub files_read: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "8")]
+    pub rows_written: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "9")]
+    pub bytes_written: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "10")]
+    pub files_written: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "11")]
+    pub spill_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "12")]
+    pub spill_files: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "13")]
+    pub peak_memory_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "14")]
+    pub shuffle_write_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "15")]
+    pub shuffle_read_local_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "16")]
+    pub shuffle_read_remote_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "17")]
+    pub cross_zone_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "18")]
+    pub object_store_requests: ::core::option::Option<u64>,
+}
+/// Kind 201: ends the worker's duty to repeat a report.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ReportsAck {
+    #[prost(message, repeated, tag = "1")]
+    pub reports: ::prost::alloc::vec::Vec<ReportAck>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReportAck {
+    #[prost(message, optional, tag = "1")]
+    pub task: ::core::option::Option<TaskKey>,
+    #[prost(enumeration = "report_ack::Verdict", tag = "2")]
+    pub verdict: i32,
+}
+/// Nested message and enum types in `ReportAck`.
+pub mod report_ack {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Verdict {
+        Unspecified = 0,
+        /// This attempt is the winner, and the record that says so is committed.
+        Kept = 1,
+        Dropped = 2,
+    }
+    impl Verdict {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "VERDICT_UNSPECIFIED",
+                Self::Kept => "VERDICT_KEPT",
+                Self::Dropped => "VERDICT_DROPPED",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "VERDICT_UNSPECIFIED" => Some(Self::Unspecified),
+                "VERDICT_KEPT" => Some(Self::Kept),
+                "VERDICT_DROPPED" => Some(Self::Dropped),
+                _ => None,
+            }
+        }
+    }
+}
+/// Kind 6. Without a stage: every task of the query.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CancelTasks {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(message, optional, tag = "2")]
+    pub stage: ::core::option::Option<CancelStage>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CancelStage {
+    #[prost(uint32, tag = "1")]
+    pub stage: u32,
+    /// Absent: every attempt of the stage.
+    #[prost(message, optional, tag = "2")]
+    pub attempts: ::core::option::Option<Attempts>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Attempts {
+    #[prost(message, repeated, tag = "1")]
+    pub attempts: ::prost::alloc::vec::Vec<AttemptKey>,
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AttemptKey {
+    #[prost(uint32, tag = "1")]
+    pub stage_attempt: u32,
+    #[prost(uint32, tag = "2")]
+    pub partition: u32,
+    #[prost(uint64, tag = "3")]
+    pub attempt: u64,
+}
+/// Kind 7: the worker drops everything it holds for the query.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReleaseQuery {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(enumeration = "release_query::Reason", tag = "2")]
+    pub reason: i32,
+}
+/// Nested message and enum types in `ReleaseQuery`.
+pub mod release_query {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Reason {
+        Unspecified = 0,
+        Finished = 1,
+        Failed = 2,
+        Cancelled = 3,
+        Idle = 4,
+    }
+    impl Reason {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "REASON_UNSPECIFIED",
+                Self::Finished => "REASON_FINISHED",
+                Self::Failed => "REASON_FAILED",
+                Self::Cancelled => "REASON_CANCELLED",
+                Self::Idle => "REASON_IDLE",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "REASON_UNSPECIFIED" => Some(Self::Unspecified),
+                "REASON_FINISHED" => Some(Self::Finished),
+                "REASON_FAILED" => Some(Self::Failed),
+                "REASON_CANCELLED" => Some(Self::Cancelled),
+                "REASON_IDLE" => Some(Self::Idle),
+                _ => None,
+            }
+        }
+    }
+}
+/// Kind 9: asks for the bytes of one entry of the manifest.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct FetchUdf {
+    #[prost(bytes = "vec", tag = "1")]
+    pub query_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    pub offset: u64,
+    /// The token of RunStage. Secret.
+    #[prost(bytes = "vec", tag = "4")]
+    pub fetch_token: ::prost::alloc::vec::Vec<u8>,
+}
+/// Kind 10.
+/// ignorable: a message of protocol 2.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UdfChunk {
+    #[prost(uint64, tag = "1")]
+    pub total: u64,
+    #[prost(uint64, tag = "2")]
+    pub offset: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// ignorable: a reader of release 0.4 has no connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum NodeRole {
+    Unspecified = 0,
+    Coordinator = 1,
+    Worker = 2,
+    Compactor = 3,
+}
+impl NodeRole {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "NODE_ROLE_UNSPECIFIED",
+            Self::Coordinator => "NODE_ROLE_COORDINATOR",
+            Self::Worker => "NODE_ROLE_WORKER",
+            Self::Compactor => "NODE_ROLE_COMPACTOR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "NODE_ROLE_UNSPECIFIED" => Some(Self::Unspecified),
+            "NODE_ROLE_COORDINATOR" => Some(Self::Coordinator),
+            "NODE_ROLE_WORKER" => Some(Self::Worker),
+            "NODE_ROLE_COMPACTOR" => Some(Self::Compactor),
+            _ => None,
+        }
+    }
+}
+/// ignorable: a message of protocol 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Repeatable {
+    Unspecified = 0,
+    Pinned = 1,
+    /// The reader compares size and ETag or change time on the read itself.
+    IfUnchanged = 2,
+    NotRepeatable = 3,
+}
+impl Repeatable {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "REPEATABLE_UNSPECIFIED",
+            Self::Pinned => "REPEATABLE_PINNED",
+            Self::IfUnchanged => "REPEATABLE_IF_UNCHANGED",
+            Self::NotRepeatable => "REPEATABLE_NOT_REPEATABLE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "REPEATABLE_UNSPECIFIED" => Some(Self::Unspecified),
+            "REPEATABLE_PINNED" => Some(Self::Pinned),
+            "REPEATABLE_IF_UNCHANGED" => Some(Self::IfUnchanged),
+            "REPEATABLE_NOT_REPEATABLE" => Some(Self::NotRepeatable),
+            _ => None,
         }
     }
 }

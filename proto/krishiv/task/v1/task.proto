@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // krishiv.task.v1: the envelope of every message between the nodes of a
-// cluster and of every record in the coordinator's log, and the bodies of the
-// records that release 0.4 writes.
+// cluster and of every record in the coordinator's log, and their bodies.
 //
-// The numbers and types here are frozen from 0.4.0-rc.1 on: they are stored on
-// disk. A field added later says in a comment line which class it is:
+// Envelope and the records of kinds 100, 102 and 103 are frozen from
+// 0.4.0-rc.1 on: they are stored on disk. Hello, HelloReply and Error are
+// always sent in protocol 1, so that two nodes without a common version can
+// still say so: their numbers never change, and a field added to them later is
+// ignorable. Everything else belongs to protocol 2, which is frozen with
+// release 0.5. Until then a message of protocol 2 is marked ignorable as a
+// whole: a reader of protocol 1 refuses its envelope and never sees it.
+//
+// A field added later says in a comment line which class it is:
 //   feature: <name>   the writer adds <name> to required_features when it sets
 //                     the field, and a reader without it refuses the message
 //   ignorable         an older reader may skip the field
@@ -66,4 +72,639 @@ message ClusterOrigin {
   bytes cluster_id = 2;
   // 1 for a new cluster; a restore raises it.
   uint64 incarnation = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Frozen messages in protocol 1.
+
+// ignorable: a reader of release 0.4 has no connections.
+enum NodeRole {
+  NODE_ROLE_UNSPECIFIED = 0;
+  NODE_ROLE_COORDINATOR = 1;
+  NODE_ROLE_WORKER = 2;
+  NODE_ROLE_COMPACTOR = 3;
+}
+
+// Kind 1: the first message on a connection.
+// ignorable: a reader of release 0.4 has no connections.
+message Hello {
+  uint64 node_id = 1;
+  string node_name = 2;
+  // An unknown value is refused.
+  NodeRole role = 3;
+  // The protocol versions that the node reads.
+  uint32 min_protocol = 4;
+  uint32 max_protocol = 5;
+  uint32 plan_epoch = 6;
+  // The plan features that the node knows; sorted, each once.
+  repeated string plan_features = 7;
+}
+
+// Kind 2: the answer to Hello.
+// ignorable: a reader of release 0.4 has no connections.
+message HelloReply {
+  oneof answer {
+    // The version of messages that belong to no query, from here on.
+    uint32 active_protocol = 1;
+    Error refused = 2;
+  }
+}
+
+// ignorable: a reader of release 0.4 has no connections.
+message ErrorParameter {
+  string name = 1;
+  string value = 2;
+}
+
+// Where in the query an error comes from.
+// ignorable: a reader of release 0.4 has no connections.
+message ErrorContext {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_SQL = 1;
+    TYPE_DATA_FRAME = 2;
+  }
+  Type type = 1;
+  string fragment = 2;
+  uint64 start = 3;
+  uint64 stop = 4;
+  string object_type = 5;
+  string object_name = 6;
+  string call_site = 7;
+  string summary = 8;
+}
+
+// The place in the query text, for an error whose context the coordinator
+// still has to make.
+// ignorable: a reader of release 0.4 has no connections.
+message ErrorPlace {
+  uint32 source = 1;
+  uint32 start = 2;
+  uint32 end = 3;
+}
+
+// Kind 11, and a part of other messages.
+// ignorable: a reader of release 0.4 has no connections.
+message Error {
+  // The error class; the receiver looks the SQLSTATE and the audience up.
+  string class = 1;
+  // In the order of the class.
+  repeated ErrorParameter parameters = 2;
+  string message = 3;
+  bool retryable = 4;
+  // The node that raised it; empty when it is not known.
+  string node = 5;
+  // 16 bytes, or empty when the error belongs to no query.
+  bytes query_id = 6;
+  optional uint32 stage = 7;
+  optional uint32 partition = 8;
+  optional uint64 attempt = 9;
+  repeated ErrorContext contexts = 10;
+  // The errors below this one, the nearest first.
+  repeated ErrorCause causes = 11;
+  ErrorPlace place = 12;
+  // Spark raises an internal error here too.
+  bool spark_internal = 13;
+}
+
+// ignorable: a reader of release 0.4 has no connections.
+message ErrorCause {
+  string class = 1;
+  repeated ErrorParameter parameters = 2;
+  string message = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Protocol 2: a stage and its tasks.
+
+// Kind 3: what all tasks of a stage share. Never holds a storage credential.
+// ignorable: a message of protocol 2.
+message RunStage {
+  // A UUID, 16 bytes.
+  bytes query_id = 1;
+  string tenant = 2;
+  uint32 stage = 3;
+  // 0 for the plan as it was made; raised when it changes before the start.
+  uint32 plan_revision = 4;
+  // A plan of krishiv.plan.v1.
+  bytes plan = 5;
+  ExecSettings settings = 6;
+  UdfManifest udfs = 7;
+  // 16 random bytes. Secret.
+  bytes fetch_token = 8;
+  // The filters that come from another stage.
+  // feature: remote_values
+  repeated RemoteFilter filters = 9;
+  // The bytes up to which a map task sends its output in the report.
+  // feature: inline_outputs
+  optional uint64 inline_budget_bytes = 10;
+}
+
+// ignorable: a message of protocol 2.
+message RemoteFilter {
+  uint64 id = 1;
+  uint32 build_stage = 2;
+  uint64 content = 3;
+}
+
+// The settings of the executor. The writer sets every field and the reader
+// refuses an absent one, so two builds with other defaults run a query alike.
+// ignorable: a message of protocol 2.
+message ExecSettings {
+  reserved 6, 14, 21;
+  optional uint64 batch_size = 1;
+  optional uint64 morsel_rows = 2;
+  optional uint64 result_buffer_per_slot = 3;
+  optional uint64 stall_threshold_nanos = 4;
+  optional bool fail_on_stall = 5;
+  optional bool agg_row_layout = 7;
+  optional bool detailed_metrics = 8;
+  optional bool join_row_layout = 9;
+  optional uint32 join_radix_bits = 10;
+  optional bool sort_hash_buckets = 11;
+  optional uint64 join_merge_buffer_bytes = 12;
+  optional bool deterministic_order = 13;
+  optional uint64 join_idle_spill_after_nanos = 15;
+  optional bool agg_direct_keys = 16;
+  optional bool union_output_partitioning = 17;
+  optional bool coalesce_input = 18;
+  optional bool join_direct_index = 19;
+  optional bool dataflow_scheduling = 20;
+  OptionalUint64 seed = 22;
+  OptionalUint64 shared_broadcast_bytes = 23;
+  OptionalUint64 max_cores = 24;
+}
+
+// A setting for which "none" is a value of its own.
+// ignorable: a message of protocol 2.
+message OptionalUint64 {
+  oneof choice {
+    Nothing none = 1;
+    uint64 value = 2;
+  }
+}
+
+// ignorable: a message of protocol 2.
+message Nothing {}
+
+// What the user code of a query needs. The payloads are fetched by digest.
+// ignorable: a message of protocol 2.
+message UdfManifest {
+  // Sorted by name and version.
+  repeated UdfEntry udfs = 1;
+  // Absent: no Python files and no archives.
+  EnvironmentRef environment = 2;
+  map<string, string> runner_conf = 3;
+  string process_tz = 4;
+}
+
+// ignorable: a message of protocol 2.
+message UdfEntry {
+  string name = 1;
+  uint32 version = 2;
+  // SHA-256, 32 bytes.
+  bytes digest = 3;
+  uint64 size = 4;
+}
+
+// ignorable: a message of protocol 2.
+message EnvironmentRef {
+  bytes digest = 1;
+  // In the order of the session.
+  repeated Artifact artifacts = 2;
+}
+
+// ignorable: a message of protocol 2.
+message Artifact {
+  // 1 a Python file, 2 an archive, 3 a plain file; another one is refused.
+  uint32 kind = 1;
+  string name = 2;
+  bytes digest = 3;
+  uint64 size = 4;
+}
+
+// Kind 200: where the inputs of a stage are; once per worker and stage, and
+// again as a change.
+// ignorable: a message of protocol 2.
+message StageInputs {
+  bytes query_id = 1;
+  uint32 stage = 2;
+  uint64 exchange = 3;
+  // From 1 in each term.
+  uint64 revision = 4;
+  // 0: `locations` is the full list. Otherwise it is the change since `base`.
+  uint64 base = 5;
+  repeated Location locations = 6;
+  // The ids of the locations that are gone since `base`.
+  repeated uint32 removed = 7;
+  // For a broadcast exchange: which rows the build stage made.
+  optional uint64 content = 8;
+}
+
+// ignorable: a message of protocol 2.
+message Location {
+  // Names the location within the stage and exchange.
+  uint32 id = 1;
+  oneof at {
+    WorkerPlace worker = 2;
+    // The name of an object in the exchange's store.
+    string object = 3;
+  }
+  repeated Member members = 4;
+  // For a broadcast exchange: which copy of the content this is.
+  optional uint32 copy = 5;
+}
+
+// ignorable: a message of protocol 2.
+message WorkerPlace {
+  uint64 node_id = 1;
+  uint64 incarnation = 2;
+  string address = 3;
+}
+
+// The output of one map task; the stage attempt differs per map after a
+// partial rerun.
+// ignorable: a message of protocol 2.
+message Member {
+  uint32 map = 1;
+  uint32 stage_attempt = 2;
+  uint64 attempt = 3;
+}
+
+// Kind 4: tasks of one stage.
+// ignorable: a message of protocol 2.
+message RunTasks {
+  bytes query_id = 1;
+  uint32 stage = 2;
+  uint32 plan_revision = 3;
+  repeated Task tasks = 4;
+  // The cache fills that the tasks write or read.
+  // feature: cache_blocks
+  repeated CacheFill cache_fills = 5;
+  // What the tasks share of each connector scan.
+  // feature: connector_scan
+  repeated ConnectorScan connector_scans = 6;
+  // The same for a Python data source.
+  // feature: python_source
+  repeated ConnectorScan python_scans = 7;
+  // feature: connector_write
+  ConnectorWrite connector_write = 8;
+}
+
+// ignorable: a message of protocol 2.
+message CacheFill {
+  bytes cache_id = 1;
+  bytes fill_id = 2;
+  // 16 random bytes. Secret.
+  bytes token = 3;
+}
+
+// Opaque bytes of a connector may hold a password.
+// ignorable: a message of protocol 2.
+message ConnectorScan {
+  uint64 scan = 1;
+  ConnectorFilter filter = 2;
+  bytes state = 3;
+  bytes shared = 4;
+  bool limit_ok = 5;
+}
+
+// The filter as the leader offered it to the connector.
+// ignorable: a message of protocol 2.
+message ConnectorFilter {
+  // One per conjunct: whether the connector applies it. May be empty.
+  repeated bool pushed = 1;
+  // Compared with the hash of the plan's filter.
+  bytes hash = 2;
+}
+
+// ignorable: a message of protocol 2.
+message ConnectorWrite {
+  bytes handle = 1;
+}
+
+// One task. The numbers are those of the simulator's krishiv.task.v1alpha.
+// ignorable: a message of protocol 2.
+message Task {
+  reserved 1, 2, 8;
+  uint32 partition = 3;
+  uint32 partitions = 4;
+  uint64 attempt = 5;
+  repeated Input exchanges = 6;
+  optional uint32 output = 7;
+  repeated Scan scans = 9;
+  repeated FilterValue filters = 10;
+  repeated MarksValue marks = 11;
+  uint32 stage_attempt = 12;
+  // The splits of connector and Python scans; a list may be empty, but a scan
+  // of the batch without its list is refused.
+  repeated TaskSplits connector_splits = 13;
+}
+
+// ignorable: a message of protocol 2.
+message TaskSplits {
+  uint64 scan = 1;
+  repeated bytes partitions = 2;
+}
+
+// ignorable: a message of protocol 2.
+message Input {
+  uint64 exchange = 1;
+  uint32 stage_attempt = 2;
+  uint32 maps = 3;
+  repeated uint32 reduce = 4;
+  // The revision of StageInputs that the rest belongs to; 0 when the input has
+  // no StageInputs.
+  uint64 revision = 5;
+  repeated Extent extents = 6;
+  // One piece of one reduce partition.
+  // feature: partition_slices
+  Slice slice = 7;
+  // The reduce range of single maps, in place of `reduce`.
+  // feature: map_reduce_ranges
+  repeated MapRange map_ranges = 8;
+}
+
+// What the task reads at one location.
+// ignorable: a message of protocol 2.
+message Extent {
+  uint32 location = 1;
+  uint64 offset = 2;
+  uint64 length = 3;
+  uint64 rows = 4;
+}
+
+// ignorable: a message of protocol 2.
+message Slice {
+  Cut from = 1;
+  // Absent: to the end of the partition.
+  Cut to = 2;
+}
+
+// ignorable: a message of protocol 2.
+message Cut {
+  uint32 map = 1;
+  uint32 sequence = 2;
+}
+
+// ignorable: a message of protocol 2.
+message MapRange {
+  uint32 map = 1;
+  uint32 start = 2;
+  uint32 end = 3;
+}
+
+// ignorable: a message of protocol 2.
+message Scan {
+  uint64 scan = 1;
+  repeated File files = 2;
+  repeated FilePartition partitions = 3;
+  // Whether a second read gives the same rows; 0 is refused.
+  Repeatable repeatable = 4;
+}
+
+// ignorable: a message of protocol 2.
+enum Repeatable {
+  REPEATABLE_UNSPECIFIED = 0;
+  REPEATABLE_PINNED = 1;
+  // The reader compares size and ETag or change time on the read itself.
+  REPEATABLE_IF_UNCHANGED = 2;
+  REPEATABLE_NOT_REPEATABLE = 3;
+}
+
+// ignorable: a message of protocol 2.
+message File {
+  string store = 1;
+  string path = 2;
+  uint64 size = 3;
+  oneof version {
+    string etag = 4;
+    int64 modified = 5;
+    // Never false.
+    bool immutable = 6;
+  }
+  optional int64 modified_micros = 7;
+}
+
+// ignorable: a message of protocol 2.
+message FilePartition {
+  uint64 index = 1;
+  repeated Split splits = 2;
+}
+
+// ignorable: a message of protocol 2.
+message Split {
+  // The place in `Scan.files`.
+  uint64 file = 1;
+  uint64 start = 2;
+  uint64 end = 3;
+}
+
+// ignorable: a message of protocol 2.
+message FilterValue {
+  uint64 id = 1;
+  // Absent: the filter is disabled, its producer failed.
+  optional bytes keys = 2;
+}
+
+// Which build rows of a split nested-loop join found a match.
+// ignorable: a message of protocol 2.
+message MarksValue {
+  uint64 id = 1;
+  bytes bits = 2;
+  // The content number of the build stage whose rows the bits count.
+  uint64 content = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Protocol 2: reports.
+
+// ignorable: a message of protocol 2.
+message TaskKey {
+  bytes query_id = 1;
+  uint32 stage = 2;
+  uint32 stage_attempt = 3;
+  uint32 partition = 4;
+  uint64 attempt = 5;
+}
+
+// Kind 5: how tasks ended. Repeated until a ReportsAck names them.
+// ignorable: a message of protocol 2.
+message TaskReports {
+  repeated TaskReport reports = 1;
+}
+
+// ignorable: a message of protocol 2.
+message TaskReport {
+  TaskKey task = 1;
+  oneof end {
+    Done done = 2;
+    Error error = 3;
+  }
+  // Also for a failed or cancelled attempt.
+  // feature: task_usage
+  TaskUsage usage = 4;
+  // Only in the last report of an attempt.
+  // feature: operator_profile
+  optional bytes operator_profile = 5;
+}
+
+// ignorable: a message of protocol 2.
+message Done {
+  uint64 bytes_read = 1;
+  repeated FilterValue filters = 2;
+  repeated MarksValue marks = 3;
+  // Only when the stage has an output.
+  Output output = 4;
+  // feature: map_stats
+  MapStats map_stats = 5;
+  // feature: observed_metrics
+  repeated ObservedMetrics observed_metrics = 6;
+  // A connector's commit message, opaque, at most 1 MiB.
+  // feature: connector_write
+  optional bytes connector_commit = 7;
+}
+
+// ignorable: a message of protocol 2.
+message Output {
+  uint64 exchange = 1;
+  oneof at {
+    WorkerPlace worker = 2;
+    string object = 3;
+    // The frames themselves.
+    // feature: inline_outputs
+    bytes frames = 4;
+  }
+  repeated Member members = 5;
+  // One per reduce partition, in order.
+  repeated OutputPartition partitions = 6;
+  // CRC32C of the footer; absent when there is no file.
+  optional fixed32 footer_checksum = 7;
+  // For an output that is written by range.
+  optional uint64 bounds_revision = 8;
+}
+
+// ignorable: a message of protocol 2.
+message OutputPartition {
+  uint64 offset = 1;
+  uint64 length = 2;
+  uint64 rows = 3;
+}
+
+// ignorable: a message of protocol 2.
+message MapStats {
+  // In the order of the reduce partitions; both have the same length.
+  repeated uint64 rows = 1;
+  repeated uint64 bytes = 2;
+  // The distinct-key sketch; empty when there is none.
+  bytes sketch = 3;
+}
+
+// ignorable: a message of protocol 2.
+message ObservedMetrics {
+  string name = 1;
+  // The partial aggregates, one IPC stream.
+  bytes partial = 2;
+}
+
+// Not measured is absent and never 0.
+// ignorable: a message of protocol 2.
+message TaskUsage {
+  optional uint64 cpu_ns = 1;
+  optional uint64 slot_ns = 2;
+  optional uint64 wall_ns = 3;
+  optional uint64 rows_in = 4;
+  optional uint64 rows_out = 5;
+  optional uint64 bytes_scanned = 6;
+  optional uint64 files_read = 7;
+  optional uint64 rows_written = 8;
+  optional uint64 bytes_written = 9;
+  optional uint64 files_written = 10;
+  optional uint64 spill_bytes = 11;
+  optional uint64 spill_files = 12;
+  optional uint64 peak_memory_bytes = 13;
+  optional uint64 shuffle_write_bytes = 14;
+  optional uint64 shuffle_read_local_bytes = 15;
+  optional uint64 shuffle_read_remote_bytes = 16;
+  optional uint64 cross_zone_bytes = 17;
+  optional uint64 object_store_requests = 18;
+}
+
+// Kind 201: ends the worker's duty to repeat a report.
+// ignorable: a message of protocol 2.
+message ReportsAck {
+  repeated ReportAck reports = 1;
+}
+
+// ignorable: a message of protocol 2.
+message ReportAck {
+  enum Verdict {
+    VERDICT_UNSPECIFIED = 0;
+    // This attempt is the winner, and the record that says so is committed.
+    VERDICT_KEPT = 1;
+    VERDICT_DROPPED = 2;
+  }
+  TaskKey task = 1;
+  Verdict verdict = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Protocol 2: the end of a query, and user code.
+
+// Kind 6. Without a stage: every task of the query.
+// ignorable: a message of protocol 2.
+message CancelTasks {
+  bytes query_id = 1;
+  CancelStage stage = 2;
+}
+
+// ignorable: a message of protocol 2.
+message CancelStage {
+  uint32 stage = 1;
+  // Absent: every attempt of the stage.
+  Attempts attempts = 2;
+}
+
+// ignorable: a message of protocol 2.
+message Attempts {
+  repeated AttemptKey attempts = 1;
+}
+
+// ignorable: a message of protocol 2.
+message AttemptKey {
+  uint32 stage_attempt = 1;
+  uint32 partition = 2;
+  uint64 attempt = 3;
+}
+
+// Kind 7: the worker drops everything it holds for the query.
+// ignorable: a message of protocol 2.
+message ReleaseQuery {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_FINISHED = 1;
+    REASON_FAILED = 2;
+    REASON_CANCELLED = 3;
+    REASON_IDLE = 4;
+  }
+  bytes query_id = 1;
+  Reason reason = 2;
+}
+
+// Kind 9: asks for the bytes of one entry of the manifest.
+// ignorable: a message of protocol 2.
+message FetchUdf {
+  bytes query_id = 1;
+  bytes digest = 2;
+  uint64 offset = 3;
+  // The token of RunStage. Secret.
+  bytes fetch_token = 4;
+}
+
+// Kind 10.
+// ignorable: a message of protocol 2.
+message UdfChunk {
+  uint64 total = 1;
+  uint64 offset = 2;
+  bytes data = 3;
 }

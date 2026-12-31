@@ -22,6 +22,7 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+object_store.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 thiserror.workspace = true
 

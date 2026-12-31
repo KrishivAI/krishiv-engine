@@ -273,6 +273,14 @@ SQLSTATE `58030`.
 The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set "spark.sql.files.ignoreCorruptFiles" to true to skip such files.
 ~~~
 
+## KRISHIV_FINALIZE_REFUSED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The cluster cannot move to protocol version <target>: node <node> reads versions up to <max> (reachable: <reachable>). Upgrade every named node, or remove it from the cluster, and run finalise again.
+~~~
+
 ## KRISHIV_FLIGHT_SQL_FETCH_IDLE
 
 SQLSTATE `HY008`.
@@ -1244,6 +1252,30 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PROTOCOL_CORRUPT
+
+SQLSTATE `XX001`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A message from node <node> cannot be read: <reason>.
+~~~
+
+## KRISHIV_PROTOCOL_FEATURE_UNSUPPORTED
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Node <node> does not know what a message needs: <features>.
+~~~
+
+## KRISHIV_PROTOCOL_VERSION_UNSUPPORTED
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Protocol version <found> is not supported by node <node>, which reads versions <min> to <max>. <hint>
+~~~
+
 ## KRISHIV_PULSAR_CLIENT_ERROR
 
 SQLSTATE `08000`.
@@ -1332,6 +1364,14 @@ SQLSTATE `HY008`.
 The query <queryId> was stopped by the engine: <reason>.
 ~~~
 
+## KRISHIV_QUERY_PAYLOAD_LOST
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The <kind> <name> that the query needs cannot be read: <reason>.
+~~~
+
 ## KRISHIV_QUERY_RESULT_LIMIT
 
 SQLSTATE `HY008`.
@@ -1370,6 +1410,14 @@ SQLSTATE `54000`.
 
 ~~~text
 Matching the pattern <pattern> in <functionName> exceeded the backtracking limit of <limit> steps on one input, so the query was stopped. Simplify the pattern (nested or overlapping quantifiers such as `(a+)+` backtrack exponentially). Spark on the JVM has no such limit and would keep running.
+~~~
+
+## KRISHIV_REMOTE_ERROR
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another node failed with an error that this release does not know, <class>: <message>
 ~~~
 
 ## KRISHIV_RESERVED_NAME
@@ -1554,6 +1602,14 @@ SQLSTATE `55000`.
 
 ~~~text
 The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
+~~~
+
+## KRISHIV_STAGE_UNKNOWN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Node <node> does not have stage <stage> of query <query>, or not in the revision that the task needs.
 ~~~
 
 ## KRISHIV_STATEMENT_ACCESS_DENIED
@@ -2082,6 +2138,14 @@ SQLSTATE `39000`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The user-defined function <name>@<version> is not available on this worker: register it on the executing session before running the plan.
+~~~
+
+## KRISHIV_UDF_PAYLOAD_REFUSED
+
+SQLSTATE `42501`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The code of the function <name>, version <version>, is not available to this query.
 ~~~
 
 ## KRISHIV_UDF_SANDBOX_UNAVAILABLE

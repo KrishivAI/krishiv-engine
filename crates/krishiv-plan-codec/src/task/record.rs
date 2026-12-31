@@ -4,7 +4,8 @@
 
 use prost::Message as _;
 
-use super::{STORED_KINDS, Supported, TaskError, open, proto};
+use super::kind::{CLUSTER_ORIGIN, CLUSTER_VERSION, TERM_START};
+use super::{Build, STORED_KINDS, Supported, TaskError, body, open, proto};
 
 /// The longest `binary_version` of a [`Record::TermStart`], in bytes. The
 /// length test of an unfinished first start (`krishiv-metadata`) depends on
@@ -13,10 +14,6 @@ pub const MAX_BINARY_VERSION: usize = 32;
 
 /// The largest stored record: an entry of the log holds at most 1 MB.
 const MAX_RECORD: usize = 1024 * 1024;
-
-const CLUSTER_VERSION: u32 = 100;
-const TERM_START: u32 = 102;
-const CLUSTER_ORIGIN: u32 = 103;
 
 /// One start of one coordinator process, so that a coordinator that was
 /// started again is not taken for its earlier self.
@@ -163,8 +160,13 @@ pub fn encode_record(record: &Record, protocol: u32, term: u64) -> Result<Vec<u8
 /// this release does not have is [`TaskError::Kind`]. An active protocol
 /// version outside `supported` is [`TaskError::Protocol`].
 pub fn decode_record(bytes: &[u8], supported: Supported) -> Result<StoredRecord, TaskError> {
+    // No record needs a feature.
+    let build = Build {
+        supported,
+        features: &[],
+    };
     let known = |kind| matches!(kind, CLUSTER_VERSION | TERM_START | CLUSTER_ORIGIN);
-    let opened = open(bytes, MAX_RECORD, supported, known).map_err(|e| match e {
+    let opened = open(bytes, MAX_RECORD, build, known).map_err(|e| match e {
         TaskError::Kind(kind) if !STORED_KINDS.contains(&kind) => {
             TaskError::corrupt(format!("the kind {kind} is a message, not a stored record"))
         }
@@ -230,12 +232,4 @@ pub fn decode_record(bytes: &[u8], supported: Supported) -> Result<StoredRecord,
             record,
         }),
     }
-}
-
-fn body<M: prost::Message + Default>(bytes: &[u8]) -> Result<M, TaskError> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the bodies are flat messages, so the nesting depth is constant"
-    )]
-    M::decode(bytes).map_err(|e| TaskError::corrupt(format!("the body is not protobuf: {e}")))
 }
