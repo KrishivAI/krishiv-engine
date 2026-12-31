@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Frames that read another frame's columns: lateral joins, and frames used as subquery columns.
 
-use std::any::Any;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -77,17 +76,5 @@ impl DataFrame {
         }
         let plan = LogicalPlan::clone(&self.plan).keeping(self.keep.clone());
         Ok(Column::new(Expr::subquery(kind, plan)))
-    }
-
-    /// This frame, which also keeps `handles` alive as long as it, a frame derived from it or a subquery
-    /// column made of it lives (the bindings' temporary tables).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn keeping(
-        mut self,
-        handles: impl IntoIterator<Item = Arc<dyn Any + Send + Sync>>,
-    ) -> Self {
-        self.keep.extend(handles);
-        self
     }
 }

@@ -220,6 +220,11 @@ impl MetadataNeeds {
 pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     /// The file-native schema.
     fn schema(&self) -> SchemaRef;
+    /// [`Self::schema`] with what the format knows about how each column is
+    /// stored, for resolving a table's types against the file's.
+    fn mapping_schema(&self) -> SchemaRef {
+        self.schema()
+    }
     /// Whole-file statistics.
     fn statistics(&self) -> FileStatistics;
     /// Heap bytes held, for the cache's byte bound.
@@ -430,6 +435,10 @@ pub struct ScanUnitMetrics {
     pub units_pruned_dictionary: u64,
     /// Units whose dictionary page failed a check and was not used.
     pub dictionary_rejected: u64,
+    /// Units whose rows a runtime filter selected by dictionary code.
+    pub units_code_filtered: u64,
+    /// Rows those selections dropped (units dropped whole included).
+    pub code_rows_dropped: u64,
     /// Bytes of page-index reads (not part of `bytes_pushed`).
     pub index_bytes: u64,
     /// Rows decoded.

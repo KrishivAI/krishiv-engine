@@ -63,6 +63,8 @@ use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
 mod builtins_only;
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -170,6 +172,7 @@ pub(crate) struct SessionState {
     /// The session's Python UDFs (P2-T059), shared with the registry above:
     /// plans name them by name and version only.
     pub(crate) python_udfs: Arc<crate::python_udfs::PythonUdfLibrary>,
+    pub(crate) wasm_udfs: Arc<crate::wasm_udfs::WasmUdfLibrary>,
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
@@ -716,6 +719,12 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1321,6 +1330,7 @@ impl Session {
             config,
             history_hold: None,
             bad_records: None,
+            memory_target: None,
             refused,
             parser,
             analysis,
@@ -1824,7 +1834,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, env, physical),
+                start: QueryStart::capture(&self.state, env, Some(physical)),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 _running: self.state.runtime.work.run(query.class()),

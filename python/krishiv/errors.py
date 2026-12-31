@@ -239,6 +239,11 @@ _TEMPLATES = {
         "Duplicated field names in Arrow Struct are not allowed, got <field_names>"
     ),
     "MALFORMED_VARIANT": "Variant binary is malformed. Please check the data source is valid.",
+    # PySpark 4.2.0 raises this class without defining a message for it, so its own lookup fails there with
+    # `ValueError: Cannot find main error class`. The wording is that of `VARIANT_CONSTRUCTOR_SIZE_LIMIT`.
+    "VARIANT_SIZE_LIMIT_EXCEEDED": (
+        "Cannot construct a Variant larger than 16 MiB. The maximum allowed size of a Variant value is 16 MiB."
+    ),
     "UNKNOWN_VALUE_FOR": "Unknown value for `<var>`.",
     "TYPE_HINT_SHOULD_BE_SPECIFIED": "Type hints for <target> should be specified; however, got <sig>.",
     "UNSUPPORTED_SIGNATURE": "Unsupported signature: <signature>.",
@@ -271,14 +276,12 @@ _TEMPLATES = {
     ),
     # JVM classes the Python data source API raises itself (the engine's registry has them too).
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
+    "DATA_SOURCE_ALREADY_EXISTS": (
+        "Data source '<provider>' already exists. Please choose a different name for the new data source."
+    ),
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
     "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",
-    "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
-        "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
-        "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
-        "the source's options or split it into smaller sources)."
-    ),
     "UNSUPPORTED_DATA_SOURCE_SAVE_MODE": (
         'The data source "<source>" cannot be written in the <createMode> mode. '
         'Please use either the "Append" or "Overwrite" mode instead.'
