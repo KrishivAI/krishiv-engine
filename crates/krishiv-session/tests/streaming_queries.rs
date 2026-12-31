@@ -495,18 +495,27 @@ fn an_error_of_the_batch_function_ends_the_query() {
     .unwrap();
 }
 
+/// The function has the session while it runs, and only then: a session dropped during a call ends, with its
+/// query, when the call returns.
 #[test]
 fn a_foreach_batch_query_does_not_keep_its_session() {
     let s = Session::new().unwrap();
-    let query = block_on(
-        ticks(&s)
-            .write_stream()
-            .foreach_batch(|_, _| Ok(()))
-            .start(),
-    )
-    .unwrap();
-    assert!(query.is_active());
+    let (tell, told) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let gone = std::sync::Mutex::new(gone);
+    let writer = ticks(&s).write_stream().foreach_batch(move |_, id| {
+        let _ = tell.send(id);
+        // Ends with an error once the test has dropped `go`.
+        let _ = gone.lock().unwrap().recv();
+        Ok(())
+    });
+    let query = block_on(writer.start()).unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(60)).unwrap(), 0);
     drop(s);
+    assert!(query.is_active(), "its batch still runs");
+    drop(go);
+    let ended = block_on(query.await_termination_timeout(Duration::from_secs(60)));
+    assert!(ended.unwrap(), "the query kept its session");
     assert!(!query.is_active());
 }
 
