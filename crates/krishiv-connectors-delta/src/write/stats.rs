@@ -11,7 +11,7 @@
 //! (`spark/src/main/scala/org/apache/spark/sql/delta/stats/StatisticsCollection.scala:280-330`):
 //! - `nullCount` counts a value as NULL when it or any struct above it is NULL (Spark's
 //!   `c.isNull` on the nested field); a VOID column, which the file does not hold, counts every
-//!   row and has no bounds ([`VoidColumns`]);
+//!   row and has no bounds (`VoidColumns`);
 //! - min and max skip NULLs; a column with no non-NULL value has none (NULL here, omitted by the
 //!   JSON);
 //! - strings: the min is cut to its first 32 code points (`substring(min(c), 0, 32)`, `:296-298`),
