@@ -1,0 +1,31 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [i_item_id#61 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [i_item_id#61 ASC NULLS FIRST]
+      +- Project [i_item_id#61, avg(ss_quantity#10)#4611686018427387986 AS agg1#101, avg(ss_list_price#12)#4611686018427387987 AS agg2#102, avg(ss_coupon_amt#19)#4611686018427387988 AS agg3#103, avg(ss_sales_price#13)#4611686018427387989 AS agg4#104]
+         +- HashAggregate keys=[i_item_id#61], functions=[avg(ss_quantity#10), avg(ss_list_price#12), avg(ss_coupon_amt#19), avg(ss_sales_price#13)]
+            +- Exchange hashpartitioning(i_item_id#61)
+               +- PartialHashAggregate keys=[i_item_id#61], functions=[avg(ss_quantity#10), avg(ss_list_price#12), avg(ss_coupon_amt#19), avg(ss_sales_price#13)]
+                  +- Project [i_item_id#61, ss_quantity#10, ss_list_price#12, ss_sales_price#13, ss_coupon_amt#19]
+                     +- HashJoin Inner, [i_item_sk#60] = [ss_item_sk#2], RuntimeFilter #4: i_item_sk#60 -> spark_catalog.default.item.i_item_sk
+                        :- Scan spark_catalog.default.item [i_item_sk#60, i_item_id#61], PushedFilters: [isnotnull(i_item_sk#60)]
+                        +- BroadcastExchange
+                           +- Project [ss_item_sk#2, ss_quantity#10, ss_list_price#12, ss_sales_price#13, ss_coupon_amt#19]
+                              +- HashJoin Inner, [cd_demo_sk#23] = [ss_cdemo_sk#4], RuntimeFilter #3: cd_demo_sk#23 -> spark_catalog.default.customer_demographics.cd_demo_sk
+                                 :- Project [cd_demo_sk#23]
+                                 :  +- Scan spark_catalog.default.customer_demographics [cd_demo_sk#23, cd_gender#24, cd_marital_status#25, cd_education_status#26], PushedFilters: [((((cd_gender#24 == 'M') and (cd_marital_status#25 == 'S')) and (cd_education_status#26 == 'College')) and isnotnull(cd_demo_sk#23))]
+                                 +- BroadcastExchange
+                                    +- Project [ss_item_sk#2, ss_cdemo_sk#4, ss_quantity#10, ss_list_price#12, ss_sales_price#13, ss_coupon_amt#19]
+                                       +- HashJoin Inner, [d_date_sk#32] = [ss_sold_date_sk#0], RuntimeFilter #2: d_date_sk#32 -> spark_catalog.default.date_dim.d_date_sk
+                                          :- Project [d_date_sk#32]
+                                          :  +- Scan spark_catalog.default.date_dim [d_date_sk#32, d_year#38], PushedFilters: [((d_year#38 == 2000) and isnotnull(d_date_sk#32))]
+                                          +- BroadcastExchange
+                                             +- Project [ss_sold_date_sk#0, ss_item_sk#2, ss_cdemo_sk#4, ss_quantity#10, ss_list_price#12, ss_sales_price#13, ss_coupon_amt#19]
+                                                +- HashJoin Inner, [ss_promo_sk#8] = [p_promo_sk#82], RuntimeFilter #1: ss_promo_sk#8 -> spark_catalog.default.store_sales.ss_promo_sk (bloom)
+                                                   :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_item_sk#2, ss_cdemo_sk#4, ss_promo_sk#8, ss_quantity#10, ss_list_price#12, ss_sales_price#13, ss_coupon_amt#19], PushedFilters: [(((isnotnull(ss_cdemo_sk#4) and isnotnull(ss_sold_date_sk#0)) and isnotnull(ss_item_sk#2)) and isnotnull(ss_promo_sk#8))]
+                                                   +- BroadcastExchange
+                                                      +- Project [p_promo_sk#82]
+                                                         +- Scan spark_catalog.default.promotion [p_promo_sk#82, p_channel_email#91, p_channel_event#96], PushedFilters: [(((p_channel_email#91 == 'N') or (p_channel_event#96 == 'N')) and isnotnull(p_promo_sk#82))]

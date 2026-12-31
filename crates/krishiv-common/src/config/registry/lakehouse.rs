@@ -14,6 +14,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &DELTA_LOG_THREADS,
     &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
     &DELTA_MAX_COMMIT_ATTEMPTS,
+    &DELTA_OWN_COMMIT,
     &WRITE_COMMIT_RETRY_TIMEOUT,
     &WRITE_IDEMPOTENCY_KEY,
     &CATALOG_MAX_METADATA_BYTES,
@@ -79,6 +80,22 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
+};
+
+/// Experimental: Krishiv's own Delta commit path for every table.
+pub static DELTA_OWN_COMMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.delta.ownCommit",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: write the commits of every Delta table with Krishiv's own commit path. \
+          Off, only tables whose protocol the kernel library cannot write (writer versions 3 to \
+          6, and tables with CHECK constraints, generated or identity columns in their \
+          protocol) use it. Commits that change a table's columns do not use it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Longest time a Delta commit retries.

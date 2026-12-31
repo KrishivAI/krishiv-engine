@@ -96,6 +96,10 @@ pub const ARROW_EXTENSION_KEY: &str = "ARROW:extension:name";
 /// a Parquet file writes such a field with the `UUID` annotation.
 pub const UUID_EXTENSION: &str = "arrow.uuid";
 
+/// Arrow field-metadata key of a column's comment, on the schema of the files
+/// a table writes: an Iceberg Avro file holds it as the field's `doc`.
+pub const COLUMN_DOC_KEY: &str = "krishiv.doc";
+
 /// Arrow field-metadata key of the value a file without the column reads as:
 /// Iceberg's `initial-default` (format v3), as [`default_text`] writes it. It
 /// is set on the table schema's fields, nested ones included, next to their

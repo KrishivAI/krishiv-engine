@@ -35,6 +35,14 @@ pub(super) struct FileCounts {
 }
 
 impl FileCounts {
+    /// `added` new files and `removed` live ones.
+    pub(super) fn new(added: usize, removed: u64) -> Self {
+        Self {
+            added: count(added),
+            removed,
+        }
+    }
+
     /// `added` new files, none removed.
     pub(super) fn added(added: u64) -> Self {
         Self { added, removed: 0 }
