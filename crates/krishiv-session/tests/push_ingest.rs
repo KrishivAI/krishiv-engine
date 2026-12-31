@@ -373,6 +373,38 @@ fn a_stream_keeps_the_table_it_was_opened_on() {
 }
 
 #[test]
+fn a_changed_table_ends_the_open_stream_and_a_new_one_goes_on() {
+    let (s, _dir) = table();
+    block_on(async {
+        let mut old = open(&s, "a").await;
+        append(&mut old, vec![1], 1).await.unwrap();
+        let sql = "ALTER TABLE t ADD COLUMNS (name STRING)";
+        s.sql(sql).await.unwrap().collect().await.unwrap();
+        let error = append(&mut old, vec![2], 2).await.unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivIngestTableChanged,
+            "{error}"
+        );
+        // It names the column that is new and the offset to go on after.
+        let text = error.to_string();
+        assert!(text.contains("name"), "{text}");
+        assert!(
+            text.contains("after the offset 1 were not written"),
+            "{text}"
+        );
+        assert_eq!(old.committed(), Some(1));
+        drop(old);
+        let mut new = open(&s, "a").await;
+        assert_eq!(new.committed(), Some(1));
+        append(&mut new, vec![3], 2).await.unwrap();
+        assert_eq!(new.committed(), Some(2));
+    });
+    // The refused row 2 is in no commit.
+    assert_eq!(ids(&s), [1, 3]);
+}
+
+#[test]
 fn an_offset_below_zero_is_refused() {
     let (s, _dir) = table();
     block_on(async {
