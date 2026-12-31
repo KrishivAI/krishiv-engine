@@ -53,6 +53,14 @@ impl StateBackend for Watched {
         self.inner.verify(snapshot, depth)
     }
 
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>>> {
+        self.inner.seal(epoch, snapshots)
+    }
+
     fn sweep<'a>(
         &'a self,
         generation: u32,

@@ -132,6 +132,31 @@ pub struct SlotBounds {
     pub max: [u8; 8],
 }
 
+impl SlotBounds {
+    /// The smallest user key cannot be below this: `min` without the zeros at its end, which a short key does not have.
+    fn floor(&self) -> &[u8] {
+        let end = self.min.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        self.min.get(..end).unwrap_or_default()
+    }
+
+    /// Whether `cut` hides every user key in the bounds, if it is newer. Key groups are the caller's question.
+    #[must_use]
+    pub fn all_hidden_by(&self, cut: &Cut) -> bool {
+        self.from == cut.slot
+            && self.to == cut.slot
+            && cut.from[..] <= *self.floor()
+            && (cut.to.as_ref()).is_none_or(|to| to[..to.len().min(8)] > self.max[..])
+    }
+
+    /// Whether `cut` may hide a user key in the bounds, if it is newer. Key groups are the caller's question.
+    #[must_use]
+    pub fn may_overlap(&self, cut: &Cut) -> bool {
+        (self.from..=self.to).contains(&cut.slot)
+            && cut.from[..cut.from.len().min(8)] <= self.max[..]
+            && (cut.to.as_ref()).is_none_or(|to| to[..] > *self.floor())
+    }
+}
+
 /// Which rows of a file count. The others do not exist for any reader, merge or overlap check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Valid {
@@ -175,7 +200,8 @@ pub struct FileEntry {
     pub last: KeyEnd,
     /// Rows, delete marks included.
     pub rows: u64,
-    /// Cuts in its cut block.
+    /// Cuts in its cut block. The entry does not say what they cover, so only a merge may take a file that has some
+    /// out of a version, never the check whether its rows are hidden.
     pub cuts: u32,
     /// Bounds of the user keys per slot, in slot order.
     pub slots: Arc<[SlotBounds]>,
@@ -225,8 +251,11 @@ pub struct MergeJob {
     pub cuts: Arc<[Cut]>,
     /// Level of the output.
     pub level: u8,
-    /// Whether no older file outside the inputs overlaps them, so that delete marks may go.
-    pub oldest: bool,
+    /// The files outside the inputs that are older than the newest input and overlap one. A delete mark goes only if
+    /// none of them may hold its key.
+    pub older: Vec<Arc<FileEntry>>,
+    /// The files outside the inputs whose cut block may hide rows of an input.
+    pub cut_files: Vec<Arc<FileEntry>>,
 }
 
 /// The file side as the commit side sees it. The results never hold a hidden row: cuts, delete marks and valid
@@ -260,8 +289,9 @@ pub trait DataFiles: Send + Sync + fmt::Debug {
     /// The merge `version` needs most, if any, without a file named in `busy` (inputs of running merges).
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob>;
 
-    /// Runs `job`. The entries have the stamp of the newest input; their valid part is [`Valid::All`]. The inputs
-    /// stay: the next seal takes them out of the version, and release deletes them.
+    /// Runs `job`. The entries have the stamp of the newest input **with rows**; their valid part is [`Valid::All`].
+    /// Cuts of the inputs that are still needed are written as [`CutStamp::Fixed`] with their own age. The inputs stay:
+    /// the next seal takes them out of the version, and release deletes them.
     fn merge(
         &self,
         job: MergeJob,
@@ -300,6 +330,67 @@ mod tests {
         assert!(!cut.covers(b"\0"));
         cut.to = None;
         assert!(cut.covers(&key(4, 3, b"\xff\xff")) && !cut.covers(&key(4, 4, b"b")));
+    }
+
+    /// Compares both answers with the keys themselves, over all pairs of keys and all cuts between short bounds.
+    #[test]
+    fn slot_bounds_never_claim_too_much_of_a_cut() {
+        let keys: Vec<&[u8]> = vec![
+            b"",
+            b"\0",
+            b"a",
+            b"a\0",
+            b"a\0\0\0\0\0\0\0",
+            b"a\0\0\0\0\0\0\0\x01",
+            b"a\xff\xff\xff\xff\xff\xff\xff",
+            b"a\xff\xff\xff\xff\xff\xff\xff\xff",
+            b"b",
+            b"b\0",
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff",
+        ];
+        let filled = |key: &[u8], with: u8| {
+            let mut out = [with; 8];
+            out.iter_mut().zip(key).for_each(|(o, k)| *o = *k);
+            out
+        };
+        let slot = StateSlot(3);
+        let (mut hidden, mut apart) = (0, 0);
+        for (i, min) in keys.iter().enumerate() {
+            for max in &keys[i..] {
+                let bounds = SlotBounds {
+                    from: slot,
+                    to: slot,
+                    min: filled(min, 0),
+                    max: filled(max, 0xff),
+                };
+                for from in &keys {
+                    for to in keys.iter().map(Some).chain([None]) {
+                        let cut = Cut {
+                            slot,
+                            groups: 0..1,
+                            from: Bytes::from_static(from),
+                            to: to.map(|t| Bytes::from_static(t)),
+                            at: CutStamp::OfFile { part: 0 },
+                        };
+                        let covers = |k: &[u8]| cut.covers(&key(0, 3, k));
+                        if bounds.all_hidden_by(&cut) {
+                            hidden += 1;
+                            assert!(covers(min) && covers(max), "{bounds:?} {cut:?}");
+                        }
+                        if !bounds.may_overlap(&cut) {
+                            apart += 1;
+                            assert!(!covers(min) && !covers(max), "{bounds:?} {cut:?}");
+                        }
+                        let other = Cut {
+                            slot: StateSlot(4),
+                            ..cut
+                        };
+                        assert!(!bounds.all_hidden_by(&other) && !bounds.may_overlap(&other));
+                    }
+                }
+            }
+        }
+        assert!(hidden > 50 && apart > 50, "{hidden} {apart}");
     }
 
     #[test]

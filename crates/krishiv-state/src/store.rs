@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`StateStore`]: the object store a [`super::SlateDbBackend`] may write to.
+//! [`StateStore`]: the object store a durable backend may write to.
 //!
 //! A checkpoint is durable only if a completed write survives a power loss. An object service
 //! promises that; `object_store`'s local file system does so only with fsync on, which is off by
@@ -16,8 +16,7 @@ use krishiv_store::{ObjectScheme, ParsedUrl, StoreRegistry};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 
-use super::load_err;
-use crate::backend::Result;
+use crate::backend::{Result, load_err};
 
 /// An object store whose completed writes are durable.
 #[derive(Clone)]
@@ -38,7 +37,7 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("directory {}", dir.display()), &e))?
+            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
@@ -73,7 +72,7 @@ impl StateStore {
         Self { store }
     }
 
-    pub(super) fn into_inner(self) -> Arc<dyn ObjectStore> {
+    pub(crate) fn into_inner(self) -> Arc<dyn ObjectStore> {
         self.store
     }
 }

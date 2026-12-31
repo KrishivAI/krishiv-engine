@@ -9,6 +9,12 @@
 )]
 pub(crate) mod file;
 pub mod files;
+#[expect(
+    dead_code,
+    reason = "under construction: lane C and the merge will use it"
+)]
+pub(crate) mod output;
+pub mod plain;
 #[cfg(test)]
 mod testing;
 pub mod types;

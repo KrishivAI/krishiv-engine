@@ -33,10 +33,14 @@ impl MemFiles {
 }
 
 impl StateFiles for MemFiles {
-    fn create<'a>(&'a self, name: &'a str, bytes: Bytes) -> BoxFuture<'a, Result<(), StoreError>> {
+    fn create<'a>(
+        &'a self,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
         let taken = self.find(name).is_ok();
         if !taken {
-            self.put(name, bytes);
+            self.put(name, Bytes::from(chunks.concat()));
         }
         let result = if taken {
             Err(StoreError::Exists {

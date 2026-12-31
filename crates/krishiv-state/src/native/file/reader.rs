@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_file_reads_back_with_one_or_two_requests_for_its_end() {
-        for (rows, value, requests) in [(3_000, 40, 1), (60_000, 2_000, 2)] {
+        for (rows, value, requests) in [(3_000, 40, 1), (16_000, 9_000, 2)] {
             let (files, entry) = sample(rows, value);
             let file = block_on(DataFile::open(&files, &entry)).unwrap();
             assert_eq!(files.reads.lock().unwrap().len(), requests);

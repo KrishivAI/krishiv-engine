@@ -11,6 +11,8 @@ use super::wire::{check_crc, put_crc};
 const BITS_PER_KEY: usize = 10;
 /// The best number of probes for ten bits a key is 10 ln 2.
 const PROBES: u32 = 7;
+/// A smaller part would answer wrongly more often: for one key in as many as it has bits, all probes hit one bit.
+const MIN_BYTES: usize = 64;
 
 /// The hash of a full key that the filter parts are built from and asked with.
 pub(super) fn key_hash(key: &[u8]) -> u64 {
@@ -34,7 +36,7 @@ fn place(bit: u64) -> Option<(usize, u8)> {
 
 /// The framed filter part of the keys with `hashes`.
 pub(super) fn build(hashes: &[u64]) -> Vec<u8> {
-    let bytes = (hashes.len() * BITS_PER_KEY).div_ceil(8).max(8);
+    let bytes = (hashes.len() * BITS_PER_KEY).div_ceil(8).max(MIN_BYTES);
     let bits = bit_count(bytes);
     let mut part = Vec::with_capacity(bytes + 4);
     part.resize(bytes, 0u8);
@@ -77,7 +79,7 @@ mod tests {
     #[test]
     fn a_part_finds_its_keys_and_few_others() {
         let hash = |i: u32| key_hash(&i.to_be_bytes());
-        for n in [0u32, 1, 7, 650, 5_000] {
+        for n in [0u32, 1, 7, 40, 60, 650, 5_000] {
             let hashes: Vec<u64> = (0..n).map(hash).collect();
             let framed = build(&hashes);
             let part = open(&framed).unwrap();

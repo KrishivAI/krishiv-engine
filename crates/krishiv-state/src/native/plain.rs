@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+//! [`PlainFiles`]: [`StateFiles`] over a [`StateStore`]. It serves the writable object services. A local checkpoint
+//! root needs the session's anchored store instead, because this one opens files by path and follows links.
+
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::future::{self, BoxFuture, FutureExt as _};
+use futures::stream::{BoxStream, StreamExt as _};
+use object_store::path::Path;
+use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
+
+use super::files::{Doomed, ListedFile, StateFiles, StoreError};
+use crate::backend::load_err;
+use crate::store::StateStore;
+
+/// The files below `root` in an object store.
+#[derive(Clone)]
+pub struct PlainFiles {
+    store: Arc<dyn ObjectStore>,
+    root: Path,
+}
+
+impl fmt::Debug for PlainFiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PlainFiles({}, {})", self.store, self.root)
+    }
+}
+
+impl PlainFiles {
+    /// The files of the checkpoint root `root` in `store`.
+    #[must_use]
+    pub fn new(store: StateStore, root: Path) -> Self {
+        Self {
+            store: store.into_inner(),
+            root,
+        }
+    }
+
+    fn path(&self, name: &str) -> Path {
+        (self.root.parts())
+            .chain(Path::from(name).parts())
+            .collect()
+    }
+
+    /// The name of `path` below the root.
+    fn name(&self, path: &Path) -> Option<Arc<str>> {
+        let parts: Vec<_> = path.prefix_match(&self.root)?.collect();
+        let parts: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
+        Some(Arc::from(parts.join("/")))
+    }
+}
+
+fn failed(name: &str, e: object_store::Error) -> StoreError {
+    let file = Arc::from(name);
+    match e {
+        object_store::Error::NotFound { .. } => StoreError::Missing { file },
+        object_store::Error::AlreadyExists { .. } => StoreError::Exists { file },
+        e => StoreError::Store(load_err(&format!("state file {name}"), &e)),
+    }
+}
+
+impl StateFiles for PlainFiles {
+    fn create<'a>(
+        &'a self,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        async move {
+            let payload = PutPayload::from_iter(chunks);
+            self.store
+                .put_opts(&self.path(name), payload, PutMode::Create.into())
+                .await
+                .map_err(|e| failed(name, e))?;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn read<'a>(
+        &'a self,
+        name: &'a str,
+        range: Range<u64>,
+    ) -> BoxFuture<'a, Result<Bytes, StoreError>> {
+        async move {
+            let path = self.path(name);
+            let want = range.end.saturating_sub(range.start);
+            let short = |has: u64| StoreError::Damaged {
+                file: Arc::from(name),
+                cause: format!("it ends at byte {has}, before byte {}", range.end),
+            };
+            if want == 0 {
+                return Ok(Bytes::new());
+            }
+            match self.store.get_range(&path, range.clone()).await {
+                Ok(bytes) if bytes.len() as u64 == want => Ok(bytes),
+                Ok(bytes) => Err(short(range.start + bytes.len() as u64)),
+                Err(e @ object_store::Error::NotFound { .. }) => Err(failed(name, e)),
+                // A range that starts behind the end is an error of its own in every store: ask for the size.
+                Err(e) => match self.store.head(&path).await {
+                    Ok(meta) if meta.size < range.end => Err(short(meta.size)),
+                    _ => Err(failed(name, e)),
+                },
+            }
+        }
+        .boxed()
+    }
+
+    fn size<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<u64, StoreError>> {
+        async move {
+            let meta = self.store.head(&self.path(name)).await;
+            Ok(meta.map_err(|e| failed(name, e))?.size)
+        }
+        .boxed()
+    }
+
+    fn list<'a>(&'a self, dir: &'a str) -> BoxStream<'a, Result<ListedFile, StoreError>> {
+        self.store
+            .list(Some(&self.path(dir)))
+            .filter_map(move |meta| {
+                future::ready(match meta {
+                    Ok(meta) => self.name(&meta.location).map(|name| {
+                        Ok(ListedFile {
+                            name,
+                            size: meta.size,
+                        })
+                    }),
+                    Err(object_store::Error::NotFound { .. }) => None,
+                    Err(e) => Some(Err(failed(dir, e))),
+                })
+            })
+            .boxed()
+    }
+
+    fn delete<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        async move {
+            match self.store.delete(&self.path(name)).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(failed(name, e)),
+            }
+        }
+        .boxed()
+    }
+
+    /// An object service has no directories.
+    fn sync_dir<'a>(&'a self, _dir: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        future::ready(Ok(())).boxed()
+    }
+
+    /// An object service has no staging files.
+    fn sweep_staging<'a>(
+        &'a self,
+        _dir: &'a str,
+        _doomed: Doomed,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::TryStreamExt as _;
+    use object_store::memory::InMemory;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_name_is_created_once_and_read_back_in_ranges() {
+        let store = StateStore::for_tests(Arc::new(InMemory::new()));
+        let files = PlainFiles::new(store, Path::from("a/root"));
+        let chunks = || vec![Bytes::from_static(b"01"), Bytes::from_static(b"234")];
+        files.create("d/x", chunks()).await.unwrap();
+        let again = files.create("d/x", chunks()).await;
+        assert!(matches!(again, Err(StoreError::Exists { file }) if &*file == "d/x"));
+        assert_eq!(files.size("d/x").await.unwrap(), 5);
+        assert_eq!(&files.read("d/x", 1..4).await.unwrap()[..], b"123");
+        for past in [3..6, 5..6, 8..9] {
+            let read = files.read("d/x", past).await;
+            assert!(matches!(read, Err(StoreError::Damaged { .. })), "{read:?}");
+        }
+        let gone = files.read("d/y", 0..1).await;
+        assert!(matches!(gone, Err(StoreError::Missing { .. })));
+        let size = files.size("d/y").await;
+        assert!(matches!(size, Err(StoreError::Missing { .. })));
+        files.create("e/z", chunks()).await.unwrap();
+        let listed: Vec<_> = files.list("d").try_collect().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((&*listed[0].name, listed[0].size), ("d/x", 5));
+        files.delete("d/x").await.unwrap();
+        files.delete("d/x").await.unwrap();
+        assert!(files.list("d").next().await.is_none());
+    }
+}

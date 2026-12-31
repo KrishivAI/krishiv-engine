@@ -21,6 +21,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   names the live ones and the retired ones, whose rows the first commit after the open deletes;
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
+  `seal(epoch, snapshots)`: the one durable step of a checkpoint for all handles, the default returns its input;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
@@ -45,7 +46,9 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
   query. `types.rs`: what the commit side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`,
   `Version`, `MergeJob`, the trait `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and
-  `StoreError`. Nothing implements the two traits yet.
+  `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`. Nothing implements `DataFiles` yet.
+- `store.rs`: `StateStore`, the object store a durable backend may write to (a directory always gets fsync; any other
+  store must come from the store registry for a remote scheme).
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
@@ -72,8 +75,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
-  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
-  store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
+  `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
   `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
