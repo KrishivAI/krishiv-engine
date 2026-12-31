@@ -246,6 +246,72 @@ fn a_root_without_a_commit_is_taken_over() {
     assert_eq!(root(&w.state()).query_id, new.query_id);
 }
 
+/// The same, or the table committed too, and then the source was dropped and created again: the rows the root was
+/// built from are not the view's.
+#[test]
+fn a_root_of_a_dropped_source_is_not_taken_over() {
+    for committed in [false, true] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        let done = w.state();
+        let mut left = root(&done).clone();
+        if !committed {
+            left.query_id = uuid::Uuid::new_v4().to_string();
+            let folder = w.dir.path().join("wh/v").join(STATE_DIR);
+            left.location = (folder.join(&left.query_id).to_str().unwrap()).to_owned();
+        }
+        w.edit(|entry| {
+            entry.state = MvState {
+                pending_root: Some(pending(&left, &done)),
+                ..MvState::default()
+            };
+        });
+        w.ok("DROP TABLE s");
+        w.ok("CREATE TABLE s (k INT, v INT) USING delta");
+        w.ok("INSERT INTO s VALUES (7, 70)");
+        assert_ne!(w.refresh(GROUPED), [""; 0]);
+        assert_ne!(root(&w.state()).query_id, left.query_id);
+        w.ok("INSERT INTO s VALUES (7, 71)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
+}
+
+/// A run on an empty folder would start over, and the table would refuse its commits as repeats.
+#[test]
+fn a_view_whose_checkpoint_is_gone_is_recomputed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    for keep_folder in [false, true] {
+        let folder = root(&w.state()).location.clone();
+        std::fs::remove_dir_all(&folder).unwrap();
+        if keep_folder {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
+}
+
+/// A scan with options is not followed; the view is recomputed each time instead of failing.
+#[test]
+fn a_source_read_with_options_is_recomputed() {
+    let query = "SELECT k, sum(v) AS total FROM s WITH ('ignoreMissingFiles' = 'false') GROUP BY k";
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    for text in [
+        "REFRESH MATERIALIZED VIEW v",
+        "REFRESH MATERIALIZED VIEW v FULL",
+    ] {
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        w.ok(text);
+        w.assert_holds(query);
+        assert!(w.state().root.is_none(), "{text}");
+    }
+}
+
 /// The process ended after an incremental commit.
 #[test]
 fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {
@@ -284,5 +350,6 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         deployment_version: None,
         reasons: vec!["initial_refresh".to_owned()],
         overwrite: true,
+        source_reads: state.source_reads.clone(),
     }
 }

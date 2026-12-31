@@ -5,7 +5,7 @@
 use krishiv_exec::aggregate::AggregateExpr;
 use krishiv_exec::planner::MemoryTables;
 use krishiv_memory::{MemoryConfig, TreePool};
-use krishiv_plan::TableVersion;
+use krishiv_plan::{ReadSource, TableVersion};
 use krishiv_state::{InstanceBudget, VerifyDepth};
 use krishiv_types::stream::SourceId;
 use object_store::memory::InMemory;
@@ -268,4 +268,21 @@ fn a_table_that_is_read_twice_has_two_names() {
         time_travel: None,
     };
     assert_eq!(names(hashed), ["`t``#2`"]);
+}
+
+/// What the lowering refuses is refused here too, where the caller can still recompute the view.
+#[test]
+fn a_scan_the_lowering_refuses_has_no_name() {
+    let value = krishiv_common::secret::OptionValue::from_user("ignoreMissingFiles", "false");
+    let mut read = scan();
+    let PhysNode::StreamDeltaScan(plan) = &mut read else {
+        panic!("a scan of changes");
+    };
+    plan.scan.scan.source = ReadSource::Table {
+        name: vec!["t".to_owned()],
+        options: BTreeMap::from([("ignoreMissingFiles".to_owned(), value)]),
+        time_travel: None,
+    };
+    let error = source_names(&physical(read)).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }

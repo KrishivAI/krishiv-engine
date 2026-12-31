@@ -78,10 +78,10 @@ pub(super) enum Refreshed {
 
 /// What a refresh reads, taken before its query runs, so a source that changes during the run is
 /// seen by the next refresh.
-struct Inputs {
-    plan_fp: String,
+pub(super) struct Inputs {
+    pub(super) plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
-    source_versions: Option<BTreeMap<String, String>>,
+    pub(super) source_versions: Option<BTreeMap<String, String>>,
     /// The root of every Delta table read at its latest version, and when that was committed.
     sources: Vec<(String, Option<i64>)>,
 }
@@ -274,7 +274,7 @@ impl Session {
         let (df, analysis) = self.view_query(&entry.definition.query).await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
-        self.settle_pending(&mut entry, &mut revision, mode, &inputs.plan_fp, &location)
+        self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
             .await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
         // Without a recorded version the table was not looked at.
