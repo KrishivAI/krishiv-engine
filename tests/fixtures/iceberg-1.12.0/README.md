@@ -113,3 +113,10 @@ tables. Per case: the columns, partition and source query; then either the table
 directory, Parquet schema, counts and bounds, or the error of a refused value (Java classes and messages, the cause
 last). Checked by `iceberg_v0/type_write_tests.rs`. Regenerate with `tests/scripts/gen_iceberg_type_write_goldens.py`
 (command in its docstring).
+
+`geo/` (I8): format v3 tables with `geometry`, `geography` and `unknown` columns (`geo/wh/EXPECTED.json`: every
+statement with its result or refusal, the rows with each geo value as WKB hex and SRID, the types in the metadata, and
+the bounds and counts of the files). Spark writes geo columns to Parquet only (Avro and ORC inserts fail), and writes
+no bounds for them. An `unknown` column is missing from Parquet and ORC files and has the type `null` in Avro
+files; `ALTER COLUMN u TYPE INT` on it is refused. Regenerate with `tests/scripts/gen_iceberg_geo_goldens.py` (command
+in its docstring), delete the `*.crc` files, and replace `geo/wh/`.
