@@ -234,6 +234,68 @@ fn a_keyed_change_updates_deletes_and_inserts_in_one_merge() {
     assert!(env.check(version).is_clean());
 }
 
+impl Env {
+    /// Deletes the data files whose smallest `k` is one of `keys`: a merge that reads one fails.
+    /// Returns how many there were.
+    fn hide(&self, keys: &[i64]) -> usize {
+        let table = self.open_latest();
+        let actions: Vec<Value> = (0..=self.head()).flat_map(|v| self.actions(v)).collect();
+        let mut hidden = 0;
+        for u in table.units() {
+            let stats = actions
+                .iter()
+                .filter_map(|a| a.get("add"))
+                .find(|a| a["path"] == u.path.as_str())
+                .and_then(|a| a["stats"].as_str())
+                .unwrap();
+            let stats: Value = serde_json::from_str(stats).unwrap();
+            if keys.contains(&stats["minValues"]["k"].as_i64().unwrap()) {
+                std::fs::remove_file(self.log.parent().unwrap().join(&u.path)).unwrap();
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+}
+
+/// Only the files whose key range holds a key of the change are read: the others are gone from the
+/// disk, and the merge still lands. A key in such a file is still looked for there.
+#[test]
+fn a_merge_reads_only_the_files_a_key_can_be_in() {
+    let env = Env::seeded(vec![
+        file(&[(1, 10), (5, 50)]),
+        file(&[(10, 100), (15, 150)]),
+        file(&[(20, 200), (25, 250)]),
+    ]);
+    let head = env.head();
+    assert_eq!(env.hide(&[1, 20]), 2);
+    // An update inside the middle file, and a new key between two files.
+    let d = keyed(&[(10, 100, -1), (10, 101, 1), (17, 170, 1)]);
+    assert_eq!(committed(&env.apply(10, head, &d).unwrap()), head + 1);
+    // A bag view's rows are looked for by every column.
+    let d = bag(&[(15, 150, -1)]);
+    assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
+    // A key inside a hidden file's range has to read it.
+    let d = keyed(&[(3, 30, 1)]);
+    env.apply(12, head + 2, &d).unwrap_err();
+    assert_eq!(env.head(), head + 2);
+}
+
+/// The rows a merge appends are in the order of the key, whatever order the change had.
+#[test]
+fn a_merge_writes_its_inserts_in_key_order() {
+    let env = Env::seeded(vec![file(&[(1, 10)])]);
+    let head = env.head();
+    let rows: Vec<(i64, i64, i64)> = [7, 3, 9, 2, 8].iter().map(|k| (*k, k * 10, 1)).collect();
+    committed(&env.apply(10, head, &keyed(&rows)).unwrap());
+    let written = live_rows(&env, &env.open_latest())
+        .iter()
+        .map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .find(|k| k.len() == 5)
+        .unwrap();
+    assert_eq!(written, [2, 3, 7, 8, 9]);
+}
+
 #[test]
 fn a_bag_retraction_deletes_the_first_copies_in_path_and_position_order() {
     // Two files, each with two copies of (5, 50).
