@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! An in-memory object store whose requests fail, wait or lose their answer, as [`Faulty::set`] says.
+//! An object store, in memory unless a test says otherwise, whose requests fail, wait or lose their answer, as
+//! [`Faulty::set`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -87,7 +88,7 @@ pub(crate) struct Seen {
 /// The store, and the switch of its faults.
 #[derive(Debug, Clone)]
 pub(crate) struct Faulty {
-    data: Arc<InMemory>,
+    data: Arc<dyn ObjectStore>,
     inner: Arc<Mutex<Inner>>,
     died: Arc<Notify>,
 }
@@ -115,8 +116,12 @@ fn failed(why: &'static str) -> Error {
 
 impl Faulty {
     pub(crate) fn new(seed: u64) -> Self {
+        Self::over(Arc::new(InMemory::new()), seed)
+    }
+
+    pub(crate) fn over(data: Arc<dyn ObjectStore>, seed: u64) -> Self {
         Self {
-            data: Arc::new(InMemory::new()),
+            data,
             inner: Arc::new(Mutex::new(Inner {
                 mode: Mode::Healthy,
                 requests: 0,
@@ -137,6 +142,11 @@ impl Faulty {
         inner.mode = mode;
         inner.requests = 0;
         inner.writes = 0;
+    }
+
+    /// The same objects through another client.
+    pub(crate) fn reconnect(&mut self, data: Arc<dyn ObjectStore>) {
+        self.data = data;
     }
 
     /// Forgets the death of the process before.

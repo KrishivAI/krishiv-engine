@@ -5,6 +5,9 @@
 //! Two operators run side by side. A value names the start that wrote it,
 //! so a row of an epoch that was given up can never pass for the right one. The tests through a real query are in
 //! krishiv-sim. As in `faults.rs`, [`backend`] and [`seal`] are all that names a store.
+//!
+//! The objects are in memory and time is paused, except in the tests named `s3_*` (T11): they run in real time on an
+//! S3-compatible server, and do nothing without one (`faults/s3.rs`).
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -12,6 +15,8 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+#[path = "faults/s3.rs"]
+mod s3;
 #[path = "faults/store.rs"]
 #[expect(
     dead_code,
@@ -20,14 +25,14 @@
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use futures::future::join_all;
 use krishiv_common::error::KrishivError;
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
@@ -36,6 +41,8 @@ use krishiv_state::{
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::path::Path;
+use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
+use tokio::runtime::{Builder, Runtime};
 use tokio::time::sleep;
 
 use self::store::{Faulty, Mode, mix};
@@ -52,36 +59,37 @@ const STORES: [&str; 1] = ["slatedb"];
 /// simulation the ids are random.
 fn backends(
     store: &str,
-    objects: &Faulty,
+    place: &Place,
     generation: u32,
     parts: usize,
 ) -> Vec<Arc<dyn StateBackend>> {
     (0_u32..)
         .take(parts)
-        .map(|part| backend(store, objects, generation, part))
+        .map(|part| backend(store, place, generation, part))
         .collect()
 }
 
-fn backend(store: &str, objects: &Faulty, generation: u32, part: u32) -> Arc<dyn StateBackend> {
+fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn StateBackend> {
     assert_eq!(store, "slatedb");
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: SlateDbOptions::MIN_UNFLUSHED_BYTES,
     };
+    let objects = StateStore::for_tests(Arc::new(place.objects.clone()));
+    let backend = SlateDbBackend::new(objects, place.root.clone(), &options);
+    if place.real {
+        return Arc::new(backend);
+    }
     let next = AtomicU64::new(0);
     let high = (u128::from(generation) << 96) | (u128::from(part) << 64);
     let start = Duration::from_secs(1_000_000_000 + 100_000 * u64::from(generation));
-    let backend = SlateDbBackend::new(
-        StateStore::for_tests(Arc::new(objects.clone())),
-        Path::from("q"),
-        &options,
-    )
-    .with_instance_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
-    .with_simulation((u64::from(generation) << 32) | u64::from(part), start);
+    let backend = backend
+        .with_instance_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
+        .with_simulation((u64::from(generation) << 32) | u64::from(part), start);
     Arc::new(backend)
 }
 
-/// Makes the checkpoint of `epoch` durable: the seal of a store that shares files between handles goes here.
+/// Makes the checkpoint of `epoch` durable, once for all handles of the query: the seal of a store that shares files between handles goes here.
 #[expect(
     clippy::unused_async,
     reason = "the shared store's seal is awaited here"
@@ -94,9 +102,28 @@ async fn seal(
     Ok(snapshots)
 }
 
+/// Where the objects of a query are.
+struct Place {
+    objects: Faulty,
+    root: Path,
+    /// A server in real time, not memory in paused time.
+    real: bool,
+}
+
+impl Place {
+    /// The runtime of one process; its end takes every task of the store with it.
+    fn runtime(&self) -> Runtime {
+        let mut runtime = Builder::new_current_thread();
+        runtime.enable_all().start_paused(!self.real);
+        runtime.build().unwrap_or_else(|e| panic!("runtime: {e}"))
+    }
+}
+
 // ---- the query ----
 
 const OPERATORS: u32 = 2;
+/// About as many requests as a start with three epochs makes on the server.
+const S3_REQUESTS: u64 = 1_500;
 /// Checkpoints that stay; a query can fall back to each of them.
 const RETAINED: usize = 3;
 const SLOT: StateSlot = StateSlot(3);
@@ -174,7 +201,7 @@ struct Part {
 
 struct Query {
     store: &'static str,
-    objects: Faulty,
+    place: Place,
     groups: u32,
     parts: u32,
     generation: u32,
@@ -196,9 +223,18 @@ async fn read(part: &Part, epoch: u64, rows: &mut Rows) -> Result<(), KrishivErr
 
 impl Query {
     fn new(store: &'static str, groups: u32, parts: u32, seed: u64) -> Self {
+        let place = Place {
+            objects: Faulty::new(seed),
+            root: Path::from("q"),
+            real: false,
+        };
+        Self::at(place, store, groups, parts)
+    }
+
+    fn at(place: Place, store: &'static str, groups: u32, parts: u32) -> Self {
         Self {
             store,
-            objects: Faulty::new(seed),
+            place,
             groups,
             parts,
             generation: 0,
@@ -228,7 +264,7 @@ impl Query {
         let last = self.checkpoints.last().cloned();
         let from = last.as_ref().map_or(0, |c| c.epoch);
         let count = (OPERATORS * self.parts) as usize;
-        let backends = backends(self.store, &self.objects, self.generation, count);
+        let backends = backends(self.store, &self.place, self.generation, count);
         let mut parts = Vec::new();
         for operator in 0..OPERATORS {
             for groups in split(self.groups, self.parts) {
@@ -260,7 +296,7 @@ impl Query {
             self.check(&rows, &last.rows, from, "restored");
         }
         for epoch in from + 1..=from + epochs {
-            let mut snapshots = vec![Vec::new(); OPERATORS as usize];
+            let mut snapshots = Vec::new();
             for part in &mut parts {
                 for g in part.groups.clone() {
                     for write in writes(part.operator, g, self.groups, epoch, self.generation) {
@@ -281,23 +317,22 @@ impl Query {
                 }
             }
             for part in &mut parts {
-                let snapshot = part.handle.commit_epoch(EpochId(epoch)).await?;
-                snapshots[part.operator as usize].push(snapshot);
+                snapshots.push(part.handle.commit_epoch(EpochId(epoch)).await?);
             }
-            let mut sealed = Vec::new();
-            for of_operator in snapshots {
-                let s = seal(&*backends[0], epoch, of_operator).await?;
-                assert_eq!(
-                    s.len(),
-                    self.parts as usize,
-                    "{}: partitions of the checkpoint",
-                    self.store
-                );
-                sealed.push(s);
-            }
+            // One seal for the whole checkpoint; the parts are in the order of their operators.
+            let sealed = seal(&*backends[0], epoch, snapshots).await?;
+            assert_eq!(
+                sealed.len(),
+                count,
+                "{}: parts of the checkpoint",
+                self.store
+            );
             self.checkpoints.push(Checkpoint {
                 epoch,
-                snapshots: sealed,
+                snapshots: sealed
+                    .chunks(self.parts as usize)
+                    .map(<[_]>::to_vec)
+                    .collect(),
                 rows: rows.clone(),
             });
             let mut found = Rows::new();
@@ -337,14 +372,19 @@ impl Query {
     /// One process: a start and `epochs` epochs, killed at the `nth` request if there is one. Whether it was killed.
     fn process(&mut self, epochs: u64, kill: Option<(u64, bool)>) -> bool {
         self.generation += 1;
-        self.objects.revive();
+        self.place.objects.revive();
+        if self.place.real {
+            // The connections of the process before went with it.
+            self.place.objects.reconnect(server());
+        }
         let mode = kill.map_or(Mode::Healthy, |(nth, applied)| Mode::DiesAt {
             nth,
             applied,
         });
-        self.objects.set(mode);
-        let objects = self.objects.clone();
-        let killed = paused(async {
+        self.place.objects.set(mode);
+        let objects = self.place.objects.clone();
+        let runtime = self.place.runtime();
+        let killed = runtime.block_on(async {
             tokio::select! {
                 biased;
                 () = objects.died() => true,
@@ -356,7 +396,8 @@ impl Query {
                 }
             }
         });
-        self.objects.set(Mode::Healthy);
+        drop(runtime);
+        self.place.objects.set(Mode::Healthy);
         killed
     }
 
@@ -379,6 +420,21 @@ impl Query {
         }
     }
 
+    /// The starts that still have objects under the root, by the generation in the name of their instances.
+    fn starts_with_objects(&self) -> BTreeSet<String> {
+        let found = (self.place.runtime()).block_on(listed(&*server(), &self.place.root));
+        found
+            .iter()
+            .map(|path| {
+                let mut below = path.prefix_match(&self.place.root).into_iter().flatten();
+                let instance = below.find(|p| p.as_ref().starts_with('g'));
+                let instance = instance.unwrap_or_else(|| panic!("{path} is of no instance"));
+                let name = instance.as_ref();
+                name.split('-').next().unwrap_or(name).to_owned()
+            })
+            .collect()
+    }
+
     /// Gives up the last `n` checkpoints, but never all of them.
     fn fall_back(&mut self, n: usize) -> usize {
         let n = n.min(self.checkpoints.len().saturating_sub(1));
@@ -388,8 +444,8 @@ impl Query {
 
     /// Every retained checkpoint is whole.
     fn verify_all(&self) {
-        paused(async {
-            let backend = backend(self.store, &self.objects, self.generation, u32::MAX);
+        self.place.runtime().block_on(async {
+            let backend = backend(self.store, &self.place, self.generation, u32::MAX);
             for c in &self.checkpoints {
                 for s in c.snapshots.iter().flatten() {
                     if let Err(e) = backend.verify(s, VerifyDepth::Full).await {
@@ -420,16 +476,6 @@ fn apply(rows: &mut Rows, operator: u32, g: u32, write: &Write) {
             }
         }
     }
-}
-
-/// Runs `work` in a process of its own, in paused time; its end takes every task of the store with it.
-fn paused<T>(work: impl Future<Output = T>) -> T {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap_or_else(|e| panic!("runtime: {e}"));
-    runtime.block_on(work)
 }
 
 // ---- T5: recovery ----
@@ -522,10 +568,10 @@ fn a_snapshot_newer_than_the_checkpoint_is_refused() {
         let at = (0..mixed.len()).find(|i| newer.snapshots[0][*i].epoch.0 > older.epoch);
         let at = at.unwrap_or_else(|| panic!("{store}: no part was written in the last epoch"));
         mixed[at] = newer.snapshots[0][at].clone();
-        let (objects, epoch) = (query.objects.clone(), EpochId(older.epoch));
-        paused(async {
+        let epoch = EpochId(older.epoch);
+        query.place.runtime().block_on(async {
             for groups in [mixed[at].groups.clone(), 0..40] {
-                let backend = backend(store, &objects, 9, 0);
+                let backend = backend(store, &query.place, 9, 0);
                 let restore = Some(Restore {
                     epoch,
                     snapshots: &mixed,
@@ -536,5 +582,155 @@ fn a_snapshot_newer_than_the_checkpoint_is_refused() {
                 assert!(opened.await.is_err(), "{store}: {groups:?} opened");
             }
         });
+    }
+}
+
+// ---- T11: a real S3-compatible server ----
+
+fn server() -> Arc<dyn ObjectStore> {
+    s3::connect().unwrap_or_else(|| panic!("KRISHIV_TEST_S3_ENDPOINT is gone"))
+}
+
+/// A directory of the bucket that no other run uses.
+fn own_root(test: &str) -> Path {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |d| d.as_nanos());
+    Path::from(format!("{test}-{}-{now}", std::process::id()))
+}
+
+/// What the state store relies on: one of many creators of an object wins, and reads and listings show a write or a
+/// delete as soon as it is answered.
+#[test]
+fn s3_creates_once_and_shows_each_change_at_once() {
+    let Some(store) = s3::connect() else { return };
+    let root = own_root("contract");
+    let runtime = Builder::new_multi_thread().enable_all().build();
+    let runtime = runtime.unwrap_or_else(|e| panic!("runtime: {e}"));
+    runtime.block_on(async {
+        for round in 0..20 {
+            let path = root.clone().join(format!("{round:020}.manifest"));
+            let creators = (0..16).map(|i| {
+                let (store, path) = (Arc::clone(&store), path.clone());
+                tokio::spawn(async move {
+                    let body = PutPayload::from(format!("creator {i}"));
+                    store.put_opts(&path, body, PutMode::Create.into()).await
+                })
+            });
+            let mut winners = Vec::new();
+            for (i, done) in join_all(creators).await.into_iter().enumerate() {
+                match done.unwrap_or_else(|e| panic!("creator {i}: {e}")) {
+                    Ok(_) => winners.push(i),
+                    Err(object_store::Error::AlreadyExists { .. }) => {}
+                    Err(e) => panic!("round {round}, creator {i}: {e:?}"),
+                }
+            }
+            assert_eq!(winners.len(), 1, "round {round}: winners {winners:?}");
+            let found = store.get(&path).await.unwrap_or_else(|e| panic!("{e}"));
+            let found = found.bytes().await.unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(found, format!("creator {}", winners[0]), "round {round}");
+        }
+        for i in 0..200 {
+            let path = root.clone().join("list").join(format!("{i:03}"));
+            let body = PutPayload::from(format!("{i}"));
+            store
+                .put(&path, body)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(
+                listed(&*store, &root).await.contains(&path),
+                "{path} after its write"
+            );
+            if i % 2 == 0 {
+                store.delete(&path).await.unwrap_or_else(|e| panic!("{e}"));
+                assert!(
+                    !listed(&*store, &root).await.contains(&path),
+                    "{path} after its delete"
+                );
+                let gone = store.get(&path).await;
+                assert!(
+                    matches!(gone, Err(object_store::Error::NotFound { .. })),
+                    "{path} after its delete: {gone:?}"
+                );
+            }
+        }
+    });
+}
+
+async fn listed(store: &dyn ObjectStore, under: &Path) -> BTreeSet<Path> {
+    let found: Result<_, _> = store
+        .list(Some(under))
+        .map_ok(|o| o.location)
+        .try_collect()
+        .await;
+    found.unwrap_or_else(|e| panic!("list {under}: {e}"))
+}
+
+/// T5 on the server: nine restarts in a row, killed at any request, back by up to two checkpoints; then a rescale.
+#[test]
+fn s3_a_killed_and_rescaled_query_restores_each_retained_checkpoint() {
+    let Some(data) = s3::connect() else { return };
+    for store in STORES {
+        let (mut kills, mut back) = (BTreeMap::new(), BTreeSet::new());
+        for seed in 200..204 {
+            let place = Place {
+                objects: Faulty::over(Arc::clone(&data), seed),
+                root: own_root("restarts"),
+                real: true,
+            };
+            let mut query = Query::at(place, store, 40, 4);
+            query.process(3, None);
+            for i in 0..9 {
+                let r = mix((seed << 8) | i);
+                back.insert(query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1)));
+                query.killed_process(3, r, S3_REQUESTS, &mut kills);
+                query.verify_all();
+            }
+            for parts in [2, 9] {
+                query.parts = parts;
+                query.process(3, None);
+                query.verify_all();
+            }
+        }
+        println!("{store}: kills by checkpoints made before {kills:?}, back by {back:?}");
+        let recovering = kills.get(&0).copied().unwrap_or(0);
+        let later: u32 = kills.range(1..).map(|(_, n)| n).sum();
+        assert!(recovering >= 5 && later >= 5, "{store}: kills {kills:?}");
+        assert_eq!(back, BTreeSet::from([0, 1, 2]), "{store}");
+    }
+}
+
+/// Starts that were killed and whose checkpoints were all given up leave no object behind once a later start sweeps.
+#[test]
+fn s3_a_sweep_removes_every_object_of_the_starts_given_up() {
+    let Some(data) = s3::connect() else { return };
+    for store in STORES {
+        let place = Place {
+            objects: Faulty::over(Arc::clone(&data), 1),
+            root: own_root("garbage"),
+            real: true,
+        };
+        let mut query = Query::at(place, store, 40, 4);
+        query.process(3, None);
+        let first = query.checkpoints.clone();
+        let mut kills = BTreeMap::new();
+        for i in 0..6 {
+            query.killed_process(3, mix(i), S3_REQUESTS, &mut kills);
+            query.checkpoints.clone_from(&first);
+        }
+        assert!(kills.values().sum::<u32>() >= 3, "{store}: kills {kills:?}");
+        let before = query.starts_with_objects();
+        assert!(
+            before.len() > 2,
+            "{store}: no garbage to remove, only {before:?}"
+        );
+        query.process(3, None);
+        let last = format!("g{}", query.generation);
+        // The last start may still read files of the first one, which it was restored from.
+        let left = query.starts_with_objects();
+        assert!(
+            left.contains(&last) && left.iter().all(|g| *g == last || g == "g1"),
+            "{store}: objects of {left:?} are left, of {before:?} before the sweep of {last}"
+        );
+        query.verify_all();
     }
 }
