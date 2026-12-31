@@ -32,6 +32,9 @@ FORMATS = ("parquet", "orc", "csv", "json", "xml", "text", "avro", "excel", "pro
 SCHEMA_DDL = "id BIGINT, category STRING, amount DOUBLE, qty INT, day DATE, note STRING"
 COLUMNS = ("id", "category", "amount", "qty", "day", "note")
 
+# ``note`` is one of these and the row's id.
+WORDS = ("alpha", "beta, gamma", 'say "hi"', "<tag> & more", "delta", "ünï")
+
 # One row, computed by each engine over what it read. Integers only (money in cents), so equality is exact.
 SUMMARY_SQL = (
     "count(*)",
@@ -44,10 +47,20 @@ SUMMARY_SQL = (
     "sum(cast(round(amount * 100) AS BIGINT))",
     "count(DISTINCT category)",
     "sum(length(note))",
+    # The content of the strings, and which row holds it: counts and lengths stay when characters are replaced.
+    *(f"sum(CASE WHEN note LIKE '{w} %' THEN cast(id AS BIGINT) ELSE 0 END)" for w in WORDS),
+    # ``category`` is ``c`` and three digits, the first below 5.
+    *(f"sum(CASE WHEN category LIKE 'c{h}__' THEN cast(id AS BIGINT) ELSE 0 END)" for h in range(5)),
     "min(cast(day AS STRING))",
     "max(cast(day AS STRING))",
 )
-TEXT_SUMMARY_SQL = ("count(*)", "sum(length(value))", "min(value)", "max(value)")
+TEXT_SUMMARY_SQL = (
+    "count(*)",
+    "sum(length(value))",
+    "min(value)",
+    "max(value)",
+    *(f"count(CASE WHEN value LIKE '{w} %' THEN 1 END)" for w in WORDS),
+)
 
 
 def summary_exprs(fmt: str) -> tuple[str, ...]:
@@ -65,7 +78,7 @@ def make_table(rows: int, seed: int = 42) -> pa.Table:
     rng = np.random.default_rng(seed)
     ids = np.arange(rows, dtype=np.int64)
     cents = rng.integers(0, 10_000_000, rows)
-    words = np.array(["alpha", "beta, gamma", 'say "hi"', "<tag> & more", "delta", "ünï"])
+    words = np.array(WORDS)
     picks = words[rng.integers(0, len(words), rows)]
     days = rng.integers(0, 3650, rows)
     return pa.table(

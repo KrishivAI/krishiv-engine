@@ -43,6 +43,10 @@ class Chain:
     def exception(self):
         return self.spark.failure
 
+    @property
+    def lastProgress(self):
+        return {"sources": [{"endOffset": "2"}]}
+
     def exceptAll(self, other):
         return SimpleNamespace(count=lambda: self.spark.changed)
 
@@ -58,6 +62,9 @@ class Chain:
                 return Chain(self.spark, self.sql, self.source, unique=True)
             if name == "where":
                 self.spark.selected.append(args[0])
+                if args[0].startswith("id < "):
+                    self.spark.bound = int(args[0].removeprefix("id < "))
+                    return Chain(self.spark, source="produced")
                 return Chain(self.spark, source="altered")
             if name == "parquet":
                 return Chain(self.spark, source="sink")
@@ -88,9 +95,10 @@ class Chain:
 class FakeSpark(Chain):
     """A topic of ``rows`` rows. The sink grows while a query runs, then holds ``rows - lost + again`` of them."""
 
-    def __init__(self, rows=20, lost=0, again=0, changed=0, altered=0, dead=False, failure=None, ends=True):
+    def __init__(self, rows=20, lost=0, again=0, changed=0, altered=0, missing=0, dead=False, failure=None, ends=True):
         self.rows, self.lost, self.again, self.changed, self.altered = rows, lost, again, changed, altered
         self.dead, self.failure, self.ends = dead, failure, ends
+        self.missing, self.bound = missing, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         super().__init__(self)
 
@@ -105,6 +113,8 @@ class FakeSpark(Chain):
         return [found]
 
     def records(self, source):
+        if source == "produced":
+            return self.bound - self.missing
         if source == "altered":
             return self.altered
         if source == "topic":
@@ -176,6 +186,7 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
         (lambda: FakeSpark(lost=1), ["wrong", "wrong", "wrong"]),
         (lambda: FakeSpark(changed=2), ["wrong", "wrong", "wrong"]),  # the same aggregates, other rows
         (lambda: FakeSpark(altered=1), ["ok", "wrong", "wrong"]),  # both sides alike, neither what was to be sent
+        (lambda: FakeSpark(missing=1), ["ok", "wrong", "wrong"]),  # a row lost before the topic
     ],
 )
 def test_a_stream_is_compared_with_its_topic(servers, spark, status):
@@ -294,6 +305,8 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     spark = FakeSpark()
     session = SimpleNamespace(sql=lambda _: SimpleNamespace(collect=lambda: [[1]]))
     target = driver(spark=spark)
+    stopped = []
+    monkeypatch.setattr(spark, "stop", lambda: stopped.append(True), raising=False)
 
     def connect():  # as SparkConnectEngine._session: it keeps what it made
         target.engine.spark = session
@@ -307,6 +320,7 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     assert [c[1] for c in calls[2:]] == ["kill", "start"]
     assert target.engine.spark is session
     assert checked == [True]
+    assert stopped == [True]
 
 
 def test_waiting_gives_up():

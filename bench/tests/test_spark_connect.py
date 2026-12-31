@@ -95,8 +95,10 @@ def test_timed_run_fetches_the_full_result_as_arrow_and_checksums_it(monkeypatch
     assert not same(first, other)
 
 
-def test_cli_passes_the_host_server_options(monkeypatch):
+def test_cli_passes_the_host_server_options(monkeypatch, tmp_path):
     from krishiv_bench import cli
+
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))  # the run takes the bench lock there
 
     got = {}
 

@@ -752,3 +752,22 @@ def test_objects_that_cannot_be_prepared_fail_their_cases_only(monkeypatch):
     cases = io_bench.run_object_cases(drivers, 10, 2, 1)
     assert [c["op"] for c in cases] == list(io_objects.STEPS)
     assert {(c["status"], c["engine"], c["format"]) for c in cases} == {("failed", "duckdb", "2 objects")}
+
+
+@pytest.mark.parametrize(
+    ("fmt", "column", "old", "new"),
+    [("parquet", "category", "c", "x"), ("parquet", "note", "ünï", "uni"), ("text", "value", "ünï", "uni")],
+)
+def test_a_summary_sees_replaced_characters(fmt, column, old, new):
+    table = io_data.make_table(200)
+    if fmt == "text":
+        table = table.select(["note"]).rename_columns(["value"])
+    changed = [v.replace(old, new) for v in table[column].to_pylist()]
+    at = table.column_names.index(column)
+    select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs(fmt))
+    found = []
+    for t in (table, table.set_column(at, column, pa.array(changed))):
+        con = duckdb.connect()
+        con.register("t", t)
+        found.append(con.execute(f"SELECT {select} FROM t").fetchone())
+    assert found[0] != found[1]

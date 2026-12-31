@@ -23,9 +23,9 @@ ABBA_DATASET = {
 }
 
 
-def _shares_spark(a: argparse.Namespace) -> contextlib.AbstractContextManager:
+def _shares_spark(engine: str) -> contextlib.AbstractContextManager:
     """The bench lock for a command that measures the shared Spark container, which ``krishiv-connect-bench`` kills."""
-    if a.engine != "spark-connect":
+    if engine != "spark-connect":
         return contextlib.nullcontext()
     from .abba import bench_lock
 
@@ -516,22 +516,23 @@ def main(argv=None) -> None:
     if a.cmd == "minimize":
         from .minimize import run_minimize
 
-        run_minimize(
-            a.suite,
-            a.query,
-            a.sf,
-            a.dataset,
-            a.reference,
-            a.runner,
-            a.seed_rows,
-            a.max_runs,
-            a.full_data,
-            a.out,
-            pin=not a.no_pin,
-            max_seconds=a.max_seconds,
-            run_timeout=a.run_timeout,
-            spark_remote=a.spark_remote,
-        )
+        with _shares_spark(a.reference):
+            run_minimize(
+                a.suite,
+                a.query,
+                a.sf,
+                a.dataset,
+                a.reference,
+                a.runner,
+                a.seed_rows,
+                a.max_runs,
+                a.full_data,
+                a.out,
+                pin=not a.no_pin,
+                max_seconds=a.max_seconds,
+                run_timeout=a.run_timeout,
+                spark_remote=a.spark_remote,
+            )
         return
     if a.cmd == "micro":
         _run_micro(ap, a)
@@ -727,7 +728,7 @@ def main(argv=None) -> None:
                 "container_data_root": a.spark_data_root or None,
             }
         queries = a.queries.split(",") if a.queries else None
-        with _shares_spark(a):
+        with _shares_spark(a.engine):
             bad = nested_tpch.check(a.engine, a.sf, queries, flat_dataset=a.flat_dataset, engine_kwargs=kw)
         if bad:
             sys.exit("nested answers differ from the flat TPC-H answers:\n" + "\n".join(bad))
@@ -764,7 +765,7 @@ def main(argv=None) -> None:
                 kw["threads"] = a.duckdb_threads
         if is_h2o:
             root, _, gb = h2o_target(ap, a)
-            with _shares_spark(a):
+            with _shares_spark(a.engine):
                 f, failed = h2o.run_h2o(
                     a.engine,
                     a.suite,
@@ -781,7 +782,7 @@ def main(argv=None) -> None:
             if failed:
                 sys.exit(f"{failed} question(s) failed the answer-checksum comparison or errored: see {f}")
             return
-        with _shares_spark(a):
+        with _shares_spark(a.engine):
             f = run_suite(
                 a.engine,
                 a.suite,

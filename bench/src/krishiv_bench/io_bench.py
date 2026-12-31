@@ -309,6 +309,22 @@ class PolarsDriver(Driver):
                 .alias("cents"),
                 pl.col("category").n_unique().alias("categories"),
                 pl.col("note").str.len_chars().sum().alias("chars"),
+                *(
+                    pl.when(pl.col("note").str.starts_with(f"{w} "))
+                    .then(pl.col("id"))
+                    .otherwise(0)
+                    .sum()
+                    .alias(f"w{i}")
+                    for i, w in enumerate(io_data.WORDS)
+                ),
+                *(
+                    pl.when(pl.col("category").str.starts_with(f"c{h}") & (pl.col("category").str.len_chars() == 4))
+                    .then(pl.col("id"))
+                    .otherwise(0)
+                    .sum()
+                    .alias(f"c{h}")
+                    for h in range(5)
+                ),
                 day.min().alias("first"),
                 day.max().alias("last"),
             )
@@ -697,7 +713,10 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"no {fmt} input: {_failed(e)['error']}", file=sys.stderr, flush=True)
         iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
         if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
-            io_tables.make_bucket()
+            try:
+                io_tables.make_bucket()
+            except Exception as e:  # no object storage: its cases fail, the local ones run
+                print(f"no bucket: {_failed(e)['error']}", file=sys.stderr, flush=True)
         drivers: list[Driver] = []
         started: dict[str, Any] = {}
         try:

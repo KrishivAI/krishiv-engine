@@ -10,8 +10,8 @@ connector an engine cannot reach from a Spark Connect session is ``not measured`
 reads while rows arrive at a fixed rate and takes, per row, the time from its send (the Kafka record's timestamp) to
 the modification of the file that holds it; ``recovery`` kills the server during such a stream, restarts the query
 from its checkpoint and takes the time from the kill to the first new file. The files of a stream are compared with
-what the topic holds, whose rows must be what their ids give: ``delay`` wants each row once, ``recovery`` allows a
-row twice and none lost or changed.
+what the topic holds, whose rows must be what their ids give and which must hold every row of the producer's
+completed batches: ``delay`` wants each row once, ``recovery`` allows a row twice and none lost or changed.
 """
 
 from __future__ import annotations
@@ -176,6 +176,13 @@ def altered(rows: Any) -> int:
     return rows.where(f"id IS NULL OR id < 0 OR {name} OR {amount}").count()
 
 
+def produced(query: Any, rate: int) -> int:
+    """The rows of the producer's completed batches, all of which Kafka acknowledged: the offset of a ``rate``
+    source counts seconds."""
+    progress = query.lastProgress
+    return int(progress["sources"][0]["endOffset"]) * rate if progress else 0
+
+
 def finish(query: Any, seconds: float = 600) -> None:
     """Waits for a query that ends on its own."""
     if not query.awaitTermination(seconds):
@@ -232,7 +239,7 @@ def kill_and_restart(driver: SparkDriver) -> float:
     subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True)
     killed = time.time()  # the clock of the files' modification times
     subprocess.run(["docker", "start", name], check=True, capture_output=True)
-    driver.engine.spark = None
+    old, driver.engine.spark = driver.engine.spark, None
 
     def up() -> bool:
         try:
@@ -242,6 +249,8 @@ def kill_and_restart(driver: SparkDriver) -> float:
             return False
 
     wait_for(up, 600, "the server did not come back", pause=1)
+    with contextlib.suppress(Exception):
+        old.stop()  # or PySpark keeps the dead session as its default, which getOrCreate hands out
     if proc := getattr(driver.engine, "_p", None):
         proc.check()  # the restarted server is another process: measure that one
     return killed
@@ -309,6 +318,7 @@ def stream_case(
         wait_for(new_file, 600, "no new output")
         time.sleep(seconds)
         check_running(queries)
+    completed = produced(queries[0], rate)
     for query in queries:
         query.stop()
     spark = driver.engine.spark
@@ -321,6 +331,8 @@ def stream_case(
     # as many records as the topic, and as many as different rows.
     once = op == "recovery" or answer[0] == want[0] == answer[1]
     ok = want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
+    # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
+    ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
         extra |= delays(spark, sink)

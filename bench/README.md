@@ -1087,4 +1087,5 @@ docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/doc
 - Not measured, with the reason in the report: JDBC and Kafka (no streaming over Spark Connect) on
   `krishiv-connect`, and the other connectors no Spark Connect session reaches.
 - The run holds `$KRISHIV_DATA/.bench.lock`: `recovery` kills the shared Spark container. `krishiv-bench run` and
-  `nested-check` with `--engine spark-connect` take it too, as do the other benchmarks that use it.
+  `nested-check` with `--engine spark-connect` take it too, as do `minimize --reference spark-connect` and the other
+  benchmarks that use it. The lock is in one data root: runs that share the Spark container must share `$KRISHIV_DATA`.
