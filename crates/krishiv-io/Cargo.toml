@@ -20,12 +20,14 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
+image.workspace = true
 async-trait.workspace = true
 # Measures a Brotli Parquet page before its declared size is trusted (thrift_guard).
 brotli-decompressor.workspace = true
 bytes.workspace = true
 # The Excel reader (`src/excel/`).
 calamine.workspace = true
+rust_xlsxwriter.workspace = true
 cfb.workspace = true
 zip.workspace = true
 bzip2.workspace = true
@@ -100,6 +102,8 @@ loom.workspace = true
 # inside the dependency and binary-size budgets. Without it, cloud URLs fail
 # with `KRISHIV_UNSUPPORTED_FEATURE`.
 cloud = ["krishiv-store/cloud"]
+# `hdfs://` in embedded sessions (ADR 0080), via `krishiv-store/hdfs`.
+hdfs = ["cloud", "krishiv-store/hdfs"]
 
 # The emulator round-trips need the cloud builders.
 [[test]]

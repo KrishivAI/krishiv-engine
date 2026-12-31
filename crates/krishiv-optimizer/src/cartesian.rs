@@ -117,10 +117,10 @@ fn without_contradictions(root: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             },
             _ => return Ok::<_, Infallible>(p),
         };
-        Ok(Arc::new(LogicalPlan {
-            node,
-            origin: p.origin,
-        }))
+        // A clone keeps what the plan holds alive (`LogicalPlan::keeping`).
+        let mut replaced = (*p).clone();
+        replaced.node = node;
+        Ok(Arc::new(replaced))
     });
     match out {
         Ok(v) => v,
