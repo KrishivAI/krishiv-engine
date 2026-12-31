@@ -913,6 +913,18 @@ impl Loop<'_> {
         check_ingest_streams(m, added).map_err(End::Error)
     }
 
+    /// The sink's newest commit in `m` must be of this write's lineage
+    /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
+    /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
+    fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        self.validation
+            .admit_writer(m, self.ids.branch, &self.table.name())
+            .map_err(End::Error)
+    }
+
     /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only
     /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
     /// write as unknown, an append too, and before any conflict check (a conflict would tell the
@@ -936,18 +948,6 @@ impl Loop<'_> {
             text(base),
             text(head)
         )))
-    }
-
-    /// The sink's newest commit in `m` must be of this write's lineage
-    /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
-    /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
-    fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
-        if m.uuid().to_string() != self.s0_uuid {
-            return Ok(());
-        }
-        self.validation
-            .admit_writer(m, self.ids.branch, &self.table.name())
-            .map_err(End::Error)
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.

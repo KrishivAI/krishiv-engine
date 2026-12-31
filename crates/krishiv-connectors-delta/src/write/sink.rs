@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`DeltaWriteSink`] and [`NewDeltaTable`] (see the parent module).
 
-use std::collections::{BTreeMap, HashMap};
+mod settle;
+
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -11,7 +13,7 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::SchemaRef;
 use delta_kernel::SnapshotRef;
 use delta_kernel::committer::FileSystemCommitter;
-use delta_kernel::expressions::{ColumnName, Expression as KExpr, Predicate as Pred, PredicateRef};
+use delta_kernel::expressions::{ColumnName, PredicateRef};
 use delta_kernel::schema::StructType;
 use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::transaction::create_table::{
@@ -44,6 +46,7 @@ pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::committer::DeltaCommitter;
 pub(crate) use super::committer::checkpoint_if_due;
 use super::dml::RowLevelPlan;
+use super::empty_schema;
 use super::evolve::Evolution;
 use super::exact::ExactCheck;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
@@ -53,7 +56,7 @@ use super::replace::{Replace, ReplaceKind, ReplaceWritten, commit_replace, plan_
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use crate::clustering::{self, Clause};
 use crate::commit::replace::ReplaceState;
-use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves};
+use crate::commit::{RetryLimits, StagedCommit, StagedRemoves};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
@@ -428,6 +431,15 @@ pub(crate) fn writer(
     request: &WriteRequest,
     limits: RetryLimits,
 ) -> Result<Arc<dyn Sink>, KrishivError> {
+    Ok(Arc::new(sink_of(table, request, limits)?))
+}
+
+/// [`writer`]'s sink.
+pub(super) fn sink_of(
+    table: &DeltaTable,
+    request: &WriteRequest,
+    limits: RetryLimits,
+) -> Result<DeltaWriteSink, KrishivError> {
     capabilities().check(&request.mode, &request.table_name)?;
     let name = table.name().to_owned();
     let snapshot = table.snapshot();
@@ -495,7 +507,7 @@ pub(crate) fn writer(
     if options.merge_schema {
         options.evolution = Evolution::of(snapshot, &request.table_name, &request.input_schema)?;
     }
-    Ok(Arc::new(DeltaWriteSink {
+    Ok(DeltaWriteSink {
         target: Target::Existing(table.clone()),
         mode,
         write_id: write_id(request)?,
@@ -509,7 +521,7 @@ pub(crate) fn writer(
         files: file_limits(&request.options)?,
         options,
         outcome: WriteOutcomeCell::default(),
-    }))
+    })
 }
 
 /// `DELTA_CANNOT_MODIFY_APPEND_ONLY` when `table` is append-only (`delta.appendOnly`), as
@@ -751,10 +763,33 @@ impl WriteGlobal {
                         ),
                     })
                     .await??;
+                if matches!(planned, Planned::Ready { .. }) {
+                    self.check_columns()?;
+                }
                 Ok(Arc::new(planned))
             })
             .await
             .cloned()
+    }
+
+    /// Refuses the columns no data file can hold ([`super::empty_schema`]), also when no row
+    /// comes. A row-level change is refused by the first file it opens.
+    fn check_columns(&self) -> Result<(), KrishivError> {
+        if matches!(self.mode, Mode::RowLevel(_)) {
+            return Ok(());
+        }
+        match &self.target {
+            Target::Existing(table) => {
+                let evolution = self.options.evolution.as_ref();
+                let schema =
+                    evolution.map_or_else(|| table.snapshot().schema(), |e| Arc::clone(&e.schema));
+                empty_schema::check_write(&schema, &table.partition_columns())
+            }
+            Target::Create(new) => empty_schema::check_write(&new.schema, &new.partition_columns),
+            Target::Replace(rep) => {
+                empty_schema::check_write(&rep.new.schema, &rep.new.partition_columns)
+            }
+        }
     }
 }
 
@@ -1372,7 +1407,8 @@ fn plan_existing(
 }
 
 /// The files' plan of a write on `snapshot` (also the MV sink's, `crate::mv`): one kernel
-/// transaction gives the write state and the stats schema.
+/// transaction gives the write state and the stats schema, on a table whose protocol the kernel
+/// refuses too (`plannable`).
 pub(crate) fn snapshot_plan(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
@@ -1383,7 +1419,7 @@ pub(crate) fn snapshot_plan(
     evolution: Option<&Evolution>,
 ) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let builder = Arc::clone(snapshot).update_table(
+    let builder = crate::commit::plannable(name, snapshot)?.update_table(
         UpdateTableOperation::Write,
         format!("krishiv {}", env!("CARGO_PKG_VERSION")),
         true,
@@ -1394,9 +1430,12 @@ pub(crate) fn snapshot_plan(
     // The session fills every column a statement omits with its default before the rows reach
     // the writer (`CURRENT_DEFAULT`, D5), so the files hold every column.
     txn.ack_column_defaults();
-    let state = txn.write_state().map_err(|err| kernel(&err))?;
-    let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let schema = evolution.map_or_else(|| snapshot.schema(), |v| Arc::clone(&v.schema));
+    let state = match empty_schema::check_file(&schema, &partition_columns) {
+        Ok(()) => Ok(txn.write_state().map_err(|err| kernel(&err))?),
+        Err(refused) => Err(refused),
+    };
+    let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let tight = snapshot
         .table_configuration()
         .protocol()
@@ -1502,7 +1541,10 @@ pub(super) fn ready(
 ) -> Result<Planned, KrishivError> {
     let name = new.name.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let state = txn.write_state().map_err(|err| kernel(&err))?;
+    let state = match empty_schema::check_file(&new.schema, &new.partition_columns) {
+        Ok(()) => Ok(txn.write_state().map_err(|err| kernel(&err))?),
+        Err(refused) => Err(refused),
+    };
     let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let tight = new
         .properties
@@ -1633,147 +1675,10 @@ impl DeltaWriteSink {
                 }
             };
         }
-        let engine = &g.engine;
-        let name = table.name().to_owned();
-        let snapshot = Arc::clone(table.snapshot());
-        let partitions = table.partition_columns();
-        let predicate: Option<Option<PredicateRef>> = match &self.mode {
-            Mode::RowLevel(_) | Mode::Stage(..) => {
-                return Err(Failure::NotCommitted(internal("a row-level mode")));
-            }
-            Mode::Append => None,
-            Mode::Truncate => Some(None),
-            Mode::Filter(pred, _) => Some(Some(Arc::clone(pred))),
-            Mode::Dynamic if written.partition_values.is_empty() => None,
-            Mode::Dynamic => Some(Some(Arc::new(written_partitions(&partitions, &written)))),
-        };
-        let (removes, removed_files, removed_bytes) = match predicate {
-            None => (Vec::new(), 0, 0),
-            Some(predicate) => {
-                let (s, n) = (Arc::clone(&snapshot), name.clone());
-                engine
-                    .delta_blocking(move |e| scan_removes(e, &s, &n, &partitions, predicate))
-                    .await
-                    .and_then(|r| r)
-                    .map_err(Failure::NotCommitted)?
-            }
-        };
-        let mut read_set = ReadSet::default();
-        match &self.mode {
-            Mode::Append => read_set.whole_table = self.reads_target,
-            // Truncate and dynamic overwrite remove what they find anywhere in the table.
-            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) | Mode::Stage(..) => {
-                read_set.whole_table = true;
-            }
-            Mode::Filter(pred, _) => {
-                read_set.predicates.push(Arc::clone(pred));
-                read_set.whole_table = self.reads_target;
-            }
-        }
-        let mut parameters = vec![
-            (
-                "mode".to_owned(),
-                Some(
-                    if self.mode.removes() {
-                        "Overwrite"
-                    } else {
-                        "Append"
-                    }
-                    .to_owned(),
-                ),
-            ),
-            ("partitionBy".to_owned(), Some("[]".to_owned())),
-        ];
-        match &self.mode {
-            Mode::Dynamic => {
-                parameters.push((
-                    "isDynamicPartitionOverwrite".to_owned(),
-                    Some("true".to_owned()),
-                ));
-            }
-            Mode::Filter(_, text) => parameters.push(("predicate".to_owned(), Some(text.clone()))),
-            _ => {}
-        }
-        if self.options.merge_schema {
-            parameters.push(("canMergeSchema".to_owned(), Some("true".to_owned())));
-        }
-        let mut metrics = vec![
-            ("numFiles".to_owned(), Some(written.files.to_string())),
-            ("numOutputRows".to_owned(), Some(written.rows.to_string())),
-            ("numOutputBytes".to_owned(), Some(written.bytes.to_string())),
-        ];
-        if self.mode.removes() {
-            metrics.push((
-                "numRemovedFiles".to_owned(),
-                Some(removed_files.to_string()),
-            ));
-            metrics.push((
-                "numRemovedBytes".to_owned(),
-                Some(removed_bytes.to_string()),
-            ));
-        }
-        if matches!(self.mode, Mode::Filter(..)) {
-            // delta-spark's `replaceWhere` metrics (`tests/fixtures/delta-4.4.1/WRITES.json`):
-            // a partition filter copies no rows and writes no change files.
-            metrics.push(("numCopiedRows".to_owned(), Some("0".to_owned())));
-            metrics.push(("numAddedChangeFiles".to_owned(), Some("0".to_owned())));
-        }
-        // An append or a dynamic overwrite that wrote no file commits nothing: delta-spark 4.4.1
-        // writes no version for them (an empty `INSERT INTO`, one reading its own target, a
-        // DataFrame append, a dynamic `INSERT OVERWRITE`; probe
-        // `ops/reports/2026-11-18-o2-empty-append.md` in krishiv-internal), and the kernel refuses
-        // a blind append without files. A truncate or `replaceWhere` still commits its removes.
-        // An append that adds a column still commits its metadata (delta-spark 4.4.1 writes one
-        // version with `metaData` and no `add`).
-        let adds_column = matches!(self.mode, Mode::Append)
-            && self.options.evolution.as_ref().is_some_and(|e| {
-                use crate::commit::actions::SchemaOp::{AddColumn, AddColumnAt};
-                e.ops
-                    .iter()
-                    .any(|op| matches!(op, AddColumn(_) | AddColumnAt { .. }))
-            });
-        if matches!(self.mode, Mode::Append | Mode::Dynamic)
-            && written.adds.is_empty()
-            && !adds_column
-        {
-            g.release_writers();
-            if !self.ingest_marks.is_empty() {
-                // A caller that took this for a commit would move its stream past rows that a
-                // resuming client then sends again.
-                return Err(Failure::NotCommitted(internal(
-                    "a push-ingest write without rows has no commit to hold its mark",
-                )));
-            }
-            self.outcome.set(outcome::skipped(snapshot.version()));
-            return Ok(());
-        }
-        let written_paths = written.paths.clone();
-        let staged = StagedCommit {
-            table: name.clone(),
-            write_id: self.write_id.clone(),
-            idempotency_key: self.idempotency_key.clone(),
-            ingest_marks: self.ingest_marks.clone(),
-            operation: CommitOperation::Write,
-            operation_parameters: parameters,
-            operation_metrics: metrics,
-            adds: written.adds,
-            removes,
-            dv_updates: Vec::new(),
-            dv_descriptors: HashMap::new(),
-            read_set,
-            user_metadata: self.options.user_metadata.clone(),
-            sink: None,
-            actions: crate::commit::actions::TableActions {
-                schema_ops: self
-                    .options
-                    .evolution
-                    .as_ref()
-                    .map(|e| e.ops.clone())
-                    .unwrap_or_default(),
-                ..Default::default()
-            },
-        };
-        self.commit_staged(g, table, staged, written_paths)
+        let message = self
+            .message(table, written)
+            .map_err(Failure::NotCommitted)?;
+        self.settle(&g.engine, table, vec![message], || g.release_writers())
             .await
             .map(|_| ())
     }
@@ -1790,8 +1695,7 @@ impl DeltaWriteSink {
     ) -> Result<bool, Failure> {
         let committer = DeltaCommitter::new(&g.engine, table.name(), table.snapshot(), self.limits);
         let files = FileCounts::of(&staged);
-        // A prepared part carries no push-ingest marks: such a commit is made here, whole.
-        if staged.actions.changes_table() || !staged.ingest_marks.is_empty() {
+        if staged.actions.changes_table() {
             let mut held = orphans;
             held.extend(g.release_writers());
             let committed = committer
@@ -1817,38 +1721,7 @@ impl DeltaWriteSink {
     }
 }
 
-/// `OR` over the written partitions of `AND` over the partition columns of `col <=> value`.
-fn written_partitions(partitions: &[String], written: &Written) -> Pred {
-    Pred::or_from(written.partition_values.iter().map(|values| {
-        Pred::and_from(partitions.iter().zip(values).map(|(p, v)| {
-            Pred::not(Pred::distinct(
-                KExpr::column([p.as_str()]),
-                KExpr::literal(v.clone()),
-            ))
-        }))
-    }))
-}
-
-/// The live files an overwrite removes, as scan rows, with their count and bytes: every file
-/// for a truncate (`None`), else the files whose partition values satisfy `predicate`.
-///
-/// The kernel's scan selects a superset (a skipping filter it cannot build keeps every file),
-/// so each selected file's partition values are checked again exactly, as delta-spark filters
-/// its candidates (`WriteIntoDelta.scala:397-418`, `txn.filterFiles`): only TRUE removes. A
-/// partition value that does not parse or a predicate that does not evaluate refuses the
-/// overwrite rather than removing too much.
-fn scan_removes(
-    e: &DeltaEngine,
-    snapshot: &SnapshotRef,
-    name: &str,
-    partitions: &[String],
-    predicate: Option<PredicateRef>,
-) -> Result<(Vec<StagedRemoves>, u64, u64), KrishivError> {
-    let exact = predicate.clone();
-    select_removes(e, snapshot, name, partitions, predicate, exact.as_ref())
-}
-
-/// [`scan_removes`] with the kernel's scan given `scan` (which may select more) and each
+/// [`settle::scan_removes`] with the kernel's scan given `scan` (which may select more) and each
 /// selected file checked against `exact`.
 pub(crate) fn select_removes(
     e: &DeltaEngine,
