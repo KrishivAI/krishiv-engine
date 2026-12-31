@@ -899,9 +899,10 @@ async fn grouped_delete_ranges_keep_their_place_among_puts() {
     assert_eq!(keys, vec![key(3, "new")]);
 }
 
-/// No compactor, so that only the test's own reads reach the store.
-fn no_compactor(s: &mut Settings) {
+/// No compactor and no poll of the manifest, so that only the test's own reads reach the store.
+fn no_background_reads(s: &mut Settings) {
     s.compactor_options = None;
+    s.manifest_poll_interval = std::time::Duration::from_secs(3_600);
 }
 
 fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
@@ -910,7 +911,7 @@ fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
-    .with_tuning(no_compactor)
+    .with_tuning(no_background_reads)
 }
 
 /// A backend with an empty block cache and a handle on it that holds eight rows of each of 40 key groups, large enough
