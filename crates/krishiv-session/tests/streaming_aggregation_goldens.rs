@@ -6,7 +6,7 @@
 #![expect(
     clippy::unwrap_used,
     clippy::unwrap_in_result,
-    clippy::expect_used,
+    clippy::panic,
     reason = "test code"
 )]
 
