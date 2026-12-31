@@ -29,8 +29,7 @@ use krishiv_exec::{
     ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, Scheduler, WorkloadClass,
 };
 use krishiv_io::{
-    DirectoryWrite, IoScheduler, SaveMode, StoreId, StoreRegistry, is_spark_file_source,
-    parse_object_url,
+    DirectoryWrite, IoScheduler, SaveMode, StoreId, is_spark_file_source, parse_object_url,
 };
 use krishiv_memory::{MemoryPool, RelationStore, SpillConfig, SpillManager, SpillScope};
 use krishiv_plan::analyzer::QueryContext as PlanQueryContext;
@@ -1148,14 +1147,6 @@ impl Session {
             .with_principal(Arc::clone(&self.state.principal))
     }
 
-    /// A store registry reading with this session's credential scope (E15).
-    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
-        Arc::new(
-            krishiv_io::query_registry(Arc::clone(config), &self.state.io)
-                .with_cache_scope(self.credential_scope()),
-        )
-    }
-
     /// The analysis inputs of one query.
     pub(crate) fn query_env(&self) -> QueryEnv {
         // Before any analysis loads a table: a fill is refused if an
@@ -1449,6 +1440,7 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
+        let plan = &crate::read_files_call::rewrite_calls(plan)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1494,6 +1486,9 @@ impl Session {
                 file_format: Some(&file_format),
             }),
         )?;
+        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
