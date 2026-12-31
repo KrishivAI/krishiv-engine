@@ -153,10 +153,11 @@ fn the_join_order_stays_with_the_state() {
 }
 
 /// The cheapest order joins the two small tables first, on an inequality no refresh can maintain: the view keeps the
-/// written order instead of being recomputed.
+/// written order instead of being recomputed. The view reads no other column of `d` and `e`: a wider one makes
+/// `s` with `e` the cheapest first join, which a refresh can run.
 #[test]
 fn an_order_no_refresh_can_run_leaves_the_written_one() {
-    let query = "SELECT s.v, d.name, e.zone FROM s JOIN d ON s.k = d.k \
+    let query = "SELECT s.v FROM s JOIN d ON s.k = d.k \
                  JOIN e ON s.v = e.zone AND d.k < e.zone";
     let w = World::new();
     w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
