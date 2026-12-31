@@ -195,6 +195,8 @@ pub use sessions::Transport;
 pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_format, register_surface};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 
