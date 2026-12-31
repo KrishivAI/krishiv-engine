@@ -80,7 +80,6 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `future_rows.rs` the guard against event times too far in the future; `tally.rs` the counts it shares with late rows
 - `delivery.rs` the delivery mode
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
-- `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
 - `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
 - `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key

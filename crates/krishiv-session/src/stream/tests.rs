@@ -540,10 +540,10 @@ fn a_query_keeps_one_progress_fewer_than_the_limit() {
                     1_000,
                     Some(7),
                     None,
-                    super::SourceProgress {
+                    vec![super::SourceProgress {
                         description: "source".to_owned(),
                         num_input_rows: 3,
-                    },
+                    }],
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,
@@ -574,10 +574,10 @@ fn the_newest_progress_reports_are_kept() {
                     1_000,
                     Some(7),
                     None,
-                    super::SourceProgress {
+                    vec![super::SourceProgress {
                         description: "source".to_owned(),
                         num_input_rows: 3,
-                    },
+                    }],
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,

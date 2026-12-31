@@ -27,7 +27,9 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
-use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::local::{
+    LocalCancel, LocalInput, LocalIo, LocalOutput, LocalQuery, LocalStart, ManifestFacts,
+};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
@@ -133,8 +135,8 @@ pub struct QueryRun {
     pub sink_id: SinkId,
     /// Spark's trigger as given.
     pub trigger: StreamTrigger,
-    /// The source as the driver reports it.
-    pub source: SourceFacts,
+    /// The sources as the driver reports them, in plan order.
+    pub sources: Vec<SourceFacts>,
     /// How much one epoch reads.
     pub limit: ReadLimit,
     /// The number of tasks.
@@ -165,7 +167,7 @@ impl std::fmt::Debug for QueryRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QueryRun")
             .field("trigger", &self.trigger)
-            .field("source", &self.source.name)
+            .field("sources", &names(&self.sources))
             .field("root", &self.root)
             .finish_non_exhaustive()
     }
@@ -198,10 +200,11 @@ pub async fn run_query<C: RunState + Sync>(
         run.trigger,
         StreamTrigger::Once | StreamTrigger::AvailableNow
     );
-    if bounded && run.lowered.source().refuses_bounded_triggers() {
+    let mut sources = run.lowered.sources().iter().zip(&run.sources);
+    if bounded && let Some((_, refuses)) = sources.find(|(s, _)| s.refuses_bounded_triggers()) {
         return Err(unsupported(&format!(
             "Trigger.AvailableNow or Trigger.Once with the source {}, whose messages are still at the broker when the query starts",
-            run.source.name
+            refuses.name
         )));
     }
     let writer = WriterId::random();
@@ -279,14 +282,15 @@ async fn run_generation(
             kept.checkpointed, kept.configured
         ));
     }
-    // The source was built, with its id, before the start read the checkpoint.
-    if !matches!(started.sources.as_slice(), [s] if s.id == run.source.id) {
+    // The sources were built, with their ids, before the start read the checkpoint.
+    let built = run.sources.iter().map(|s| s.id);
+    if !started.sources.iter().map(|s| s.id).eq(built) {
         return Err(unsupported(
             "a source whose id is not its place in the plan",
         ));
     }
     if let Some(manifest) = restored {
-        check_source(run, manifest, env).await?;
+        check_run_sources(run, manifest, env).await?;
     }
     if started.failed_starts.warn() {
         env.warn(&format!(
@@ -355,7 +359,11 @@ async fn run_generation(
         .collect();
     let mut task_sources = BTreeMap::new();
     let mut aligned_tasks = Vec::new();
+    let mut inner_tasks = BTreeSet::new();
     for task in &tasks {
+        if matches!(task.output, LocalOutput::Exchange(_)) {
+            inner_tasks.insert(task.ctx.task);
+        }
         match &task.input {
             LocalInput::Source(source) => {
                 task_sources.insert(task.ctx.task, *source);
@@ -364,7 +372,7 @@ async fn run_generation(
         }
     }
     let mut io = LocalQuery {
-        sources: vec![Arc::clone(run.lowered.source())],
+        sources: run.lowered.sources().to_vec(),
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
         tasks,
@@ -440,6 +448,7 @@ async fn run_generation(
         )
         .with_profile(profile.kind())
         .with_no_data_epochs(no_data_epochs)
+        .with_inner_tasks(inner_tasks)
         .with_retention(retention(log, &settings).await?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
@@ -492,8 +501,7 @@ async fn run_epochs(
         return Ok(DriveEnd::Cancelled);
     }
     let driver = DriverConf::from_settings(settings)?;
-    let sources = std::slice::from_ref(&run.source);
-    let end = drive(profile, driver, sources, epochs, env).await?;
+    let end = drive(profile, driver, &run.sources, epochs, env).await?;
     // A stop has closed the group itself, and its loop takes no more calls.
     let closed = match end {
         DriveEnd::Cancelled => false,
@@ -779,15 +787,21 @@ pub(crate) async fn retention(
     Ok(Retention::new(min_epochs_to_retain(settings)?, found))
 }
 
+fn names(sources: &[SourceFacts]) -> Vec<&str> {
+    sources.iter().map(|s| s.name.as_str()).collect()
+}
+
 /// Refuses a restart on a source that holds other data than the checkpoint's; with
 /// `failOnDataLoss=false` it warns instead.
-async fn check_source(
+async fn check_run_sources(
     run: &QueryRun,
     manifest: &Manifest,
     env: &dyn DriverEnv,
 ) -> Result<(), KrishivError> {
-    let source = Arc::clone(run.lowered.source());
-    let facts = [recovery::SourceFacts::read(source, run.source.name.clone()).await?];
+    let mut facts = Vec::with_capacity(run.sources.len());
+    for (source, named) in run.lowered.sources().iter().zip(&run.sources) {
+        facts.push(recovery::SourceFacts::read(Arc::clone(source), named.name.clone()).await?);
+    }
     check_sources(&facts, manifest)?;
     if let Some(warning) = source_warning(&facts, manifest)? {
         env.warn(&warning);

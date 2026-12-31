@@ -7,26 +7,26 @@ use super::{
     Comparison, Conjunct, JoinInputs, JoinSide, SignedTerm, StateCleanup, TimeTerm, state_cleanup,
     state_value_watermark, watermark_bound,
 };
-use crate::output_mode::JoinKind;
+use crate::{AttrId, JoinKind};
 
 const SEC: i64 = 1_000_000;
 
 /// `lt`: the left event-time column, with the watermark.
 const LT: TimeTerm = TimeTerm::Column {
     side: JoinSide::Left,
-    id: 1,
+    id: AttrId(1),
     watermark: true,
 };
 /// `rt`: the right event-time column, with the watermark.
 const RT: TimeTerm = TimeTerm::Column {
     side: JoinSide::Right,
-    id: 2,
+    id: AttrId(2),
     watermark: true,
 };
 /// Spark's `_common_expr` for `CAST(lt AS LONG)` under `BETWEEN`: a left column without the watermark.
 const LT_COMMON: TimeTerm = TimeTerm::Column {
     side: JoinSide::Left,
-    id: 3,
+    id: AttrId(3),
     watermark: false,
 };
 
@@ -331,7 +331,7 @@ fn unsolvable_conjuncts_give_no_bound() {
     // Two columns of the state side.
     let lt2 = TimeTerm::Column {
         side: JoinSide::Left,
-        id: 9,
+        id: AttrId(9),
         watermark: true,
     };
     assert_eq!(

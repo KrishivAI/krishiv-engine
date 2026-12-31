@@ -128,10 +128,23 @@ pub(crate) fn lowered(
     source: Arc<dyn StreamSource>,
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
+    lowered_over(root, vec![source], columns)
+}
+
+/// `root` over `sources`, one for each of its leaves, which read their `columns`.
+pub(crate) fn lowered_over(
+    root: PhysNode,
+    sources: Vec<Arc<dyn StreamSource>>,
+    columns: Vec<usize>,
+) -> Result<LoweredQuery, KrishivError> {
+    let mut sources = sources.into_iter();
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
     lower(&plan(root), &worker, OutputMode::Append, |leaf| {
         assert_eq!(leaf.output.len(), 1);
-        Ok(SourceBinding { source, columns })
+        Ok(SourceBinding {
+            source: sources.next().expect("a source for each leaf"),
+            columns: columns.clone(),
+        })
     })
 }
 

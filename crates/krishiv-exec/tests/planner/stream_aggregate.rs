@@ -22,7 +22,15 @@ fn planned(sql: &str) -> Result<PhysNode, KrishivError> {
 
 /// The physical plan of the analyzed `query` with its tables read as streams.
 pub(crate) fn planned_stream(env: &Env, query: &Plan) -> Result<PhysNode, KrishivError> {
-    let query = Arc::clone(query.root())
+    let query = Plan::try_new(as_stream(query)).unwrap();
+    let optimized = krishiv_optimizer::optimize_stream(&query).unwrap();
+    let plan = DefaultPlanner.plan(&optimized, &env.cx())?;
+    Ok(plan.root().clone())
+}
+
+/// The analyzed `query` with its tables read as streams.
+pub(crate) fn as_stream(query: &Plan) -> Arc<LogicalPlan> {
+    Arc::clone(query.root())
         .transform_up(&mut |p: Arc<LogicalPlan>| {
             let PlanNode::Scan(scan) = &p.node else {
                 return Ok::<_, Infallible>(p);
@@ -34,10 +42,7 @@ pub(crate) fn planned_stream(env: &Env, query: &Plan) -> Result<PhysNode, Krishi
                 },
             ))))
         })
-        .unwrap();
-    let optimized = krishiv_optimizer::optimize_stream(&Plan::try_new(query).unwrap()).unwrap();
-    let plan = DefaultPlanner.plan(&optimized, &env.cx())?;
-    Ok(plan.root().clone())
+        .unwrap()
 }
 
 /// The streaming aggregates under `node`, the top one first.

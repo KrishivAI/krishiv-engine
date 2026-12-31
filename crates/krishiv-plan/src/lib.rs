@@ -147,6 +147,7 @@ mod expr;
 mod fingerprint;
 pub mod function;
 pub mod ivm;
+pub mod join_bounds;
 mod literal;
 mod local;
 mod origin;

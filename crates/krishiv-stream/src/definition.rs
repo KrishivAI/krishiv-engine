@@ -22,6 +22,8 @@ use krishiv_types::stream::SourceId;
 
 use crate::plan_check::OperatorHashes;
 
+mod join;
+
 /// What a stage's rows are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Definition {

@@ -7,7 +7,6 @@ use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{Expr, LogicalPlan};
 use krishiv_types::DataType;
 
-use super::aggregate::next_stream_operator;
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
 use crate::error::Result;
 use crate::physical::{
@@ -38,7 +37,8 @@ impl Planner<'_> {
             ));
         }
         let planned = self.plan(input)?;
-        let operator_id = next_stream_operator(&planned.node)
+        let operator_id = self
+            .next_stream_operator(&planned.node)
             .ok_or_else(|| internal("a stream deduplication over rows that are no stream"))?;
         let position = |id| planned.layout.iter().position(|l| *l == id);
 

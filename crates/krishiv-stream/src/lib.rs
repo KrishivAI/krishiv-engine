@@ -31,7 +31,6 @@ pub mod guarantee;
 pub mod ivm;
 mod ivm_state;
 pub mod join;
-pub mod join_bounds;
 pub mod join_key_first;
 pub mod key_load;
 pub mod late;

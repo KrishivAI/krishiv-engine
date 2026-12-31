@@ -171,6 +171,26 @@ pub fn expired_buckets(group: KeyGroup, expired_us: i64) -> (Bytes, Bytes) {
     (window_bound(group, i64::MIN), window_bound(group, end))
 }
 
+/// What a side's state says about its rows that found a match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchedRows {
+    /// Nothing: a matched row looks like any other.
+    Unmarked,
+    /// Each has a marker next to it, so that the side's rows without a match can be told apart.
+    Marked,
+    /// They are not kept.
+    Dropped,
+}
+
+impl MatchedRows {
+    /// Whether a join that keeps matched rows as `self` can go on from state that keeps them as `stored`. Without
+    /// markers, a matched row would be returned again as one without a match.
+    #[must_use]
+    pub fn goes_on_from(self, stored: Self) -> bool {
+        self == stored || (self, stored) == (Self::Unmarked, Self::Marked)
+    }
+}
+
 /// What a key group's state was written with, per side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JoinMeta {
@@ -178,6 +198,8 @@ pub struct JoinMeta {
     pub buckets: Buckets,
     /// The state watermark up to which rows were evicted.
     pub evicted_us: i64,
+    /// How the side's matched rows are kept.
+    pub matched: MatchedRows,
 }
 
 impl JoinMeta {
@@ -200,10 +222,15 @@ impl JoinMeta {
             Buckets::WindowEnd => 0,
             Buckets::Width(width) => width,
         };
-        let mut value = Vec::with_capacity(17);
+        let mut value = Vec::with_capacity(18);
         value.push(META_V1);
         value.extend_from_slice(&width.to_be_bytes());
         value.extend_from_slice(&self.evicted_us.to_be_bytes());
+        value.push(match self.matched {
+            MatchedRows::Unmarked => 0,
+            MatchedRows::Marked => 1,
+            MatchedRows::Dropped => 2,
+        });
         Bytes::from(value)
     }
 
@@ -219,9 +246,16 @@ impl JoinMeta {
             width if width > 0 => Buckets::Width(width),
             _ => return None,
         };
+        let (evicted_us, rest) = rest.split_first_chunk::<8>()?;
         Some(Self {
             buckets,
-            evicted_us: i64::from_be_bytes(rest.try_into().ok()?),
+            evicted_us: i64::from_be_bytes(*evicted_us),
+            matched: match rest {
+                [0] => MatchedRows::Unmarked,
+                [1] => MatchedRows::Marked,
+                [2] => MatchedRows::Dropped,
+                _ => return None,
+            },
         })
     }
 }

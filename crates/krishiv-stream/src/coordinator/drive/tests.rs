@@ -196,6 +196,7 @@ impl EpochRunner for Script {
         EpochRows {
             rows_in: 2,
             rows_out: 1,
+            ..EpochRows::default()
         }
     }
 
@@ -340,6 +341,7 @@ fn t3_idle_ticks_sleep_the_polling_delay_and_report_progress_every_interval() {
         [EpochRows {
             rows_in: 2,
             rows_out: 1,
+            ..EpochRows::default()
         }]
     );
 }

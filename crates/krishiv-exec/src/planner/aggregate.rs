@@ -37,23 +37,16 @@ use crate::physical::{
     aggregate_spec, merge_of,
 };
 
-/// The id of a stateful operator above `input` when it reads a stream, else
-/// `None`: one above the greatest id below it, from 1 (0 is the serving-index
-/// slot of an incremental view).
-pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
-    let mut greatest = 0;
-    let mut streaming = false;
+/// Whether `input` reads a stream.
+pub(super) fn reads_stream(input: &PhysNode) -> bool {
     let mut pending = vec![input];
     while let Some(node) = pending.pop() {
-        match node {
-            PhysNode::StreamSource(_) => streaming = true,
-            PhysNode::StreamIncAggregate(a) => greatest = greatest.max(a.operator_id.0),
-            PhysNode::StreamDedup(d) => greatest = greatest.max(d.operator_id.0),
-            _ => {}
+        if matches!(node, PhysNode::StreamSource(_)) {
+            return true;
         }
         pending.extend(node.children());
     }
-    streaming.then(|| OperatorId(greatest + 1))
+    false
 }
 
 /// One aggregate call of the output expressions.
@@ -69,6 +62,16 @@ struct Call {
 }
 
 impl Planner<'_> {
+    /// The id of a stateful operator above `input` when it reads a stream, else `None`. Operators are numbered from 1
+    /// in the order they are planned, so from the source up and a join's left input first (0 is the serving-index slot
+    /// of an incremental view).
+    pub(super) fn next_stream_operator(&mut self, input: &PhysNode) -> Option<OperatorId> {
+        reads_stream(input).then(|| {
+            self.stream_operators += 1;
+            OperatorId(self.stream_operators)
+        })
+    }
+
     pub(crate) fn aggregate(
         &mut self,
         input: Planned,
@@ -196,7 +199,7 @@ impl Planner<'_> {
         // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
         // candidate only; the scan proves its key ranges at run time.
         // A streaming aggregate has none: it reads no file ranges.
-        let stream_id = next_stream_operator(&input.node);
+        let stream_id = self.next_stream_operator(&input.node);
         let sorted_key = match stream_id {
             Some(_) => None,
             None => self.sorted_runs_candidate(&input, &single),

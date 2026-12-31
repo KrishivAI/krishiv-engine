@@ -320,3 +320,57 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
     expected.extend(unmatched.map(|k| (k, NONE)));
     assert_eq!(rows, expected);
 }
+
+/// Why a new task over the state of `run`'s checkpoint does not start.
+async fn refused(run: &mut Run, mut spec: SymmetricJoinSpec) -> String {
+    spec.restore = run.checkpoint().await;
+    let op = SymmetricJoin::new(spec).expect("a join");
+    error(op.local_state(&context(None)).await)
+}
+
+/// The rows an inner join kept have no marker, so an outer join would return the matched ones again.
+#[tokio::test]
+async fn a_join_that_needs_the_matched_rows_does_not_start_without_them() {
+    use StreamJoinType::{FullOuter, Inner, LeftOuter, LeftSemi, RightOuter};
+    for (first, second) in [
+        (Inner, LeftOuter),
+        (Inner, RightOuter),
+        (Inner, FullOuter),
+        (Inner, LeftSemi),
+        (LeftOuter, FullOuter),
+        (LeftOuter, RightOuter),
+        (LeftOuter, LeftSemi),
+        (LeftSemi, Inner),
+        (LeftSemi, LeftOuter),
+    ] {
+        let backend = Arc::new(MemoryBackend::new());
+        let mut run = Run::new(join(first, &backend, 1)).await;
+        run.begin(NO_WATERMARK).await;
+        run.push(Left, &batch(&[row(1, 1, 10)])).await;
+        let error = refused(&mut run, join(second, &backend, 1)).await;
+        assert!(
+            error.contains("another join type"),
+            "{first:?} {second:?}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_inner_join_goes_on_from_an_outer_one_and_not_back() {
+    let backend = Arc::new(MemoryBackend::new());
+    let spec = |how| join(how, &backend, 1);
+    let mut run = Run::new(spec(StreamJoinType::LeftOuter)).await;
+    run.begin(NO_WATERMARK).await;
+    run.push(Left, &batch(&[row(1, 1, 10), row(1, 4, 11)]))
+        .await;
+    let first = batch(&[row(1, 3, 20)]);
+    assert_eq!(run.push(Right, &first).await, [(10, 20)]);
+
+    let mut run = restored(&mut run, spec(StreamJoinType::Inner)).await;
+    run.begin(NO_WATERMARK).await;
+    let second = batch(&[row(1, 5, 21)]);
+    assert_eq!(run.push(Right, &second).await, [(10, 21), (11, 21)]);
+    // The match of this run left no marker.
+    let error = refused(&mut run, spec(StreamJoinType::LeftOuter)).await;
+    assert!(error.contains("another join type"), "{error}");
+}

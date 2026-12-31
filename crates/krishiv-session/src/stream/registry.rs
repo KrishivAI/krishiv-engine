@@ -211,7 +211,7 @@ impl Launch {
         timestamp_ms: i64,
         duration_ms: Option<i64>,
         previous_timestamp_ms: Option<i64>,
-        source: SourceProgress,
+        sources: Vec<SourceProgress>,
         sink: SinkProgress,
     ) {
         self.0.report(StreamingQueryProgress {
@@ -222,7 +222,7 @@ impl Launch {
             batch_id,
             batch_duration_ms: duration_ms.unwrap_or(0),
             previous_timestamp_ms,
-            sources: vec![source],
+            sources,
             sink,
         });
         if let Some(took) = duration_ms {

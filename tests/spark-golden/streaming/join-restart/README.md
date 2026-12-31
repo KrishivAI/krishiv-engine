@@ -14,5 +14,10 @@ What the run shows:
 - **These changes run on the old state without an error**: left or full outer to inner, a wider or narrower interval, an
   added residual, another key column of the same type, a plain key condition to an interval, and the sides exchanged.
 
+Why the first group stops: a side's stored value is its input columns and then `matched BooleanType true`, and Spark
+compares it with the new plan's. Most of these changes alter only whether the side's time column may be NULL (`lt` or
+`rt` goes from `false` to `true`, because the plan no longer filters its NULLs out). Left semi also drops `rv`, which
+no longer reaches the join, and the added or removed column changes the columns themselves.
+
 Limits: `control-inner-interval_long_key` fails in its first step, so it is no control. All values that meet under the
 residual are equal, so `*-interval_residual` returns no row after the change and shows only that the query runs.

@@ -746,7 +746,9 @@ fn a_join_that_cannot_run_is_refused() {
     assert!(
         refusal(&|s| s.left.keys[0].data_type = DataType::Timestamp).contains("differ in type")
     );
-    assert!(refusal(&|s| s.bounds.left = SideBound::None).contains("not supported yet"));
+    assert!(
+        refusal(&|s| s.bounds.left = SideBound::None).contains("without a time bound on both ends")
+    );
     for left in [true, false] {
         let one_watermark = refusal(&|s| {
             let side = if left { &mut s.left } else { &mut s.right };

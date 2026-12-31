@@ -2,6 +2,7 @@
 //! Whole runs of a stateless query over an object-store checkpoint: a first run, a restart, a
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
+mod join;
 mod stateful;
 mod watermark;
 
@@ -80,6 +81,16 @@ impl DriverEnv for Env {
     fn info(&self, _message: &str) {}
 }
 
+/// What a driver says of the memory source `id`.
+fn memory_facts(id: u32) -> SourceFacts {
+    SourceFacts {
+        id: SourceId(id),
+        name: "memory".to_owned(),
+        supports_available_now: true,
+        read_limit: None,
+    }
+}
+
 /// One checkpoint and one source, kept across the runs of a test.
 struct Query {
     source: Arc<MemorySource>,
@@ -103,12 +114,7 @@ impl Query {
             sink,
             sink_id: sink_id(),
             trigger,
-            source: SourceFacts {
-                id: SourceId(0),
-                name: "memory".to_owned(),
-                supports_available_now: true,
-                read_limit: None,
-            },
+            sources: vec![memory_facts(0)],
             limit: ReadLimit::SourceDefault,
             parallelism: 2,
             settings: BTreeMap::new(),

@@ -255,7 +255,7 @@ fn unbounded(mut spec: SymmetricJoinSpec, bounds: [Option<SideBound>; 2]) -> Sym
 fn assert_refused(golden: &Value, how: Replay) {
     let refused = error(SymmetricJoin::new(spec(golden, how.bucket_us)));
     assert!(
-        refused.contains("not supported yet"),
+        refused.contains("without a time bound on both ends"),
         "{}: {refused}",
         golden["id"]
     );

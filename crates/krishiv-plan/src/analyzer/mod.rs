@@ -143,6 +143,7 @@ mod resolve;
 mod row_policy;
 mod setops;
 mod sqlfn;
+mod stream_join;
 mod streaming;
 mod subquery;
 mod subquery_cte;

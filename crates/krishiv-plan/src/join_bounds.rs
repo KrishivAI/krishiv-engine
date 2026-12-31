@@ -7,14 +7,13 @@
 //! (`sql/core/.../stateful/join/StreamingSymmetricHashJoinHelper.scala`) and the watermark-range test of
 //! `UnsupportedOperationChecker.checkForStreamStreamJoinWatermark`.
 //!
-//! The input is a summary of a join condition, built by the analyzer (S15) as the output-mode check's
-//! [`ShapeNode`](crate::output_mode::ShapeNode) is: the conjuncts that compare times, each side a sum of
-//! signed [`TimeTerm`]s (`rt - INTERVAL 5 SECONDS` is a sum). Spark reads two forms of the condition, so S15
-//! builds two summaries:
+//! The input is a summary of a join condition: the conjuncts that compare times, each side a sum of signed
+//! [`TimeTerm`]s (`rt - INTERVAL 5 SECONDS` is a sum). Spark reads two forms of the condition:
 //! - [`watermark_bound`] takes the **analyzed** condition, as Spark's checker runs on the analyzed plan:
 //!   `x BETWEEN a AND b` is still a [`Conjunct::Between`] there (`Between` is `RuntimeReplaceable`, replaced
 //!   only by the optimizer), solved on `x` itself, so `CAST(lt AS LONG) BETWEEN CAST(rt AS LONG) - 5 AND ...`
-//!   bounds both sides (the `interval_cast_long` cells of the goldens' support matrix).
+//!   bounds both sides (the `interval_cast_long` cells of the goldens' support matrix). The streaming check of the
+//!   analyzer builds this summary (`analyzer/stream_join.rs`).
 //! - [`state_cleanup`] takes the **optimized** condition, as the physical join does: `ReplaceExpressions` has
 //!   rewritten `x BETWEEN a AND b` into `a <= x AND x <= b`, with a non-column `x` moved into a derived column
 //!   that carries no watermark, which is why that condition evicts only one side's state.
@@ -26,7 +25,7 @@
 //!   non-strict comparison, and the smallest over the conjuncts;
 //! - otherwise the side's state never expires.
 
-use crate::output_mode::JoinKind;
+use crate::{AttrId, JoinKind};
 
 /// A side of a join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,8 +55,8 @@ pub enum TimeTerm {
     Column {
         /// The input the column belongs to.
         side: JoinSide,
-        /// An id unique among the columns of the condition.
-        id: u32,
+        /// The column.
+        id: AttrId,
         /// The column carries the watermark.
         watermark: bool,
     },
@@ -257,7 +256,7 @@ fn solve_less_than(
     state: JoinSide,
     event_watermark_ms: i64,
 ) -> Option<i64> {
-    let mut columns: Vec<(JoinSide, u32)> = Vec::new();
+    let mut columns: Vec<(JoinSide, AttrId)> = Vec::new();
     for t in lhs.iter().chain(rhs) {
         if let TimeTerm::Column { side, id, .. } = t.term
             && !columns.contains(&(side, id))
@@ -350,8 +349,8 @@ pub fn state_cleanup(
 
 /// Whether a stream-stream join of `kind` can expire the state it must keep, as Spark's
 /// `checkForStreamStreamJoinWatermark` decides: a watermark in the join keys, or a value bound on the
-/// preserved side (either side for a full outer join). Inner and cross joins need none; this is the
-/// `watermark_bound` of [`ShapeNode::Join`](crate::output_mode::ShapeNode::Join).
+/// preserved side (either side for a full outer join). Inner and cross joins need none, and
+/// the other kinds are not joins of two streams.
 #[must_use]
 pub fn watermark_bound(kind: JoinKind, conjuncts: &[Conjunct], inputs: &JoinInputs) -> bool {
     if inputs.watermark_key.is_some() {
@@ -361,9 +360,14 @@ pub fn watermark_bound(kind: JoinKind, conjuncts: &[Conjunct], inputs: &JoinInpu
     let bounded = |side| state_value_watermark(conjuncts, inputs, side, 1_000_000).is_some();
     match kind {
         JoinKind::Inner | JoinKind::Cross => true,
-        JoinKind::LeftOuter | JoinKind::LeftSemi | JoinKind::LeftAnti => bounded(JoinSide::Left),
+        JoinKind::LeftOuter | JoinKind::LeftSemi => bounded(JoinSide::Left),
         JoinKind::RightOuter => bounded(JoinSide::Right),
         JoinKind::FullOuter => bounded(JoinSide::Left) || bounded(JoinSide::Right),
+        JoinKind::LeftAnti
+        | JoinKind::Existence(_)
+        | JoinKind::Single
+        | JoinKind::LateralInner
+        | JoinKind::LateralLeft => false,
     }
 }
 

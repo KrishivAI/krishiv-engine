@@ -16,7 +16,7 @@ use krishiv_types::ArrayType;
 use super::*;
 use crate::lower::tests::leaf;
 
-fn source(names: &[&str], nullable: bool) -> Definition {
+pub(super) fn source(names: &[&str], nullable: bool) -> Definition {
     let fields: Vec<_> = (names.iter())
         .map(|n| Field::new(*n, ArrowType::Int64, nullable))
         .collect();
@@ -32,7 +32,7 @@ fn column(id: u64) -> Expr {
     })))
 }
 
-fn greater(id: u64, than: i64) -> Arc<Expr> {
+pub(super) fn greater(id: u64, than: i64) -> Arc<Expr> {
     let args = vec![
         Arc::new(column(id)),
         Arc::new(Expr::new(ExprNode::Literal(Literal::Long(than)))),

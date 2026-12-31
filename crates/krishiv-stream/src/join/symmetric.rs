@@ -15,7 +15,9 @@ use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array};
 use arrow_schema::{FieldRef, Schema, SchemaRef};
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_common::error::{
+    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivUnsupportedFeature,
+};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::physical::StreamJoinType;
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
@@ -30,7 +32,7 @@ use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
 
 use super::bounds::{JoinSide, JoinStateBounds, SideBound, state_watermark};
 use super::layout::{
-    Buckets, JoinMeta, NULL_TIME, RowKey, expired_buckets, marker_key, probe_scan,
+    Buckets, JoinMeta, MatchedRows, NULL_TIME, RowKey, expired_buckets, marker_key, probe_scan,
 };
 use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;
@@ -46,7 +48,45 @@ use outer::{Eviction, preserves};
 
 /// Reads see the newest committed epoch; what came after it is in the overlay.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
-const META: &str = "join_meta";
+/// The state that holds a [`JoinMeta`] per side and key group.
+pub(crate) const META: &str = "join_meta";
+
+/// The state that holds the rows of `side`, whose keys `encoder` writes.
+pub(crate) fn rows_state(encoder: &NormKeyEncoder, side: JoinSide) -> String {
+    encoder.state_name(match side {
+        JoinSide::Left => "left_rows",
+        JoinSide::Right => "right_rows",
+    })
+}
+
+/// The columns of a pair: the left ones, then the right ones, nullable where the join returns the other side's rows
+/// without a match.
+fn joined_schema(join: StreamJoinType, left: &SchemaRef, right: &SchemaRef) -> SchemaRef {
+    let sides = [(JoinSide::Left, left), (JoinSide::Right, right)];
+    let fields = sides.into_iter().flat_map(|(side, schema)| {
+        let nulls = preserves(join, side.other());
+        schema.fields().iter().map(move |field| {
+            if nulls && !field.is_nullable() {
+                Arc::new(field.as_ref().clone().with_nullable(true))
+            } else {
+                Arc::clone(field)
+            }
+        })
+    });
+    Arc::new(Schema::new(fields.collect::<Vec<FieldRef>>()))
+}
+
+/// The columns a join of `left` and `right` returns.
+pub(crate) fn output_schema(
+    join: StreamJoinType,
+    left: &SchemaRef,
+    right: &SchemaRef,
+) -> SchemaRef {
+    match join {
+        StreamJoinType::LeftSemi => Arc::clone(left),
+        _ => joined_schema(join, left, right),
+    }
+}
 
 /// What a [`SymmetricJoin`] joins and where it keeps its rows.
 #[derive(Debug)]
@@ -222,7 +262,8 @@ impl SymmetricJoin {
     /// Checks the spec and builds the operator.
     ///
     /// # Errors
-    /// An internal error when the sides do not fit together or the join needs a state layout that is not built.
+    /// An internal error when the sides do not fit together. `KRISHIV_UNSUPPORTED_FEATURE` when the join has no time bound
+    /// on both ends: it needs a state layout that is not built.
     pub fn new(spec: SymmetricJoinSpec) -> Result<Self> {
         let types = spec.left.key_types();
         if types != spec.right.key_types() {
@@ -259,36 +300,16 @@ impl SymmetricJoin {
                 width(spec.bucket_us, Buckets::for_interval(interval))?
             }
             _ => {
-                return Err(internal(
-                    "a stream join without a time bound on both ends is not supported yet",
-                ));
+                return Err(KrishivUnsupportedFeature {
+                    feature: "a stream join without a time bound on both ends".to_owned(),
+                }
+                .into());
             }
         };
-        let fields = [JoinSide::Left, JoinSide::Right]
-            .into_iter()
-            .flat_map(|side| {
-                let spec = match side {
-                    JoinSide::Left => &spec.left,
-                    JoinSide::Right => &spec.right,
-                };
-                spec.schema.fields().iter().map(move |field| (side, field))
-            });
-        let fields: Vec<FieldRef> = fields
-            .map(|(side, field)| {
-                if preserves(spec.join_type, side.other()) && !field.is_nullable() {
-                    Arc::new(field.as_ref().clone().with_nullable(true))
-                } else {
-                    Arc::clone(field)
-                }
-            })
-            .collect();
-        let joined = Arc::new(Schema::new(fields));
+        let (left, right) = (&spec.left.schema, &spec.right.schema);
         Ok(Self {
-            schema: match spec.join_type {
-                StreamJoinType::LeftSemi => Arc::clone(&spec.left.schema),
-                _ => Arc::clone(&joined),
-            },
-            joined,
+            schema: output_schema(spec.join_type, left, right),
+            joined: joined_schema(spec.join_type, left, right),
             encoder: NormKeyEncoder::new(&types)?,
             buckets,
             spec,
@@ -312,10 +333,18 @@ impl SymmetricJoin {
     }
 
     fn state_name(&self, side: JoinSide) -> String {
-        self.encoder.state_name(match side {
-            JoinSide::Left => "left_rows",
-            JoinSide::Right => "right_rows",
-        })
+        rows_state(&self.encoder, side)
+    }
+
+    /// How the join keeps the matched rows of `side`.
+    fn matched_rows(&self, side: JoinSide) -> MatchedRows {
+        if self.returned_at_match(side) {
+            MatchedRows::Dropped
+        } else if preserves(self.spec.join_type, side) {
+            MatchedRows::Marked
+        } else {
+            MatchedRows::Unmarked
+        }
     }
 
     async fn open(
@@ -388,10 +417,12 @@ impl SymmetricJoin {
             .open(ctx, &self.state_name(side), &ctx.key_groups)
             .await?;
         let mut meta = BTreeMap::new();
+        let matched = self.matched_rows(side);
         if self.spec.restore.is_empty() {
             let new = JoinMeta {
                 buckets: self.buckets,
                 evicted_us: i64::MIN,
+                matched,
             };
             for &group in owned {
                 store.put(JoinMeta::key(group, side), new.encode());
@@ -408,11 +439,25 @@ impl SymmetricJoin {
                     matches!(m.buckets, Buckets::WindowEnd)
                         == matches!(self.buckets, Buckets::WindowEnd)
                 });
-                let stored = stored.ok_or_else(|| {
+                let mut stored = stored.ok_or_else(|| {
                     corrupt(format!(
                         "the join's layout record of key group {group:?} is missing or unreadable"
                     ))
                 })?;
+                if !matched.goes_on_from(stored.matched) {
+                    return Err(KrishivUnsupportedFeature {
+                        feature: format!(
+                            "restarting a stream join as another join type whose {side:?} rows without a match \
+                             cannot be told from the checkpoint's state"
+                        ),
+                    }
+                    .into());
+                }
+                // Rows this run adds have no marker, so a later run must not take the state for a marked one.
+                if stored.matched != matched {
+                    stored.matched = matched;
+                    store.put(JoinMeta::key(group, side), stored.encode());
+                }
                 meta.insert(group, stored);
             }
         }

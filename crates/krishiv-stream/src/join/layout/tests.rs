@@ -40,16 +40,24 @@ fn meta_bytes() {
     let meta = JoinMeta {
         buckets: Buckets::Width(1_000),
         evicted_us: -2,
+        matched: MatchedRows::Marked,
     };
     let mut want = vec![1, 0, 0, 0, 0, 0, 0, 0x03, 0xe8];
-    want.extend([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]);
+    want.extend([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 1]);
     assert_eq!(meta.encode(), want);
     assert_eq!(JoinMeta::decode(&want), Some(meta));
     let window = JoinMeta {
         buckets: Buckets::WindowEnd,
         evicted_us: 7,
+        matched: MatchedRows::Dropped,
     };
     assert_eq!(JoinMeta::decode(&window.encode()), Some(window));
+    let unmarked = JoinMeta {
+        matched: MatchedRows::Unmarked,
+        ..window
+    };
+    assert_eq!(JoinMeta::decode(&unmarked.encode()), Some(unmarked));
+    assert_eq!(JoinMeta::decode(&want[..17]), None);
     want[0] = 2;
     assert_eq!(JoinMeta::decode(&want), None);
     assert_eq!(JoinMeta::decode(&[]), None);

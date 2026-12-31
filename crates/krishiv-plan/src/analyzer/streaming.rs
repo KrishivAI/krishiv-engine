@@ -12,11 +12,6 @@
 //!
 //! Passing says that the query is one Spark would start, not that this version can run it: the lowering refuses at
 //! `start()` what it has no operator for.
-//!
-//! Known differences:
-//!
-//! - An outer or semi join of two streams is always refused, as Spark refuses it without `withWatermark`: the join
-//!   rules do not read the watermark yet.
 
 use std::fmt;
 use std::sync::Arc;
@@ -31,11 +26,12 @@ use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
 use super::AnalysisError;
 use super::bind::unsupported;
 use super::exprs::{builtin_name, pretty};
+use super::stream_join;
 use crate::event_time::EventTimes;
 use crate::walk::{Node, PtrMap, visit_distinct};
 use crate::{
-    BoundColumn, Expr, ExprNode, Grouping, JoinKind, LogicalPlan, Origin, PlanNode, ReadSource,
-    ResolvedExpr, Scan, SetOperation, StreamScan, WindowSpecRef,
+    BoundColumn, Expr, ExprNode, Grouping, JoinCondition, JoinKind, LogicalPlan, Origin, PlanNode,
+    ReadSource, ResolvedExpr, Scan, SetOperation, StreamScan, WindowSpecRef,
 };
 
 /// How a streaming query writes its result to the sink (Spark's `OutputMode`).
@@ -364,9 +360,19 @@ impl<'a> Facts<'a> {
                  approx_count_distinct() instead."
             }
             PlanNode::Join {
-                left, right, kind, ..
+                left,
+                right,
+                kind,
+                condition,
+                ..
             } => {
-                return match join_refusal(*kind, self.streams(left), self.streams(right), mode) {
+                let on = match condition {
+                    JoinCondition::On(on) => Some(&**on),
+                    _ => None,
+                };
+                let bounded = || stream_join::bounded(root, (left, right), *kind, on);
+                let sides = (self.streams(left), self.streams(right));
+                return match join_refusal(*kind, sides, mode, bounded) {
                     Some(msg) => Err(refused(msg, p.origin)),
                     None => Ok(()),
                 };
@@ -522,7 +528,13 @@ fn has_event_time(root: &LogicalPlan, p: &LogicalPlan) -> bool {
 }
 
 /// Spark's rules for a join, in Spark's order: the output mode of a join of two streams, then the join type.
-fn join_refusal(kind: JoinKind, left: bool, right: bool, mode: OutputMode) -> Option<String> {
+/// `bounded` is whether a watermark bounds the rows an outer or semi join of two streams keeps.
+fn join_refusal(
+    kind: JoinKind,
+    (left, right): (bool, bool),
+    mode: OutputMode,
+    bounded: impl FnOnce() -> bool,
+) -> Option<String> {
     let name = match kind {
         JoinKind::Inner => "Inner",
         JoinKind::Cross => "Cross",
@@ -556,8 +568,7 @@ fn join_refusal(kind: JoinKind, left: bool, right: bool, mode: OutputMode) -> Op
                  in Append and Update output modes"
             ));
         }
-        if outer || kind == JoinKind::LeftSemi {
-            // There is no watermark in the plan yet, so none can be in the keys.
+        if (outer || kind == JoinKind::LeftSemi) && !bounded() {
             return Some(format!(
                 "Stream-stream {name} join between two streaming DataFrame/Datasets is not supported without a \
                  watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
@@ -800,7 +811,7 @@ fn has_distinct_call(e: &Expr) -> bool {
 }
 
 /// Whether `wanted` picks `root` or an expression inside it; subquery plans are not searched.
-fn any_expr(root: &Expr, wanted: &dyn Fn(&Expr) -> bool) -> bool {
+pub(super) fn any_expr(root: &Expr, wanted: &dyn Fn(&Expr) -> bool) -> bool {
     let mut seen = crate::walk::PtrSet::default();
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
