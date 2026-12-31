@@ -335,6 +335,8 @@ MemberRun.downstream: bool
 MemberRun.error_class: str | None
 MemberRun.member: str
 MemberRun.refresh_id: str | None
+MemberRun.refresh_kind: str | None
+MemberRun.refresh_reasons: list[str]
 MemberRun.status: str
 Pipeline.@property def name(self) -> str
 Pipeline.@property def storage(self) -> str

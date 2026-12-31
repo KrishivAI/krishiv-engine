@@ -665,6 +665,10 @@ class MemberRun:
     member: str
     status: str
     refresh_id: str | None
+    #: What the refresh was: ``initial``, ``incremental`` or ``full``; ``None`` when the run's record does not say.
+    refresh_kind: str | None
+    #: Why, when it was not a first or an ordinary refresh, for example ``full_refresh_requested``.
+    refresh_reasons: list[str]
     error_class: str | None
     #: Not one of the datasets asked for: the run updated it because it reads one of them, or because an
     #: earlier run left it behind.
