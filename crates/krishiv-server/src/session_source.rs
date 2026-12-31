@@ -537,6 +537,8 @@ fn table_name(table: SystemTable) -> &'static str {
         SystemTable::ResourceGroups => "resource_groups",
         SystemTable::PartitionAdvice => "partition_advice",
         SystemTable::Streams => "streams",
+        SystemTable::MaterializedViews => "materialized_views",
+        SystemTable::MvRefreshes => "mv_refreshes",
     }
 }
 
@@ -1224,7 +1226,9 @@ impl UiSource for ProfilesSource {
                 | SystemTable::Sessions
                 | SystemTable::ResourceGroups
                 | SystemTable::PartitionAdvice
-                | SystemTable::Streams => Vec::new(),
+                | SystemTable::Streams
+                | SystemTable::MaterializedViews
+                | SystemTable::MvRefreshes => Vec::new(),
             })
         })
     }

@@ -166,6 +166,17 @@ impl UiSource for Fake {
                     {"table_name": "spark_catalog.default.ev", "rank": 2, "column_name": "c", "table_queries": 120,
                      "column_queries": 20, "partitions": 3, "pruned_fraction": 0.6667}
                 ])),
+                SystemTable::MaterializedViews => rows(json!([
+                    {"name": "c.s.daily", "state": "fresh", "sources": ["c.s.orders"], "row_count": 3,
+                     "owner_only": "not a column of the page"},
+                    {"name": "c.s.top", "state": "stale", "sources": ["c.s.daily"]},
+                    {"name": "c.s.zz", "state": "failed", "sources": ["c.s.daily"], "error_class": "X"},
+                ])),
+                SystemTable::MvRefreshes => rows(json!([
+                    {"mv_name": "c.s.daily", "refresh_id": "r1", "started_at": 1},
+                    {"mv_name": "c.s.top", "refresh_id": "other", "started_at": 3},
+                    {"mv_name": "c.s.daily", "refresh_id": "r2", "started_at": 2},
+                ])),
                 SystemTable::Streams => rows(json!([
                     {"stream_id": "st-old", "name": "clicks", "principal": "ann", "state": "stopped",
                      "started_at": 10, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0},
@@ -322,11 +333,46 @@ async fn get(addr: std::net::SocketAddr, path: &str) -> Value {
 }
 
 #[tokio::test]
+async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
+    let (addr, _) = start(false).await;
+    let list = get(addr, "/api/internal/mvs").await;
+    let names: Vec<&str> = list["mvs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["c.s.zz", "c.s.daily", "c.s.top"]);
+    assert_eq!(list["truncated"], false);
+    assert!(list["mvs"][1].get("owner_only").is_none());
+
+    let view = get(addr, "/api/internal/mvs/c.s.daily").await;
+    assert_eq!(view["row_count"], 3);
+    assert_eq!(view["downstream"], json!(["c.s.top", "c.s.zz"]));
+
+    let history = get(addr, "/api/internal/mvs/c.s.daily/refreshes").await;
+    assert_eq!(history["refreshes"].as_array().unwrap().len(), 2);
+    assert_eq!(history["refreshes"][0]["refresh_id"], "r2");
+
+    for path in [
+        "/api/internal/mvs/c.s.nope",
+        "/api/internal/mvs/c.s.nope/refreshes",
+    ] {
+        let (status, _, body) = request(addr, "GET", path, true).await;
+        assert_eq!(status, 404, "{path}: {body}");
+        assert_eq!(body["error"], "no_such_view");
+    }
+}
+
+#[tokio::test]
 async fn every_internal_endpoint_needs_the_token() {
     let (addr, _) = start(false).await;
     for path in [
         "/api/internal/health",
         "/api/internal/queries",
+        "/api/internal/mvs",
+        "/api/internal/mvs/c.s.daily",
+        "/api/internal/mvs/c.s.daily/refreshes",
         "/api/internal/history",
         "/api/internal/events",
         "/api/internal/sessions",

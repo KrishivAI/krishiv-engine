@@ -83,6 +83,10 @@ pub enum SystemTable {
     PartitionAdvice,
     /// `system.streams`: the streaming queries of the runtime with their lag, checkpoint and state metrics.
     Streams,
+    /// `system.materialized_views` (P4-T051b).
+    MaterializedViews,
+    /// `system.mv_refreshes`.
+    MvRefreshes,
 }
 
 /// A source failed to read a table or act on a query. Carries the engine's Spark error class and SQLSTATE
@@ -397,6 +401,12 @@ pub fn router_with_ui_policy(
         .route(
             "/api/internal/streams/{id}",
             get(crate::streams::stream_detail),
+        )
+        .route("/api/internal/mvs", get(crate::mvs::mvs))
+        .route("/api/internal/mvs/{name}", get(crate::mvs::mv_detail))
+        .route(
+            "/api/internal/mvs/{name}/refreshes",
+            get(crate::mvs::mv_refreshes),
         )
         .route("/api/internal/advice", get(crate::advice::advice))
         .route("/api/internal/events", get(events))

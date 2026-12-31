@@ -23,6 +23,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/workload.rs` the server console's Sessions and Workload pages
 - `src/advice.rs` the server console's Advisor page
 - `src/udf_workers.rs` the Resources page's Python UDF workers
+- `src/mvs.rs` the console's materialized view pages: `/api/internal/mvs`, `/mvs/{name}` and its refreshes, from the
+  two MV system tables (which views a caller sees is theirs to decide)
 - `src/streams.rs` the console's Streams page: `GET /api/internal/streams`
 - `src/embed.rs` embedding the UI: `EmbedPolicy`, `parse_origins`, `validate_theme`
 - `src/admin.rs` `krishiv server`'s admin endpoints

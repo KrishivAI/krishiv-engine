@@ -7,7 +7,7 @@ description: "Watch streaming queries: the system.streams table, the krishiv_str
 > **Experimental.** The Python wheel and builds with `--features streaming` run streaming queries; the released
 > `krishiv server` is built without them, so its `system.streams` is empty. So far a running query reports its state,
 > its error, the time of its last progress and its epoch latency. The other measured values below (freshness, lag,
-> checkpoints, backpressure, state size, late rows, backfill and `state_hint`) are not filled yet.
+> checkpoints, input rate, backpressure, state size, late rows, backfill and `state_hint`) are not filled yet.
 
 There are two views of the same numbers:
 
