@@ -8,10 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use krishiv_common::error::{InternalError, KrishivError, KrishivStateSlotsExhausted};
+use bytes::{BufMut, Bytes, BytesMut};
+use krishiv_common::error::{
+    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivStateSlotsExhausted,
+};
+use krishiv_state::key::window_bound;
 use krishiv_state::{
-    Restore, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots,
-    StateSnapshot, ValueSchemaId,
+    KeyGroup, Restore, SCHEMA_ID_BYTES, StateBackend, StateHandle, StateNamespace, StateOperatorId,
+    StateSlot, StateSlots, StateSnapshot, ValueSchemaId, put_schema_id, take_schema_id,
 };
 use krishiv_types::stream::EpochId;
 
@@ -27,6 +31,47 @@ pub struct StatePlace {
     pub slot: StateSlot,
     /// The schema id its values are written with.
     pub value_schema: ValueSchemaId,
+}
+
+/// The first byte of a value that never expires (the header of a value with a TTL starts with another).
+const NO_TTL: u8 = 0x00;
+
+impl StatePlace {
+    /// Starts a value that never expires and has `len` bytes of its own: the flag and the schema id.
+    pub(crate) fn start_value(self, len: usize) -> BytesMut {
+        let mut value = BytesMut::with_capacity(1 + SCHEMA_ID_BYTES + len);
+        value.put_u8(NO_TTL);
+        put_schema_id(self.value_schema, &mut value);
+        value
+    }
+
+    /// The bytes after the flag and the schema id of `value`, which [`Self::start_value`] started.
+    ///
+    /// # Errors
+    /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` for another first byte or schema id.
+    pub(crate) fn read_value(self, value: &[u8]) -> Result<&[u8], KrishivError> {
+        let Some((&NO_TTL, rest)) = value.split_first() else {
+            return Err(
+                KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(
+                    InternalError {
+                        message: "a state value does not start as one without a TTL".to_owned(),
+                    }
+                    .into(),
+                ),
+            );
+        };
+        Ok(take_schema_id(rest, &[self.value_schema])?.1)
+    }
+
+    /// The half-open key range of the state's windowed keys in `group` with times up to `expired_us`.
+    /// Keys without a time (`i64::MAX`) never expire.
+    pub(crate) fn expired(self, group: KeyGroup, expired_us: i64) -> (Bytes, Bytes) {
+        let end = expired_us.saturating_add(1);
+        (
+            window_bound(group, self.slot, i64::MIN),
+            window_bound(group, self.slot, end),
+        )
+    }
 }
 
 /// The states of one operator in its instances.
@@ -101,12 +146,23 @@ pub struct RestoreFrom {
     pub snapshots: Vec<StateSnapshot>,
 }
 
+#[cfg(any(test, feature = "test-store"))]
+impl RestoreFrom {
+    /// The restore of a checkpoint at the newest epoch of `snapshots`; `None` without snapshots.
+    #[must_use]
+    pub fn for_tests(snapshots: &[StateSnapshot]) -> Option<Self> {
+        let epoch = snapshots.iter().map(|s| s.epoch).max()?;
+        let snapshots = snapshots.to_vec();
+        Some(Self { epoch, snapshots })
+    }
+}
+
 /// Opens the one state instance of a task of `operator`, which holds every state of `layout` for the
-/// task's key groups: empty without a checkpoint or without snapshots in it, else from the snapshots of the operator in it,
-/// which the backend checks to cover the key groups.
+/// task's key groups: empty without a checkpoint or without snapshots in it, else from the operator's snapshots in it
+/// that hold some of those groups (several after a rescale). The backend checks that together they cover the groups.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when `restore` has snapshots but none of this operator; the errors of
+/// `INTERNAL_ERROR` when `restore` has snapshots but none of this operator for these key groups; the errors of
 /// [`StateBackend::open`].
 pub async fn open_state(
     backend: &dyn StateBackend,
@@ -119,21 +175,25 @@ pub async fn open_state(
         query: ctx.query,
         operator,
     };
+    let groups = ctx.key_groups.clone();
     let all = restore.map_or(&[][..], |r| r.snapshots.as_slice());
     let from: Vec<StateSnapshot> = (all.iter())
-        .filter(|snapshot| snapshot.namespace == namespace)
+        .filter(|snapshot| {
+            snapshot.namespace == namespace
+                && snapshot.groups.start < groups.end
+                && snapshot.groups.end > groups.start
+        })
         .cloned()
         .collect();
     if from.is_empty() && !all.is_empty() {
         return Err(InternalError {
             message: format!(
-                "no snapshot of the state of operator {} to restore",
-                operator.0
+                "no snapshot of the state of operator {} covers key groups {}..{}",
+                operator.0, groups.start, groups.end
             ),
         }
         .into());
     }
-    let groups = ctx.key_groups.clone();
     let slots = layout.slots();
     let from = restore.map(|r| Restore {
         epoch: r.epoch,
@@ -150,6 +210,13 @@ fn take_slot(next: &mut u32) -> Result<StateSlot, KrishivError> {
     })?;
     *next += 1;
     Ok(StateSlot(slot))
+}
+
+/// The layout of a new operator with the states `names`, from slot 6 on.
+#[cfg(test)]
+pub(crate) fn test_layout<S: AsRef<str>>(names: &[S]) -> OperatorLayout {
+    let names = names.iter().map(AsRef::as_ref);
+    OperatorLayout::assign(names, &BTreeMap::new(), &mut 6).expect("free slots")
 }
 
 #[cfg(test)]
@@ -180,6 +247,21 @@ mod tests {
         let third = OperatorLayout::assign(["l", "r"], &second.states, &mut next).unwrap();
         assert_eq!(slots(&third), [("l", 6), ("r", 4)]);
         assert!(third.place("a").is_err());
+    }
+
+    #[test]
+    fn a_value_reads_back_only_with_its_flag_and_schema_id() {
+        let place = StatePlace {
+            slot: StateSlot(2),
+            value_schema: ValueSchemaId(1),
+        };
+        let mut value = place.start_value(3);
+        value.put_slice(b"abc");
+        assert_eq!(&value[..], b"\0\0\x01abc");
+        assert_eq!(place.read_value(&value).unwrap(), b"abc");
+        for damaged in [&b""[..], b"\0\0", b"\x01\0\x01abc", b"\0\0\x02abc"] {
+            assert!(place.read_value(damaged).is_err(), "{damaged:?}");
+        }
     }
 
     #[test]

@@ -32,6 +32,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
+- `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sources/time_string.rs` Spark's `timeStringAsMs` for source options
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
@@ -79,6 +82,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
+- `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
+- `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
+- `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
+- `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
+- `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
+- `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

@@ -185,7 +185,7 @@ operator and schema checks below apply to the stored state of an operator.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-19 raised, 146 never raised, 18 not applicable.
+26 raised, 139 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -249,7 +249,7 @@ operator and schema checks below apply to the stored state of an operator.
 | `NESTED_SEQUENTIAL_STREAMING_UNION` | 4.2.1, 4.3.0 | never raised |  |
 | `NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING` | 4.2.1, 4.3.0 | raised |  |
 | `NOT_STREAMING_DATASET` | 4.2.1, 4.3.0 | never raised |  |
-| `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` | 4.2.1, 4.3.0 | never raised |  |
+| `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` | 4.2.1, 4.3.0 | raised |  |
 | `REQUIRES_EXPLICIT_NAME_IN_WATERMARK_CLAUSE` | 4.2.1, 4.3.0 | never raised |  |
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAMING_QUERY_UNEXPECTED_RETURN_VALUE` | 4.2.1, 4.3.0 | never raised |  |
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAM_LIFECYCLE_ALREADY_COMPLETED` | 4.2.1, 4.3.0 | never raised |  |

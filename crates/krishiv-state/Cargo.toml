@@ -48,6 +48,7 @@ tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
@@ -69,6 +70,11 @@ required-features = ["test-store"]
 
 [[bench]]
 name = "state_idle"
+harness = false
+required-features = ["test-store"]
+
+[[bench]]
+name = "state_join"
 harness = false
 required-features = ["test-store"]
 

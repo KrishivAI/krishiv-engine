@@ -134,6 +134,17 @@ pub(crate) fn sample() -> Manifest {
     }
 }
 
+/// `sample()` as the checkpoint of `epoch`: none of its snapshots is newer.
+pub(crate) fn sample_at(epoch: EpochId) -> Manifest {
+    let mut m = sample();
+    m.epoch = epoch;
+    for s in m.state.values_mut().flatten() {
+        let (ns, at) = (s.namespace.clone(), s.epoch.min(epoch));
+        *s = StateSnapshot::new(ns, s.groups.clone(), at, "memory", 1, &s.handle);
+    }
+    m
+}
+
 /// A dedupe (id 5, ordinal 1) under an aggregate (id 4, ordinal 0) with a nested key and two
 /// states, so the schema JSON round trip sees structs, arrays, maps and nullability.
 pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {

@@ -317,7 +317,7 @@ impl CheckpointWriter for Io {
             sinks: self.ledger.manifest_sinks(epoch, acks)?,
             operators: BTreeMap::from([(id, stored)]),
             next_operator_id: 1,
-            next_state_slot: u32::try_from(places(self.kind).len()).unwrap(),
+            next_state_slot: u32::try_from(places(self.kind).len()).unwrap_or(u32::MAX),
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: BTreeSet::new(),
             source_identities: BTreeMap::new(),

@@ -30,7 +30,7 @@ use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::{decode_marker, marker_path};
 use crate::record::{RecordHeader, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -144,10 +144,9 @@ impl CheckpointWriter for FakeWriter {
         _ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
             engine_version: acks_note(acks.len()),
-            ..sample()
+            ..sample_at(epoch)
         })
     }
 

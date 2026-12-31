@@ -27,6 +27,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
   restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
   `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+- `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
+  or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row
+  (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
+  task that owns the empty key's group, before any input too. `aggregate/tests.rs`: against a reference model, restores,
+  more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
+  `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
+  `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+- `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
+  adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
   owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
   `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
@@ -129,7 +138,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
   `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their
   rows in the first commit). `open_state` opens the handle, from the `RestoreFrom` of its spec (the checkpoint's epoch
-  and snapshots); every stateful operator uses it.
+  and snapshots; several after a rescale); every stateful operator uses it, commits it once at a checkpoint and returns
+  that one snapshot. The names an operator gives its states come from its `state_name(s)` and, for a plan node, from the
+  `*_state_name(s)` beside its `*_spec`. `StatePlace::start_value` / `read_value` write and check the first bytes of a
+  value: no TTL, then the schema id.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
@@ -260,6 +272,36 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   head, never back. A source whose `head` is `None` leaves it empty.
 - `propagate.rs` (+ `propagate/tests.rs`): `operator_views`, `PropNode`, `OutputWatermark`, `StatefulOpId` (S5 step B;
   each stateful operator's input watermark, Spark's `PropagateWatermarkSimulator`).
+- `delta_join.rs` (0.4 M1): `StreamDeltaJoin`, the inner join of two or more change streams on one key: an epoch's changes
+  are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one state
+  per input; writes wait in the join's overlay for a checkpoint. A barrier the pool refuses asks for memory and
+  has changed nothing, so it runs again; the same holds for the three operators below. The residual sees net pairs only: a
+  pair that no snapshot has never reaches it. `delta_join/lower.rs`: `delta_join_spec`, the
+  plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
+- `match_join.rs` (0.4 M1): `StreamMatchJoin`, the outer, left semi, left anti and existence join of two change streams over
+  the delta join's state: a preserved row is shown, padded or flagged by whether it has a match, read before the epoch's
+  changes are stored. A residual adds one state per preserved side, the match counts; other join types
+  are refused. `match_join/lower.rs`: `match_join_spec`, the plan node to a `StreamMatchJoinSpec`. `match_join/tests.rs`:
+  against a full join for every type and condition, restores, a full pool.
+- `recompute.rs` (0.4 M1): `StreamRecomputeGroups`, `GROUP BY` over a change stream with aggregates that cannot be inverted
+  (`min`, `max`, a float `sum`): the groups an epoch touches are evaluated again from their stored rows at the barrier, a chunk
+  of rows at a time, a row with a large weight by doubling; two states, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
+  the plan node to a `StreamRecomputeSpec`. `recompute/tests.rs`: against a full `GROUP BY`, restores, a full pool.
+- `aggregate/incremental.rs` (0.4 M1): `StreamIncAggregate`, `GROUP BY` over a change stream with aggregates that can take a
+  row out (`count`, `sum`, `avg` and their `try_` forms, over exact types): a group's totals are changed at the barrier and
+  its old and new rows sent when they differ; one state, and one more for the spellings of a collated key. A late
+  retraction is an error under every policy. `aggregate/incremental/lower.rs`: `inc_aggregate_spec`, the plan node to a
+  `StreamIncAggregateSpec`. `aggregate/incremental/tests.rs`: against a full `GROUP BY`, restores, a full pool.
+- `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
+  `-1` when its last one is retracted.
+- `delta_scan.rs` (0.4 M1): `StreamDeltaScan`, the changes of a table between two versions as a `StreamSource`, over a
+  caller's `ChangeSource` (its units and readers); `delta_scan` builds it from the plan node. `delta_scan/tests.rs`: a table in memory.
+- `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
+  the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
+  `BarrierStep` over two refreshes, and the nodes it refuses.
+- `ivm_state.rs`: what these share: `Table` (a state's place and its overlay, entries whose value is a weight), and the changes of
+  an epoch as one set of columns (`concat`). The task owns the state handle and lends it to its tables: at a checkpoint
+  every table stages its writes, then one commit takes them all.
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).

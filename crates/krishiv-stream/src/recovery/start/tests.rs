@@ -1027,7 +1027,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
         (
             "unknown data type",
             Box::new(|b| {
-                let s = b["operators"][0]["states"][0]["value_schema"]
+                let s = b["operators"][0]["states"][0]["value_schemas"][0]["schema"]
                     .as_str()
                     .unwrap()
                     .to_owned();
@@ -1035,7 +1035,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
                     .replace("\"long\"", "\"type_of_a_newer_build\"")
                     .replace("\"integer\"", "\"type_of_a_newer_build\"");
                 assert_ne!(s, changed, "{s}");
-                b["operators"][0]["states"][0]["value_schema"] = changed.into();
+                b["operators"][0]["states"][0]["value_schemas"][0]["schema"] = changed.into();
             }),
         ),
     ]
