@@ -102,13 +102,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
+use super::manifest_read::read_manifest;
 use super::scan::{
-    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields, snapshot_refs,
+    parse_manifest, partition_specs, read_manifest_list, schema_fields, snapshot_refs,
 };
 use crate::plan::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus, LiveEntry,
@@ -1102,14 +1103,7 @@ pub(super) async fn read_changes(
     existing: bool,
     max_bytes: u64,
 ) -> Result<Vec<LiveEntry>, KrishivError> {
-    if manifest.encrypted {
-        return Err(KrishivUnsupportedFeature {
-            feature: "encrypted Iceberg manifests".to_owned(),
-        }
-        .into());
-    }
-    let declared = u64::try_from(manifest.length).ok().filter(|n| *n > 0);
-    let bytes = read_capped(io, "manifest", &manifest.path, declared, max_bytes).await?;
+    let bytes = read_manifest(io, manifest, "encrypted Iceberg manifests", max_bytes).await?;
     let mut entries = inherit_changes(manifest, parse_manifest(&bytes, manifest.spec_id)?)?;
     entries.retain(|e| existing || data_entry(e).status != EntryStatus::Existing);
     Ok(entries)
