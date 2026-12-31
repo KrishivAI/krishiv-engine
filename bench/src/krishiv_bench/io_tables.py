@@ -110,7 +110,10 @@ def make_bucket() -> None:
 
 def _name(fmt: str, table: str) -> str:
     """The table in SQL: a Delta table is a path, an Iceberg one a name in the catalog."""
-    return f"delta.`{table}`" if fmt == "delta" else table
+    if fmt != "delta":
+        return table
+    quoted = table.replace("`", "``")
+    return f"delta.`{quoted}`"
 
 
 def run_step(spark: Any, fmt: str, step: str, source: str, table: str) -> None:
@@ -151,7 +154,7 @@ def create(spark: Any, fmt: str, table: str) -> None:
         spark.sql(f"CREATE TABLE {table} ({io_data.SCHEMA_DDL}) USING iceberg").collect()
         return
     spark.sql(
-        f"CREATE TABLE delta.`{table}` ({io_data.SCHEMA_DDL}) USING delta "
+        f"CREATE TABLE {_name(fmt, table)} ({io_data.SCHEMA_DDL}) USING delta "
         "TBLPROPERTIES ('delta.enableDeletionVectors'='true')"
     ).collect()
 

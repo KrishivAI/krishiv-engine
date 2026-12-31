@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import datetime
+import os
 import subprocess
 import sys
 import time
@@ -613,3 +614,56 @@ def test_a_backtick_in_the_data_path_is_escaped():
     spark = FakeSpark()
     io_tables.run_step(spark, "delta", "merge", "/a`b/input.parquet", "/t")
     assert "parquet.`/a``b/input.parquet`" in spark.statements[0]
+
+
+def test_an_engine_that_does_not_start_leaves_the_others_to_run(monkeypatch):
+    make = io_bench.make_driver
+
+    def broken(name):
+        if name == "polars":
+            raise ConnectionError("no server")
+        return make(name)
+
+    monkeypatch.setattr(io_bench, "make_driver", broken)
+    args = ["--engines", "polars,duckdb", "--formats", "parquet", "--ops", "scan", "--rows", "20"]
+    with pytest.raises(SystemExit, match="did not start"):
+        io_bench.main([*args, "--iterations", "1", "--warmup", "0"])
+    report = next(io_bench.results_dir().glob("*.md")).read_text()
+    assert "| parquet | scan | duckdb | ok |" in report
+    assert "- polars: ConnectionError: no server" in report
+
+
+def test_inputs_are_written_only_for_formats_a_chosen_engine_reads():
+    assert not io_bench.can_scan("duckdb", "excel")
+    assert not io_bench.can_scan("polars", "vortex")
+    assert not io_bench.can_scan("spark-connect", "excel")
+    assert io_bench.can_scan("krishiv-connect", "excel")
+    args = ["--engines", "duckdb", "--formats", "parquet,excel", "--ops", "scan", "--rows", "20"]
+    io_bench.main([*args, "--iterations", "1", "--warmup", "0"])
+    assert not io_data.input_path(20, "excel").exists()
+
+
+def test_a_backtick_in_a_delta_path_is_escaped():
+    spark = FakeSpark()
+    io_tables.create(spark, "delta", "/a`b/t")
+    io_tables.run_step(spark, "delta", "delete", "/in", "/a`b/t")
+    assert all("delta.`/a``b/t`" in s for s in spark.statements)
+
+
+def test_a_clickbench_slice_keeps_a_directory_s_permissions_and_follows_a_replaced_source(tmp_path):
+    source = tmp_path / "hits.parquet"
+
+    def write(value):
+        table = pa.table({"EventDate": pa.array([value], pa.uint16())})
+        papq.write_table(table, source)
+
+    write(1)
+    first = io_clickbench.prepare(source, 1)
+    first.parent.chmod(0o770)
+    first.unlink()
+    assert io_clickbench.prepare(source, 1) == first
+    assert first.parent.stat().st_mode & 0o777 == 0o770
+    stamp = source.stat()
+    write(2)
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert io_clickbench.prepare(source, 1) != first

@@ -32,11 +32,16 @@ def prepare(source: Path, rows: int) -> Path:
     if have < rows:
         raise ValueError(f"{source} has {have} rows, fewer than the {rows} asked for")
     stat = source.stat()
-    key = hashlib.sha256(f"{source.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}".encode()).hexdigest()[:12]
+    key = hashlib.sha256(
+        f"{source.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}\0{stat.st_ino}\0{stat.st_ctime_ns}".encode()
+    ).hexdigest()[:12]
     out = data_root() / "io-bench" / io_data.VERSION / f"clickbench-{rows}-{key}" / "hits.parquet"
     if out.exists() and papq.ParquetFile(out).metadata.num_rows == rows:
         return out
+    made = not out.parent.exists()
     out.parent.mkdir(parents=True, exist_ok=True)
+    if made:  # the Spark container's user reads it; a directory that was there keeps its permissions
+        out.parent.chmod(0o755)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp, duckdb.connect() as con:
         read = "read_parquet('{}', binary_as_string=true)".format(str(source).replace("'", "''"))
         part = Path(tmp) / out.name
@@ -44,7 +49,6 @@ def prepare(source: Path, rows: int) -> Path:
             f"COPY (SELECT * REPLACE (CAST(EventDate AS INTEGER) AS EventDate) FROM {read} LIMIT {int(rows)}) "
             "TO '{}' (FORMAT parquet)".format(str(part).replace("'", "''"))
         )
-        out.parent.chmod(0o755)
         part.replace(out)
     return out
 
