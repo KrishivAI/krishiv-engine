@@ -4,4 +4,5 @@
 //! epoch durable. Under construction: no setting selects it yet.
 
 pub mod files;
+pub mod plain;
 pub mod types;

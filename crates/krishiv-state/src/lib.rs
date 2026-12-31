@@ -17,6 +17,8 @@ pub mod schema_id;
 #[cfg(feature = "slatedb")]
 pub mod slate;
 pub mod snapshot;
+#[cfg(any(feature = "slatedb", feature = "native"))]
+mod store;
 pub mod verify;
 pub mod wide;
 
@@ -26,6 +28,8 @@ pub use key::{KeyRef, MAX_KEY_BYTES, StateSlot};
 pub use memory::MemoryBackend;
 pub use schema_id::{SCHEMA_ID_BYTES, ValueSchemaId, put_schema_id, take_schema_id};
 #[cfg(feature = "slatedb")]
-pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore};
+pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions};
 pub use snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub use store::StateStore;
 pub use verify::{VerifyDepth, VerifyError};

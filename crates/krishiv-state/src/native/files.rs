@@ -92,12 +92,17 @@ pub type Doomed = Arc<dyn Fn(&str, SystemTime) -> bool + Send + Sync>;
 /// The storage must have exclusive creates, reads that see every finished write, and listings that show every
 /// create and delete that ended before the listing began.
 pub trait StateFiles: Send + Sync + fmt::Debug {
-    /// Creates `name` with `bytes`, and never replaces an object. When it resolves the object survives a power
-    /// loss: locally the file is synced, and so is every directory above it, up to and including the anchor.
+    /// Creates `name` with `chunks`, one after the other, and never replaces an object. When it resolves the object
+    /// survives a power loss: locally the file is synced, and so is every directory above it, up to and including the
+    /// anchor.
     ///
     /// # Errors
     /// [`StoreError::Exists`] if the name is taken.
-    fn create<'a>(&'a self, name: &'a str, bytes: Bytes) -> BoxFuture<'a, Result<(), StoreError>>;
+    fn create<'a>(
+        &'a self,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// The bytes `range` of `name`: all of them, or an error.
     ///

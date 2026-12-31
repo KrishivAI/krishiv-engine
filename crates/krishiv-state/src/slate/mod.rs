@@ -26,7 +26,6 @@ mod handle_bytes;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
-mod store;
 mod verify;
 
 use std::collections::VecDeque;
@@ -51,8 +50,7 @@ use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
-    CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotLoadStateStoreUnexpectedVersion, CannotWriteStateStoreCannotCommit, KrishivError,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -63,12 +61,12 @@ use uuid::Uuid;
 use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
-pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+pub use crate::store::StateStore;
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
@@ -546,8 +544,7 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
 
 /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
 fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
-    KrishivError::from(CannotLoadStateStoreUncategorized {})
-        .with_cause(internal(format!("SlateDB state {what}: {why}")))
+    crate::backend::load_err(&format!("SlateDB state {what}"), why)
 }
 
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
