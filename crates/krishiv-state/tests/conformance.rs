@@ -145,6 +145,33 @@ mod durable {
         let r = open(&moved, 0..16, Some(&s)).await;
         assert_eq!(get(&*r, &k, 1).await, Some(b("v")));
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thousand_idle_epochs_write_no_object() {
+        let store = Arc::new(InMemory::new());
+        let be = slate(&store, "q1");
+        let mut h = open(&be, 0..16, None).await;
+        for k in 0..4 {
+            h.put(mkey(k, 0), b("v"));
+        }
+        let first = commit(&mut *h, 1).await;
+        let objects = async || {
+            let listed: Vec<_> = (store.list(None).try_collect().await)
+                .unwrap_or_else(|e: object_store::Error| panic!("{e}"));
+            listed.len()
+        };
+        let before = objects().await;
+        for epoch in 2..=1_001 {
+            assert_eq!(commit(&mut *h, epoch).await, first);
+            h.release(EpochId(epoch - 1)).await;
+        }
+        assert_eq!(objects().await, before);
+        let want = all(&*h, 1_001).await;
+        assert_eq!(want.len(), 4);
+        drop(h);
+        let r = open_at(&be, 0..16, 1_001, std::slice::from_ref(&first)).await;
+        assert_eq!(all(&*r, 1_001).await, want);
+    }
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
@@ -636,33 +663,6 @@ async fn the_last_epochs_are_readable_when_some_are_idle() {
             }
         }
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_thousand_idle_epochs_write_no_object() {
-    let store = Arc::new(InMemory::new());
-    let be = slate(&store, "q1");
-    let mut h = open(&be, 0..16, None).await;
-    for k in 0..4 {
-        h.put(mkey(k, 0), b("v"));
-    }
-    let first = commit(&mut *h, 1).await;
-    let objects = async || {
-        let listed: Vec<_> = (store.list(None).try_collect().await)
-            .unwrap_or_else(|e: object_store::Error| panic!("{e}"));
-        listed.len()
-    };
-    let before = objects().await;
-    for epoch in 2..=1_001 {
-        assert_eq!(commit(&mut *h, epoch).await, first);
-        h.release(EpochId(epoch - 1)).await;
-    }
-    assert_eq!(objects().await, before);
-    let want = all(&*h, 1_001).await;
-    assert_eq!(want.len(), 4);
-    drop(h);
-    let r = open_at(&be, 0..16, 1_001, std::slice::from_ref(&first)).await;
-    assert_eq!(all(&*r, 1_001).await, want);
 }
 
 /// Runs `steps` on `be` and checks every committed epoch's state against a `BTreeMap` model.

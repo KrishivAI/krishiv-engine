@@ -611,6 +611,14 @@ impl HoldStore {
         std::mem::take(&mut *self.paths.lock().unwrap_or_else(|e| panic!("{e}")))
     }
 
+    /// The data files read since the last call: the blocks a scan did not find in the cache. The
+    /// instance's background tasks read manifests at any time, whatever a scan does.
+    fn take_data_paths(&self) -> Vec<Path> {
+        let mut paths = self.take_paths();
+        paths.retain(|p| p.parts().any(|part| part.as_ref() == "compacted"));
+        paths
+    }
+
     async fn wait(&self) {
         let mut rx = self.held.subscribe();
         drop(rx.wait_for(|held| !held).await);
@@ -1159,12 +1167,12 @@ async fn a_repeated_scan_reads_the_block_cache() {
     store.take_paths();
     assert_eq!(count(&*h, EpochId(1)).await, 320);
     assert!(
-        !store.take_paths().is_empty(),
+        !store.take_data_paths().is_empty(),
         "the first scan finds an empty cache"
     );
     assert_eq!(count(&*h, EpochId(1)).await, 320);
     assert_eq!(
-        store.take_paths(),
+        store.take_data_paths(),
         Vec::<Path>::new(),
         "the second scan finds every block"
     );
