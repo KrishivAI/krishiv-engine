@@ -18,6 +18,7 @@ use krishiv_types::stream::QueryId;
 
 mod goldens;
 mod outer;
+mod probes;
 mod recovery;
 
 const S: i64 = 1_000_000;

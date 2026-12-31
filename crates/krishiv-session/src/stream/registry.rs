@@ -182,6 +182,16 @@ impl Launch {
         self.0.signals.send_modify(|s| s.phase = Phase::Running);
     }
 
+    /// A batch found its session dropped, so its error is the stop that the drop is about to ask for.
+    pub(super) fn session_gone(&self) {
+        self.0.session_gone.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::session_gone`] was called.
+    pub(super) fn is_session_gone(&self) -> bool {
+        self.0.session_gone.load(Ordering::Acquire)
+    }
+
     pub(super) fn set_plan(&self, plan: String) {
         // One run has one plan.
         let _ = self.0.plan.set(plan);
@@ -334,6 +344,7 @@ where
         progress: Mutex::new(VecDeque::new()),
         plan: OnceLock::new(),
         started: AtomicBool::new(false),
+        session_gone: AtomicBool::new(false),
         row: Mutex::new(row),
     });
     let operates = operates_sessions(state).await;

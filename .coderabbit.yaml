@@ -111,7 +111,7 @@ reviews:
     # The old label gate made it skip almost every PR because nobody added the label.
     enabled: false
     drafts: false
-    base_branches: ["main"]
+    base_branches: ["main", "dev/0.5"]
     auto_incremental_review: false
   finishing_touches:
     docstrings:

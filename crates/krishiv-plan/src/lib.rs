@@ -150,6 +150,7 @@ pub mod ivm;
 pub mod join_bounds;
 mod literal;
 mod local;
+mod order;
 mod origin;
 mod partial;
 mod pivot_build;
@@ -266,6 +267,7 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
     }
 }
 
+pub use order::{Repeatability, order_insensitive};
 pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,

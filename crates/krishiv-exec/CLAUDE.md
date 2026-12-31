@@ -36,6 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `sample.rs`
 - `union.rs`
 - `spilled_scan.rs` `SpilledScan`, one driver streaming a spill file a batch at a time under its own consumer
+- `partitioned_scan.rs` `PartitionedScan`, a source's partitions read in parallel
 - `expr.rs` the `Predicate`/`ScalarExpr` evaluator interface the physical planner plugs in
 - `select.rs` `Selection` and `RowSelect`
 - `hash.rs` shared hash-table blocks
@@ -105,6 +106,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
+- `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
+- `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink
@@ -114,6 +117,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 ## Extension points
 - New operator: follow skill `krishiv-operator`; stateless ones go in `src/operators/`, stateful ones next to aggregate or join.
 - New plan node: a `PhysNode` variant in `src/physical/mod.rs` with its builder in `src/physical/instantiate.rs`; the planner validates it with the same builder.
+- `src/physical/order.rs` `PhysNode::order_insensitive`: may one lost task of a stage run again alone. Its matches name every operator, aggregate and window function, so a new one needs a decision; when in doubt, `false`.
 
 ## Invariants
 - All memory through krishiv-memory reservations; every spill path tested with tiny-memory tests.

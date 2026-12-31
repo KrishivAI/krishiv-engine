@@ -351,3 +351,45 @@ fn a_limit_of_the_measured_memory_writes_a_view_batch() {
         assert_eq!(root.reserved(), 0);
     }
 }
+
+/// An open writer with lent credit keeps the loan between frames and not
+/// what a frame larger than it took from the floor: another writer's frame
+/// fits while the first is still open. Without the cap it is refused.
+#[test]
+fn an_open_writer_returns_scratch_above_its_loan_after_each_frame() {
+    let batch = batch();
+    // What one frame of `batch` holds.
+    let (_dir, _manager, scope, roomy) = env(SpillCodec::Lz4);
+    let h = crate::ConsumerHandle::register(Arc::clone(&roomy.query), "op", None);
+    let mut w = scope
+        .writer(batch.schema(), h.reservation().releasing_to_credit())
+        .unwrap();
+    w.write(&batch).unwrap();
+    let frame = h.credit();
+    drop(w);
+    let loan = frame / 8;
+    for capped in [true, false] {
+        // The floor funds one frame, not two.
+        let (root, query, other) = pool_with(frame * 3 / 2, Duration::from_millis(50));
+        let full = root.reserved();
+        let h = crate::ConsumerHandle::register(Arc::clone(&query), "op", None);
+        let mut lent = h.reservation().for_spill_scratch();
+        lent.try_grow(loan).unwrap();
+        lent.shrink_to_credit(loan);
+        let scratch = h.reservation().for_spill_scratch();
+        let scratch = if capped {
+            scratch.releasing_to_credit_up_to(loan)
+        } else {
+            scratch.releasing_to_credit()
+        };
+        let mut open = scope.writer(batch.schema(), scratch).unwrap();
+        open.write(&batch).unwrap();
+        assert_eq!(h.credit(), if capped { loan } else { frame });
+        let r = Reservation::new(Arc::clone(&query), other).for_spill_scratch();
+        let mut second = scope.writer(batch.schema(), r).unwrap();
+        assert_eq!(second.write(&batch).is_ok(), capped, "capped {capped}");
+        drop((open, second));
+        h.release_credit();
+        assert_eq!(root.reserved(), full);
+    }
+}
