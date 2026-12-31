@@ -5,9 +5,9 @@ description: "The console's pages for streaming queries, materialized views and 
 # Streams, views and pipelines in the console
 
 > **Experimental.** The released `krishiv server` is built without streaming, so its Streams page is empty. A build
-> with `--features streaming` fills only the state, error, last progress and epoch latency of a stream so far. The
-> Materialized views and pipeline pages need server endpoints that are not in this build; until they are, those pages
-> show an error.
+> with `--features streaming` fills only the state, error, last progress and epoch latency of a stream so far. A build
+> without the `delta` feature lists no materialized views. The pipeline page needs server endpoints that are not in
+> this build; until they are, it shows an error.
 
 The console of a server has read-only pages for the work that keeps running:
 
