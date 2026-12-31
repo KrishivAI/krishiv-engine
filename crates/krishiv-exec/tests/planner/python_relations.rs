@@ -507,7 +507,11 @@ fn a_grouped_map_in_a_refresh_is_not_supported() {
         panic!("a full refresh");
     };
     let e = krishiv_exec::planner::plan_incremental(delta.delta(), &env.cx()).unwrap_err();
-    assert_eq!(e.class(), ErrorClass::KrishivUnsupportedFeature, "{e}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
 }
 
 /// A slow task through the real driver: the window fills, the driver
