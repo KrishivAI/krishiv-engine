@@ -41,6 +41,7 @@ Paths are relative to this crate.
 - `src/cast.rs` Spark CAST on Arrow carriers; `src/string.rs` string kernels
 - `src/hash.rs` and `src/hash/murmur3.rs` Murmur3 (seed 42), `src/hash/xxh64.rs` xxhash64, `src/hash/routing.rs` `H_kg`, `src/hash/java_decimal.rs` `Decimal.hashCode`
 - `src/map.rs` map functions over nested arrays
+- `src/iceberg_mask.rs` the column mask actions of an Iceberg REST catalog's `read-restrictions`
 - `src/datetime.rs` date and timestamp kernels; `src/math.rs` double functions, `src/math/fdlibm.rs` ports, `src/math/intel_trig/` the x86-64 `sin`/`cos`/`tan` assembly, `src/math/aarch64_trig.rs` the aarch64 `sin`/`cos`
 - `src/space_filling.rs` Z-order and Hilbert sort keys over fixed-width byte keys, bit for bit Iceberg 1.12.0's
 - `src/reference.rs` row-at-a-time oracle for property tests
