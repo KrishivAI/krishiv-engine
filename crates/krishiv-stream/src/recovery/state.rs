@@ -15,8 +15,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt as _;
 use krishiv_common::config::{Config, ConfigValue};
-use krishiv_common::config::{STATE_MAX_INSTANCES_PER_WORKER, STREAM_RESTORE_ON_DEFINITION_CHANGE};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::config::{
+    STATE_MAX_INSTANCES_PER_WORKER, STATE_STORE, STREAM_RESTORE_ON_DEFINITION_CHANGE,
+};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStateStoreMismatch, KrishivUnsupportedFeature,
+};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
@@ -28,6 +32,7 @@ use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
 
+use super::recorded::RecordedStore;
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
 use crate::manifest::Manifest;
@@ -35,6 +40,12 @@ use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
     definition_changes,
 };
+
+/// The name of the SlateDB store, in the setting and in its snapshots.
+pub(crate) const SLATEDB: &str = "slatedb";
+
+/// The store of a new query without `krishiv.state.store`.
+const DEFAULT_STORE: &str = SLATEDB;
 
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
@@ -92,26 +103,36 @@ impl QueryState {
     /// The backend for a query: none when it is not `stateful`, memory when it has no checkpoint
     /// `location`, durable state under the location otherwise.
     ///
+    /// The durable store is the one the location has already (`recorded`, from
+    /// [`recorded_store`](super::recorded_store)), so that a new default changes nothing for a
+    /// running query; before the first checkpoint `krishiv.state.store` decides. This is the only
+    /// place outside krishiv-state that names the stores.
+    ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when durable state is needed and this build lacks the
-    /// `slatedb` feature, or the location cannot be written to; `CANNOT_LOAD_STATE_STORE` when it
-    /// cannot be opened.
+    /// `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than the location has;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when this build lacks the store or the location cannot be
+    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first two come before
+    /// anything is opened.
     pub fn choose(
         location: Option<&CheckpointLocation>,
         stateful: bool,
         config: &Config,
+        recorded: Option<&RecordedStore>,
     ) -> Result<Self, KrishivError> {
         match location {
             _ if !stateful => Ok(Self {
                 inner: Inner::Stateless,
             }),
             None => Ok(Self::memory()),
-            Some(location) => Self::durable(location, config),
+            Some(location) => match store_for(config, recorded)? {
+                SLATEDB => Self::slate_at(location, config),
+                other => Err(no_store(other, recorded)),
+            },
         }
     }
 
     #[cfg(feature = "slatedb")]
-    fn durable(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
@@ -124,7 +145,7 @@ impl QueryState {
     }
 
     #[cfg(not(feature = "slatedb"))]
-    fn durable(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
             feature: "a stateful streaming query with a checkpoint location in a build without \
                       the `slatedb` feature, which keeps its state durable; use a build that has \
@@ -190,7 +211,7 @@ impl QueryState {
             Inner::Stateless => Vec::new(),
             Inner::Memory(_) => vec!["memory".to_owned()],
             #[cfg(feature = "slatedb")]
-            Inner::Slate(_) => vec![krishiv_state::SLATEDB_BACKEND.to_owned()],
+            Inner::Slate(_) => vec![SLATEDB.to_owned()],
         }
     }
 
@@ -213,6 +234,46 @@ impl QueryState {
             Inner::Slate(slate) => Some(slate.max_unflushed_bytes()),
         }
     }
+}
+
+/// The store of a query with durable state: that of its checkpoint, else the setting's, else the
+/// default.
+fn store_for<'a>(
+    config: &'a Config,
+    recorded: Option<&'a RecordedStore>,
+) -> Result<&'a str, KrishivError> {
+    let given = config.get(&STATE_STORE).and_then(ConfigValue::as_str);
+    match (recorded, given) {
+        (Some(found), Some(given)) if *found.store != *given => Err(KrishivStateStoreMismatch {
+            given: given.to_owned(),
+            checkpoint: format!("`{}`", found.checkpoint),
+            found: found.store.to_string(),
+        }
+        .into()),
+        (Some(found), _) => Ok(&found.store),
+        (None, given) => Ok(given.unwrap_or(DEFAULT_STORE)),
+    }
+}
+
+/// The refusal of a store this build does not have.
+fn no_store(store: &str, recorded: Option<&RecordedStore>) -> KrishivError {
+    let (why, way_out) = match recorded {
+        Some(found) => (
+            format!(
+                ", in which checkpoint `{}` keeps the state,",
+                found.checkpoint
+            ),
+            "start the query with a build that has it",
+        ),
+        None => (
+            String::new(),
+            "use a build that has it, or remove \"krishiv.state.store\"",
+        ),
+    };
+    KrishivUnsupportedFeature {
+        feature: format!("the state store `{store}`{why} in a build without it; {way_out}"),
+    }
+    .into()
 }
 
 /// What a plan says about running epochs again after a fall-back (S0 §5.4 step 3a). The default is

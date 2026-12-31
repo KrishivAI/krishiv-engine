@@ -50,6 +50,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        state_store: Some("slatedb".to_owned()),
         checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
@@ -229,13 +230,13 @@ async fn the_downgrade_check_reads_the_store() {
     // A newer build's generation 2 restored, then died without an `.end`.
     assert!(log.create_start(2, &start(N + 1)).await.is_ok());
     assert!(log.create_restore(2, &restore()).await.is_ok());
-    let r = log.check_downgrade(Some(1), N).await;
+    let r = log.check_downgrade(Some(1), N, &[]).await;
     assert_eq!(
         r.err().map(|e| e.error_class()),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
     );
     // Its manifest reads: nothing above it to check.
-    assert!(log.check_downgrade(Some(2), N).await.is_ok());
+    assert!(log.check_downgrade(Some(2), N, &[]).await.is_ok());
 }
 
 #[tokio::test]
@@ -243,8 +244,8 @@ async fn a_damaged_old_record_does_not_stop_a_start() {
     let (store, log) = log();
     put_raw(&store, "generations/1", b"torn").await;
     assert!(log.create_start(2, &start(N)).await.is_ok());
-    assert!(log.check_downgrade(Some(1), N).await.is_ok());
-    let r = log.check_downgrade(None, N).await;
+    assert!(log.check_downgrade(Some(1), N, &[]).await.is_ok());
+    let r = log.check_downgrade(None, N, &[]).await;
     let message = r.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(message.contains("generations/1"), "{message}");
 }
@@ -253,7 +254,7 @@ async fn a_damaged_old_record_does_not_stop_a_start() {
 async fn an_end_without_its_record_is_damaged_and_named() {
     let (_, log) = log();
     assert!(log.create_end(4, &end()).await.is_ok());
-    let r = log.check_downgrade(None, N).await;
+    let r = log.check_downgrade(None, N, &[]).await;
     let class = r.as_ref().err().map(KrishivError::error_class);
     let message = r.err().map(|e| e.to_string()).unwrap_or_default();
     assert_ne!(
@@ -352,7 +353,7 @@ async fn an_ended_generation_listed_without_its_restore_is_read_again() {
     let gens = log.generations(None).await.unwrap_or_default();
     let shape: Vec<_> = gens.iter().map(|g| (g.generation, g.restored)).collect();
     assert_eq!(shape, vec![(1, true), (2, false)]);
-    let r = generation::check_downgrade(&gens, None, N);
+    let r = generation::check_downgrade(&gens, None, N, &[]);
     assert_eq!(
         r.map_err(|e| e.error_class()).err(),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
@@ -372,7 +373,7 @@ async fn an_intact_record_that_does_not_decode_is_named() {
     let _ = store
         .put(&Path::from("q/generations/1"), PutPayload::from(bytes))
         .await;
-    let r = log.check_downgrade(None, N).await;
+    let r = log.check_downgrade(None, N, &[]).await;
     let class = r.as_ref().err().map(KrishivError::error_class);
     let message = r.err().map(|e| e.to_string()).unwrap_or_default();
     assert_eq!(class, Some(ErrorClass::InternalError));

@@ -1306,6 +1306,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_STORE_MISMATCH" : {
+    "message" : [
+      "The streaming query refused to start: \"krishiv.state.store\" is <given>, but checkpoint <checkpoint> keeps the state of this query in the store <found>. A query stays with the state store of its first start. Remove the setting to go on with <found>, or start the query with a new checkpoint location, where it reads its sources from the beginning."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
     "message" : [
       "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
