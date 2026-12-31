@@ -5458,6 +5458,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-types",
  "krishiv-workspace-hack",
+ "lz4_flex 0.14.0",
  "mimalloc",
  "object_store",
  "proptest",

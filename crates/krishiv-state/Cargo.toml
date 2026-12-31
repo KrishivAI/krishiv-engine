@@ -37,6 +37,7 @@ krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # The store builder for remote checkpoint locations (its `cloud` feature stays off here).
 krishiv-store = { path = "../krishiv-store", version = "=0.3.0", optional = true }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+lz4_flex = { workspace = true, features = ["std", "safe-decode", "safe-encode"] }
 object_store = { workspace = true, optional = true, features = ["fs"] }
 serde = { workspace = true, features = ["derive"] }
 # `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained
