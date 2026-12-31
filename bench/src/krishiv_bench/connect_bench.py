@@ -7,9 +7,10 @@ connector an engine cannot reach from a Spark Connect session is ``not measured`
 
 ``jdbc``: ``write`` appends the rows to a new PostgreSQL table, which ``psql`` reads back.
 ``kafka`` (a stream from a topic into Parquet files): ``drain`` takes a backlog with ``availableNow``; ``delay``
-reads while rows arrive at a fixed rate and takes, per row, the time from its send to the modification of the file
-that holds it; ``recovery`` kills the server during such a stream, restarts the query from its checkpoint and takes
-the time from the kill to the first new file.
+reads while rows arrive at a fixed rate and takes, per row, the time from its send (the Kafka record's timestamp) to
+the modification of the file that holds it; ``recovery`` kills the server during such a stream, restarts the query
+from its checkpoint and takes the time from the kill to the first new file. The files of a stream are compared with
+what the topic holds: ``delay`` wants each row once, ``recovery`` allows a row twice and none lost or changed.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -81,38 +83,73 @@ def jdbc_write(driver: SparkDriver, rows: int, table: str) -> dict[str, Any]:
     return sample | {"status": status, "answer": answer, "want": expected(rows), "bytes": None, "rows": rows}
 
 
-def make_topic(topic: str) -> None:
+def topics(*args: str) -> None:
     cmd = ["docker", "exec", KAFKA, "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", SPARK_KAFKA]
-    subprocess.run([*cmd, "--create", "--topic", topic, "--partitions", "4"], check=True, capture_output=True)
+    subprocess.run([*cmd, *args], check=True, capture_output=True)
+
+
+def make_topic(topic: str) -> None:
+    topics("--create", "--topic", topic, "--partitions", "4")
+
+
+def drop_topic(topic: str) -> None:
+    topics("--delete", "--topic", topic)
+
+
+def remove(container: str | None, path: str) -> None:
+    """Removes the files and checkpoints of a stream, where its server wrote them."""
+    if container:
+        subprocess.run(["docker", "exec", container, "rm", "-rf", path], check=True, capture_output=True)
+    else:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def publish(spark: Any, topic: str, rows: int) -> None:
-    value = "to_json(struct(id, name, amount, current_timestamp() AS sent)) AS value"
+    value = "to_json(struct(id, name, amount)) AS value"
     out = frame(spark, rows).selectExpr("CAST(id AS STRING) AS key", value).write.format("kafka")
     out.option("kafka.bootstrap.servers", SPARK_KAFKA).option("topic", topic).save()
 
 
 def producer(spark: Any, topic: str, rate: int, checkpoint: str) -> Any:
-    """A running query that sends ``rate`` rows a second, ids from 0, each with the time it was made."""
+    """A running query that sends ``rate`` rows a second, ids from 0."""
     rows = spark.readStream.format("rate").option("rowsPerSecond", rate).load()
-    value = "to_json(struct(value AS id, concat('name-', value) AS name, value % 1000 AS amount, timestamp AS sent))"
+    value = "to_json(struct(value AS id, concat('name-', value) AS name, value % 1000 AS amount))"
     out = rows.selectExpr("CAST(value AS STRING) AS key", f"{value} AS value").writeStream.format("kafka")
     out = out.option("kafka.bootstrap.servers", SPARK_KAFKA).option("topic", topic)
     return out.option("checkpointLocation", checkpoint).start()
 
 
+def records(rows: Any) -> Any:
+    """The rows of Kafka records: what was sent, and when the producer sent it."""
+    schema = "id BIGINT, name STRING, amount BIGINT"
+    rows = rows.selectExpr(f"from_json(CAST(value AS STRING), '{schema}') AS r", "timestamp AS sent")
+    return rows.select("r.*", "sent")
+
+
 def consumer(spark: Any, topic: str, sink: str, **trigger: Any) -> Any:
     rows = spark.readStream.format("kafka").option("kafka.bootstrap.servers", SPARK_KAFKA)
-    rows = rows.option("subscribe", topic).option("startingOffsets", "earliest").load()
-    schema = "id BIGINT, name STRING, amount BIGINT, sent TIMESTAMP"
-    rows = rows.selectExpr(f"from_json(CAST(value AS STRING), '{schema}') AS r").select("r.*")
+    rows = records(rows.option("subscribe", topic).option("startingOffsets", "earliest").load())
     out = rows.writeStream.format("parquet").option("checkpointLocation", f"{sink}/checkpoint")
     return (out.trigger(**trigger) if trigger else out).start(f"{sink}/out")
 
 
-def summary(spark: Any, sink: str) -> list:
+def aggregates(rows: Any) -> list:
     sql = "count(*)", "count(DISTINCT id)", "sum(id)", "sum(amount)", "count(DISTINCT name)"
-    return [int(v) for v in spark.read.parquet(f"{sink}/out").selectExpr(*sql).collect()[0]]
+    return [int(v) for v in rows.selectExpr(*sql).collect()[0]]
+
+
+def summary(spark: Any, sink: str) -> list:
+    return aggregates(spark.read.parquet(f"{sink}/out"))
+
+
+def distinct(rows: Any) -> list:
+    """The number of records, then the summary of the different rows among them."""
+    return [rows.count(), *aggregates(rows.select("id", "name", "amount").distinct())]
+
+
+def in_topic(spark: Any, topic: str) -> list:
+    rows = spark.read.format("kafka").option("kafka.bootstrap.servers", SPARK_KAFKA)
+    return distinct(records(rows.option("subscribe", topic).option("startingOffsets", "earliest").load()))
 
 
 def delays(spark: Any, sink: str) -> dict[str, float]:
@@ -158,47 +195,74 @@ def kill_and_restart(driver: SparkDriver) -> None:
 
 
 def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: float, tag: str) -> dict[str, Any]:
-    spark = driver.engine.spark
+    """One run of a Kafka operation, on a topic and a directory that it removes afterwards."""
     topic, sink = f"bench-{tag}", f"{SINK}/{tag}"
     make_topic(topic)
-    if op == "drain":
-        publish(spark, topic, rows)
+    queries: list[Any] = []
+    try:
+        if op == "drain":
+            return drain_case(driver, rows, topic, sink, queries)
+        return stream_case(driver, op, rate, seconds, topic, sink, queries)
+    finally:
+        for query in queries:
+            with contextlib.suppress(Exception):  # stopped already, or gone with the server
+                query.stop()
+        for clean in (lambda: drop_topic(topic), lambda: remove(driver.engine.container, sink)):
+            try:
+                clean()
+            except Exception as e:  # it must not replace the case's result
+                print(f"left behind by {tag}: {e}", file=sys.stderr)
 
-        def drain() -> None:
-            consumer(spark, topic, sink, availableNow=True).awaitTermination()
 
-        _, sample = _timed(driver, drain)
-        answer = summary(spark, sink)
-        status = "ok" if answer == expected(rows) else "wrong"
-        return sample | {"status": status, "answer": answer, "want": expected(rows), "bytes": None, "rows": rows}
-    send = producer(spark, topic, rate, f"{sink}/producer")
-    read = consumer(spark, topic, sink)
+def drain_case(driver: SparkDriver, rows: int, topic: str, sink: str, queries: list) -> dict[str, Any]:
+    spark = driver.engine.spark
+    publish(spark, topic, rows)
+
+    def drain() -> None:
+        queries.append(consumer(spark, topic, sink, availableNow=True))
+        queries[-1].awaitTermination()
+
+    _, sample = _timed(driver, drain)
+    answer = summary(spark, sink)
+    status = "ok" if answer == expected(rows) else "wrong"
+    return sample | {"status": status, "answer": answer, "want": expected(rows), "bytes": None, "rows": rows}
+
+
+def stream_case(
+    driver: SparkDriver, op: str, rate: int, seconds: float, topic: str, sink: str, queries: list
+) -> dict[str, Any]:
+    def start() -> None:
+        spark = driver.engine.spark
+        queries.append(producer(spark, topic, rate, f"{sink}/producer"))
+        queries.append(consumer(spark, topic, sink))
+
+    start()
     extra: dict[str, Any] = {}
-    start = time.monotonic()
-    wait_for(lambda: committed(spark, sink) > 0, 120, "no output")
+    began = time.monotonic()
+    wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
     time.sleep(seconds)
     if op == "recovery":
-        before = committed(spark, sink)
         killed = time.monotonic()
         kill_and_restart(driver)
-        spark = driver.engine.spark
-        send = producer(spark, topic, rate, f"{sink}/producer")
-        read = consumer(spark, topic, sink)
-        wait_for(lambda: committed(spark, sink) > before, 600, "no new output")
+        # No query runs yet, so what is there now was written before the kill.
+        before = driver.engine.spark.read.parquet(f"{sink}/out").count()
+        queries.clear()
+        start()
+        wait_for(lambda: committed(driver.engine.spark, sink) > before, 600, "no new output")
         extra["recovery_s"] = time.monotonic() - killed
         time.sleep(seconds)
-    send.stop()
-    read.stop()
-    consumer(spark, topic, sink, availableNow=True).awaitTermination()  # what is still in the topic
-    taken = time.monotonic() - start
-    answer = summary(spark, sink)
-    count = answer[0]
-    # The rate source may send an id again after a kill, never leave one out: compare the distinct rows.
-    want = expected(answer[1])
-    ok = count > 0 and answer[1] == want[1] and answer[2] == want[2] and (op == "recovery" or count == want[0])
+    for query in queries:
+        query.stop()
+    spark = driver.engine.spark
+    queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
+    queries[-1].awaitTermination()
+    taken = time.monotonic() - began
+    want, answer = in_topic(spark, topic), distinct(spark.read.parquet(f"{sink}/out"))
+    # The producer may send a row again after a kill, and the query may write it again.
+    ok = want[0] > 0 and answer[1:] == want[1:] and (op == "recovery" or answer[0] == want[0])
     if op == "delay":
         extra |= delays(spark, sink)
-    sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": count}
+    sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
     return sample | extra | {"status": "ok" if ok else "wrong", "answer": answer, "want": want}
 
 
@@ -243,6 +307,8 @@ def run_cases(drivers: list[SparkDriver], a: argparse.Namespace) -> list[dict[st
                         done.append(_failed(e))
             for driver in drivers:
                 result = result_of(samples[driver.name], warmup)
+                if op in ("delay", "recovery"):  # rows arrive at a fixed rate: no throughput of the engine's own
+                    result.pop("rows_per_s", None)
                 out.append({"connector": connector, "op": op, "engine": driver.name, **result})
                 print(f"{connector:6} {op:9} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
     return out

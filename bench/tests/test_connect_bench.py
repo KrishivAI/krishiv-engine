@@ -16,11 +16,23 @@ def data_root(tmp_path, monkeypatch):
     monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
 
 
-class Chain:
-    """Any DataFrame, reader or writer: every call returns it again. ``collect`` answers from ``spark``."""
+@pytest.fixture(autouse=True)
+def no_docker(monkeypatch):
+    """No test reaches a real container: one that expects a command puts its own ``subprocess.run`` in place."""
+    real = subprocess.run
 
-    def __init__(self, spark, sql=""):
-        self.spark, self.sql = spark, sql
+    def run(cmd, *args, **kwargs):
+        assert cmd[0] != "docker", f"a test ran {cmd}"
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+class Chain:
+    """Any DataFrame, reader, writer or query: every call returns it again. ``source`` says what was read."""
+
+    def __init__(self, spark, sql="", source=None):
+        self.spark, self.sql, self.source = spark, sql, source
 
     def __getattr__(self, name):
         if name in ("read", "readStream", "write", "writeStream"):
@@ -28,33 +40,50 @@ class Chain:
 
         def call(*args, **kwargs):
             if name == "selectExpr":
-                return Chain(self.spark, " ".join(args))
+                self.spark.selected.append(" ".join(args))
+                return Chain(self.spark, " ".join(args), self.source)
+            if name == "parquet":
+                return Chain(self.spark, source="sink")
+            if name == "format" and args == ("kafka",):
+                return Chain(self.spark, source="topic")
             if name == "option":
                 self.spark.options[args[0]] = args[1]
+            if name == "start":
+                self.spark.running += 1
+            if name in ("stop", "awaitTermination"):
+                self.spark.running = max(0, self.spark.running - 1)
+                self.spark.stops += 1
             return self
 
         return call
 
     def collect(self):
-        return self.spark.answer(self.sql)
+        return self.spark.answer(self.sql, self.source)
 
     def count(self):
-        return self.spark.count()
+        return self.spark.records(self.source)
 
 
 class FakeSpark(Chain):
-    def __init__(self, rows=20):
-        self.rows, self.options, self.committed = rows, {}, 0
+    """A topic of ``rows`` rows. The sink grows while a query runs, then holds ``rows - lost + again`` of them."""
+
+    def __init__(self, rows=20, lost=0, again=0):
+        self.rows, self.lost, self.again = rows, lost, again
+        self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         super().__init__(self)
 
-    def answer(self, sql):
+    def answer(self, sql, source):
         if "percentile" in sql:
             return [[[1_000_000, 3_000_000]]]
-        return [connect_bench.expected(self.rows)]
+        return [connect_bench.expected(self.rows - (self.lost if source == "sink" else 0))]
 
-    def count(self):
-        self.committed += 1
-        return self.committed
+    def records(self, source):
+        if source == "topic":
+            return self.rows
+        if not self.running:
+            return self.rows - self.lost + self.again
+        self.polls += 1
+        return self.polls
 
 
 def driver(name="spark-connect", spark=None, container="c"):
@@ -82,11 +111,13 @@ def servers(monkeypatch):
 
     monkeypatch.setattr(connect_bench, "psql", psql)
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
+    monkeypatch.setattr(connect_bench, "drop_topic", lambda t: statements.append(f"drop {t}"))
+    monkeypatch.setattr(connect_bench, "remove", lambda c, path: statements.append(f"remove {path}"))
+    monkeypatch.setattr(connect_bench, "kill_and_restart", lambda d: None)
     return statements
 
 
-def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers, monkeypatch):
-    monkeypatch.setattr(connect_bench, "kill_and_restart", lambda d: None)
+def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
     cases = connect_bench.run_cases([driver("krishiv-connect"), driver()], args())
     status = {(c["connector"], c["op"], c["engine"]): c["status"] for c in cases}
     assert status["jdbc", "write", "krishiv-connect"] == "ok"
@@ -97,9 +128,53 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers, mon
     assert found["delay", "spark-connect"]["delay_p99_s"] == 3.0
     assert found["recovery", "spark-connect"]["recovery_s"] > 0
     assert any(s.startswith("DROP TABLE") for s in servers)
+    made = [s for s in servers if s.startswith("bench-")]
+    assert [s.removeprefix("drop ") for s in servers if s.startswith("drop ")] == made
+    assert len([s for s in servers if s.startswith("remove ")]) == len(made) == 3
+    assert "rows_per_s" not in found["delay", "spark-connect"]
+    assert "rows_per_s" not in found["recovery", "spark-connect"]
     text = connect_bench.markdown(cases, 20)
     assert "| kafka | delay | spark-connect | ok |" in text
     assert "Kafka is read from Rust only" in text
+
+
+@pytest.mark.parametrize(
+    ("spark", "status"),
+    [
+        (FakeSpark, ["ok", "ok", "ok"]),
+        (lambda: FakeSpark(again=5), ["ok", "wrong", "ok"]),  # a row twice: only a kill allows it
+        (lambda: FakeSpark(lost=1), ["wrong", "wrong", "wrong"]),
+    ],
+)
+def test_a_stream_is_compared_with_its_topic(servers, spark, status):
+    fake = spark()
+    cases = []
+    for op in connect_bench.OPS["kafka"]:
+        fake.polls = 0
+        cases.append(connect_bench.kafka_case(driver(spark=fake), op, 20, 10, 0.01, op))
+    # the drain has no topic read of its own: its rows are the generated ones
+    assert [c["status"] for c in cases] == status
+    assert any("timestamp AS sent" in sql for sql in fake.selected)
+
+
+def test_a_failed_stream_stops_its_queries_and_removes_what_it_made(servers, monkeypatch, capsys):
+    def never(*_, **__):
+        raise TimeoutError("no output")
+
+    monkeypatch.setattr(connect_bench, "wait_for", never)
+    spark = FakeSpark()
+    with pytest.raises(TimeoutError):
+        connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
+    assert (spark.running, spark.stops) == (0, 2)
+    assert servers[-2:] == ["drop bench-t", f"remove {connect_bench.SINK}/t"]
+
+    def refuse(_):
+        raise OSError("broker gone")
+
+    monkeypatch.setattr(connect_bench, "drop_topic", refuse)
+    with pytest.raises(TimeoutError):
+        connect_bench.kafka_case(driver(), "delay", 20, 10, 0.01, "u")
+    assert "left behind by u: broker gone" in capsys.readouterr().err
 
 
 def test_spark_names_the_jdbc_driver_and_the_host_url_is_for_a_local_server(servers):
@@ -129,7 +204,7 @@ def test_an_error_is_a_result_of_the_case(monkeypatch):
     assert "no broker" in connect_bench.markdown(cases, 20)
 
 
-def test_the_servers_are_driven_with_docker(monkeypatch):
+def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     calls = []
 
     def run(cmd, **_):
@@ -140,6 +215,15 @@ def test_the_servers_are_driven_with_docker(monkeypatch):
     assert connect_bench.psql("SELECT 1") == "1,2"
     connect_bench.make_topic("t")
     assert calls[1][-4:] == ["--topic", "t", "--partitions", "4"]
+    connect_bench.drop_topic("t")
+    assert calls[2][-3:] == ["--delete", "--topic", "t"]
+    connect_bench.remove("c", "/tmp/spark/x")
+    assert calls[3] == ["docker", "exec", "c", "rm", "-rf", "/tmp/spark/x"]
+    local = tmp_path / "stream"
+    local.mkdir()
+    connect_bench.remove(None, str(local))
+    assert not local.exists()
+    del calls[2:]
     spark = FakeSpark()
     session = SimpleNamespace(sql=lambda _: SimpleNamespace(collect=lambda: [[1]]))
     target = driver(spark=spark)
