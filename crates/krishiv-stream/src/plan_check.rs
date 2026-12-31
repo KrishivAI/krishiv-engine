@@ -32,6 +32,7 @@ use krishiv_common::error::{
 use krishiv_state::StateOperatorId;
 use krishiv_types::{DataType, StructField, StructType};
 
+use crate::state_layout::StatePlace;
 use crate::ttl::StateTtl;
 
 /// A stateful operator's kind, with Spark's `StateStoreWriter.shortName`
@@ -249,6 +250,8 @@ pub struct StoredOperator {
     pub lineage_version: u16,
     /// Kind, hashes, name and states.
     pub descriptor: OperatorDescriptor,
+    /// The slot and the value schema id of every state of `descriptor`, by the same names.
+    pub places: BTreeMap<String, StatePlace>,
     /// The state TTL the operator last wrote its state with, `None` without one (S14).
     pub ttl: Option<StateTtl>,
 }

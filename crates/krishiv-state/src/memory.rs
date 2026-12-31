@@ -15,9 +15,11 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
+use crate::backend::{
+    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+};
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot, check_sources};
+use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name a `Memory` snapshot carries.
@@ -108,6 +110,12 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<EpochId> {
     let Some((epoch, written)) = decode_handle(&s.handle) else {
         return fail("malformed handle");
     };
+    if epoch != s.epoch {
+        return fail(&format!(
+            "epoch {} is not the {} the handle was written at",
+            s.epoch.0, epoch.0
+        ));
+    }
     if written != s.groups {
         return fail(&format!(
             "key groups {:?} are not the {written:?} the handle was written for",
@@ -123,18 +131,24 @@ impl StateBackend for MemoryBackend {
         ns: &'a StateNamespace,
         _generation: u32,
         groups: Range<u32>,
-        from: &'a [StateSnapshot],
+        slots: &'a StateSlots,
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         let opened = (|| {
             if groups.start > groups.end || groups.end > KEY_GROUPS {
                 return Err(internal(format!("invalid key-group range {groups:?}")));
             }
-            let sources = from
+            slots.check(ns)?;
+            let snapshots = from.map_or(&[][..], |r| r.snapshots);
+            let sources = snapshots
                 .iter()
                 .map(|s| Ok((check_snapshot(ns, s)?, s.groups.clone())))
                 .collect::<Result<Vec<_>>>()?;
-            let committed = check_sources(&groups, &sources)
-                .map_err(|why| internal(format!("cannot restore state {ns:?}: {why}")))?;
+            let committed = from.map(|r| r.epoch);
+            if let Some(epoch) = committed {
+                check_sources(&groups, epoch, &sources)
+                    .map_err(|why| internal(format!("cannot restore state {ns:?}: {why}")))?;
+            }
             let mut store = lock(&self.store)?;
             let id = store.next_open;
             store.next_open += 1;
@@ -142,27 +156,36 @@ impl StateBackend for MemoryBackend {
             live.retain(|(_, g)| g.start >= groups.end || groups.start >= g.end);
             live.push((id, groups.clone()));
             let table = store.tables.entry(ns.clone()).or_default();
-            // Forget what this range wrote after the snapshot (an attempt that never reached the
-            // manifest), or everything when starting empty.
+            // Forget what each source's range wrote after its snapshot (an attempt that never reached
+            // the manifest), or everything when starting empty.
             table.retain(|k, versions| {
                 if !in_groups(k, &groups) {
                     return true;
                 }
-                versions.retain(|(e, _)| committed.is_some_and(|c| *e <= c));
+                let source = sources.iter().find(|(_, g)| in_groups(k, g));
+                versions.retain(|(e, _)| source.is_some_and(|(s, _)| e <= s));
                 !versions.is_empty()
             });
             drop(store);
-            Ok(Box::new(MemoryHandle {
+            let mut handle = MemoryHandle {
                 store: Arc::clone(&self.store),
                 id,
                 ns: ns.clone(),
                 groups,
+                slots: slots.clone(),
                 committed,
+                stored: None,
                 flushed: Vec::new(),
                 buffer: Vec::new(),
                 buffered: 0,
                 invalid: None,
-            }) as Box<dyn StateHandle>)
+            };
+            if !snapshots.is_empty() {
+                for (from, to) in slots.retired_ranges(handle.groups.clone()) {
+                    handle.push(Op::DeleteRange(from, to));
+                }
+            }
+            Ok(Box::new(handle) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
     }
@@ -221,8 +244,11 @@ struct MemoryHandle {
     id: u64,
     ns: StateNamespace,
     groups: Range<u32>,
-    /// The last committed epoch (reads see no later one).
+    slots: StateSlots,
+    /// The last epoch `commit_epoch` was called for, or the restored checkpoint's (reads see no later one).
     committed: Option<EpochId>,
+    /// The last snapshot this handle stored: an epoch without changes reports it again.
+    stored: Option<StateSnapshot>,
     flushed: Vec<Op>,
     buffer: Vec<Op>,
     buffered: usize,
@@ -272,23 +298,13 @@ impl MemoryHandle {
 
     fn check_key(&mut self, key: &[u8]) {
         if self.invalid.is_none() {
-            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.slots, &self.ns);
         }
     }
 
-    /// A range delete must stay in the handle's key groups: `from` in them,
-    /// `to` in them or the start of the next group (an exclusive bound).
     fn check_range(&mut self, from: &[u8], to: &[u8]) {
-        if self.invalid.is_some() || from >= to {
-            return;
-        }
-        let next = u16::try_from(self.groups.end).map(u16::to_be_bytes);
-        let to_ok = in_groups(to, &self.groups) || next.is_ok_and(|n| to == n);
-        if !in_groups(from, &self.groups) || !to_ok {
-            self.invalid = Some(InvalidWrite::OutsideGroups(format!(
-                "state range delete [{from:?}, {to:?}) outside key groups {:?} of {:?}",
-                self.groups, self.ns
-            )));
+        if self.invalid.is_none() {
+            self.invalid = InvalidWrite::check_range(from, to, &self.groups, &self.slots, &self.ns);
         }
     }
 
@@ -357,10 +373,15 @@ impl MemoryHandle {
         // A fenced handle fails here; its drained writes are never committed.
         let mut store = self.live_store()?;
         let table = store.tables.entry(self.ns.clone()).or_default();
+        let mut changed = false;
         for op in ops {
             match op {
-                Op::Put(k, v) => write(table, k, epoch, Some(v)),
+                Op::Put(k, v) => {
+                    changed = true;
+                    write(table, k, epoch, Some(v));
+                }
                 Op::Delete(k) => {
+                    changed = true;
                     if table.contains_key(&k) {
                         write(table, k, epoch, None);
                     }
@@ -374,6 +395,7 @@ impl MemoryHandle {
                         .filter(|(k, v)| in_groups(k, &self.groups) && visible(v, epoch).is_some())
                         .map(|(k, _)| k.clone())
                         .collect();
+                    changed |= !keys.is_empty();
                     for k in keys {
                         write(table, k, epoch, None);
                     }
@@ -382,13 +404,19 @@ impl MemoryHandle {
         }
         drop(store);
         self.committed = Some(epoch);
-        Ok(StateSnapshot::new(
+        if !changed && let Some(last) = &self.stored {
+            return Ok(last.clone());
+        }
+        let snapshot = StateSnapshot::new(
             self.ns.clone(),
             self.groups.clone(),
+            epoch,
             MEMORY_BACKEND,
             MEMORY_FORMAT_VERSION,
             &encode_handle(epoch, &self.groups),
-        ))
+        );
+        self.stored = Some(snapshot.clone());
+        Ok(snapshot)
     }
 }
 

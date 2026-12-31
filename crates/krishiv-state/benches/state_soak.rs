@@ -4,11 +4,15 @@
 //!
 //! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|memory] [--instances N]
 //! [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
-//! `DIR` gets `data/` (the object store), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
+//! `--s3 PREFIX` keeps the objects under a new `PREFIX` of the server of `KRISHIV_TEST_S3_ENDPOINT` (`tests/faults/s3.rs`;
+//! with `--features krishiv-store/cloud`), usually with `--model 0`.
+//! `DIR` gets `data/` (the object store, if local), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
 #![expect(clippy::print_stdout, reason = "the usage line and the summary")]
 
+#[path = "../tests/faults/s3.rs"]
+mod s3;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -27,16 +31,18 @@ use futures::stream::{self, StreamExt};
 use krishiv_state::key::{encode_window_key, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
+use object_store::prefix::PrefixStore;
 use slatedb::admin::Admin;
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
 use support::{Event, Hist, SEC, event, index, mix};
 
+const SLOT: StateSlot = StateSlot(0);
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
 /// Checkpoints this many epochs old are released.
@@ -59,6 +65,7 @@ fn text(e: impl std::fmt::Display) -> String {
 #[derive(Clone)]
 struct Args {
     out: PathBuf,
+    s3: Option<String>,
     memory: bool,
     instances: u32,
     secs: u64,
@@ -70,6 +77,7 @@ struct Args {
 fn args() -> Option<Args> {
     let mut a = Args {
         out: PathBuf::new(),
+        s3: None,
         memory: false,
         instances: 600,
         secs: 600,
@@ -86,6 +94,7 @@ fn args() -> Option<Args> {
         let value = it.next()?;
         match flag.as_str() {
             "--out" => a.out = value.into(),
+            "--s3" => a.s3 = Some(value),
             "--backend" => a.memory = value == "memory",
             "--instances" => a.instances = value.parse().ok()?,
             "--secs" => a.secs = value.parse().ok()?,
@@ -174,7 +183,6 @@ impl Work {
 
 struct Instance {
     role: Role,
-    name: &'static str,
     groups: Range<u32>,
     handle: Box<dyn StateHandle>,
     /// The epoch's writes (and reads, `None` when absent), put at the close.
@@ -195,6 +203,7 @@ impl Instance {
                 for k in 0..5 {
                     out.push(encode_window_key(
                         kg(group(auction)),
+                        SLOT,
                         first + k * Q5_SLIDE,
                         &auction.to_be_bytes(),
                     ));
@@ -202,6 +211,7 @@ impl Instance {
             }
             Op::FindPerson { id, time } => out.push(encode_window_key(
                 kg(group(id)),
+                SLOT,
                 window_end(time, Q8_SIZE),
                 &id.to_be_bytes(),
             )),
@@ -230,21 +240,21 @@ impl Instance {
             }
             Op::Person { id, time } => {
                 let end = window_end(time, Q8_SIZE);
-                let key = encode_window_key(kg(group(id)), end, &id.to_be_bytes());
+                let key = encode_window_key(kg(group(id)), SLOT, end, &id.to_be_bytes());
                 self.write(key, Bytes::from(vec![1; 200]));
             }
             Op::Auction { id, seller, time } => {
                 let end = window_end(time, Q8_SIZE);
                 let mut user = seller.to_be_bytes().to_vec();
                 user.extend_from_slice(&id.to_be_bytes());
-                let key = encode_window_key(kg(group(seller)), end, &user);
+                let key = encode_window_key(kg(group(seller)), SLOT, end, &user);
                 self.write(key, Bytes::from(vec![2; 500]));
             }
             Op::FindAuctions { seller, time } => {
                 let g = kg(group(seller));
                 let end = window_end(time, Q8_SIZE);
-                let from = encode_window_key(g, end, &seller.to_be_bytes());
-                let to = encode_window_key(g, end, &(seller + 1).to_be_bytes());
+                let from = encode_window_key(g, SLOT, end, &seller.to_be_bytes());
+                let to = encode_window_key(g, SLOT, end, &(seller + 1).to_be_bytes());
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
                     row.map_err(text)?;
@@ -322,8 +332,8 @@ impl Instance {
             return Ok(());
         }
         for g in self.groups.clone() {
-            let from = encode_window_key(kg(g), 0, &[]);
-            let to = window_bound(kg(g), closed + 1);
+            let from = encode_window_key(kg(g), SLOT, 0, &[]);
+            let to = window_bound(kg(g), SLOT, closed + 1);
             if self.role == Role::Q5 {
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
@@ -392,31 +402,27 @@ fn route(args: &Args, instances: &[Instance], q5: bool, epoch: u64) -> Vec<Vec<O
 async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Instance>> {
     // n instances over three states: q5, then q8's persons and auctions (600 = 200 each).
     let share = |i: u32| (args.instances + 2 - i) / 3;
-    let states: &[(Role, &'static str, u32)] = if q5 {
-        &[(Role::Q5, "counts", 0)]
+    let states: &[(Role, u32)] = if q5 {
+        &[(Role::Q5, 0)]
     } else {
-        &[
-            (Role::Persons, "persons", 1),
-            (Role::Auctions, "auctions", 2),
-        ]
+        &[(Role::Persons, 1), (Role::Auctions, 2)]
     };
     let mut out = Vec::new();
-    for (role, name, slot) in states {
+    for (role, part) in states {
+        let operator = operator(*role);
         let ns = StateNamespace {
             query: QueryId(if q5 { 5 } else { 8 }),
-            operator: StateOperatorId(if q5 { 5 } else { 8 }),
-            name: Arc::from(*name),
+            operator: StateOperatorId(operator),
         };
-        let n = share(*slot).clamp(1, GROUPS);
+        let n = share(*part).clamp(1, GROUPS);
         for i in 0..n {
             let groups = i * GROUPS / n..(i + 1) * GROUPS / n;
             let handle = backend
-                .open(&ns, 1, groups.clone(), &[])
+                .open(&ns, 1, groups.clone(), &StateSlots::new([SLOT], []), None)
                 .await
                 .map_err(text)?;
             out.push(Instance {
                 role: *role,
-                name,
                 groups,
                 handle,
                 cache: HashMap::new(),
@@ -429,12 +435,21 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
     Ok(out)
 }
 
-/// Finds each instance's directory (`<root>/state/<op>/<name>/<start>-<end>/g1-<uuid>`) for the releases.
+/// The operator of a state: q8's two are operators of their own, so that each has its instances.
+fn operator(role: Role) -> u32 {
+    match role {
+        Role::Q5 => 5,
+        Role::Persons => 8,
+        Role::Auctions => 9,
+    }
+}
+
+/// Finds each instance's directory (`<root>/state/<op>/<start>-<end>/g1-<uuid>`) for the releases.
 async fn find_paths(store: &Arc<dyn ObjectStore>, instances: &mut [Instance]) -> Res<()> {
     for inst in instances {
-        let op = if inst.role == Role::Q5 { "5" } else { "8" };
+        let op = operator(inst.role).to_string();
         let range = format!("{}-{}", inst.groups.start, inst.groups.end);
-        let prefix = Path::from_iter([ROOT, "state", op, inst.name, range.as_str()]);
+        let prefix = Path::from_iter([ROOT, "state", &op, &range]);
         let listed = store
             .list_with_delimiter(Some(&prefix))
             .await
@@ -696,13 +711,16 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
 }
 
 async fn run(args: Args) -> Res<()> {
-    let data = args.out.join("data");
-    fs::create_dir_all(&data).map_err(text)?;
-    let local: Arc<dyn ObjectStore> = Arc::new(
-        LocalFileSystem::new_with_prefix(&data)
-            .map_err(text)?
-            .with_fsync(true),
-    );
+    let local: Arc<dyn ObjectStore> = if let Some(prefix) = &args.s3 {
+        let server = s3::connect().ok_or("--s3 needs KRISHIV_TEST_S3_ENDPOINT")?;
+        Arc::new(PrefixStore::new(server, prefix.as_str()))
+    } else {
+        let data = args.out.join("data");
+        fs::create_dir_all(&data).map_err(text)?;
+        let local = LocalFileSystem::new_with_prefix(&data).map_err(text)?;
+        Arc::new(local.with_fsync(true))
+    };
+    fs::create_dir_all(&args.out).map_err(text)?;
     let soak = SoakStore::new(Arc::clone(&local), Latency::new(args.model));
     let counters = soak.counters();
     let (backend, admin): (Arc<dyn StateBackend>, _) = if args.memory {
@@ -821,7 +839,7 @@ async fn run(args: Args) -> Res<()> {
 fn main() {
     let Some(args) = args() else {
         println!(
-            "state_soak --out DIR [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
+            "state_soak --out DIR [--s3 PREFIX] [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
              [--rate EVENTS_PER_S] [--seed N]"
         );
         return;
