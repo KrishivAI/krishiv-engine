@@ -78,6 +78,17 @@ two lines, with no internal function names, internal plans or competitor names. 
 requires a fragment, or the `no-changelog` label for a CI-only or docs-only change. Release assembles the
 fragments into `CHANGELOG.md` (`changelog.d/README.md` lists the types).
 
+## Dependency features and debug info
+
+- After you add, remove or upgrade a dependency, or change its features, run `cargo hakari generate` (once:
+  `cargo install cargo-hakari --locked`) and commit the result. It rewrites `crates/krishiv-workspace-hack`, a
+  dev-dependency that gives `cargo nextest run -p <crate>` the third-party features of the workspace build, so the two
+  share compiled packages. The `layering` job fails when the file is stale. No shipped binary or wheel depends on it.
+- Dev and test builds keep line tables only: backtraces and panics name file and line, but a debugger shows no
+  variables. To inspect variables, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+- Dev and test builds compile the dependencies at `opt-level = 1` and the workspace's crates unoptimized: tests run
+  faster, and the first build in an empty target folder takes longer.
+
 ## Fuzzing and mutation testing
 
 Nightly CI fuzzes every target of `fuzz/` for an hour and the kernels differential fuzzer for ten minutes; a weekly
@@ -289,6 +300,12 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   compatibility runs, the binaries, the image, the npm packages and the release dry run; the Security and OSV scans
   run daily. A failed nightly opens an issue and is fixed first the next morning, in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
+
+**Development branches (`dev/*`).** A pull request into one runs the same pull-request tier, and CodSpeed without the
+label; a push to the branch runs CodSpeed too, as the baseline of those pull requests. The branch has no merge queue,
+so `dev-branch-daily.yml` runs on it daily: `ci.yml` in full (as a manual run), the dbt, Prefect and Iceberg interop
+suites and the all-features tests and doctests. The next day's run of that workflow fails when the last full `ci.yml`
+run or all-features run of a branch did not succeed.
 
 The test shards are dealt by time: `.github/test-timings.tsv` lists the tests of 10 s and more with their past
 durations, `.github/scripts/shard-filter.py` shares them out, and nextest's hash partition splits the rest. A stale

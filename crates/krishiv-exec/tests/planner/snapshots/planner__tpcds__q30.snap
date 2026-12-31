@@ -1,0 +1,53 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [c_customer_id#85 ASC NULLS FIRST, c_salutation#91 ASC NULLS FIRST, c_first_name#92 ASC NULLS FIRST, c_last_name#93 ASC NULLS FIRST, c_preferred_cust_flag#94 ASC NULLS FIRST, c_birth_day#95 ASC NULLS FIRST, c_birth_month#96 ASC NULLS FIRST, c_birth_year#97 ASC NULLS FIRST, c_birth_country#98 ASC NULLS FIRST, c_login#99 ASC NULLS FIRST, c_email_address#100 ASC NULLS FIRST, c_last_review_date#101 ASC NULLS FIRST, ctr_total_return#70 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [c_customer_id#85 ASC NULLS FIRST, c_salutation#91 ASC NULLS FIRST, c_first_name#92 ASC NULLS FIRST, c_last_name#93 ASC NULLS FIRST, c_preferred_cust_flag#94 ASC NULLS FIRST, c_birth_day#95 ASC NULLS FIRST, c_birth_month#96 ASC NULLS FIRST, c_birth_year#97 ASC NULLS FIRST, c_birth_country#98 ASC NULLS FIRST, c_login#99 ASC NULLS FIRST, c_email_address#100 ASC NULLS FIRST, c_last_review_date#101 ASC NULLS FIRST, ctr_total_return#70 ASC NULLS FIRST]
+      +- Project [c_customer_id#85, c_salutation#91, c_first_name#92, c_last_name#93, c_preferred_cust_flag#94, c_birth_day#95, c_birth_month#96, c_birth_year#97, c_birth_country#98, c_login#99, c_email_address#100, c_last_review_date#101, ctr_total_return#70]
+         +- HashJoin Inner, [ca_address_sk#71] = [c_current_addr_sk#88], RuntimeFilter #7: ca_address_sk#71 -> spark_catalog.default.customer_address.ca_address_sk
+            :- Project [ca_address_sk#71]
+            :  +- Scan spark_catalog.default.customer_address [ca_address_sk#71, ca_state#79], PushedFilters: [((ca_state#79 == 'GA') and isnotnull(ca_address_sk#71))]
+            +- BroadcastExchange
+               +- Project [c_customer_id#85, c_current_addr_sk#88, c_salutation#91, c_first_name#92, c_last_name#93, c_preferred_cust_flag#94, c_birth_day#95, c_birth_month#96, c_birth_year#97, c_birth_country#98, c_login#99, c_email_address#100, c_last_review_date#101, ctr_total_return#70]
+                  +- HashJoin Inner, [c_customer_sk#84] = [ctr_customer_sk#68], RuntimeFilter #6: c_customer_sk#84 -> spark_catalog.default.customer.c_customer_sk
+                     :- Scan spark_catalog.default.customer [c_customer_sk#84, c_customer_id#85, c_current_addr_sk#88, c_salutation#91, c_first_name#92, c_last_name#93, c_preferred_cust_flag#94, c_birth_day#95, c_birth_month#96, c_birth_year#97, c_birth_country#98, c_login#99, c_email_address#100, c_last_review_date#101], PushedFilters: [(isnotnull(c_customer_sk#84) and isnotnull(c_current_addr_sk#88))]
+                     +- BroadcastExchange
+                        +- Project [ctr_customer_sk#68, ctr_total_return#70]
+                           +- HashJoin Inner, [ctr_state#69] = [ctr_state#103], residual: (CAST(ctr_total_return#70 AS DECIMAL(24,7)) > (avg(ctr_total_return) * 1.2)#105), RuntimeFilter #5: ctr_state#69 -> spark_catalog.default.customer_address.ca_state
+                              :- Project [ctr_customer_sk#171 AS ctr_customer_sk#68, ctr_state#172 AS ctr_state#69, ctr_total_return#173 AS ctr_total_return#70]
+                              :  +- Project [wr_returning_customer_sk#7 AS ctr_customer_sk#65, ca_state#60 AS ctr_state#66, sum(wr_return_amt#15)#4611686018427387976 AS ctr_total_return#67] (ids +106)
+                              :     +- HashAggregate keys=[wr_returning_customer_sk#7, ca_state#60], functions=[sum(wr_return_amt#15)]
+                              :        +- Exchange hashpartitioning(wr_returning_customer_sk#7, ca_state#60)
+                              :           +- PartialHashAggregate keys=[wr_returning_customer_sk#7, ca_state#60], functions=[sum(wr_return_amt#15)]
+                              :              +- Project [ca_state#60, wr_returning_customer_sk#7, wr_return_amt#15]
+                              :                 +- HashJoin Inner, [ca_address_sk#52] = [wr_returning_addr_sk#10], RuntimeFilter #2: ca_address_sk#52 -> spark_catalog.default.customer_address.ca_address_sk
+                              :                    :- Scan spark_catalog.default.customer_address [ca_address_sk#52, ca_state#60], PushedFilters: [(isnotnull(ca_address_sk#52) and isnotnull(ca_state#60))]
+                              :                    +- BroadcastExchange
+                              :                       +- Project [wr_returning_customer_sk#7, wr_returning_addr_sk#10, wr_return_amt#15]
+                              :                          +- HashJoin Inner, [wr_returned_date_sk#0] = [d_date_sk#24], RuntimeFilter #1: wr_returned_date_sk#0 -> spark_catalog.default.web_returns.wr_returned_date_sk
+                              :                             :- Scan spark_catalog.default.web_returns [wr_returned_date_sk#0, wr_returning_customer_sk#7, wr_returning_addr_sk#10, wr_return_amt#15], PushedFilters: [((isnotnull(wr_returned_date_sk#0) and isnotnull(wr_returning_addr_sk#10)) and isnotnull(wr_returning_customer_sk#7))]
+                              :                             +- BroadcastExchange
+                              :                                +- Project [d_date_sk#24]
+                              :                                   +- Scan spark_catalog.default.date_dim [d_date_sk#24, d_year#30], PushedFilters: [((d_year#30 == 2002) and isnotnull(d_date_sk#24))]
+                              +- BroadcastExchange
+                                 +- Project [(avg(ctr_total_return#104)#4611686018427388039 * 1.2) AS (avg(ctr_total_return) * 1.2)#105, ctr_state#103]
+                                    +- HashAggregate keys=[ctr_state#103], functions=[avg(ctr_total_return#104)]
+                                       +- Exchange hashpartitioning(ctr_state#103)
+                                          +- PartialHashAggregate keys=[ctr_state#103], functions=[avg(ctr_total_return#104)]
+                                             +- Project [ctr_state#172 AS ctr_state#69, ctr_total_return#173 AS ctr_total_return#70] (ids +34)
+                                                +- Project [ca_state#60 AS ctr_state#66, sum(wr_return_amt#15)#4611686018427388036 AS ctr_total_return#67] (ids +106)
+                                                   +- HashAggregate keys=[wr_returning_customer_sk#7, ca_state#60], functions=[sum(wr_return_amt#15)]
+                                                      +- Exchange hashpartitioning(wr_returning_customer_sk#7, ca_state#60)
+                                                         +- PartialHashAggregate keys=[wr_returning_customer_sk#7, ca_state#60], functions=[sum(wr_return_amt#15)]
+                                                            +- Project [ca_state#60, wr_returning_customer_sk#7, wr_return_amt#15]
+                                                               +- HashJoin Inner, [ca_address_sk#52] = [wr_returning_addr_sk#10], RuntimeFilter #4: ca_address_sk#52 -> spark_catalog.default.customer_address.ca_address_sk
+                                                                  :- Scan spark_catalog.default.customer_address [ca_address_sk#52, ca_state#60], PushedFilters: [(isnotnull(ca_address_sk#52) and isnotnull(ca_state#60))]
+                                                                  +- BroadcastExchange
+                                                                     +- Project [wr_returning_customer_sk#7, wr_returning_addr_sk#10, wr_return_amt#15]
+                                                                        +- HashJoin Inner, [wr_returned_date_sk#0] = [d_date_sk#24], RuntimeFilter #3: wr_returned_date_sk#0 -> spark_catalog.default.web_returns.wr_returned_date_sk
+                                                                           :- Scan spark_catalog.default.web_returns [wr_returned_date_sk#0, wr_returning_customer_sk#7, wr_returning_addr_sk#10, wr_return_amt#15], PushedFilters: [(isnotnull(wr_returned_date_sk#0) and isnotnull(wr_returning_addr_sk#10))]
+                                                                           +- BroadcastExchange
+                                                                              +- Project [d_date_sk#24]
+                                                                                 +- Scan spark_catalog.default.date_dim [d_date_sk#24, d_year#30], PushedFilters: [((d_year#30 == 2002) and isnotnull(d_date_sk#24))]

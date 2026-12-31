@@ -1,0 +1,27 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [i_item_id#1 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [i_item_id#1 ASC NULLS FIRST]
+      +- Project [i_item_id#1, i_item_desc#4, i_current_price#5]
+         +- HashAggregate keys=[i_item_id#1, i_item_desc#4, i_current_price#5], functions=[]
+            +- Exchange hashpartitioning(i_item_id#1, i_item_desc#4, i_current_price#5)
+               +- PartialHashAggregate keys=[i_item_id#1, i_item_desc#4, i_current_price#5], functions=[]
+                  +- Project [i_item_id#1, i_item_desc#4, i_current_price#5]
+                     +- HashJoin Inner, [ss_item_sk#56] = [i_item_sk#0], RuntimeFilter #3: ss_item_sk#56 -> spark_catalog.default.store_sales.ss_item_sk (bloom)
+                        :- Scan spark_catalog.default.store_sales [ss_item_sk#56], PushedFilters: [isnotnull(ss_item_sk#56)]
+                        +- BroadcastExchange
+                           +- Project [i_item_sk#0, i_item_id#1, i_item_desc#4, i_current_price#5]
+                              +- HashJoin Inner, [d_date_sk#26] = [inv_date_sk#22], RuntimeFilter #2: d_date_sk#26 -> spark_catalog.default.date_dim.d_date_sk
+                                 :- Project [d_date_sk#26]
+                                 :  +- Scan spark_catalog.default.date_dim [d_date_sk#26, d_date#28], PushedFilters: [(((d_date#28 >= DATE '2000-05-25') and (d_date#28 <= DATE '2000-07-24')) and isnotnull(d_date_sk#26))]
+                                 +- BroadcastExchange
+                                    +- Project [inv_date_sk#22, i_item_sk#0, i_item_id#1, i_item_desc#4, i_current_price#5]
+                                       +- HashJoin Inner, [inv_item_sk#23] = [i_item_sk#0], RuntimeFilter #1: inv_item_sk#23 -> spark_catalog.default.inventory.inv_item_sk (bloom)
+                                          :- Project [inv_date_sk#22, inv_item_sk#23]
+                                          :  +- Scan spark_catalog.default.inventory [inv_date_sk#22, inv_item_sk#23, inv_quantity_on_hand#25], PushedFilters: [((((inv_quantity_on_hand#25 >= 100) and (inv_quantity_on_hand#25 <= 500)) and isnotnull(inv_item_sk#23)) and isnotnull(inv_date_sk#22))]
+                                          +- BroadcastExchange
+                                             +- Project [i_item_sk#0, i_item_id#1, i_item_desc#4, i_current_price#5]
+                                                +- Scan spark_catalog.default.item [i_item_sk#0, i_item_id#1, i_item_desc#4, i_current_price#5, i_manufact_id#13], PushedFilters: [((((i_current_price#5 >= 62.00) and (CAST(i_current_price#5 AS DECIMAL(12,2)) <= 92.00)) and (i_manufact_id#13 IN (129, 270, 821, 423))) and isnotnull(i_item_sk#0))]

@@ -43,6 +43,7 @@ getrandom.workspace = true
 datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true

@@ -1,0 +1,54 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [rnk#49 ASC NULLS FIRST]
++- Project [rnk#49, i_product_name#127 AS best_performing#150, i_product_name#149 AS worst_performing#151]
+   +- HashJoin Inner, [item_sk#23] = [i_item_sk#106]
+      :- Project [item_sk#23, rnk#49, i_product_name#149]
+      :  +- HashJoin Inner, [rnk#49] = [rnk#104], probe filter: ((_we0#50 < 11) and isnotnull(item_sk#23))
+      :     :- Window [_we0], partition=[], order=[rank_col#24 ASC NULLS FIRST]
+      :     :  +- WindowGroupLimit [], [rank_col#24 ASC NULLS FIRST], rank(), 10
+      :     :     +- Sort [rank_col#24 ASC NULLS FIRST]
+      :     :        +- Exchange SinglePartition
+      :     :           +- Filter (CAST(rank_col#24 AS DECIMAL(13,7)) > (0.9 * scalar-subquery))
+      :     :              :- Project [ss_item_sk#2 AS item_sk#23, avg(ss_net_profit#22)#4611686018427387924 AS rank_col#24]
+      :     :              :  +- HashAggregate keys=[ss_item_sk#2], functions=[avg(ss_net_profit#22)], sorted runs candidate: [ss_item_sk#2]
+      :     :              :     +- Exchange hashpartitioning(ss_item_sk#2)
+      :     :              :        +- PartialHashAggregate keys=[ss_item_sk#2], functions=[avg(ss_net_profit#22)]
+      :     :              :           +- Project [ss_item_sk#2, ss_net_profit#22]
+      :     :              :              +- Scan spark_catalog.default.store_sales [ss_item_sk#2, ss_store_sk#7, ss_net_profit#22], PushedFilters: [(ss_store_sk#7 == 4)]
+      :     :              +- Subquery scalar
+      :     :                 +- Exchange SinglePartition
+      :     :                    +- Project [avg(ss_net_profit#47)#4611686018427387947 AS rank_col#48]
+      :     :                       +- HashAggregate keys=[ss_store_sk#32], functions=[avg(ss_net_profit#47)], sorted runs candidate: [ss_store_sk#32]
+      :     :                          +- Exchange hashpartitioning(ss_store_sk#32)
+      :     :                             +- PartialHashAggregate keys=[ss_store_sk#32], functions=[avg(ss_net_profit#47)]
+      :     :                                +- Project [ss_store_sk#32, ss_net_profit#47]
+      :     :                                   +- Scan spark_catalog.default.store_sales [ss_addr_sk#6, ss_store_sk#7, ss_net_profit#22], PushedFilters: [((ss_store_sk#7 == 4) and isnull(ss_addr_sk#6))] (ids +25)
+      :     +- BroadcastExchange
+      :        +- Project [rnk#104, i_product_name#149]
+      :           +- HashJoin Inner, [item_sk#76] = [i_item_sk#128], probe filter: ((_we0#52 < 11) and isnotnull(item_sk#23))
+      :              :- Window [_we0], partition=[], order=[rank_col#24 DESC NULLS LAST]
+      :              :  +- WindowGroupLimit [], [rank_col#24 DESC NULLS LAST], rank(), 10
+      :              :     +- Sort [rank_col#24 DESC NULLS LAST]
+      :              :        +- Exchange SinglePartition
+      :              :           +- Filter (CAST(rank_col#24 AS DECIMAL(13,7)) > (0.9 * scalar-subquery))
+      :              :              :- Project [ss_item_sk#2 AS item_sk#23, avg(ss_net_profit#22)#4611686018427387970 AS rank_col#24]
+      :              :              :  +- HashAggregate keys=[ss_item_sk#2], functions=[avg(ss_net_profit#22)], sorted runs candidate: [ss_item_sk#2]
+      :              :              :     +- Exchange hashpartitioning(ss_item_sk#2)
+      :              :              :        +- PartialHashAggregate keys=[ss_item_sk#2], functions=[avg(ss_net_profit#22)]
+      :              :              :           +- Project [ss_item_sk#2, ss_net_profit#22]
+      :              :              :              +- Scan spark_catalog.default.store_sales [ss_item_sk#2, ss_store_sk#7, ss_net_profit#22], PushedFilters: [(ss_store_sk#7 == 4)]
+      :              :              +- Subquery scalar
+      :              :                 +- Exchange SinglePartition
+      :              :                    +- Project [avg(ss_net_profit#47)#4611686018427387993 AS rank_col#48]
+      :              :                       +- HashAggregate keys=[ss_store_sk#32], functions=[avg(ss_net_profit#47)], sorted runs candidate: [ss_store_sk#32]
+      :              :                          +- Exchange hashpartitioning(ss_store_sk#32)
+      :              :                             +- PartialHashAggregate keys=[ss_store_sk#32], functions=[avg(ss_net_profit#47)]
+      :              :                                +- Project [ss_store_sk#32, ss_net_profit#47]
+      :              :                                   +- Scan spark_catalog.default.store_sales [ss_addr_sk#6, ss_store_sk#7, ss_net_profit#22], PushedFilters: [((ss_store_sk#7 == 4) and isnull(ss_addr_sk#6))] (ids +25)
+      :              +- BroadcastExchange
+      :                 +- Scan spark_catalog.default.item [i_item_sk#106, i_product_name#127], PushedFilters: [isnotnull(i_item_sk#106)] (ids +22)
+      +- BroadcastExchange
+         +- Scan spark_catalog.default.item [i_item_sk#106, i_product_name#127], PushedFilters: [isnotnull(i_item_sk#106)]
