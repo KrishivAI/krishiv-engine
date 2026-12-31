@@ -162,7 +162,9 @@ Paths are relative to this crate.
   `DATA_SOURCE_ALREADY_EXISTS`); a `Read.data_source` that names one is recorded by the translator
   (`LocalRequest::DataSource`) and `load` constructs it on the UDF pool while the plan is prepared, after the `Usage` check
   on `System("udf")` (`AnalyzePlan` too: it runs client code), and puts it on the session as a source provider; the frame
-  holds the source's guard (`DataFrame::keeping`). A secret reference in its options is refused. `tests/udf/data_source.rs`
+  holds the source's guard (`DataFrame::keeping`), and `SessionEntry::keep_source` the guards of the newest 5 loads with a
+  plan id, so `partitions()` runs once per DataFrame as in Spark (fixture `python-datasource-partitions`), not once per
+  action; an older DataFrame plans again. A secret reference in its options is refused. `tests/udf/data_source.rs`
   (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a
