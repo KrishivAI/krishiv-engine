@@ -74,6 +74,9 @@ for member in plan.members:
 
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
+A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
+`refresh_reasons`. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`full_recompute_only`.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces

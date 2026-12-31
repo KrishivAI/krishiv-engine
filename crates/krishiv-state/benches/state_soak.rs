@@ -4,11 +4,15 @@
 //!
 //! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|memory] [--instances N]
 //! [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
-//! `DIR` gets `data/` (the object store), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
+//! `--s3 PREFIX` keeps the objects under a new `PREFIX` of the server of `KRISHIV_TEST_S3_ENDPOINT` (`tests/faults/s3.rs`;
+//! with `--features krishiv-store/cloud`), usually with `--model 0`.
+//! `DIR` gets `data/` (the object store, if local), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
 #![expect(clippy::print_stdout, reason = "the usage line and the summary")]
 
+#[path = "../tests/faults/s3.rs"]
+mod s3;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -33,6 +37,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
+use object_store::prefix::PrefixStore;
 use slatedb::admin::Admin;
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
 use support::{Event, Hist, SEC, event, index, mix};
@@ -60,6 +65,7 @@ fn text(e: impl std::fmt::Display) -> String {
 #[derive(Clone)]
 struct Args {
     out: PathBuf,
+    s3: Option<String>,
     memory: bool,
     instances: u32,
     secs: u64,
@@ -71,6 +77,7 @@ struct Args {
 fn args() -> Option<Args> {
     let mut a = Args {
         out: PathBuf::new(),
+        s3: None,
         memory: false,
         instances: 600,
         secs: 600,
@@ -87,6 +94,7 @@ fn args() -> Option<Args> {
         let value = it.next()?;
         match flag.as_str() {
             "--out" => a.out = value.into(),
+            "--s3" => a.s3 = Some(value),
             "--backend" => a.memory = value == "memory",
             "--instances" => a.instances = value.parse().ok()?,
             "--secs" => a.secs = value.parse().ok()?,
@@ -703,13 +711,16 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
 }
 
 async fn run(args: Args) -> Res<()> {
-    let data = args.out.join("data");
-    fs::create_dir_all(&data).map_err(text)?;
-    let local: Arc<dyn ObjectStore> = Arc::new(
-        LocalFileSystem::new_with_prefix(&data)
-            .map_err(text)?
-            .with_fsync(true),
-    );
+    let local: Arc<dyn ObjectStore> = if let Some(prefix) = &args.s3 {
+        let server = s3::connect().ok_or("--s3 needs KRISHIV_TEST_S3_ENDPOINT")?;
+        Arc::new(PrefixStore::new(server, prefix.as_str()))
+    } else {
+        let data = args.out.join("data");
+        fs::create_dir_all(&data).map_err(text)?;
+        let local = LocalFileSystem::new_with_prefix(&data).map_err(text)?;
+        Arc::new(local.with_fsync(true))
+    };
+    fs::create_dir_all(&args.out).map_err(text)?;
     let soak = SoakStore::new(Arc::clone(&local), Latency::new(args.model));
     let counters = soak.counters();
     let (backend, admin): (Arc<dyn StateBackend>, _) = if args.memory {
@@ -828,7 +839,7 @@ async fn run(args: Args) -> Res<()> {
 fn main() {
     let Some(args) = args() else {
         println!(
-            "state_soak --out DIR [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
+            "state_soak --out DIR [--s3 PREFIX] [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
              [--rate EVENTS_PER_S] [--seed N]"
         );
         return;

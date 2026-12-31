@@ -84,7 +84,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
   per key group; consecutive ones are scanned 16 at a time, and no put or delete passes them. Scans fill the block
   cache. Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
-  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
+  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: the format versions this build
+  reads (`reads_format`, the one check of open, verify and sweep; one outside the range is the version error, never damage) and snapshot handle format 1
   (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:

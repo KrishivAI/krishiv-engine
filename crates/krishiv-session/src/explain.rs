@@ -17,7 +17,7 @@ use krishiv_exec::planner::{
     TableProviderResolver, operator_total,
 };
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::{AnalyzedPlan, SparkProfile};
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
@@ -1070,10 +1070,7 @@ impl DataFrame {
         mode: ExplainMode,
     ) -> Option<ExplainNode> {
         let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
-        let own = AnalyzedPlan {
-            plan,
-            ..(*analysis.analyzed).clone()
-        };
+        let own = (*analysis.analyzed).clone().with_plan(plan);
         let (substituted, lease) = self.cache_substituted_below(analysis, &own).ok()?;
         let shown = substituted.as_ref().unwrap_or(&own);
         let (_, physical) = self

@@ -8,7 +8,9 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use krishiv_types::stream::{EpochId, QueryId};
 
-use super::super::{SlateDbOptions, StateStore};
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{StateSlot, encode_key};
@@ -368,12 +370,13 @@ async fn a_snapshot_with_wrong_bytes_is_damage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_foreign_or_newer_snapshot_never_falls_back() {
+async fn a_snapshot_of_a_foreign_backend_or_version_never_falls_back() {
     let mut f = fixture().await;
     let intact = f.snapshot.clone();
     for (backend, version) in [
         ("memory", SLATEDB_FORMAT_VERSION),
         (SLATEDB_BACKEND, SLATEDB_FORMAT_VERSION + 1),
+        (SLATEDB_BACKEND, MIN_SLATEDB_FORMAT_VERSION - 1),
     ] {
         f.snapshot = StateSnapshot::new(
             ns(),
