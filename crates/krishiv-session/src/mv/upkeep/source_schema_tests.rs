@@ -65,7 +65,7 @@ fn change_after(query: &str, statements: &[&str]) -> (SourceChange, bool) {
         let fp = plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf);
         let read = env.catalog.delta_columns_read(plan).await.unwrap();
         assert_eq!(read.len(), 1);
-        let columns = read.into_values().next().unwrap();
+        let columns = read.into_values().next().unwrap().columns;
         let change = table(env, &root)
             .source_changes(mark.version, &mark.table_id, columns.as_ref())
             .await

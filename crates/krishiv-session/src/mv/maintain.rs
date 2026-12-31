@@ -23,7 +23,7 @@ use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{Clock as _, ConsumerHandle, SystemClock};
 use krishiv_optimizer::ivm::IncrementalPlan;
-use krishiv_plan::ivm::reason::RefreshReason;
+use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_stream::aggregate::lower::StreamAggregateEval;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -34,6 +34,7 @@ use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::recovery::{
     CheckpointLocation, QueryState, StartConfig, WriterClaim, instance_budget,
 };
+use krishiv_stream::refresh::lost::{has_checkpoint, lost_operators};
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
 use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
@@ -42,9 +43,11 @@ use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
 
+use super::choose::mode_of;
 use super::pending::REMEMBER_US;
-use super::refresh::internal;
-use super::store::{MvState, SourceMark};
+use super::refresh::{internal, quoted};
+use super::store::{MvEntry, MvState, PlanError, SourceMark};
+use super::upkeep::planning_failed;
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
@@ -189,33 +192,62 @@ pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
 }
 
 impl Session {
-    /// The view's delta plan and its sources, or `None` when this build cannot run it: then it is recomputed.
-    /// `versions` are the sources' versions by root (`Inputs::source_versions`).
+    /// The physical plan of `delta`, which the view's incremental refresh runs.
     ///
     /// # Errors
-    /// A source that cannot be opened.
-    pub(super) async fn maintained(
+    /// A source that cannot be opened, and a plan that cannot be built.
+    async fn delta_plan(
         &self,
         analysis: &Analysis,
         delta: &IncrementalPlan,
-        versions: &BTreeMap<String, String>,
-    ) -> Result<Option<Maintained>, KrishivError> {
+    ) -> Result<PhysicalPlan, KrishivError> {
         let env = &analysis.env;
         (env.catalog)
             .open_files_unsampled(analysis.analyzed.plan.root())
             .await?;
-        let cx = self.incremental_context(env);
-        let planned = plan_incremental(delta.delta(), &cx).and_then(|plan| {
-            source_names(&plan)?;
-            Ok(plan)
-        });
-        let plan = match planned {
-            Ok(plan) => plan,
-            Err(e) => {
-                tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
-                return Ok(None);
-            }
+        plan_incremental(delta.delta(), &self.incremental_context(env))
+    }
+
+    /// [`Self::delta_plan`] for a refresh of `entry`. `None` when it cannot be built and the view is recomputed for
+    /// that: `reasons` then say so, and `plan_error` why.
+    ///
+    /// # Errors
+    /// Those of [`planning_failed`].
+    pub(super) async fn delta_plan_or_reason(
+        &self,
+        analysis: &Analysis,
+        delta: &IncrementalPlan,
+        entry: &MvEntry,
+        reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
+    ) -> Result<Option<PhysicalPlan>, KrishivError> {
+        let error = match self.delta_plan(analysis, delta).await {
+            Ok(plan) => return Ok(Some(plan)),
+            Err(e) => e,
         };
+        let recorded = PlanError::of(&error);
+        let failed = planning_failed(mode_of(&entry.definition), &quoted(&entry.name), error)?;
+        *plan_error = Some(recorded);
+        *reasons = RefreshReasons::new(reasons.as_slice().iter().cloned().chain([failed]));
+        Ok(None)
+    }
+
+    /// `plan`, the delta plan of `delta`, with its sources, or `None` when a refresh cannot follow one of them: then
+    /// the view is recomputed. `versions` are the sources' versions by root (`Inputs::source_versions`).
+    ///
+    /// # Errors
+    /// A source that cannot be opened.
+    pub(super) fn maintained(
+        analysis: &Analysis,
+        delta: &IncrementalPlan,
+        plan: PhysicalPlan,
+        versions: &BTreeMap<String, String>,
+    ) -> Result<Option<Maintained>, KrishivError> {
+        let env = &analysis.env;
+        if let Err(e) = source_names(&plan) {
+            tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
+            return Ok(None);
+        }
         let mut scans = Vec::new();
         change_scans(plan.root(), &mut scans);
         let mut sources = Vec::with_capacity(scans.len());
@@ -291,12 +323,7 @@ impl Session {
         let folder = Path::new(job.root);
         std::fs::create_dir_all(folder)
             .map_err(|e| internal(format!("the view's checkpoint folder cannot be made: {e}")))?;
-        let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
-            internal(format!(
-                "the view's checkpoint folder cannot be opened: {e}"
-            ))
-        })?;
-        let root = CheckpointRoot::new(Arc::new(files), object_store::path::Path::default());
+        let root = checkpoint_root(folder)?;
         let stream_id = uuid::Uuid::try_parse(job.query_id)
             .map_err(|e| internal(format!("the id of a view's checkpoint: {e}")))?;
 
@@ -395,6 +422,37 @@ impl Session {
         })
     }
 
+    /// Whether the checkpoint in `folder` names state files that are gone, and no damaged ones: only then may the view
+    /// be recomputed without hiding a fault.
+    ///
+    /// # Errors
+    /// The checkpoint cannot be read.
+    pub(super) async fn state_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+        let folder = Path::new(folder);
+        let config = self.state.conf.snapshot();
+        let location = CheckpointLocation::Directory(folder.to_path_buf());
+        let state = QueryState::choose(Some(&location), true, &config)?;
+        let depth = start_config(&config, 0).verify_state;
+        let lost = lost_operators(&checkpoint_root(folder)?, &state, depth).await?;
+        if !lost.is_empty() {
+            let operators: Vec<u32> = lost.iter().map(|id| id.0).collect();
+            tracing::warn!(target: "krishiv::mv", ?operators, folder = %folder.display(),
+                "files of a materialized view's saved state are gone");
+        }
+        Ok(!lost.is_empty())
+    }
+
+    /// Whether the folder of a view's saved state is gone, or the checkpoints in it.
+    ///
+    /// # Errors
+    /// The folder cannot be read.
+    pub(super) async fn checkpoint_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+        let folder = Path::new(folder);
+        let exists = (folder.try_exists())
+            .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
+        Ok(!exists || !has_checkpoint(&checkpoint_root(folder)?).await?)
+    }
+
     fn incremental_context(&self, env: &crate::session::QueryEnv) -> PlanningContext {
         PlanningContext::new(
             Arc::clone(&env.catalog) as Arc<dyn TableProviderResolver>,
@@ -407,6 +465,18 @@ impl Session {
         .with_inspection(false)
         .with_spark_version(self.state.profile.kernel_version())
     }
+}
+
+fn checkpoint_root(folder: &Path) -> Result<CheckpointRoot, KrishivError> {
+    let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
+        internal(format!(
+            "the view's checkpoint folder cannot be opened: {e}"
+        ))
+    })?;
+    Ok(CheckpointRoot::new(
+        Arc::new(files),
+        object_store::path::Path::default(),
+    ))
 }
 
 /// What a run read each source at, once it knows.

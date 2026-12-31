@@ -330,6 +330,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
   commits them with its own, in one table commit. A failure to delete old staged files is a warning.
+  `refresh/lost.rs`: `lost_operators`, asked after a start that could not load its state: the operators of the newest
+  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
+  lost state only, and a recompute would hide the damage. `has_checkpoint`, asked
+  before a run on saved state: without a checkpoint the run would start over and leave out its commits. `refresh/lost/tests.rs`: lost, damaged and unreadable files.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a

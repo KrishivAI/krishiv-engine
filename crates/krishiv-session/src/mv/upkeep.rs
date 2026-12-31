@@ -6,7 +6,10 @@
 mod history;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the incremental refresh of IVM A calls it")
+    expect(
+        dead_code,
+        reason = "a refresh does not rebuild one operator yet: it recomputes the view"
+    )
 )]
 mod lost_state;
 mod planning;

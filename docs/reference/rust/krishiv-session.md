@@ -7945,6 +7945,7 @@ pub struct MvState {
     pub pending_root: Option<PendingRoot>,
     pub abandoned_roots: Vec<AbandonedRoot>,
     pub source_reads: std::collections::BTreeMap<String, SourceMark>,
+    pub row_sum: Option<String>,
 }
 ```
 
@@ -7963,6 +7964,7 @@ pub struct MvState {
 | `pending_root` | `Option<PendingRoot>` | The root of a full refresh that has begun and is not yet recorded as [`Self::root`]. |
 | `abandoned_roots` | `Vec<AbandonedRoot>` | The roots given up, whose refresher may still commit to the view's table. |
 | `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | What each source was read at, by the root of its table. |
+| `row_sum` | `Option<String>` | The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as<br>`<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it. |
 
 ##### Implementations
 
@@ -9077,6 +9079,7 @@ pub struct RefreshRecord {
     pub outcome: RefreshOutcome,
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
+    pub plan_error: Option<PlanError>,
 }
 ```
 
@@ -9092,6 +9095,7 @@ pub struct RefreshRecord {
 | `outcome` | `RefreshOutcome` | How it ended. |
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
+| `plan_error` | `Option<PlanError>` | Why the plan of an incremental refresh could not be built, of a refresh that recomputed the view for that. |
 
 ##### Implementations
 
@@ -9177,6 +9181,134 @@ where
 - **PartialEq**
   - ```rust
     fn eq(self: &Self, other: &RefreshRecord) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `PlanError`
+
+An error that stopped the planning of an incremental refresh, as users may read it.
+
+```rust
+pub struct PlanError {
+    pub class: String,
+    pub message: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `class` | `String` | The error class. |
+| `message` | `String` | The error text. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> PlanError { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &PlanError) -> bool { /* ... */ }
     ```
 
 - **Read**
