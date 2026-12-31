@@ -8,9 +8,8 @@
 //! **At least once per batch**, as in Spark: a commit that failed, or whose epoch did not become durable, comes again
 //! with the same batch id and rows, and only the user's writer can tell by that id that it is done. Each task's commit
 //! message is in its [`PreparedTxn`], so a manifest that holds them lets a restarted query commit the epoch with a new
-//! writer. A runner that commits at the barrier step, before the manifest, hands over no transactions: the sink then
-//! commits from the messages it holds. The messages are the user's pickles, so whoever writes the checkpoint location
-//! runs code in the Python workers.
+//! writer. An epoch that a commit's transactions leave out is committed from the messages the sink holds. The messages
+//! are the user's pickles, so whoever writes the checkpoint location runs code in the Python workers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};

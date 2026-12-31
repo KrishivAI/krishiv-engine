@@ -1160,13 +1160,18 @@ mod runtime {
         );
     }
 
-    /// The local runner commits a batch sink at the barrier step and hands over no transactions.
+    /// A commit that names no transactions of an epoch still commits it.
     #[test]
     fn an_epoch_missing_from_the_transactions_is_committed_from_the_sink_s_messages() {
         let Some(python) = python() else { return };
         let (_pool, udfs) = udfs(&python);
         // The writer's error proves that `commit` ran, and with which messages.
-        let telling = writing(&python, "DataSourceStreamWriter", "pass", TELL);
+        let telling = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "pass",
+            &format!("if how == 'commit': {TELL}"),
+        );
         for idle_txn in [false, true] {
             let sink = sink(&udfs, &telling);
             let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
@@ -1174,8 +1179,8 @@ mod runtime {
             block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
             block_on(tasks[0].prepare(EpochId(0))).expect("write");
             let txns = if idle_txn { vec![idle] } else { Vec::new() };
-            let e = commit(&sink, 0, txns).unwrap_err();
-            assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
+            let e = commit(&sink, 0, txns).unwrap_err().to_string();
+            assert!(e.contains("commit 0 [\"False [Row(a=1, s='x')]\"]"), "{e}");
             // The failed epoch stays failed, also for a commit without transactions.
             let e = commit(&sink, 0, Vec::new()).unwrap_err();
             assert!(e.to_string().contains("aborted"), "{e}");

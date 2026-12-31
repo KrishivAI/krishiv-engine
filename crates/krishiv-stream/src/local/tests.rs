@@ -384,6 +384,98 @@ async fn foreach_batch_runs_once_and_before_the_manifest() {
     assert!(state.open.is_empty());
 }
 
+/// Each commit's epoch and transactions.
+type Commits = Arc<Mutex<Vec<(u64, Vec<PreparedTxn>)>>>;
+
+/// A batch-scoped sink that keeps nothing itself: it commits what its transactions hold.
+#[derive(Debug, Default, Clone)]
+struct FromTxns(Commits);
+
+struct FromTxnsTask(Vec<i64>);
+
+impl StreamSink for FromTxns {
+    fn delivery(&self) -> Delivery {
+        Delivery::AtLeastOnceBatch
+    }
+
+    fn writer(&self, _ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
+        Ok(Box::new(FromTxnsTask(Vec::new())))
+    }
+
+    fn commit(
+        &self,
+        key: StreamCommit,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
+        lock(&self.0).push((key.c.0, txns));
+        Box::pin(async { Ok(StreamCommitOutcome::Committed) })
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _query_id: QueryId,
+        _sink_id: &'a SinkId,
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
+        Box::pin(async { Ok(LeftStaged::default()) })
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _query_id: QueryId,
+        _sink_id: &'a SinkId,
+        _txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl StreamSinkWriter for FromTxnsTask {
+    fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.0.extend(values(&[batch.data().clone()]));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn, KrishivError>> {
+        let rows = std::mem::take(&mut self.0);
+        let bytes: Vec<u8> = rows.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Box::pin(async move {
+            Ok(PreparedTxn {
+                sink_id: sink_id(),
+                epoch,
+                generation: 1,
+                format_version: 1,
+                has_file_actions: false,
+                payload: TxnPayload::Inline(bytes.into()),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_batch_sink_gets_each_epoch_s_transactions_once() {
+    let setup = Setup::new();
+    let sink = FromTxns::default();
+    let io = setup.start(Arc::new(sink.clone())).unwrap();
+    let mut run = new_loop(&io);
+    for (epoch, value) in [(0, 7_i64), (1, 8)] {
+        setup.source.add(rows(&[value])).unwrap();
+        run.run_epoch(10, &[]).await.unwrap();
+        assert_eq!(manifest(&setup, epoch).epoch, EpochId(epoch));
+    }
+    let committed: Vec<(u64, u64, Vec<u8>)> = lock(&sink.0)
+        .iter()
+        .flat_map(|(c, txns)| txns.iter().map(move |t| (*c, t)))
+        .filter_map(|(c, t)| match &t.payload {
+            TxnPayload::Inline(b) if !b.is_empty() => Some((c, t.epoch.0, b.to_vec())),
+            _ => None,
+        })
+        .collect();
+    let bytes = |v: i64| v.to_le_bytes().to_vec();
+    assert_eq!(committed, [(0, 0, bytes(7)), (1, 1, bytes(8))]);
+    assert_eq!(lock(&sink.0).len(), 2);
+}
+
 /// Notes the calls of a `foreach` writer.
 struct Calls(Arc<Mutex<Vec<String>>>);
 
@@ -553,7 +645,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         bad_records: 0,
         source_gaps: Vec::new(),
     };
-    assert!(check_ack(&ack, false).is_ok());
+    assert!(check_ack(&ack, None).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -562,8 +654,10 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    let error = check_ack(&ack, false).unwrap_err().to_string();
+    let error = check_ack(&ack, None).unwrap_err().to_string();
     assert!(error.contains("staged sink transaction"), "{error}");
-    // A batch-scoped sink committed the epoch before its manifest.
-    assert!(check_ack(&ack, true).is_ok());
+    // A batch-scoped sink committed its own before the manifest, not what another sink staged.
+    assert!(check_ack(&ack, Some(&sink_id())).is_ok());
+    ack.prepared[0].sink_id = SinkId::parse("side").unwrap();
+    assert!(check_ack(&ack, Some(&sink_id())).is_err());
 }
