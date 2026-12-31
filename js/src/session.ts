@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Backend } from "./backend.js";
+import type { Backend, MemoryUsage } from "./backend.js";
 import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
@@ -74,6 +74,11 @@ export class Session {
   static builder(): SessionBuilder { return new SessionBuilder(); }
 
   sql(text: string): DataFrame { return new DataFrame(this.backend, text); }
+  /**
+   * The engine's own memory count, to read next to `process.memoryUsage()`: the engine allocates outside the V8
+   * heap, so `heapUsed` does not include it. `undefined` in a remote session.
+   */
+  async memoryUsage(): Promise<MemoryUsage | undefined> { return this.backend.memoryUsage?.(); }
   close(): Promise<void> { return this.backend.close(); }
   async [Symbol.asyncDispose](): Promise<void> { await this.close(); }
 }
