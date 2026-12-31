@@ -188,6 +188,28 @@ impl CheckpointLog {
         Ok(true)
     }
 
+    /// Reads every entry of `view` that was not read yet, and those below its head that the listing
+    /// missed: they are asked for by name, down to the first slot that is empty.
+    ///
+    /// The slots are taken one after the other and a checkpoint's is emptied only below the release
+    /// limit, so an entry below an empty slot holds no checkpoint a start falls back to.
+    ///
+    /// # Errors
+    /// As [`read_next`](Self::read_next).
+    pub async fn read_to_end(&self, view: &mut LogView) -> Result<(), KrishivError> {
+        while self.read_next(view).await? {}
+        for slot in (0..view.head_slot().unwrap_or(0)).rev() {
+            if view.lists(slot) {
+                continue;
+            }
+            let Some(bytes) = self.root.get(&entry_path(slot)).await? else {
+                break;
+            };
+            view.push_unlisted(slot, &bytes);
+        }
+        Ok(())
+    }
+
     /// Whether an entry is in `slot`, asked by its name: a listing can miss one.
     ///
     /// # Errors

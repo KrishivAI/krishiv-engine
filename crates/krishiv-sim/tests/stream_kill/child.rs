@@ -22,6 +22,7 @@ use krishiv_stream::coordinator::cut::NoDataRule;
 use krishiv_stream::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use krishiv_stream::coordinator::retention::Retention;
 use krishiv_stream::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
 use krishiv_stream::coordinator::store::CheckpointStore as _;
 use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
@@ -488,6 +489,8 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         NoDataRule::new(true, false),
         EpochId::FIRST,
     )
+    // As the driver: else the sweep below reads no checkpoint of an earlier process.
+    .with_retention(Retention::read(&log, 100).await.unwrap())
     .resume(resume)
     .unwrap();
     let mut now = 1_000_000 * i64::from(generation);

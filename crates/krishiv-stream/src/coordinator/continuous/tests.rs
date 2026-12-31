@@ -22,6 +22,7 @@ use crate::coordinator::cadence::{Cadence, Profile};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use crate::coordinator::log_position::Held;
 use crate::coordinator::retention::{Inherited, Retention};
 use crate::coordinator::run::{EpochOutcome, LoopConfig, Resume};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
@@ -272,13 +273,14 @@ impl BatchSinkHook for NoHook {
     }
 }
 
-/// One source with splits `s0` and `s1`. A `BarrierRequest` is acked at once while `auto_ack`,
-/// each task reporting the position `epoch + 1` for its splits' units.
+/// One source with splits `s0` and `s1`. A `BarrierRequest` is acked after `ack_takes` while
+/// `auto_ack`, each task reporting the position `epoch + 1` for its splits' units.
 struct FakeIo {
     tx: mpsc::UnboundedSender<CoordinatorEvent>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<CoordinatorEvent>>,
     log: Log,
     auto_ack: AtomicBool,
+    ack_takes: Duration,
     requests: AtomicUsize,
     owned: Mutex<BTreeMap<TaskId, Vec<SourceSplit>>>,
     /// Per epoch, a split the first ack of that epoch reports as found (`new_splits`).
@@ -324,6 +326,7 @@ impl FakeIo {
             rx: tokio::sync::Mutex::new(rx),
             log: Arc::clone(log),
             auto_ack: AtomicBool::new(true),
+            ack_takes: Duration::ZERO,
             requests: AtomicUsize::new(0),
             owned: Mutex::new(BTreeMap::new()),
             finds: Mutex::new(BTreeMap::new()),
@@ -421,7 +424,17 @@ impl CoordinatorIo for FakeIo {
                 } else {
                     CoordinatorEvent::Ack(acked)
                 };
-                let _sent = self.tx.send(event);
+                if self.ack_takes.is_zero() {
+                    let _sent = self.tx.send(event);
+                } else {
+                    let line = format!("acked {}", epoch.0);
+                    let (tx, log, takes) = (self.tx.clone(), Arc::clone(&self.log), self.ack_takes);
+                    let _task = tokio::spawn(async move {
+                        tokio::time::sleep(takes).await;
+                        note(&log, line);
+                        let _sent = tx.send(event);
+                    });
+                }
             }
             // As the real task: `Barrier(epoch)` is cut first, the new units open after it.
             if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
@@ -1142,6 +1155,8 @@ async fn a_split_that_ends_while_a_seal_waits_is_not_in_that_checkpoint() {
     let log = Log::default();
     let mut io = FakeIo::new(&log);
     io.writer.seal_takes = Duration::from_millis(2_500);
+    // e1 aligns at 3.5 s and is sealed until 6 s; e2 aligns at 4.5 s.
+    io.ack_takes = Duration::from_millis(1_500);
     let store = LogStore::new(Arc::clone(&log));
     if let Ok(mut ends) = io.split_ends.lock() {
         let _e2 = ends.insert(2, split(0));
@@ -1156,10 +1171,8 @@ async fn a_split_that_ends_while_a_seal_waits_is_not_in_that_checkpoint() {
         index_of(&lines, "seal start 1"),
         index_of(&lines, "seal end 1"),
     );
-    let aligned = lines[sealing..sealed]
-        .iter()
-        .any(|l| l.starts_with("request 2 Checkpoint"));
-    assert!(aligned, "e2's barrier while e1 is sealed: {lines:?}");
+    let acked = lines[sealing..sealed].iter().filter(|l| *l == "acked 2");
+    assert_eq!(acked.count(), 2, "e2 aligns while e1 is sealed: {lines:?}");
     assert!(
         io.writer.ended.lock().unwrap()[&2].contains(&split(0)),
         "e2 is told of the end"
@@ -1823,6 +1836,44 @@ async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_rele
         assert!(store.inner.get(&marker_path(EpochId(at))).is_some());
         let left = checkpoints(&store);
         assert!(left.contains_key(&EpochId(*kept)) && left.contains_key(&EpochId(*before)));
+    }
+}
+
+/// Checkpoint 2 closes a commit group and is released only after its 4 s sink commit, when 3 and 5
+/// were released before it. Whatever the retention, no checkpoint above the limit in the last but
+/// one goes, and the sweep still reads every one a start may fall back to.
+#[tokio::test(start_paused = true)]
+async fn a_slow_group_commit_releases_checkpoints_out_of_order_and_removes_none_too_early() {
+    for (keep, oldest, after) in [(1, 3, 3..=6), (2, 2, 2..=6)] {
+        let log = Log::default();
+        let mut io = FakeIo::new(&log);
+        io.writer.commit_takes = Duration::from_secs(4);
+        let store = LogStore::new(Arc::clone(&log));
+        let cadence = cadence(Duration::from_secs(1), 4, 2);
+        let mut lp = new_loop(&io, &store, &cadence).with_retention(Retention::new(
+            keep,
+            [],
+            Inherited::FRESH,
+        ));
+        let position = lp.log_position();
+        let _start = started(&mut lp, &io).await;
+        let left = || -> Vec<u64> { checkpoints(&store).keys().map(|e| e.0).collect() };
+        // e<n> is durable at n + 1 s; e2's sink commit runs from 3 s to 7 s.
+        let (_ended, (held, early)) =
+            tokio::join!(run_for(&mut lp, Duration::from_millis(7_500)), async {
+                tokio::time::sleep(Duration::from_millis(6_500)).await;
+                (position.held(), left())
+            });
+        let slots = |epoch: u64| START_SLOT + epoch;
+        let wanted = Some(Held {
+            newest: slots(5),
+            oldest: slots(oldest),
+        });
+        assert_eq!(held, wanted, "keep {keep}");
+        assert_eq!(early, [2, 3, 4, 5], "keep {keep}");
+        assert!(lines(&log).contains(&"told 2".to_owned()), "keep {keep}");
+        assert_eq!(position.held(), wanted, "keep {keep}, after 2 was told");
+        assert_eq!(left(), after.collect::<Vec<u64>>(), "keep {keep}");
     }
 }
 

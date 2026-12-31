@@ -188,6 +188,31 @@ async fn a_start_with_a_token_raises_the_checkpoint_level_only_when_allowed() {
     assert!(start(&log, &c, &Fake::default()).await.is_ok());
 }
 
+/// A start of the level before died between its log entry and its generation record: only the
+/// entry says the level.
+#[tokio::test]
+async fn the_level_of_a_start_that_died_before_its_generation_record_counts() {
+    let (store, log) = log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+        checkpoint_level: 1,
+    });
+    append(&log, 0, &headers(&[])[0], &body).await;
+    let mut c = with_token(5);
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(
+        r,
+        &format!("file formats from version 1 to {CHECKPOINT_LEVEL}"),
+    );
+    assert_eq!(log.slots(None).await.unwrap(), [0]);
+    assert_eq!(log.newest_generation().await.unwrap(), None);
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+    let s = start(&log, &c, &Fake::default()).await.unwrap();
+    assert_eq!(s.formats.level_root, Some(1));
+}
+
 #[tokio::test]
 async fn a_start_without_a_token_raises_the_state_format_unless_refused() {
     let (_, log) = ran(&[1]).await;

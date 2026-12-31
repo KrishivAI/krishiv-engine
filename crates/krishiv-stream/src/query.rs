@@ -337,7 +337,7 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_retention(Retention::read(log, min_epochs_to_retain(&settings)?).await?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
@@ -616,17 +616,6 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
     settings
         .get("spark.sql.streaming.noDataMicroBatches.enabled")
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
-}
-
-/// The retained manifests, from the ones found in the checkpoint.
-async fn retention(
-    log: &CheckpointLog,
-    settings: &BTreeMap<String, String>,
-) -> Result<Retention, KrishivError> {
-    let mut view = log.view().await?;
-    log.extend(&mut view).await?;
-    while log.read_next(&mut view).await? {}
-    Ok(Retention::from_log(min_epochs_to_retain(settings)?, &view))
 }
 
 /// Refuses a restart on a source that holds other data than the checkpoint's; with

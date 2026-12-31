@@ -17,6 +17,10 @@
 //! checkpoint whose state is gone ([`fall_back_limit`]). The limit never falls, not across restarts
 //! either: a larger `minEpochsToRetain` counts only checkpoints from the limit on.
 //!
+//! The continuous loop tells a checkpoint that closes a commit group only after the sinks'
+//! commit, so later checkpoints may be told first. Each one's own limit counts then, and the
+//! newest checkpoint's never does before another one follows it.
+//!
 //! A delete that failed is put back with [`Retention::retry`] and returned again with the next
 //! change. Only `checkpoint` entries of the log are given to it: the other kinds, and an entry
 //! whose header does not read, are never deleted. The newest checkpoint is always retained, so the
@@ -30,6 +34,7 @@ use krishiv_common::config::{ConfigValue, STREAM_MIN_EPOCHS_TO_RETAIN};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::stream::EpochId;
 
+use crate::checkpoint_log::CheckpointLog;
 use crate::log_view::LogView;
 
 /// What a start found in a `checkpoint` entry of the log (S0 §5.4 step 3).
@@ -155,8 +160,11 @@ pub struct Retention {
     limit: EpochId,
     /// The limit the run started with: no start falls back below it.
     inherited: EpochId,
-    /// The limits of the checkpoints handed to the write lane that are not durable yet.
+    /// The limits of the checkpoints handed to the write lane that [`Self::durable`] was not told
+    /// of yet.
     stamped: BTreeMap<EpochId, EpochId>,
+    /// The newest checkpoint of this run that is durable; `None` before the first.
+    newest: Option<EpochId>,
     /// The limit in the newest durable checkpoint; `None` when that one records none.
     recorded: Option<EpochId>,
     /// The epoch below which everything may be gone.
@@ -214,10 +222,24 @@ impl Retention {
             limit: inherited.kept_from,
             inherited: inherited.kept_from,
             stamped: BTreeMap::new(),
+            newest: None,
             recorded: inherited.recorded.then_some(inherited.kept_from),
             removable_below: EpochId(0),
             still: 0,
         }
+    }
+
+    /// The retention of a run that restores from `log`, with every checkpoint the log still has,
+    /// whether the listing shows it or not: a sweep reads no checkpoint below the oldest one known
+    /// here, so it would delete the state of one that is missing.
+    ///
+    /// # Errors
+    /// As [`CheckpointLog::view`].
+    pub async fn read(log: &CheckpointLog, keep: u32) -> Result<Self, KrishivError> {
+        let mut view = log.view().await?;
+        log.extend(&mut view).await?;
+        log.read_to_end(&mut view).await?;
+        Ok(Self::from_log(keep, &view))
     }
 
     /// The retention of a run that restores from the log `view` shows, whose entries have all been
@@ -261,8 +283,9 @@ impl Retention {
         self.limit
     }
 
-    /// The checkpoint entry `at` became durable, so the limit in the one before it holds: what is
-    /// below that leaves.
+    /// The checkpoint entry `at` is durable. A limit holds once a later checkpoint is durable too:
+    /// the one in the checkpoint before `at`, or `at`'s own when a later one was told first. What is
+    /// below it leaves.
     pub fn durable(&mut self, at: Checkpoint) -> Leaving {
         if self.manifests.contains_key(&(at.epoch, at.slot)) {
             return self.settle(); // Told twice: no other checkpoint follows its limit yet.
@@ -271,17 +294,23 @@ impl Retention {
             Some(own) => *own,
             None => self.stamp(at.epoch),
         };
-        self.stamped = self
-            .stamped
-            .split_off(&EpochId(at.epoch.0.saturating_add(1)));
+        self.stamped.remove(&at.epoch);
         self.manifests
             .insert((at.epoch, at.slot), ManifestState::Usable);
-        let before = self.recorded.replace(own);
-        if before.is_some_and(|b| b > self.removable_below) {
-            self.removable_below = before.unwrap_or(self.removable_below);
-            self.still = 0;
+        let is_newest = self.newest.is_none_or(|newest| at.epoch > newest);
+        let holds = if is_newest {
+            self.newest = Some(at.epoch);
+            self.recorded.replace(own)
         } else {
-            self.still = self.still.saturating_add(1);
+            Some(own)
+        };
+        match holds {
+            Some(limit) if limit > self.removable_below => {
+                self.removable_below = limit;
+                self.still = 0;
+            }
+            _ if is_newest => self.still = self.still.saturating_add(1),
+            _ => {}
         }
         self.settle()
     }

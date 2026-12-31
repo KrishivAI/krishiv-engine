@@ -13,6 +13,7 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_level::CHECKPOINT_LEVEL;
+use crate::coordinator::retention::Retention;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
@@ -264,20 +265,20 @@ async fn an_end_without_its_record_is_damaged_and_named() {
     assert!(message.contains("generations/4"), "{message}");
 }
 
-/// A store whose directory listing misses every `.restore` (a local root lists in no defined
-/// order, so a `.restore` written during the listing may be missed while the later `.end` is
-/// seen). Reads go to the store as usual.
-#[derive(Debug, Default)]
-struct ListMissesRestore(InMemory);
+/// A store whose directory listing misses every file whose path has this end (a local root lists
+/// in no defined order, so a `.restore` written during the listing may be missed while the later
+/// `.end` is seen). Reads go to the store as usual.
+#[derive(Debug)]
+struct ListMisses(InMemory, String);
 
-impl std::fmt::Display for ListMissesRestore {
+impl std::fmt::Display for ListMisses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ListMissesRestore")
+        f.write_str("ListMisses")
     }
 }
 
 #[async_trait::async_trait]
-impl object_store::ObjectStore for ListMissesRestore {
+impl object_store::ObjectStore for ListMisses {
     async fn put_opts(
         &self,
         location: &Path,
@@ -324,7 +325,7 @@ impl object_store::ObjectStore for ListMissesRestore {
         let mut listed = self.0.list_with_delimiter(prefix).await?;
         listed
             .objects
-            .retain(|m| !m.location.as_ref().ends_with(".restore"));
+            .retain(|m| !m.location.as_ref().ends_with(&self.1));
         Ok(listed)
     }
 
@@ -338,11 +339,28 @@ impl object_store::ObjectStore for ListMissesRestore {
     }
 }
 
+/// The listing misses the oldest checkpoint that is left, whose slot the sweep must still read. The
+/// one before it was removed.
+#[tokio::test]
+async fn the_retention_of_a_start_has_the_checkpoints_the_listing_missed() {
+    let store = Arc::new(ListMisses(InMemory::new(), entry_path(2)));
+    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+    let log = CheckpointLog::new(root, W);
+    filled(&log, &[4, 5, 6, 7]).await;
+    let removed = Path::from(format!("q/{}", entry_path(1)));
+    store.0.delete(&removed).await.unwrap();
+    assert_eq!(log.slots(None).await.unwrap(), [0, 3, 4]);
+    let retention = Retention::read(&log, 100).await.unwrap();
+    assert_eq!(retention.oldest_held_slot(), Some(2));
+    let kept: Vec<u64> = retention.retained().map(|e| e.0).collect();
+    assert_eq!(kept, [5, 6, 7]);
+}
+
 /// Fable r1 P3 3: a generation listed with its `.end` and without its `.restore` is read once
 /// more, so a newer build's generation that restored is not skipped by the downgrade check.
 #[tokio::test]
 async fn an_ended_generation_listed_without_its_restore_is_read_again() {
-    let store = Arc::new(ListMissesRestore::default());
+    let store = Arc::new(ListMisses(InMemory::new(), ".restore".to_owned()));
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
     let log = CheckpointLog::new(root, W);
     assert!(log.create_start(1, &start(N + 1)).await.is_ok());

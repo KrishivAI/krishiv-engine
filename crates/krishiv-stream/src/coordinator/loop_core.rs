@@ -353,6 +353,19 @@ impl<'a> LoopCore<'a> {
         self.slots.contains_key(&epoch)
     }
 
+    /// The slot of the oldest checkpoint a start may still fall back to, those the retention was not
+    /// told of yet included: the checkpoint that closes a commit group is released after the sinks'
+    /// commit, and later ones may be released before it.
+    fn oldest_held_slot(&self) -> Option<u64> {
+        let below = self.retention.removable_below();
+        let untold = self.slots.range(below..).map(|(_, slot)| *slot).min();
+        self.retention
+            .oldest_held_slot()
+            .into_iter()
+            .chain(untold)
+            .min()
+    }
+
     /// R16 (b): `epoch`'s manifest is durable; deletes the manifests the release limit passed,
     /// oldest first, then releases the epochs below the limit, or below the oldest manifest
     /// whose delete failed, to every live task. `None` on
@@ -381,7 +394,7 @@ impl<'a> LoopCore<'a> {
         // Before the deletes: a sweep that finds one of these entries gone asks here.
         self.position.set(Held {
             newest: slot,
-            oldest: self.retention.oldest_held_slot().unwrap_or(slot),
+            oldest: self.oldest_held_slot().unwrap_or(slot),
         });
         let mut through = leaving.through;
         let mut back = Leaving::default();

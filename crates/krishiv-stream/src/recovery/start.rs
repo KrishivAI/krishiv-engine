@@ -487,9 +487,17 @@ async fn look<C: StartChecks + Sync>(
             })
             .max(),
         level_build: CHECKPOINT_LEVEL,
+        // A start that died before it wrote its generation record says it in its log entry.
         level_root: generations
             .iter()
             .filter_map(|g| g.start.as_ref().ok().map(|s| s.checkpoint_level))
+            .chain(
+                view.entries()
+                    .filter_map(|(_, entry)| match &entry.ok()?.body {
+                        Ok(EntryBody::Start(start)) => Some(start.checkpoint_level),
+                        _ => None,
+                    }),
+            )
             .max(),
     };
     generations.retain(|g| after.is_none_or(|a| g.generation > a));
