@@ -65,7 +65,7 @@ pub enum Command {
 
 impl Command {
     /// Every command, in label order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Handshake,
         Self::StatementQuery,
         Self::StatementUpdate,
