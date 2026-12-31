@@ -9,12 +9,12 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt, ready};
 use futures::stream::{self, BoxStream, StreamExt};
 
-use super::files::{Doomed, ListedFile, StateFiles, StoreError};
+use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 
 /// A [`StateFiles`] over a map, which also records every read.
 #[derive(Debug, Default)]
 pub(crate) struct MemFiles {
-    pub(crate) objects: Mutex<BTreeMap<String, Bytes>>,
+    pub(crate) objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
     pub(crate) reads: Mutex<Vec<(String, Range<u64>)>>,
 }
 
@@ -29,6 +29,34 @@ impl MemFiles {
         found.ok().flatten().ok_or_else(|| StoreError::Missing {
             file: Arc::from(name),
         })
+    }
+}
+
+/// An upload into a [`MemFiles`]: the object is there only once it is finished.
+struct MemUpload {
+    name: String,
+    objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
+    bytes: Vec<u8>,
+}
+
+impl Upload for MemUpload {
+    fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.bytes.extend(chunks.concat());
+        ready(Ok(())).boxed()
+    }
+
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
+        let Self {
+            name,
+            objects,
+            bytes,
+        } = *self;
+        objects.lock().unwrap().insert(name, Bytes::from(bytes));
+        ready(Ok(())).boxed()
+    }
+
+    fn abort(self: Box<Self>) -> BoxFuture<'static, ()> {
+        ready(()).boxed()
     }
 }
 
@@ -50,6 +78,15 @@ impl StateFiles for MemFiles {
             Ok(())
         };
         ready(result).boxed()
+    }
+
+    fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>> {
+        let upload = MemUpload {
+            name: name.to_owned(),
+            objects: Arc::clone(&self.objects),
+            bytes: Vec::new(),
+        };
+        ready(Ok(Box::new(upload) as Box<dyn Upload>)).boxed()
     }
 
     fn read<'a>(

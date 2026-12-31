@@ -44,6 +44,8 @@ fn entry(dir: StoreDir, number: u64, at: Stamp, valid: Valid) -> Arc<FileEntry> 
         features: 0,
         largest_block: 1 << 15,
         valid,
+        cuts_applied: EpochId(6),
+        cut_bytes: 1 << 40,
     })
 }
 

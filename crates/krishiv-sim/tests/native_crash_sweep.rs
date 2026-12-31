@@ -99,8 +99,8 @@ fn split(generation: u32) -> Vec<Range<u32>> {
 enum Write {
     Put(Bytes, Bytes),
     Delete(Bytes),
-    /// The rows of one group in the first state.
-    Clear(u32),
+    /// The rows between two keys of one group.
+    Clear(Bytes, Bytes),
 }
 
 /// The writes of an operator in an epoch with the group of each: the same whenever the epoch runs again. Every fifth
@@ -112,7 +112,20 @@ fn writes(op: u32, epoch: u64) -> Vec<(u32, Write)> {
     }
     let of = |n: u64| u32::try_from(n % u64::from(GROUPS)).unwrap();
     if epoch % 2 == 1 {
-        all.push((of(epoch), Write::Clear(of(epoch))));
+        let (g, slot) = (group(of(epoch)), slots(op)[0]);
+        let whole = Write::Clear(slot_start(g, slot), slot_end(g, slot));
+        all.push((of(epoch), whole));
+    }
+    if epoch % 3 == 1 {
+        // Bounds too long for a manifest, so the range goes into the cut block of a data file.
+        let bound = |id: u64| {
+            let user = [&id.to_be_bytes()[..], &[7; 80]].concat();
+            encode_key(group(of(epoch)), slots(op)[1], &user)
+        };
+        all.push((
+            of(epoch),
+            Write::Clear(bound(epoch), bound(KEYS / 2 + epoch)),
+        ));
     }
     for i in 0..24 {
         let r = mix(seed() ^ (u64::from(op) << 56) ^ (epoch << 32) ^ i);
@@ -129,12 +142,6 @@ fn writes(op: u32, epoch: u64) -> Vec<(u32, Write)> {
     all
 }
 
-/// The keys that [`Write::Clear`] of group `g` deletes.
-fn cleared(op: u32, g: u32) -> (Bytes, Bytes) {
-    let slot = slots(op)[0];
-    (slot_start(group(g), slot), slot_end(group(g), slot))
-}
-
 /// The rows of `groups` once `op` wrote `epochs`.
 fn model(op: u32, epochs: impl IntoIterator<Item = u64>, groups: &Range<u32>) -> Rows {
     let mut rows = Rows::new();
@@ -149,8 +156,7 @@ fn model(op: u32, epochs: impl IntoIterator<Item = u64>, groups: &Range<u32>) ->
             Write::Delete(k) => {
                 rows.remove(&k);
             }
-            Write::Clear(g) => {
-                let (from, to) = cleared(op, g);
+            Write::Clear(from, to) => {
                 rows.retain(|k, _| *k < from || *k >= to);
             }
         }
@@ -198,8 +204,7 @@ impl Task {
                 match write {
                     Write::Put(k, v) => self.handle.put(k, v),
                     Write::Delete(k) => self.handle.delete(k),
-                    Write::Clear(g) => {
-                        let (from, to) = cleared(self.op, g);
+                    Write::Clear(from, to) => {
                         self.handle.delete_range(KeyRef(&from), KeyRef(&to));
                     }
                 }

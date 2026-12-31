@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory`, `SlateDb` and `Native`.
 //! SlateDB's fencing and durability tests are in `src/slate/tests.rs` (they need crate-private access).
+//! With `KRISHIV_TEST_S3_ENDPOINT` set, the two durable stores keep their files on that S3 server (own store design,
+//! T11; needs `--features krishiv-store/cloud`).
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -27,6 +29,9 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _};
 use proptest::prelude::*;
+
+#[path = "faults/s3.rs"]
+mod s3;
 
 type Handle = Box<dyn StateHandle>;
 
@@ -69,8 +74,7 @@ fn b(s: &str) -> Bytes {
     Bytes::copy_from_slice(s.as_bytes())
 }
 
-fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
-    let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
+fn slate(store: Arc<dyn ObjectStore>, root: &str) -> SlateDbBackend {
     SlateDbBackend::new(
         StateStore::for_tests(store),
         Path::from(root),
@@ -78,20 +82,29 @@ fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
     )
 }
 
-fn native() -> NativeBackend {
-    let store = StateStore::for_tests(Arc::new(InMemory::new()));
+fn native(store: Arc<dyn ObjectStore>, root: &str) -> NativeBackend {
+    let store = StateStore::for_tests(store);
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let files = PlainFiles::new(store, Path::from("q1"));
+    let files = PlainFiles::new(store, Path::from(root));
     NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// An empty place for one backend: a store in memory, or a root of its own on the S3 server, which all runs share.
+fn place() -> (Arc<dyn ObjectStore>, String) {
+    match s3::connect() {
+        Some(server) => (server, format!("conformance/{}", uuid::Uuid::new_v4())),
+        None => (Arc::new(InMemory::new()), "q1".to_owned()),
+    }
+}
+
 /// The backends under test, by name.
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+    let ((slate_store, slate_root), (native_store, native_root)) = (place(), place());
     vec![
         ("memory", Arc::new(MemoryBackend::new())),
-        ("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1"))),
-        ("native", Arc::new(native())),
+        ("slatedb", Arc::new(slate(slate_store, &slate_root))),
+        ("native", Arc::new(native(native_store, &native_root))),
     ]
 }
 
@@ -197,7 +210,7 @@ async fn restore_returns_to_the_snapshot_epoch() {
 async fn a_copied_checkpoint_root_restores_from_its_new_place() {
     // Memory snapshots name process memory, not files: relocation is the durable backend's.
     let store = Arc::new(InMemory::new());
-    let be = slate(&store, "old/root");
+    let be = slate(Arc::clone(&store) as _, "old/root");
     let mut h = open(&be, 0..16, None).await;
     let k = encode_key(g(2), b"k");
     h.put(k.clone(), b("v"));
@@ -220,7 +233,7 @@ async fn a_copied_checkpoint_root_restores_from_its_new_place() {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
     }
-    let moved = slate(&store, "new/place");
+    let moved = slate(Arc::clone(&store) as _, "new/place");
     let r = open(&moved, 0..16, Some(&s)).await;
     assert_eq!(get(&*r, &k, 1).await, Some(b("v")));
 }
@@ -649,7 +662,7 @@ async fn the_last_epochs_are_readable_when_some_are_idle() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thousand_idle_epochs_write_no_object() {
     let store = Arc::new(InMemory::new());
-    let be = slate(&store, "q1");
+    let be = slate(Arc::clone(&store) as _, "q1");
     let mut h = open(&be, 0..16, None).await;
     for k in 0..4 {
         h.put(mkey(k, 0), b("v"));

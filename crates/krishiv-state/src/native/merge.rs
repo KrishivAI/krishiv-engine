@@ -169,6 +169,7 @@ pub(crate) fn job(
     Some(MergeJob {
         inputs,
         cuts: Arc::clone(&version.cuts),
+        epoch: version.epoch,
         level,
         older,
         cut_files,

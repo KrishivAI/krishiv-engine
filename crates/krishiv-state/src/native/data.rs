@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`DataFiles`] over the files of a checkpoint store: what the commit side uses.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -18,6 +18,9 @@ use super::rows::Value;
 use super::types::{DataFiles, FileEntry, Fragment, MergeJob, NextName, Stamp, Version};
 use super::verify;
 use crate::verify::VerifyDepth;
+
+/// With more runs than this in level 0, a seal waits for a merge first.
+const FULL: usize = 64;
 
 /// The data files of one store.
 #[derive(Debug, Clone)]
@@ -92,6 +95,11 @@ impl DataFiles for Data {
 
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob> {
         merge::pick(version, busy)
+    }
+
+    fn behind(&self, version: &Version) -> bool {
+        let new = version.files.iter().filter(|f| f.level == 0 && f.rows > 0);
+        new.map(|f| f.at).collect::<BTreeSet<_>>().len() > FULL
     }
 
     fn merge(

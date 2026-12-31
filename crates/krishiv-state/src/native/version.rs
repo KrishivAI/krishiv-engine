@@ -82,6 +82,13 @@ pub(crate) fn hidden(file: &FileEntry, cuts: &[Cut]) -> bool {
     })
 }
 
+/// Whether `cut` may hide a row of `file` that is still in it. A merge has already left out what the cuts up to
+/// [`FileEntry::cuts_applied`] hide.
+fn hides(cut: &Cut, file: &FileEntry) -> bool {
+    let age = age(cut);
+    file.at < age && age.epoch > file.cuts_applied && may_overlap(file, cut)
+}
+
 /// How many cuts before a cut are asked whether they replace it. A cut that stays needlessly costs only its space.
 const NEAR: usize = 32;
 
@@ -113,9 +120,7 @@ pub(crate) fn needed(cuts: Vec<Cut>, files: &[Arc<FileEntry>]) -> Vec<Cut> {
                 }
         })
     };
-    cuts.retain(|cut| {
-        !replaced(cut) && files.iter().any(|f| f.at < age(cut) && may_overlap(f, cut))
-    });
+    cuts.retain(|cut| !replaced(cut) && files.iter().any(|f| hides(cut, f)));
     cuts
 }
 
