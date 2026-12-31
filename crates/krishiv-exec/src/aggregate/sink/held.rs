@@ -7,11 +7,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
-use krishiv_memory::{ConsumerHandle, Reservation, Spillable as _};
+use krishiv_memory::{ConsumerHandle, Reservation, SpillError, SpillWriter, Spillable as _};
 
-use super::{HEADROOM, HashAggregate, Local, Spiller, global, sorted_runs};
+use super::{HEADROOM, HashAggregate, Local, Run, Spiller, global, sorted_runs};
 use crate::aggregate::table::Table;
 use crate::context::TaskContext;
+use crate::error::Result;
 
 /// Grows `r` to `want` bytes; `Err(missing)` if the pool refuses.
 pub(super) fn reserve_to(r: &mut Reservation, want: usize) -> Result<(), usize> {
@@ -110,6 +111,32 @@ impl Drop for LentHeadroom {
     fn drop(&mut self) {
         let left = self.consumer.credit().saturating_sub(self.before);
         drop(self.consumer.reservation_from_credit(left));
+    }
+}
+
+impl Spiller {
+    /// [`run_writer`](Self::run_writer) with the spill's own error.
+    pub(super) fn floor_writer(&self) -> std::result::Result<SpillWriter, SpillError> {
+        let mut scratch = self.consumer.reservation().for_spill_scratch();
+        if self.to_credit {
+            scratch = scratch.releasing_to_credit();
+        }
+        self.scope
+            .writer(Arc::clone(&self.core.state_schema), scratch)
+    }
+
+    /// [`write_run`](Self::write_run) of a table whose reservation `r`
+    /// lends its headroom to the writer, for the whole run.
+    pub(super) fn write_run_lent(
+        &self,
+        table: &Table,
+        r: &mut Reservation,
+        from: usize,
+        level: u32,
+        partition: u32,
+    ) -> Result<Run> {
+        let (s, _lent) = LentHeadroom::lend(self, r);
+        s.write_run(table, from, level, partition)
     }
 }
 

@@ -32,8 +32,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, UnableToAcquireMemory};
 use krishiv_memory::{
-    ConsumerHandle, Reservation, SpillError, SpillFile, SpillReader, SpillScope, SpillSignal,
-    SpillWriter,
+    ConsumerHandle, Reservation, SpillFile, SpillReader, SpillScope, SpillSignal, SpillWriter,
 };
 use krishiv_types::batch::{Batch, Weights};
 
@@ -586,30 +585,6 @@ impl Spiller {
     /// pool does not fail for want of its writer's buffers.
     fn run_writer(&self) -> Result<SpillWriter> {
         self.floor_writer().map_err(KrishivError::from)
-    }
-
-    /// [`run_writer`](Self::run_writer) with the spill's own error.
-    fn floor_writer(&self) -> std::result::Result<SpillWriter, SpillError> {
-        let mut scratch = self.consumer.reservation().for_spill_scratch();
-        if self.to_credit {
-            scratch = scratch.releasing_to_credit();
-        }
-        self.scope
-            .writer(Arc::clone(&self.core.state_schema), scratch)
-    }
-
-    /// [`write_run`](Self::write_run) of a table whose reservation `r`
-    /// lends its headroom to the writer, for the whole run.
-    fn write_run_lent(
-        &self,
-        table: &Table,
-        r: &mut Reservation,
-        from: usize,
-        level: u32,
-        partition: u32,
-    ) -> Result<Run> {
-        let (s, _lent) = LentHeadroom::lend(self, r);
-        s.write_run(table, from, level, partition)
     }
 
     fn finish(&self, w: SpillWriter) -> Result<SpillFile> {
