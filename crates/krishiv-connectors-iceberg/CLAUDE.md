@@ -40,10 +40,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `write_outcome.rs` what a commit did, as the sinks' `write.outcome` metrics
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
+- `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write.rs` `DataFileWriter`, one task's data files for an append
+- `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules
 - `filter.rs` an `OverwriteFiles`'s removals on every attempt's base, as Java's `ManifestFilterManager`
 - `overwrite.rs` INSERT OVERWRITE as Spark's `SparkWrite`
