@@ -9,6 +9,7 @@ use krishiv_sql::StatementClass;
 use regex_lite::Regex;
 use serde_json::{Map, Value};
 
+use super::shares;
 use crate::admission::QueryLimits;
 
 /// How a parent picks the subgroup to dispatch from.
@@ -62,7 +63,7 @@ pub(super) struct Config {
     pub(super) default_group: String,
 }
 
-fn invalid(path: &str, reason: impl Into<String>) -> KrishivError {
+pub(super) fn invalid(path: &str, reason: impl Into<String>) -> KrishivError {
     KrishivResourceGroupConfigInvalid {
         path: path.to_owned(),
         reason: reason.into(),
@@ -144,6 +145,7 @@ fn build(json: &str, total_memory: usize) -> (Option<Config>, Vec<KrishivError>)
     if let Err(e) = unique_names(written_names(roots_json), "rootGroups") {
         errors.push(e);
     }
+    errors.extend(shares::problems(roots_json));
     let default_group = obj.get("defaultGroup").and_then(Value::as_str);
     if default_group.is_none() {
         errors.push(invalid(
@@ -371,6 +373,9 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
             "perQueryResultRowsLimit",
             "perQueryResultBytesLimit",
             "subGroups",
+            shares::KEYS[0],
+            shares::KEYS[1],
+            shares::KEYS[2],
         ],
         &["jmxExport", "softConcurrencyLimit"],
         at,

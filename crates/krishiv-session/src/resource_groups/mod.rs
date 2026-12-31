@@ -10,6 +10,7 @@
 mod config;
 mod replace;
 mod select;
+mod shares;
 mod tree;
 
 #[cfg(test)]

@@ -56,6 +56,7 @@ What each field controls:
 | `perQueryCoreLimit` | Most cores one query of the group uses at once. A query is never failed for it: it runs on fewer cores, and the others stay free for the queries beside it. Reads from storage, planning, a connector's own blocking calls and Python worker processes are not counted. |
 | `perQueryResultRowsLimit`, `perQueryResultBytesLimit` | Most rows, or bytes by Arrow size, one query of the group may return to its client. Past either one the query fails with `KRISHIV_QUERY_RESULT_LIMIT`. Rows are counted as they reach the client, after the whole plan has run, user-defined functions included; bytes are those of the rows returned (the values and offsets of each batch's own rows, a `LIMIT` or a filter counting only what it keeps), not of the buffers behind them, except in a dictionary, fixed-size-list or nested (list, struct, map or union) column, where a sliced batch counts its whole backing buffers even when a `LIMIT` or a filter keeps few rows. A write is never stopped by these, nor is a query the engine runs for itself, whose rows no client receives: a cache fill (`cache()`, `CACHE TABLE`), a checkpoint, the find query and the source read of a `DELETE`, `UPDATE` or `MERGE`, and a SQL script's statements before its last (the script's result is held, and capped when it is returned). |
 | `workloadClass` | The class the group's queries run as, for example `interactive`, `batch`, `background` or `agent`. |
+| `minShare`, `maxShare`, `keepIdleShare` | How the groups divide the task slots of a cluster; see [below](#slot-shares). |
 | `selectors` | Rules that route a query to a group, by `source` (a pattern), by `clientTags` or by `queryType`. |
 | `defaultGroup` | The group for a query no selector matches. |
 
@@ -81,6 +82,24 @@ If the file is missing or does not parse, the server does not start. The error i
 
 This setting is new in 0.3.0, as the [configuration reference](../reference/config/index.md) lists it. The server is
 is part of 0.3.0.
+
+### Slot shares
+
+`minShare`, `maxShare` and `keepIdleShare` are percentages such as `"25%"`. They describe how the groups divide the task
+slots of a cluster. A server that runs as one process checks them and logs a warning that they have no effect.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `minShare` | `0%` | The slots a group gets first when it has work. |
+| `maxShare` | `100%` | The most slots a group holds, also when the others are idle. |
+| `keepIdleShare` | `0%` | The slots that stay empty for the group while it is idle, so that its next query starts at once. |
+
+For a group in `rootGroups` they are shares of the cluster. For a subgroup, `minShare` and `keepIdleShare` are shares of
+the parent's `minShare`, and `maxShare` is a share of the parent's `maxShare`.
+
+The file is refused when the `minShare` of sibling groups add up to more than 100%, when a group has a `minShare` and its
+parent has none, when `minShare` is more slots than `maxShare` allows, when `keepIdleShare` is above `minShare`, or when
+`maxShare` is `0%`.
 
 ## What happens under memory pressure
 
