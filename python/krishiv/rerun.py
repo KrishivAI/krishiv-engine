@@ -82,6 +82,7 @@ def to_rrd(
     # Made before any data is read: if the folder is swapped for a link meanwhile, this name is not found there.
     # Readable by its owner only, and written through its descriptor.
     descriptor, staged = tempfile.mkstemp(dir=folder, prefix=".to_rrd-")
+    ours = os.fstat(descriptor)
     try:
         # Rerun opens a path, so it gets one in a private folder: beside the target, others may be able to swap it.
         with os.fdopen(descriptor, "wb") as out, tempfile.TemporaryDirectory(prefix=".to_rrd-") as scratch:
@@ -103,14 +104,16 @@ def to_rrd(
                 recording.disconnect()
             # If Rerun wrote nothing this raises, and an existing recording stays as it was.
             # The name must still be this file. If not, nothing is copied: no recording is left in a moved folder.
-            if not os.path.samestat(os.fstat(out.fileno()), os.lstat(staged)):
+            if not os.path.samestat(ours, os.lstat(staged)):
                 raise OSError(f"to_rrd: {staged} was replaced during the export")
             with open(written, "rb") as source:
                 shutil.copyfileobj(source, out)
         os.replace(staged, target)
     finally:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(staged)
+            # Only the file made above: whatever else is at its name now is not ours to delete.
+            if os.path.samestat(ours, os.lstat(staged)):
+                os.unlink(staged)
     return rows
 
 

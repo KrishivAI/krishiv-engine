@@ -223,6 +223,7 @@ def test_does_not_follow_a_folder_swapped_for_a_link_during_the_export(tmp_path:
     assert [left.stat().st_size for left in (tmp_path / "moved").iterdir()] == [0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be replaced")
 def test_a_replaced_staging_file_is_not_moved_into_place(tmp_path: Path) -> None:
     out = tmp_path / "out.rrd"
     out.write_bytes(b"an older recording")
@@ -238,6 +239,8 @@ def test_a_replaced_staging_file_is_not_moved_into_place(tmp_path: Path) -> None
     with pytest.raises(OSError, match="was replaced"):
         to_rrd(reader, out)
     assert out.read_bytes() == b"an older recording"
+    (left,) = tmp_path.glob(".to_rrd-*")
+    assert left.read_bytes() == b"not the export"
 
 
 @pytest.mark.parametrize(
