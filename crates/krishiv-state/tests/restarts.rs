@@ -153,8 +153,6 @@ impl Place {
 // ---- the query ----
 
 const OPERATORS: u32 = 2;
-/// About as many requests as a start with three epochs makes on the server.
-const S3_REQUESTS: u64 = 1_500;
 /// Checkpoints that stay; a query can fall back to each of them.
 const RETAINED: usize = 3;
 
@@ -243,6 +241,8 @@ struct Query {
     generation: u32,
     /// Oldest first.
     checkpoints: Vec<Checkpoint>,
+    /// The requests for each epoch of the last process that was not killed.
+    requests: u64,
 }
 
 /// The rows a part finds at `epoch`.
@@ -278,6 +278,7 @@ impl Query {
             parts,
             generation: 0,
             checkpoints: Vec::new(),
+            requests: 0,
         }
     }
 
@@ -436,19 +437,28 @@ impl Query {
             }
         });
         drop(runtime);
+        if !killed {
+            self.requests = self.place.objects.requests().div_ceil(epochs);
+        }
         self.place.objects.set(Mode::Healthy);
         killed
     }
 
+    /// About as many requests as a process with `epochs` epochs makes.
+    fn requests_of(&self, epochs: u64) -> u64 {
+        match (self.store, self.place.real) {
+            // Each partition has a database of its own; on the server time does not jump, so fewer polls fit in a run.
+            ("slatedb", false) => 184 * u64::from(self.parts) * epochs,
+            ("slatedb", true) => 125 * u64::from(self.parts) * epochs,
+            // One store for all partitions, so their number hardly matters.
+            _ => self.requests * epochs,
+        }
+    }
+
     /// [`Self::process`], killed at a request that `r` picks from about as many as such a run makes. Counts the kill
     /// under the number of checkpoints made before it.
-    fn killed_process(
-        &mut self,
-        epochs: u64,
-        r: u64,
-        requests: u64,
-        kills: &mut BTreeMap<u64, u32>,
-    ) {
+    fn killed_process(&mut self, epochs: u64, r: u64, kills: &mut BTreeMap<u64, u32>) {
+        let requests = self.requests_of(epochs);
         let before = self.checkpoints.last().map_or(0, |c| c.epoch);
         if self.process(
             epochs,
@@ -519,30 +529,33 @@ fn apply(rows: &mut Rows, operator: u32, g: u32, write: &Write) {
 
 // ---- T5: recovery ----
 
-#[test]
-fn a_query_killed_at_any_request_restores_each_retained_checkpoint() {
-    for store in STORES {
-        let (mut kills, mut back) = (BTreeMap::new(), BTreeSet::new());
-        for seed in 0..24 {
-            let mut query = Query::new(store, 40, 4, seed);
-            query.process(4, None);
-            // Nine restarts in a row, most of them killed; some go back one or two checkpoints.
-            for i in 0..9 {
-                let r = mix((seed << 8) | i);
-                back.insert(query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1)));
-                query.killed_process(3, r, 2_200, &mut kills);
-                query.verify_all();
-            }
-            query.process(2, None);
+#[expect(
+    clippy::print_stdout,
+    reason = "how many kills hit which part of a run belongs in the test's output"
+)]
+fn a_query_killed_at_any_request_restores_each_retained_checkpoint(store: &'static str) {
+    let (mut kills, mut back) = (BTreeMap::new(), BTreeSet::new());
+    for seed in 0..24 {
+        let mut query = Query::new(store, 40, 4, seed);
+        query.process(4, None);
+        // The kills are drawn from the requests of a start that restores, which makes more than a first one.
+        query.process(3, None);
+        // Nine restarts in a row, most of them killed; some go back one or two checkpoints.
+        for i in 0..9 {
+            let r = mix((seed << 8) | i);
+            back.insert(query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1)));
+            query.killed_process(3, r, &mut kills);
+            query.verify_all();
         }
-        println!("{store}: kills by checkpoints made before {kills:?}, back by {back:?}");
-        // In the recovery, and in each epoch.
-        for made in 0..3 {
-            let n = kills.get(&made).copied().unwrap_or(0);
-            assert!(n >= 15, "{store}: {n} kills after {made} checkpoints");
-        }
-        assert_eq!(back, BTreeSet::from([0, 1, 2]), "{store}");
+        query.process(2, None);
     }
+    println!("{store}: kills by checkpoints made before {kills:?}, back by {back:?}");
+    // In the recovery, and in each epoch.
+    for made in 0..3 {
+        let n = kills.get(&made).copied().unwrap_or(0);
+        assert!(n >= 15, "{store}: {n} kills after {made} checkpoints");
+    }
+    assert_eq!(back, BTreeSet::from([0, 1, 2]), "{store}");
 }
 
 // ---- T6: another number of partitions ----
@@ -571,28 +584,29 @@ fn a_query_goes_from_200_to_64_to_333_partitions() {
     }
 }
 
-#[test]
-fn a_rescale_from_an_older_checkpoint_survives_kills() {
-    for store in STORES {
-        let mut kills = BTreeMap::new();
-        for seed in 100..116 {
-            let mut query = Query::new(store, 60, 7, seed);
-            query.process(4, None);
-            for (i, parts) in [3, 20, 5, 1, 13, 7].into_iter().enumerate() {
-                let r = mix((seed << 8) | i as u64);
-                query.fall_back(1 + usize::try_from(r % 2).unwrap_or(0));
-                query.parts = parts;
-                query.killed_process(3, r, 550 * u64::from(parts), &mut kills);
-                // The same number again, whole.
-                query.process(3, None);
-                query.verify_all();
-            }
+#[expect(
+    clippy::print_stdout,
+    reason = "how many kills hit which part of a run belongs in the test's output"
+)]
+fn a_rescale_from_an_older_checkpoint_survives_kills(store: &'static str) {
+    let mut kills = BTreeMap::new();
+    for seed in 100..116 {
+        let mut query = Query::new(store, 60, 7, seed);
+        query.process(4, None);
+        for (i, parts) in [3, 20, 5, 1, 13, 7].into_iter().enumerate() {
+            let r = mix((seed << 8) | i as u64);
+            query.fall_back(1 + usize::try_from(r % 2).unwrap_or(0));
+            query.parts = parts;
+            query.killed_process(3, r, &mut kills);
+            // The same number again, whole.
+            query.process(3, None);
+            query.verify_all();
         }
-        println!("{store}: kills by checkpoints made before {kills:?}");
-        for made in 0..3 {
-            let n = kills.get(&made).copied().unwrap_or(0);
-            assert!(n >= 5, "{store}: {n} kills after {made} checkpoints");
-        }
+    }
+    println!("{store}: kills by checkpoints made before {kills:?}");
+    for made in 0..3 {
+        let n = kills.get(&made).copied().unwrap_or(0);
+        assert!(n >= 5, "{store}: {n} kills after {made} checkpoints");
     }
 }
 
@@ -707,37 +721,38 @@ async fn listed(store: &dyn ObjectStore, under: &Path) -> BTreeSet<Path> {
 }
 
 /// T5 on the server: nine restarts in a row, killed at any request, back by up to two checkpoints; then a rescale.
-#[test]
-fn s3_a_killed_and_rescaled_query_restores_each_retained_checkpoint() {
+#[expect(
+    clippy::print_stdout,
+    reason = "how many kills hit which part of a run belongs in the test's output"
+)]
+fn s3_a_killed_and_rescaled_query_restores_each_retained_checkpoint(store: &'static str) {
     let Some(data) = s3::connect() else { return };
-    for store in STORES {
-        let (mut kills, mut back) = (BTreeMap::new(), BTreeSet::new());
-        for seed in 200..204 {
-            let place = Place {
-                objects: Faulty::over(Arc::clone(&data), seed),
-                root: own_root("restarts"),
-                real: true,
-            };
-            let mut query = Query::at(place, store, 40, 4);
-            query.process(3, None);
-            for i in 0..9 {
-                let r = mix((seed << 8) | i);
-                back.insert(query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1)));
-                query.killed_process(3, r, S3_REQUESTS, &mut kills);
-                query.verify_all();
-            }
-            for parts in [2, 9] {
-                query.parts = parts;
-                query.process(3, None);
-                query.verify_all();
-            }
+    let (mut kills, mut back) = (BTreeMap::new(), BTreeSet::new());
+    for seed in 200..204 {
+        let place = Place {
+            objects: Faulty::over(Arc::clone(&data), seed),
+            root: own_root("restarts"),
+            real: true,
+        };
+        let mut query = Query::at(place, store, 40, 4);
+        query.process(3, None);
+        for i in 0..9 {
+            let r = mix((seed << 8) | i);
+            back.insert(query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1)));
+            query.killed_process(3, r, &mut kills);
+            query.verify_all();
         }
-        println!("{store}: kills by checkpoints made before {kills:?}, back by {back:?}");
-        let recovering = kills.get(&0).copied().unwrap_or(0);
-        let later: u32 = kills.range(1..).map(|(_, n)| n).sum();
-        assert!(recovering >= 5 && later >= 5, "{store}: kills {kills:?}");
-        assert_eq!(back, BTreeSet::from([0, 1, 2]), "{store}");
+        for parts in [2, 9] {
+            query.parts = parts;
+            query.process(3, None);
+            query.verify_all();
+        }
     }
+    println!("{store}: kills by checkpoints made before {kills:?}, back by {back:?}");
+    let recovering = kills.get(&0).copied().unwrap_or(0);
+    let later: u32 = kills.range(1..).map(|(_, n)| n).sum();
+    assert!(recovering >= 5 && later >= 5, "{store}: kills {kills:?}");
+    assert_eq!(back, BTreeSet::from([0, 1, 2]), "{store}");
 }
 
 /// Starts that were killed and whose checkpoints were all given up leave no object behind once a later start sweeps.
@@ -752,10 +767,12 @@ fn s3_a_sweep_removes_every_object_of_the_starts_given_up() {
         };
         let mut query = Query::at(place, store, 40, 4);
         query.process(3, None);
-        let first = query.checkpoints.clone();
+        // Two more epochs keep the third checkpoint; the first two may go.
+        let first = query.checkpoints.split_off(RETAINED - 1);
+        query.checkpoints.clone_from(&first);
         let mut kills = BTreeMap::new();
         for i in 0..6 {
-            query.killed_process(3, mix(i), S3_REQUESTS, &mut kills);
+            query.killed_process(2, mix(i), &mut kills);
             query.checkpoints.clone_from(&first);
         }
         assert!(kills.values().sum::<u32>() >= 3, "{store}: kills {kills:?}");
@@ -775,3 +792,21 @@ fn s3_a_sweep_removes_every_object_of_the_starts_given_up() {
         query.verify_all();
     }
 }
+
+/// The long tests, one for each store, so that the stores run at the same time.
+macro_rules! for_each_store {
+    ($($test:ident),* $(,)?) => {
+        mod on_slatedb {
+            $(#[test] fn $test() { super::$test("slatedb"); })*
+        }
+        mod on_native {
+            $(#[test] fn $test() { super::$test("native"); })*
+        }
+    };
+}
+
+for_each_store!(
+    a_query_killed_at_any_request_restores_each_retained_checkpoint,
+    a_rescale_from_an_older_checkpoint_survives_kills,
+    s3_a_killed_and_rescaled_query_restores_each_retained_checkpoint,
+);

@@ -31,8 +31,18 @@ const LIST: usize = 4;
 const DELETE: usize = 5;
 const COPY: usize = 6;
 
-/// The class of a path.
+/// The class of a path. The native store's `f/` and `m/` hold what SlateDB has in `compacted/` and `manifest/`.
 pub(crate) fn class_of(path: &str) -> usize {
+    if path.contains("state/shared/") {
+        let of = |dir: &str| path.split('/').any(|p| p == dir);
+        return if of("f") {
+            1
+        } else if of("m") {
+            2
+        } else {
+            3
+        };
+    }
     CLASSES
         .iter()
         .take(3)
