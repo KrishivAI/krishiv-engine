@@ -53,9 +53,8 @@
 //! lacks; another table refuses a `MERGE` that would add a column. `UPDATE SET *` keeps the
 //! target's struct fields the source lacks; an explicit assignment writes NULL to them.
 //!
-//! Not here yet: a merge-on-read table under Spark's rule (refused),
-//! `spark.sql.caseSensitive = true` (refused), nested assignment keys and column defaults for an
-//! omitted `INSERT` column (its default, else `NULL`, is written).
+//! Not here yet: `spark.sql.caseSensitive = true` (refused), nested assignment keys and column
+//! defaults for an omitted `INSERT` column (its default, else `NULL`, is written).
 
 use krishiv_common::error::ErrorClass;
 use std::collections::BTreeSet;
@@ -399,12 +398,6 @@ impl Session {
         }
         // Spark's own rule: Delta's settings below do not apply to such a table.
         let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
-        if spark_rule && caps.merge_on_read {
-            return Err(KrishivUnsupportedFeature {
-                feature: "MERGE INTO a table whose write.merge.mode is merge-on-read".to_owned(),
-            }
-            .into());
-        }
         // The flags come from the statement's own snapshot, the one its probe analysis read.
         let conf = &probe.env.config;
         let flag =
