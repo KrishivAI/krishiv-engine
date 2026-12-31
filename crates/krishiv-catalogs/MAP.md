@@ -141,6 +141,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   again, a path read never signed with the vended key (`vended_prefix_does_not_open_path_reads`), remote signing
   refused, `vended_secrets_never_shown`; time moves by the cache's `VendedClock` (`VendedCache::with_clock`, the test factory `ClockedFactory`), never by sleeping). Feature `testing` exports the stand-in and `write_s3_table` for other crates' tests
   (krishiv-connect-server `tests/delegated_catalog.rs`: `vended_blocks_not_shared_across_delegated_users`, `catalog_mode_matrix`).
+- `src/declared/table/sink_tables.rs` (feature `session`) `RestSinkTables`, the connector's `SinkTables` over a declared REST
+  catalog for the caller that started the query; refused unless `option.write = true`. `open` asks the catalog every
+  time and never reads the metadata cache; a missing table is asked for as a view only when the catalog advertises
+  `loadView`. `iceberg_rest/client_sink.rs` sends the creations, again only once after a 401: a lost answer, a 5xx and a
+  200 that does not validate are `CreateOutcome::Unknown`; a request that was never sent is an error. Nothing in the
+  session builds it yet. Tests: `sink_tables/tests.rs` (loopback HTTP).
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens

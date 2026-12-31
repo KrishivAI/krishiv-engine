@@ -56,6 +56,16 @@ use crate::location::{LocationPolicy, check_location, check_scheme};
 #[path = "client_ddl.rs"]
 mod ddl;
 #[cfg(feature = "session")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "I3: the session starts the dynamic sink with it next"
+    )
+)]
+#[path = "client_sink.rs"]
+mod sink;
+#[cfg(feature = "session")]
 pub(crate) use ddl::Ddl;
 
 /// The endpoint `loadCredentials` is advertised as.

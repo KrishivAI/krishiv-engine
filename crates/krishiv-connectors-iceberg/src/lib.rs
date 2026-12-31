@@ -13,6 +13,7 @@ mod iceberg_v0;
 pub mod plan;
 pub mod pointer_store;
 pub mod rest_commit;
+pub mod sink_tables;
 
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
@@ -27,6 +28,7 @@ pub use iceberg_v0::stream_source::{
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
+pub use sink_tables::{CreateOutcome, NamedTable, SinkTables};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]

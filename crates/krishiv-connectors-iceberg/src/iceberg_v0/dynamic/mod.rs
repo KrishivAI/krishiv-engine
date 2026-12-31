@@ -16,11 +16,13 @@
 //! [`resolve`] keeps a task's tables and the way each type of row is written to them, and
 //! [`convert`] makes the table's columns out of the rows.
 //! [`create`] creates the tables that are missing and changes those that the rows do not fit;
+//! [`catalog`] is the real catalog behind it and behind [`resolve`];
 //! [`partition_by`] reads the partition fields of new tables from their option.
 //! [`task`] takes a task's batches to the tables they name and registers the files it wrote, and
 //! [`progress`] reports the deferred tables.
 
 pub(crate) mod attempt;
+pub(crate) mod catalog;
 pub(crate) mod clean;
 pub(crate) mod convert;
 pub(crate) mod create;
