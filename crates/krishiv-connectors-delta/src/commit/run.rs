@@ -598,7 +598,8 @@ fn first_send<T>(
 ///
 /// Before each resend the log is looked at: once later versions exist and this one's file does
 /// not, log cleanup removed it. A put there would succeed below the table's head, where no reader
-/// sees it, so the attempt ends as `Failed` and the caller searches the rest of the log.
+/// sees it, so the attempt ends as `Failed` and the caller searches the rest of the log. A file
+/// that is there is read and not put again: cleanup may remove it before the put arrives.
 ///
 /// # Errors
 /// A failure before the first send; past the bounds, or when cancelled between sends, the last
@@ -645,9 +646,11 @@ async fn own_attempts(
         (put, next) = engine
             .delta_blocking(move |e| -> Result<_, KrishivError> {
                 let table = p.staged.table.as_str();
-                let next = match passed(e, version, table) {
-                    Ok(true) => None,
-                    Ok(false) => Some(put.send(&TableLog::new(e, table))?),
+                let log = TableLog::new(e, table);
+                let next = match look(e, version, table) {
+                    Ok(Seen::Passed) => None,
+                    Ok(Seen::There) => Some(put.settle(&log)),
+                    Ok(Seen::Free) => Some(put.send(&log)?),
                     // Not sent without the look; the earlier send is as open as before.
                     Err(error) => Some(Sent::Unresolved(error)),
                 };
@@ -661,13 +664,30 @@ async fn own_attempts(
     }
 }
 
-/// Whether the log goes on after `version` without its commit file. On the log pool.
-fn passed(e: &DeltaEngine, version: u64, table: &str) -> Result<bool, KrishivError> {
-    if winner::exists(e, version, table)? || winner::next_commit(e, version, table)?.is_none() {
-        return Ok(false);
+/// What the log holds at a version that is about to be sent again.
+enum Seen {
+    /// Its commit file.
+    There,
+    /// Neither its file nor a later one.
+    Free,
+    /// Later files without its own: log cleanup removed it.
+    Passed,
+}
+
+/// Looks at the log before `version` is sent again. On the log pool.
+fn look(e: &DeltaEngine, version: u64, table: &str) -> Result<Seen, KrishivError> {
+    if winner::exists(e, version, table)? {
+        return Ok(Seen::There);
+    }
+    if winner::next_commit(e, version, table)?.is_none() {
+        return Ok(Seen::Free);
     }
     // The file may have appeared, with later ones, between the look and the listing.
-    Ok(!winner::exists(e, version, table)?)
+    Ok(if winner::exists(e, version, table)? {
+        Seen::There
+    } else {
+        Seen::Passed
+    })
 }
 
 /// Builds the commit file on `snapshot` and sends it once, on the log pool.

@@ -31,8 +31,9 @@ CARETS = re.compile(r'(File "[^"\n]+", line <n>[^\n]*\n[^\n]*)\n[ ~^]*\^[ ~^]*(?
 
 def scrub(value, work: str):
     if isinstance(value, str):
-        # A path in a URI is percent-encoded: Python's `as_uri`, and Java's, which keeps more characters.
-        for form in (quote(work), quote(work, safe="/:@&=+$,;!'()*~"), work):
+        # A path in a URI is percent-encoded: Python's `as_uri`, Java's, which keeps more characters, and
+        # one with only its spaces encoded.
+        for form in (quote(work), quote(work, safe="/:@&=+$,;!'()*~"), work.replace(" ", "%20"), work):
             value = value.replace(form, "<dir>")
         value = UUID.sub("<uuid>", value)
         return CARETS.sub(r"\1", FRAME.sub(r'File "\1", line <n>', value))
