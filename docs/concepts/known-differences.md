@@ -1054,8 +1054,8 @@ the server restarts.
 ## ORC files
 
 On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
-ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads and writes work; the [ORC page](../io/orc.md) lists the
+differences from Spark.
 
 ## `krishiv server` (Spark Connect)
 
@@ -1748,8 +1748,9 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory.
 - **Inference time of a JSON file**: schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
-- **Python UDTFs** run over Spark Connect on main; only `df.asTable()` as an argument is refused there, so use
-  SQL's `TABLE(..)` ([coverage page](../reference/connect/coverage.md)). An embedded Python session refuses `F.udtf`; use
+- **Python UDTFs** run over Spark Connect on main. Refused there: `df.asTable()` as an argument (use SQL's
+  `TABLE(..)`), a [`VARIANT` argument](#variant-inputs-to-python-functions) and a left outer `lateralJoin` with a
+  condition ([coverage page](../reference/connect/coverage.md)). An embedded Python session refuses `F.udtf`; use
   `mapInPandas`, `mapInArrow` or a UDF there.
 - **Choosing the Spark 3.5 profile on a server**: set `krishiv server --spark-profile 3.5` or
   `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
@@ -1773,7 +1774,7 @@ Each line names what does not work and what to use instead.
   `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
   [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
   [Tags and global views](#tags-and-global-views).)
-- **The JDBC reader and writer** raise an error. Exchange data through Parquet, CSV, JSON or XML files.
+- **The JDBC reader and writer** raise an error. Exchange data through Parquet, CSV or JSON files; main also reads and writes XML.
 - **`spark.tvf.collations()` and `spark.tvf.python_worker_logs()`** fail at the first action: the engine does not have
   these two table functions, in SQL either.
 - **`df.inputFiles()`** lists the files of file reads and file-backed tables, those of a subquery included (Spark

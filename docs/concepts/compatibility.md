@@ -17,7 +17,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | supported | `lzo` and `brotli` are not written. |
+| ORC | supported | Main reads and writes ORC files; 0.3.2 refuses both. `lzo` and `brotli` are not written. |
 | XML file source (`format('xml')`) | supported | Main reads and writes XML files; 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. |
 
 ## Lakehouse tables
@@ -33,8 +33,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 518 of 552 functions and 244 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 212 of 287 PySpark method names and 522 of 552 typed function builders. |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 518 of 552 functions and 280 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 222 of 287 PySpark method names and 522 of 552 typed function builders. |
 | JavaScript and TypeScript | partial | Has 139 of 287 PySpark method names and 521 of 552 typed function builders; SQL text reaches every SQL function. |
 
 ## Not covered
@@ -91,7 +91,7 @@ Measured against Apache Spark v4.3.0's own SQL test files (20779 statements in 3
 | --- | --- | --- | --- |
 | Parse | 20078 | 20308 | 98.8% |
 | Error class of negative cases | 3950 | 4049 | 97.5% |
-| Result rows | 15879 | 16686 | 95.1% |
+| Result rows | 15882 | 16686 | 95.1% |
 
 ## Pass rates by area
 
