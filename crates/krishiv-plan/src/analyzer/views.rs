@@ -13,9 +13,12 @@
 //! repeats a column name is inlined with a rename by position inside it, a second `SubqueryAlias` of the same
 //! key: it is not a read of its own, and only the outer node is located.
 
-use crate::plan::{LogicalPlan, PlanNode};
+use std::collections::{HashMap, HashSet};
+
+use super::TableIdent;
+use crate::plan::{LogicalPlan, PlanNode, ReadSource};
 use crate::walk::{Node, PtrSet, children};
-use crate::{AttrId, Origin};
+use crate::{AttrId, Origin, SourceId};
 
 /// The inlined queries of the `SQL SECURITY DEFINER` views of one plan whose reads were authorized
 /// for the views' owners (`AnalysisContext::definer_texts`, P3-T062 §2.4). They are trusted by node
@@ -207,4 +210,202 @@ fn nested(
         at = up;
     }
     false
+}
+
+/// A base table a query reads through one or more views (ADR 0075).
+///
+/// It can name a table behind a `SQL SECURITY DEFINER` view, which the caller may not be allowed to see, so its
+/// `Debug` output hides every name, and nothing shows one to the caller.
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ViewRead {
+    /// The table, named as in [`Securable::Table`](super::Securable::Table).
+    pub table: TableIdent,
+    /// The views it is read through, outermost first. A temporary view has a name only: its catalog and
+    /// namespace are empty (so a global temporary view looks like a session one of the same name).
+    pub via: Vec<TableIdent>,
+    /// Whether any view of [`Self::via`] is a `SQL SECURITY DEFINER` view.
+    pub definer: bool,
+}
+
+impl std::fmt::Debug for ViewRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewRead").finish_non_exhaustive()
+    }
+}
+
+/// A metric view the inlining expanded. The read has no `SubqueryAlias` of its own (an aggregate over it is
+/// rewritten over its source), so it is no [`ViewExpansion`]; the nodes of its source are known by the SQL
+/// source number the source was lowered under, which is new for each read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MetricSource {
+    /// The metric view's name parts.
+    pub name: Vec<String>,
+    /// The number of its source's SQL text.
+    pub source: SourceId,
+}
+
+impl MetricSource {
+    /// The metric view `name`, its source lowered as `source`.
+    #[must_use]
+    pub fn new(name: Vec<String>, source: SourceId) -> Self {
+        Self { name, source }
+    }
+}
+
+/// A step of a path of views.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Step {
+    /// The view of the first entry of its (alias, origin).
+    View(usize),
+    /// The metric view of an entry.
+    Metric(usize),
+}
+
+/// The base tables the resolved plan `root` reads through the views `views` and the metric views `metrics`:
+/// one entry per table and path, in plan order.
+///
+/// A subtree shared by several views is reported under each. A file read by its path has no table name and is
+/// not reported; nor is a view read only in a `WITH` definition nothing uses, which leaves no node.
+#[must_use]
+pub fn view_reads(
+    root: &LogicalPlan,
+    views: &[ViewExpansion],
+    metrics: &[MetricSource],
+) -> Vec<ViewRead> {
+    if views.is_empty() && metrics.is_empty() {
+        return Vec::new();
+    }
+    let mut paths = Paths::default();
+    // A node is visited once per path, not once: a shared subtree belongs to every view that reads it.
+    let mut seen: HashSet<(*const (), Option<usize>)> = HashSet::new();
+    let mut found: HashSet<ViewRead> = HashSet::new();
+    let mut out = Vec::new();
+    let mut stack = vec![(Node::Plan(root), None)];
+    let mut next = Vec::new();
+    while let Some((node, mut path)) = stack.pop() {
+        if !seen.insert((node.key(), path)) {
+            continue;
+        }
+        if let Node::Plan(p) = node {
+            // First the metric view: it encloses the views its source reads.
+            if let Some((source, _)) = p.origin.sql
+                && let Some(i) = metrics.iter().position(|m| m.source == source)
+            {
+                path = paths.enter(path, Step::Metric(i));
+            }
+            match &p.node {
+                PlanNode::SubqueryAlias { alias, .. } => {
+                    if let Some(i) = views.iter().position(|v| v.is_at(alias, p.origin)) {
+                        path = paths.enter(path, Step::View(i));
+                    }
+                }
+                PlanNode::Scan(s) => {
+                    if path.is_some()
+                        && let ReadSource::Table { name, .. } = &s.source
+                        && let Some(table) = table_ident(name)
+                    {
+                        let read =
+                            paths.read(super::bind::securable_ident(&table), path, views, metrics);
+                        if found.insert(read.clone()) {
+                            out.push(read);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        children(node, &mut next);
+        stack.extend(next.drain(..).rev().map(|c| (c, path)));
+    }
+    out
+}
+
+/// The paths of views met, each a step below another one.
+#[derive(Default)]
+struct Paths {
+    steps: Vec<(Option<usize>, Step)>,
+    ids: HashMap<(Option<usize>, Step), usize>,
+}
+
+impl Paths {
+    /// `path` with `step` below it; `path` itself when it holds the step already (the rename by position inside
+    /// a view, or a further node of a metric view's source).
+    fn enter(&mut self, path: Option<usize>, step: Step) -> Option<usize> {
+        if self.up(path).any(|s| s == step) {
+            return path;
+        }
+        let steps = &mut self.steps;
+        Some(*self.ids.entry((path, step)).or_insert_with(|| {
+            steps.push((path, step));
+            steps.len() - 1
+        }))
+    }
+
+    /// The steps of `path`, innermost first.
+    fn up(&self, path: Option<usize>) -> impl Iterator<Item = Step> + '_ {
+        let get = |at: Option<usize>| at.and_then(|i| self.steps.get(i));
+        std::iter::successors(get(path), move |(outer, _)| get(*outer)).map(|(_, step)| *step)
+    }
+
+    /// The read of `table` under `path`.
+    fn read(
+        &self,
+        table: TableIdent,
+        path: Option<usize>,
+        views: &[ViewExpansion],
+        metrics: &[MetricSource],
+    ) -> ViewRead {
+        let mut via = Vec::new();
+        let mut definer = false;
+        for step in self.up(path) {
+            match step {
+                Step::View(i) => {
+                    let Some(view) = views.get(i) else { continue };
+                    // Entries of one key are reads of one view; if they ever differ, the careful answer.
+                    definer |= views.iter().any(|v| {
+                        v.security == ViewSecurity::Definer && v.is_at(&view.alias, view.origin)
+                    });
+                    via.push(match view.security {
+                        ViewSecurity::Temporary => bare_ident(&view.name),
+                        ViewSecurity::Invoker | ViewSecurity::Definer => {
+                            table_ident(&view.name).unwrap_or_else(|| bare_ident(&view.name))
+                        }
+                    });
+                }
+                Step::Metric(i) => {
+                    let Some(view) = metrics.get(i) else { continue };
+                    via.push(table_ident(&view.name).unwrap_or_else(|| bare_ident(&view.name)));
+                }
+            }
+        }
+        via.reverse();
+        ViewRead {
+            table,
+            via,
+            definer,
+        }
+    }
+}
+
+/// The identifier of the full name `parts` (catalog, namespace, name).
+fn table_ident(parts: &[String]) -> Option<TableIdent> {
+    let [catalog, namespace @ .., name] = parts else {
+        return None;
+    };
+    Some(TableIdent {
+        catalog: catalog.clone(),
+        namespace: namespace.to_vec(),
+        name: name.clone(),
+    })
+}
+
+/// The last of the name `parts`, with no catalog or namespace.
+fn bare_ident(parts: &[String]) -> TableIdent {
+    TableIdent {
+        catalog: String::new(),
+        namespace: Vec::new(),
+        name: parts.last().cloned().unwrap_or_default(),
+    }
 }

@@ -66,6 +66,7 @@ mod shown_path;
 pub mod spark_sink_log;
 pub mod split;
 mod stats;
+mod table_files;
 mod take;
 pub mod text;
 pub mod text_format;
@@ -74,7 +75,7 @@ mod write;
 pub mod xml;
 pub mod xml_format;
 
-pub use avro::AvroFormat;
+pub use avro::{AvroFormat, IcebergAvroCodec, iceberg_avro_encoder};
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
@@ -120,11 +121,12 @@ pub use options::{
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{
-    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
-    initial_default, scalar_column,
+    ARROW_EXTENSION_KEY, COLUMN_DOC_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION,
+    default_text, initial_default, scalar_column,
 };
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};

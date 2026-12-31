@@ -427,6 +427,10 @@ impl MemoryPool for NoAbortPool {
         self.0.release(id, bytes);
     }
 
+    fn release_scratch(&self, id: ConsumerId, bytes: usize) {
+        self.0.release_scratch(id, bytes);
+    }
+
     fn transfer(&self, from: ConsumerId, to: ConsumerId, bytes: usize) -> Result<(), MemoryError> {
         self.0.transfer(from, to, bytes)
     }
