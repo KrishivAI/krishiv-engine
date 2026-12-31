@@ -6,6 +6,16 @@ use std::borrow::Cow;
 
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &EXTENSIONS_ALLOWED,
+    &EXTENSIONS_BLOCKED,
+    &EXTENSIONS_DIRECTORY,
+    &EXTENSIONS_TRUST_ROOT,
+    &EXTENSIONS_ALLOW_UNSIGNED,
+    &EXTENSIONS_MAX_PACKAGE_BYTES,
+];
+
 /// `krishiv.extensions.allowed`.
 pub static EXTENSIONS_ALLOWED: ConfigEntry = ConfigEntry {
     key: "krishiv.extensions.allowed",

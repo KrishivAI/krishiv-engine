@@ -247,7 +247,7 @@ impl KrishivError {
     /// is not exactly the set of parameters the class takes, in any order: a message with an
     /// unfilled placeholder is never built.
     #[must_use]
-    pub fn from_class_name(name: &str, parameters: &[(String, String)]) -> Option<Self> {
+    pub fn from_exact_class_name(name: &str, parameters: &[(String, String)]) -> Option<Self> {
         let class = ErrorClass::from_name(name)?;
         let names = class.parameters();
         if names.len() != parameters.len() {
@@ -263,6 +263,24 @@ impl KrishivError {
         let fixed = class.fixed_parameters().iter();
         filled.extend(fixed.map(|&(n, v)| (n, v.to_owned())));
         Some(Self::from_parts(class, filled))
+    }
+
+    /// An error of the class `class`, for one that arrived from another process of this engine.
+    /// Parameters that the class does not have are left out. `None` when the class is unknown or
+    /// one of its parameters is missing.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_class_name(class: &str, parameters: Vec<(String, String)>) -> Option<Self> {
+        let class = ErrorClass::from_name(class)?;
+        let names = class
+            .parameters_for(SparkRelease::V4_3)
+            .or_else(|| class.parameters_for(SparkRelease::V4_2))?;
+        let mut given: std::collections::HashMap<_, _> = parameters.into_iter().collect();
+        let known = names
+            .iter()
+            .map(|name| Some((*name, given.remove(*name)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from_parts(class, known))
     }
 
     /// This error with its message worded as `release` words it (the default text is Spark

@@ -104,5 +104,6 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-stream = { path = "../krishiv-stream" }
 krishiv-types = { path = "../krishiv-types" }
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 object_store = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }

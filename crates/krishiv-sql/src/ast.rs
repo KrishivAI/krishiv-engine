@@ -216,6 +216,9 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
+    /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
+    DeltaCommand(DeltaCommand),
     /// `OPTIMIZE table ...` (Delta Lake).
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
@@ -282,6 +285,7 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::DeltaCommand(c) => c.span(),
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
             Self::InstallExtension(i) => i.span,
@@ -880,3 +884,6 @@ pub use ddl_nodes::*;
 
 mod pipeline_nodes;
 pub use pipeline_nodes::*;
+
+mod delta_nodes;
+pub use delta_nodes::*;

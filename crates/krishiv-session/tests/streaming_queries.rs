@@ -719,16 +719,21 @@ impl Connector for Three {
     fn open_stream<'a>(
         &'a self,
         req: &'a OpenRequest,
-        _: StreamContext,
+        cx: StreamContext,
     ) -> BoxFuture<'a, Result<Arc<dyn StreamSource>, ConnectorError>> {
         if let Ok(mut opened) = THREE_OPENED_WITH_SCHEMA.lock() {
             opened.push(req.user_schema.is_some());
         }
-        Box::pin(async { Ok(Arc::new(Three) as Arc<dyn StreamSource>) })
+        Box::pin(async { Ok(Arc::new(ThreeSource(cx)) as Arc<dyn StreamSource>) })
     }
 }
 
-impl StreamSource for Three {
+/// Keeps the context it was opened with and uses it on each read, as a connector that connects
+/// on its first read does.
+#[derive(Debug)]
+struct ThreeSource(StreamContext);
+
+impl StreamSource for ThreeSource {
     fn schema(&self) -> SchemaRef {
         id_schema()
     }
@@ -765,6 +770,8 @@ impl StreamSource for Three {
         unit: ReadUnit,
     ) -> BoxFuture<'_, Result<Box<dyn SplitReader>, ConnectorError>> {
         Box::pin(async move {
+            self.0.spawn_blocking(|| ()).await?;
+            let _lease = self.0.reserve(1)?;
             let from = i64::from(unit.descriptor.first().copied().unwrap_or(0));
             let ids = Int64Array::from_iter_values(from..3);
             let rows = RecordBatch::try_new(id_schema(), vec![Arc::new(ids)])

@@ -873,17 +873,13 @@ reason = "VARIANT input to a Python function is not supported (KRISHIV_UNSUPPORT
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_variant_output"
-status = "xfail"
-category = "engine-feature"
-reason = "a VARIANT returned by a grouped-aggregate pandas UDF fails with MALFORMED_VARIANT"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_complex_variant_output"
-status = "xfail"
-category = "engine-feature"
-reason = "a VARIANT returned by a grouped-aggregate pandas UDF fails with MALFORMED_VARIANT"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
