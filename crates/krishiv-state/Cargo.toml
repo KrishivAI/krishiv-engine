@@ -82,6 +82,12 @@ harness = false
 required-features = ["test-store"]
 
 [[bench]]
+name = "state_seal"
+harness = false
+# The shared store's commit and seal over the delay model, run by hand.
+required-features = ["native", "test-store"]
+
+[[bench]]
 name = "state_soak"
 harness = false
 # The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.

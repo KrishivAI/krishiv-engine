@@ -163,8 +163,11 @@ pub enum Valid {
     /// All: a file this process wrote.
     All,
     /// Those of the listed slots in their key groups. Slots and groups ascend, ranges are neither empty nor touching.
-    Slots(Arc<[(StateSlot, Vec<Range<u32>>)]>),
+    Slots(ValidSlots),
 }
+
+/// The key groups of each slot, for [`Valid::Slots`].
+pub type ValidSlots = Arc<[(StateSlot, Vec<Range<u32>>)]>;
 
 impl Valid {
     /// Whether rows of `slot` in key group `group` count.

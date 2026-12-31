@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+//! How the next [`Version`] follows from the last one (`docs/own-store.md`, section 4): which cuts stay and where they
+//! are stored, and which files leave because nothing in them counts any more. Bounds may be too wide, so every
+//! question here is answered on the safe side.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use krishiv_kernels::hash::routing::KEY_GROUPS;
+
+use super::buffer::join;
+use super::manifest::MAX_CUTS;
+use super::types::{Cut, CutStamp, FileEntry, MAX_BOUND_BYTES, SlotBounds, Stamp, Valid};
+use crate::key::{StateSlot, key_group_of};
+
+/// The age of a cut outside the files, which always has a fixed one.
+fn age(cut: &Cut) -> Stamp {
+    match cut.at {
+        CutStamp::Fixed(at) => at,
+        CutStamp::OfFile { part } => Stamp {
+            epoch: krishiv_types::stream::EpochId(0),
+            part,
+        },
+    }
+}
+
+/// The key groups from the first to the last key of `file`.
+fn group_span(file: &FileEntry) -> Range<u32> {
+    let first = key_group_of(&file.first).map_or(0, |g| u32::from(g.get()));
+    let last = key_group_of(&file.last.bytes).map_or(KEY_GROUPS, |g| u32::from(g.get()) + 1);
+    first..last
+}
+
+/// The key groups of `span` in which rows of `slot` count.
+fn valid_groups(file: &FileEntry, slot: StateSlot, span: &Range<u32>) -> Vec<Range<u32>> {
+    let clip = |g: &Range<u32>| g.start.max(span.start)..g.end.min(span.end);
+    match &file.valid {
+        Valid::All => vec![span.clone()],
+        Valid::Slots(slots) => (slots.iter())
+            .filter(|(s, _)| *s == slot)
+            .flat_map(|(_, groups)| groups.iter().map(clip))
+            .filter(|g| !g.is_empty())
+            .collect(),
+    }
+}
+
+/// Whether `cut` may hide a row of `file`. Their ages are the caller's question.
+pub(crate) fn may_overlap(file: &FileEntry, cut: &Cut) -> bool {
+    let span = group_span(file);
+    file.rows > 0
+        && file.slots.iter().any(|s| s.may_overlap(cut))
+        && valid_groups(file, cut.slot, &span)
+            .iter()
+            .any(|g| g.start < cut.groups.end && cut.groups.start < g.end)
+}
+
+/// Whether no row of `file` counts any more: all lie outside its valid part or under a cut that is newer. A file with
+/// cuts of its own is never hidden, because the entry does not say what those cover.
+pub(crate) fn hidden(file: &FileEntry, cuts: &[Cut]) -> bool {
+    if file.cuts > 0 {
+        return false;
+    }
+    let span = group_span(file);
+    let all_cut = |bounds: &SlotBounds, groups: Range<u32>| {
+        let mut covering: Vec<&Range<u32>> = (cuts.iter())
+            .filter(|c| age(c) > file.at && bounds.all_hidden_by(c))
+            .map(|c| &c.groups)
+            .collect();
+        covering.sort_unstable_by_key(|g| g.start);
+        let mut next = groups.start;
+        for g in covering {
+            if g.start <= next {
+                next = next.max(g.end);
+            }
+        }
+        next >= groups.end
+    };
+    file.slots.iter().all(|bounds| {
+        (bounds.from.0..=bounds.to.0)
+            .flat_map(|slot| valid_groups(file, StateSlot(slot), &span))
+            .all(|groups| all_cut(bounds, groups))
+    })
+}
+
+/// The cuts that are still needed out of `cuts`: joined, without those that a newer one from the start of the slot
+/// replaces, and without those that no file in `files` needs. `files` are all that rows can still be read from,
+/// inputs of running merges included.
+pub(crate) fn needed(cuts: Vec<Cut>, files: &[Arc<FileEntry>]) -> Vec<Cut> {
+    let mut cuts = join(cuts);
+    let from_start: Vec<Cut> = cuts.iter().filter(|c| c.from.is_empty()).cloned().collect();
+    let replaced = |cut: &Cut| {
+        // Sorted by slot, so only the cuts of this slot are looked at.
+        let first = from_start.partition_point(|c| c.slot < cut.slot);
+        (from_start.iter().skip(first))
+            .take_while(|c| c.slot == cut.slot)
+            .any(|newer| {
+                newer != cut
+                    && age(newer) >= age(cut)
+                    && newer.groups.start <= cut.groups.start
+                    && newer.groups.end >= cut.groups.end
+                    && match (&newer.to, &cut.to) {
+                        (None, _) => true,
+                        (Some(newer), Some(cut)) => newer >= cut,
+                        (Some(_), None) => false,
+                    }
+            })
+    };
+    cuts.retain(|cut| {
+        !replaced(cut) && files.iter().any(|f| f.at < age(cut) && may_overlap(f, cut))
+    });
+    cuts
+}
+
+/// Splits `cuts` into those a manifest holds and those that go into the cut block of a data file: every one with a long
+/// bound, and the oldest beyond [`MAX_CUTS`].
+pub(crate) fn split_for_manifest(cuts: Vec<Cut>) -> (Vec<Cut>, Vec<Cut>) {
+    let long = |c: &Cut| {
+        c.from.len() > MAX_BOUND_BYTES || c.to.as_ref().is_some_and(|to| to.len() > MAX_BOUND_BYTES)
+    };
+    let (mut block, mut short): (Vec<_>, Vec<_>) = cuts.into_iter().partition(long);
+    if short.len() > MAX_CUTS {
+        short.sort_by_key(|c| std::cmp::Reverse(age(c)));
+        block.extend(short.drain(MAX_CUTS..));
+        short = join(short);
+    }
+    block.sort_by(|a, b| (a.slot, a.groups.start, &a.from).cmp(&(b.slot, b.groups.start, &b.from)));
+    (short, block)
+}
+
+/// Puts `files` into the order of a version: newest first.
+pub(crate) fn sort_files(files: &mut [Arc<FileEntry>]) {
+    files.sort_by_key(|f| std::cmp::Reverse(f.at));
+}
+
+#[cfg(test)]
+mod tests;
