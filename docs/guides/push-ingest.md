@@ -56,7 +56,8 @@ because it was dropped and made again, the open fails with `KRISHIV_INGEST_MARK_
 
 A Delta table with the property `delta.setTransactionRetentionDuration` takes no stream
 (`KRISHIV_INGEST_MARK_EXPIRES`): a checkpoint could drop the offset of a quiet stream and keep its rows, and the rows
-would then be sent twice. After you remove the property, open a stream that has written before with `resume=True`.
+would then be sent twice. Krishiv does not change this property; remove it with Spark (`ALTER TABLE ... UNSET
+TBLPROPERTIES`). Then open a stream that has written before with `resume=True`.
 
 ## Stream ids
 

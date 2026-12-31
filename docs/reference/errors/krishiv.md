@@ -633,7 +633,7 @@ Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothi
 SQLSTATE `0A000`.
 
 ~~~text
-The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with ALTER TABLE ... UNSET TBLPROPERTIES, then resume a stream that has written to the table before, instead of opening it as new.
+The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new.
 ~~~
 
 ## KRISHIV_INGEST_MARK_LOST

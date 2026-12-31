@@ -16,7 +16,7 @@ use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::{
     AllowAll, Principal, PrincipalKind, PushIngest, PushStart, PushTarget, Session,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const LONG: Duration = Duration::from_secs(3600);
 
@@ -88,6 +88,23 @@ fn commits(dir: &Path) -> Vec<Vec<(String, i64)>> {
             marks
         })
         .collect()
+}
+
+/// Commits the table's metadata with `configuration`, as another engine's `ALTER TABLE` does:
+/// Krishiv itself does not change a Delta table's properties.
+fn set_properties(dir: &Path, configuration: &Value) {
+    let log = dir.join("t/_delta_log");
+    let at = |v: u64| log.join(format!("{v:020}.json"));
+    let next = (0..).find(|v| !at(*v).exists()).unwrap();
+    let mut metadata = std::fs::read_to_string(at(0))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|a| a.get("metaData").is_some())
+        .unwrap();
+    metadata["metaData"]["configuration"] = configuration.clone();
+    let info = json!({"commitInfo": {"timestamp": 0, "operation": "SET TBLPROPERTIES"}});
+    std::fs::write(at(next), format!("{info}\n{metadata}\n")).unwrap();
 }
 
 /// `system.ingest_streams` as `s` sees it, one text line per call.
@@ -408,8 +425,7 @@ fn a_changed_table_ends_the_open_stream_and_a_new_one_goes_on() {
 /// first answer would send them again.
 #[test]
 fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
-    let (s, _dir) = table();
-    let run = async |sql: &str| s.sql(sql).await.unwrap().collect().await.unwrap();
+    let (s, dir) = table();
     let target = |stream: &str| PushTarget {
         catalog: None,
         schema: None,
@@ -419,9 +435,8 @@ fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
     block_on(async {
         let mut old = open(&s, "a").await;
         append(&mut old, vec![1], 1).await.unwrap();
-        run("ALTER TABLE t SET TBLPROPERTIES \
-             ('delta.setTransactionRetentionDuration' = 'interval 7 days')")
-        .await;
+        let expires = json!({"delta.setTransactionRetentionDuration": "interval 7 days"});
+        set_properties(dir.path(), &expires);
         append(&mut old, vec![2], 2).await.unwrap_err();
         drop(old);
         for (stream, start) in [
@@ -434,7 +449,7 @@ fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
             let class = error.error_class();
             assert_eq!(class, ErrorClass::KrishivIngestMarkExpires, "{error}");
         }
-        run("ALTER TABLE t UNSET TBLPROPERTIES ('delta.setTransactionRetentionDuration')").await;
+        set_properties(dir.path(), &json!({}));
         let again = s.open_push(target("a"), schema(), PushStart::Resume).await;
         let mut again = again.unwrap();
         assert_eq!(again.committed(), Some(1));
