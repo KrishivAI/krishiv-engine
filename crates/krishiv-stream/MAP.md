@@ -110,7 +110,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
-  directory, for a caller that checked the path: a link put in it later is refused), `StateClaim` (instances and memory reserved before
+  directory, for a caller that checked the path: a link put in it later is refused; the backend's root is empty, so
+  the folder may have any name and may move), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a

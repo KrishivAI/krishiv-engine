@@ -127,7 +127,8 @@ impl QueryState {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
             #[cfg(unix)]
             CheckpointLocation::Anchored { store, root } => {
-                SlateDbBackend::new(StateStore::anchored(store.clone()), root.clone(), &options)
+                let store = StateStore::anchored(store.clone(), root.clone());
+                SlateDbBackend::new(store, object_store::path::Path::default(), &options)
             }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,

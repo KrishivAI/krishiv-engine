@@ -58,7 +58,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
   `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; `anchored`
-  takes krishiv-io's `BeneathStore`, which stays below one open directory, also with fsync; any other
+  takes krishiv-io's `BeneathStore`, which stays below one open directory, also with fsync, and the root in it, so the
+  backend's own root is empty for both and a directory can be moved; any other
   store must come from the store registry for a remote scheme). `slate/local_store.rs`: in a directory a refused access
   fails at once; SlateDB repeats every other failed operation without end. `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
