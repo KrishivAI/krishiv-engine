@@ -23,6 +23,7 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 # Theta sketch distinct counts in the q-error report (`cargo xtask qerror --ndv theta`).
 datasketches = { workspace = true }

@@ -165,7 +165,8 @@ const DEPENDS: &[&str] = &[
 /// Case mapping uses the collator's locale under ICU (unit 6).
 const ICU_CASE: &[&str] = &["upper", "ucase", "lower", "lcase", "initcap"];
 
-/// Calls that search a string and so refuse an accent-insensitive ICU collation.
+/// Calls that search a string and so refuse an ICU collation that ignores accents but not case (Spark's
+/// `StringTypeNonCSAICollation`; `UNICODE_CI_AI` runs, Spark 4.2.1).
 const SEARCHES: &[&str] = &[
     "contains",
     "startswith",
@@ -467,7 +468,7 @@ struct Rewrite {
 }
 
 /// How a collation-dependent call runs over the collation `c`: `None` when it is not supported
-/// (ICU collations, other arities), `Some(None)` when it runs as written on the plain strings,
+/// (most calls over ICU collations, other arities), `Some(None)` when it runs as written on the plain strings,
 /// `Some(Some(rewrite))` when a collation-aware kernel answers it.
 ///
 /// The `_RTRIM` collations change the trim family (trailing spaces of the source are kept and
@@ -476,6 +477,9 @@ struct Rewrite {
 /// the base collation does. Each rule was read off a Spark 4.2.0 run.
 fn collated_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite>> {
     let family = c.family();
+    if matches!(family, CollationFamily::Icu { .. }) {
+        return icu_rewrite(name, n, c);
+    }
     let lcase = matches!(family, CollationFamily::Utf8Lcase);
     let rtrim = c.rtrim();
     if !(lcase || (rtrim && matches!(family, CollationFamily::Utf8Binary))) {
@@ -543,6 +547,34 @@ fn collated_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite
         _ => return None,
     };
     Some(Some(Rewrite { name: kernel, args }))
+}
+
+/// The languages whose own letters ICU4X does not know and ICU4J does: Lakota sorts `ȟ` as a letter
+/// after `h`, ICU4X as `h` with an accent. An accent-insensitive search finds the wrong text there.
+const NO_ICU4X_LETTERS: [&str; 6] = ["kl", "lkt", "ln", "se", "smn", "yi"];
+
+/// [`collated_rewrite`] over an ICU collation: `replace` and `translate`, whose kernels search as
+/// ICU4J does. `_RTRIM` changes neither (Spark 4.2.1). Refused: Thai, where ICU4J itself does not
+/// find `本` in `本`, and the accent-insensitive collations of [`NO_ICU4X_LETTERS`].
+fn icu_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite>> {
+    if !cfg!(feature = "collations-icu") || n != 3 {
+        return None;
+    }
+    let locale = c.icu_locale()?;
+    let accent_insensitive = matches!(c.family(), CollationFamily::Icu { ai: true, .. });
+    if locale == "th" || (accent_insensitive && NO_ICU4X_LETTERS.contains(&locale)) {
+        return None;
+    }
+    let name = match name {
+        "replace" => "__replace_icu",
+        "translate" => "__translate_icu",
+        _ => return None,
+    };
+    let id = i32::try_from(c.id()).ok()?;
+    Some(Some(Rewrite {
+        name,
+        args: vec![RwArg::Int(id), RwArg::Kid(0), RwArg::Kid(1), RwArg::Kid(2)],
+    }))
 }
 
 /// A type that a string compared with it is cast to.
@@ -816,7 +848,10 @@ impl Resolver<'_> {
         if SEARCHES.contains(&name.as_str())
             && matches!(
                 chosen.map(Collation::family),
-                Some(CollationFamily::Icu { ai: true, .. })
+                Some(CollationFamily::Icu {
+                    ci: false,
+                    ai: true
+                })
             )
             && let Some(i) = kids[..n]
                 .iter()

@@ -21,13 +21,10 @@ use prost_reflect::{DescriptorPool, DynamicMessage};
 
 /// The fixtures that must be rejected, and with which error class. Every
 /// other fixture must translate.
-const UNSUPPORTED: &[(&str, ErrorClass)] = &[
-    ("alias_multi", ErrorClass::KrishivUnsupportedFeature),
-    (
-        "show_string",
-        ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
-    ),
-];
+const UNSUPPORTED: &[(&str, ErrorClass)] = &[(
+    "show_string",
+    ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported,
+)];
 
 #[cfg(test)]
 mod support {

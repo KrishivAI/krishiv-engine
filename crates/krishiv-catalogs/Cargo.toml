@@ -154,6 +154,7 @@ libc = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 tempfile.workspace = true
@@ -162,3 +163,4 @@ krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version =
 arrow-array = { workspace = true }
 # The partition goldens of the declared `hive` tests.
 serde_json = { workspace = true, features = ["std"] }
+arrow-schema = { workspace = true }

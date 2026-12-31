@@ -45,6 +45,13 @@ pub(super) fn admin_error(e: &KrishivError) -> AdminError {
         n if n.starts_with("INVALID_CONF_VALUE") || n.starts_with("INVALID_") => {
             ErrorKind::InvalidArgument
         }
+        "KRISHIV_PIPELINE_SELECTION_INVALID" => ErrorKind::InvalidArgument,
+        "KRISHIV_PIPELINE_RECORD_UNREADABLE" => ErrorKind::Internal,
+        "KRISHIV_UNSUPPORTED_FEATURE" => ErrorKind::FailedPrecondition,
+        "INSUFFICIENT_PERMISSIONS" | "KRISHIV_COMPUTE_RUN_REQUIRED" => ErrorKind::PermissionDenied,
+        "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" => ErrorKind::Unavailable,
+        n if n.starts_with("PARSE_") => ErrorKind::InvalidArgument,
+        n if n.starts_with("KRISHIV_PIPELINE_") => ErrorKind::FailedPrecondition,
         _ => ErrorKind::Internal,
     };
     let mut out = AdminError::new(

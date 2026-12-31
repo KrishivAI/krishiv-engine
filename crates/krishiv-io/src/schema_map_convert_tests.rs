@@ -207,7 +207,13 @@ fn dates_floats_and_decimals_widen_or_overflow() {
         let err = cast(decimal(i128::MAX / 2), &to).unwrap_err();
         assert!(err.to_string().contains("CAST_OVERFLOW"), "{err}");
     }
-    assert!(cast(decimal(1), &DataType::Int32).is_err());
+    // A decimal reads as an integer only as Parquet's INT32 or INT64 carried
+    // form; the rules refuse it everywhere else, before `cast_leaf` runs.
+    let file = DataType::Decimal128(10, 2);
+    assert!(!widening(&file, &DataType::Int32));
+    for carrier in [None, Some(CARRIER_INT64), Some(CARRIER_BYTES)] {
+        assert!(!parquet_castable(&file, carrier, &DataType::Int32));
+    }
 }
 
 #[test]

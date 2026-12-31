@@ -7,7 +7,9 @@ use std::sync::Arc;
 use arrow_schema::{Schema, SchemaRef};
 
 use super::{WorkerContext, compile};
-use crate::physical::{ExprEnv, StreamSymmetricJoinPlan};
+use crate::physical::{
+    ExprEnv, Residual, StreamDeltaJoinPlan, StreamMatchJoinPlan, StreamSymmetricJoinPlan,
+};
 use crate::planner::eval::EvalEnv;
 use crate::{Predicate, Result};
 
@@ -42,6 +44,43 @@ pub fn stream_join_predicates(
         right: compile::residual(right, &none, plan.right.predicate.as_ref(), &env)?,
         residual: compile::residual(left, right, plan.residual.as_ref(), &env)?,
     })
+}
+
+/// Compiles the residual of `plan` over its joined output `joined`: every input's projection, in input order.
+///
+/// # Errors
+/// When an expression does not compile over its columns.
+pub fn delta_join_residual(
+    plan: &StreamDeltaJoinPlan,
+    joined: &SchemaRef,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+) -> Result<Option<Arc<dyn Predicate>>> {
+    joined_residual(plan.residual.as_ref(), joined, env, worker)
+}
+
+/// Compiles the residual of `plan` over `joined`: the left projection, then the right one, whatever the join emits.
+///
+/// # Errors
+/// When an expression does not compile over its columns.
+pub fn match_join_residual(
+    plan: &StreamMatchJoinPlan,
+    joined: &SchemaRef,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+) -> Result<Option<Arc<dyn Predicate>>> {
+    joined_residual(plan.residual.as_ref(), joined, env, worker)
+}
+
+fn joined_residual(
+    residual: Option<&Residual>,
+    joined: &SchemaRef,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+) -> Result<Option<Arc<dyn Predicate>>> {
+    let mut env = EvalEnv::from_plan(env);
+    env.udfs.clone_from(&worker.udfs);
+    compile::residual(joined, &Arc::new(Schema::empty()), residual, &env)
 }
 
 #[cfg(test)]
