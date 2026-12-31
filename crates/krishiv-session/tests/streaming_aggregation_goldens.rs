@@ -6,7 +6,7 @@
 #![expect(
     clippy::unwrap_used,
     clippy::unwrap_in_result,
-    clippy::expect_used,
+    clippy::panic,
     reason = "test code"
 )]
 
@@ -430,7 +430,7 @@ fn a_refused_query_is_refused_as_in_spark() {
 /// Spark runs this chain ([`NOT_YET`]). Until this engine does, it says so.
 #[test]
 fn a_windowed_aggregate_over_another_is_refused() {
-    let sql = "SELECT window, sum(c) AS total FROM \
+    let sql = "SELECT sum(c) AS total FROM \
                (SELECT window, count(*) AS c FROM s GROUP BY window(ts, '10 seconds')) \
                GROUP BY window(window_time(window), '20 seconds')";
     let run = Run::new(&Value::Null);

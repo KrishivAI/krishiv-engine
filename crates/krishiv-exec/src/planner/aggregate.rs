@@ -290,7 +290,7 @@ impl Planner<'_> {
             // once, wrong for one batch of a stream.
             if below(&input.node, |n| matches!(n, PhysNode::Window { .. })) {
                 return Err(unsupported(
-                    "a session window or window function below a streaming aggregate",
+                    "a session window or window function below an aggregate in a streaming query",
                 ));
             }
             (input, single)
