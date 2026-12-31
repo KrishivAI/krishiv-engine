@@ -38,7 +38,7 @@ cranelift-bitset = { version = "0.135", default-features = false, features = ["e
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["zeroize"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["getrandom", "std"] }
 deranged = { version = "0.5", features = ["serde"] }
-derive_more = { version = "2", features = ["constructor", "deref", "from", "is_variant"] }
+derive_more = { version = "2", features = ["constructor", "deref", "display", "from", "is_variant", "try_into"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
@@ -166,7 +166,7 @@ block-buffer = { version = "0.12", default-features = false, features = ["zeroiz
 cc = { version = "1", default-features = false, features = ["parallel"] }
 cranelift-bitset = { version = "0.135", default-features = false, features = ["enable-serde"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["zeroize"] }
-derive_more-impl = { version = "2", features = ["constructor", "deref", "from", "is_variant"] }
+derive_more-impl = { version = "2", features = ["constructor", "deref", "display", "from", "is_variant", "try_into"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", features = ["serde"] }

@@ -3,6 +3,7 @@ import type { Backend } from "./backend.js";
 import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
+import { Pipelines } from "./pipelines.js";
 import { notSupported, Options, type OptionValue } from "./options.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 import { UdfRegistration } from "./udf.js";
@@ -58,10 +59,13 @@ export class Session {
   readonly conf: Conf;
   /** Registers JavaScript and TypeScript functions. */
   readonly udf: UdfRegistration;
+  /** Declarative pipelines: define, run and follow them. */
+  readonly pipelines: Pipelines;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
     this.udf = new UdfRegistration(backend);
+    this.pipelines = new Pipelines(backend);
   }
 
   /** A new reader, so the options of one read do not reach the next. */
