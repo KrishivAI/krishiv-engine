@@ -26,7 +26,8 @@ use crate::options::{
     FORMAT, Start, Starting, StreamOptions, Streams, client_error, internal, invalid,
 };
 use crate::reader::StreamReader;
-use crate::stream::client::{at_time, bounds, partitions};
+use crate::stream::Begin;
+use crate::stream::client::{at_time, bounds, partitions, peek};
 
 /// How many streams are asked at the same time.
 pub(crate) const PARALLEL: usize = 16;
@@ -66,6 +67,8 @@ pub(crate) struct Shared {
     listed: Mutex<Vec<String>>,
     /// Since when a stream has ended before the offset the query has read up to.
     behind: Mutex<BTreeMap<String, Instant>>,
+    /// For each stream, the last end returned and the time of the message before it. Not kept over a restart.
+    seen: Mutex<BTreeMap<String, (u64, i64)>>,
 }
 
 impl Shared {
@@ -76,6 +79,7 @@ impl Shared {
             lost: AtomicBool::new(false),
             listed: Mutex::new(Vec::new()),
             behind: Mutex::new(BTreeMap::new()),
+            seen: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -114,8 +118,8 @@ impl Shared {
         Ok(())
     }
 
-    /// The first offset of `split` and the end of its last message.
-    async fn bounds(&self, split: &str) -> Result<(u64, u64)> {
+    /// The first offset of `split`, the end of its last message and the time of that one.
+    async fn bounds(&self, split: &str) -> Result<(u64, u64, Option<i64>)> {
         bounds(&self.broker, self.options.advertised, split)
             .await
             .map_err(|e| client_error("find the end of a stream", &e))
@@ -166,12 +170,15 @@ impl Shared {
 
     /// The end of the stream `split`, of which the query has read up to `from`.
     async fn end(&self, split: &str, from: Position) -> Result<u64> {
-        let mut end = self.bounds(split).await?.1;
+        let (_, mut end, mut time) = self.bounds(split).await?;
         // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
         // success before the replica has the offset would say that nothing is new, and `Trigger.Once` would end.
-        if !self.options.advertised {
+        if !self.options.advertised && end < from.0 {
+            let seen = lock(&self.seen).get(split).copied();
+            // The end that was returned before is waited for too, so that its message can be looked at.
+            let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
             let mut attempt = 0;
-            while end < from.0 {
+            while end < wanted {
                 // Kept over calls, so that a caller that gives up and asks again does not wait anew.
                 let since = *lock(&self.behind)
                     .entry(split.to_owned())
@@ -182,18 +189,44 @@ impl Shared {
                 };
                 sleep(pause(attempt).min(left)).await;
                 attempt = attempt.saturating_add(1);
-                end = self.bounds(split).await?.1;
+                (_, end, time) = self.bounds(split).await?;
             }
             if end >= from.0 {
                 lock(&self.behind).remove(split);
+                if let Some((seen, seen_time)) = seen
+                    && end >= seen
+                    && self.replaced(split, seen, seen_time).await?
+                {
+                    let available = format!("the stream was created again and ends at {end}");
+                    self.data_loss(split, &from.0.to_string(), &available)?;
+                }
             }
         }
         if end < from.0 {
             // Offsets only grow, also when the broker removes messages. So this is a new stream with the old name.
             let available = format!("the stream was created again and ends at {end}");
             self.data_loss(split, &from.0.to_string(), &available)?;
+        } else if let Some(time) = time {
+            lock(&self.seen).insert(split.to_owned(), (end, time));
         }
         Ok(end)
+    }
+
+    /// Whether the chunk that ended at `end`, written at `time`, is another one now.
+    async fn replaced(&self, split: &str, end: u64, time: i64) -> Result<bool> {
+        let Some(last) = end.checked_sub(1) else {
+            return Ok(false);
+        };
+        let (chunk, _) = peek(
+            &self.broker,
+            self.options.advertised,
+            split,
+            Begin::Offset(last),
+        )
+        .await
+        .map_err(|e| client_error("look at a message of a stream", &e))?;
+        // A chunk that begins after `last` says nothing: the broker may have removed the old one.
+        Ok(chunk.is_some_and(|c| c.first <= last && (c.next != end || c.time != time)))
     }
 }
 

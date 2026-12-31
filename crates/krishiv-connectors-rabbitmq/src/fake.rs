@@ -254,6 +254,10 @@ impl Fake {
         self.state().streams.entry(name.to_owned()).or_default();
     }
 
+    pub(crate) fn delete(&self, name: &str) {
+        self.state().streams.remove(name);
+    }
+
     pub(crate) fn super_stream(&self, name: &str, partitions: &[&str]) {
         for partition in partitions {
             self.stream(partition);

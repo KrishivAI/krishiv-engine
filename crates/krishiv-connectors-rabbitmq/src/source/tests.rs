@@ -326,12 +326,10 @@ async fn a_replica_that_stays_behind_is_reported_to_the_reader_as_lost_data() {
     );
     let broker = Arc::clone(&behind.shared.broker);
     let mut reading = Subscription::new(broker, false, "orders".into(), 1_000);
-    // Only a chunk that ends before the offset shows that the broker does not have it, so messages keep coming.
+    // Only a chunk that ends before the offset shows that the broker does not have it. One comes, then no more.
     let publish = async {
-        for time in 2..=i64::MAX {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            add(&fake, "orders", time, &["more"]);
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        add(&fake, "orders", 2, &["more"]);
     };
     let read = async {
         loop {
@@ -341,10 +339,11 @@ async fn a_replica_that_stays_behind_is_reported_to_the_reader_as_lost_data() {
             }
         }
     };
-    let step = tokio::select! {
-        step = read => step,
-        () = publish => unreachable!("publishing does not end before the loss is reported"),
-    };
+    let (step, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(read, publish)
+    })
+    .await
+    .unwrap();
     assert!(matches!(step, Step::Lost { wanted: 1_000, .. }), "{step:?}");
 }
 
@@ -361,6 +360,33 @@ async fn a_replica_that_catches_up_is_not_lost_data() {
     });
     assert_eq!(of(&end, "orders"), 4);
     assert!(!waiting.data_lost());
+}
+
+#[tokio::test]
+async fn a_stream_created_again_that_reaches_the_offset_during_the_grace_is_lost_data() {
+    let replica = [ORDERS, ("advertisedAddresses", "false")];
+    // The same messages again are a replica that caught up; other ones are another stream.
+    for (again, lost) in [(1, false), (9, true)] {
+        let fake = orders().await;
+        add(&fake, "orders", 1, &["a", "b"]);
+        let source = source(&fake, &replica);
+        assert_eq!(of(&cut(&source, &at(0)).await, "orders"), 2);
+        fake.delete("orders");
+        fake.stream("orders");
+        let start = at(2);
+        let (end, ()) = tokio::join!(source.latest_offset(&start, &ReadLimit::All), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            add(&fake, "orders", again, &["a", "b"]);
+        });
+        if lost {
+            assert_eq!(
+                end.unwrap_err().error_class(),
+                ErrorClass::KrishivStreamSourceDataLoss
+            );
+        } else {
+            assert_eq!(of(&end.unwrap(), "orders"), 2);
+        }
+    }
 }
 
 #[tokio::test]

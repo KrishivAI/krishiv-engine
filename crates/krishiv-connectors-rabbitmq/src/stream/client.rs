@@ -297,15 +297,18 @@ pub(crate) async fn partitions(
     retried(broker, call).await
 }
 
-/// The first and the end offset of a stream. The end is the one of a chunk with messages, because the broker does not
+/// The first and the end offset of a stream, and the time of its last chunk with messages. The end is the one of a chunk with messages, because the broker does not
 /// send its own chunks, and a reader would wait for them.
 pub(crate) async fn bounds(
     broker: &Broker,
     advertised: bool,
     stream: &str,
-) -> Result<(u64, u64), RabbitError> {
+) -> Result<(u64, u64, Option<i64>), RabbitError> {
     let (chunk, stats) = peek(broker, advertised, stream, Begin::Last).await?;
-    Ok((stats.first, chunk.map_or(stats.first, |chunk| chunk.next)))
+    Ok(match chunk {
+        Some(chunk) => (stats.first, chunk.next, Some(chunk.time)),
+        None => (stats.first, stats.first, None),
+    })
 }
 
 /// The offset of the first message that the broker wrote at `time` (milliseconds since 1970) or later.
@@ -332,7 +335,8 @@ pub(crate) async fn at_time(
     Ok(found.map_or(end, offset))
 }
 
-async fn peek(
+/// The first chunk from `begin` on, when there is one now, and what the stream holds.
+pub(crate) async fn peek(
     broker: &Broker,
     advertised: bool,
     stream: &str,
@@ -483,7 +487,23 @@ impl Subscription {
                 })
             }
         };
-        let step = link.next(&self.stream, self.next, &mut self.grace).await?;
+        let mut step = link.next(&self.stream, self.next, &mut self.grace).await?;
+        // A shorter stream that gets no more messages sends no chunk, which would end the grace.
+        if matches!(step, Step::Quiet)
+            && let Some(grace) = &mut self.grace
+            && grace
+                .since
+                .is_some_and(|since| since.elapsed() >= grace.limit)
+        {
+            let (first, end, _) = bounds(&self.broker, self.advertised, &self.stream).await?;
+            grace.since = None;
+            if end < self.next {
+                step = Step::Lost {
+                    wanted: self.next,
+                    available: first,
+                };
+            }
+        }
         match &step {
             Step::Chunk(chunk) => {
                 self.next = chunk.next;
