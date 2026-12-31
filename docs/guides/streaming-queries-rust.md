@@ -110,6 +110,11 @@ and the same rows, so the sink still has to accept a repeated batch.
 - If a query of the same location still runs in this process, the new start stops it first. Set
   `spark.sql.streaming.stopActiveRunOnRestart` to `false` to refuse the new start instead
   (`KRISHIV_STREAM_QUERY_ID_ACTIVE`).
+- If the newest checkpoint is damaged, the start fails, as in Spark. Set `krishiv.stream.recovery.onCorruptCheckpoint` to
+  `previous` to go on from the newest one that is intact: the batches after it come again with the same numbers and the
+  same rows, and a warning names each checkpoint that was skipped. The start is still refused when the query cannot give
+  the same rows again, for example because its source cannot be read again or `first` depends on the order of the rows.
+  The last digits of a `sum` or `avg` of floating-point numbers can differ, as between any two runs.
 - The user needs the right to create and modify files at the location, as for any other write. The right is checked at
   the start and again while the query runs.
 

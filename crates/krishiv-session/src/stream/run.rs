@@ -31,7 +31,7 @@ use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
 use krishiv_stream::recovery::{
-    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
+    CheckpointLocation, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
     instance_budget,
 };
 use krishiv_stream::source_ids::PlanSources;
@@ -252,6 +252,10 @@ pub(super) async fn start(
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut start = start_config(&config, started_at_ms);
     let operators = lowered.stateful();
+    let fall_back = lowered.fall_back_facts(&source.name);
+    let stateless = Stateless {
+        fall_back: fall_back.clone(),
+    };
     let (parallelism, state_start) = if operators.is_empty() {
         let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
         (parallelism, None)
@@ -269,7 +273,7 @@ pub(super) async fn start(
                 .is_none_or(|v| !v.eq_ignore_ascii_case("false")),
             on_definition_change: OnDefinitionChange::from_config(&config),
             partitions: 1,
-            fall_back: FallBackFacts::default(),
+            fall_back,
             // `run_query` compares the source with the checkpoint's itself.
             sources: Vec::new(),
         };
@@ -342,7 +346,7 @@ pub(super) async fn start(
         let io = executor.io_handle();
         let ended = match &state_start {
             Some(state) => io.block_on(run_query(run, state, &env, on_started)),
-            None => io.block_on(run_query(run, &Stateless, &env, on_started)),
+            None => io.block_on(run_query(run, &stateless, &env, on_started)),
         };
         // The run aborted its tasks, which end at their next await; work between two awaits looks
         // at the query.

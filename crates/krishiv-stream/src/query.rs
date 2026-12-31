@@ -26,7 +26,7 @@ use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_ep
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
-use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
+use crate::generation::{EndReason, FallBack, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
@@ -37,11 +37,11 @@ use crate::plan_check::{
 };
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    self, Replay, StartChecks, StartConfig, Started, StateAssignment, StateClaim, StateStart,
-    VerifyError, check_sources, left_staged_warning, source_warning, start,
+    self, FallBackFacts, Replay, StartChecks, StartConfig, Started, StateAssignment, StateClaim,
+    StateStart, VerifyError, check_sources, left_staged_warning, source_warning, start,
 };
 use crate::released::ReleasedThrough;
-use crate::sink::{StagedCleanup, StreamSink};
+use crate::sink::{Delivery, StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::task::Stage;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
@@ -51,8 +51,11 @@ mod tests;
 
 /// The start checks of a query without state: a checkpoint that holds the state of an operator is
 /// refused, as the plan has none to give it to.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Stateless;
+#[derive(Debug, Clone)]
+pub struct Stateless {
+    /// What stands in the way of a fall-back ([`LoweredQuery::fall_back_facts`]).
+    pub fall_back: FallBackFacts,
+}
 
 impl StartChecks for Stateless {
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError> {
@@ -66,12 +69,8 @@ impl StartChecks for Stateless {
         .map(|_| ())
     }
 
-    fn check_fall_back(
-        &self,
-        _restored: &Manifest,
-        _cleaned_past: bool,
-    ) -> Result<(), KrishivError> {
-        Err(unsupported("falling back past a damaged checkpoint"))
+    fn check_fall_back(&self, restored: &Manifest, cleaned_past: bool) -> Result<(), KrishivError> {
+        self.fall_back.check(restored.epoch, cleaned_past)
     }
 
     fn ancestry_depth(&self, _snapshot: &StateSnapshot) -> Option<u16> {
@@ -180,8 +179,8 @@ impl std::fmt::Debug for QueryRun {
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
-/// source that refuses it, a start that would fall back past a damaged checkpoint, or state in more
-/// than one task or partition.
+/// source that refuses it, a start that would fall back past a damaged checkpoint with an
+/// exactly-once sink, or state in more than one task or partition.
 pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
     checks: &C,
@@ -269,10 +268,16 @@ async fn run_generation(
         started,
         assignment,
     } = generation;
-    if started.fall_back.is_some() {
-        return Err(unsupported("falling back past a damaged checkpoint"));
-    }
     let restored = started.restored.as_ref();
+    if let Some(fall_back) = &started.fall_back {
+        // The rows the lost checkpoints committed would be written again in one later transaction.
+        if run.sink.delivery() == Delivery::ExactlyOnce {
+            return Err(unsupported(
+                "falling back past a damaged checkpoint with an exactly-once sink",
+            ));
+        }
+        env.warn(&fall_back_warning(fall_back, restored.map(|m| m.epoch)));
+    }
     if let Some(kept) = &assignment.partitions_kept {
         env.warn(&format!(
             "the checkpoint has {} state partitions, so the configured {} is not used",
@@ -323,7 +328,7 @@ async fn run_generation(
             StagedCleanup {
                 generation: started.generation,
                 committed_through: start.committed_through,
-                floor: None,
+                floor: recovery::staged_floor(log, started).await?,
                 keep: &[],
                 writers: &writers,
             },
@@ -440,8 +445,11 @@ async fn run_generation(
         )
         .with_profile(profile.kind())
         .with_no_data_epochs(no_data_epochs)
-        .with_retention(retention(log, &settings).await?)
-        .resume(stored.resume(&io, restored, &started.replay).await?)?;
+        .with_retention(retention(log, &settings, started.fall_back.as_ref()).await?)
+        .resume(Resume {
+            b_max: started.fall_back.as_ref().map(|f| EpochId(f.b_max)),
+            ..stored.resume(&io, restored, &started.replay).await?
+        })?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
         // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
@@ -508,6 +516,30 @@ async fn run_epochs(
         env.warn("a task of the finished query did not close in time and is being stopped");
     }
     Ok(end)
+}
+
+/// The log line of a start that goes on from an older checkpoint than the newest: each file it
+/// passed over with the reason, and the epochs that run again.
+fn fall_back_warning(fall_back: &FallBack, restored: Option<EpochId>) -> String {
+    let skipped: Vec<&str> = (fall_back.skipped.iter())
+        .map(|s| s.reason.as_str())
+        .collect();
+    let (from, first) = restored.map_or((String::new(), 0), |e| {
+        (format!(" of epoch {}", e.0), e.0.saturating_add(1))
+    });
+    let last = fall_back.b_max;
+    let again = match last.cmp(&first) {
+        std::cmp::Ordering::Less => String::new(),
+        std::cmp::Ordering::Equal => format!("; epoch {last} runs again"),
+        std::cmp::Ordering::Greater => format!("; epochs {first} to {last} run again"),
+    };
+    format!(
+        "the query falls back to the checkpoint{from}, because newer ones cannot be used: {}{again}, \
+         and the sink can get their rows a second time; commit-mark loss in epochs ({}, {last}] is \
+         not checked",
+        skipped.join("; "),
+        restored.map_or_else(|| "start".to_owned(), |e| e.0.to_string()),
+    )
 }
 
 /// The log line for a source the query no longer has (D9): its name and id, and the epochs that
@@ -750,11 +782,17 @@ pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint.
+/// The retained manifests, from the ones found in the checkpoint. Those that `fall_back` passed over
+/// are not usable, also when only their state is damaged.
 pub(crate) async fn retention(
     log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
+    fall_back: Option<&FallBack>,
 ) -> Result<Retention, KrishivError> {
+    let skipped: BTreeSet<u64> = (fall_back.into_iter())
+        .flat_map(|f| &f.skipped)
+        .map(|s| s.slot)
+        .collect();
     let mut view = log.view().await?;
     log.extend(&mut view).await?;
     while log.read_next(&mut view).await? {}
@@ -763,8 +801,8 @@ pub(crate) async fn retention(
         .filter_map(|candidate| {
             let epoch = candidate.header.and_then(|h| h.epoch)?;
             let state = match candidate.manifest {
-                Ok(_) => ManifestState::Usable,
-                Err(_) => ManifestState::Unreadable,
+                Ok(_) if !skipped.contains(&candidate.slot) => ManifestState::Usable,
+                _ => ManifestState::Unreadable,
             };
             let slot = candidate.slot;
             Some((

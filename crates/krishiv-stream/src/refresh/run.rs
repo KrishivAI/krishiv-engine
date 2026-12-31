@@ -502,7 +502,7 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(Profile::Triggered(TriggeredKind::Once).kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_retention(retention(log, &settings, None).await?)
         .resume(stored.resume(&io.inner, restored, &started.replay).await?)?;
         let result = run_epoch(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;

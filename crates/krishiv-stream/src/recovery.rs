@@ -24,8 +24,8 @@ pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
-pub(crate) use sinks::left_staged_warning;
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
+pub(crate) use sinks::{floor as staged_floor, left_staged_warning};
 pub use source_check::SourceFacts;
 pub(crate) use source_check::{check_sources, source_warning};
 pub use start::{

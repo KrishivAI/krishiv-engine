@@ -177,7 +177,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
-  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
+  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::fall_back_facts`
+  says what of the plan and its source may give other rows when an epoch runs again (`StatefulStage::order_dependent`); `LoweredQuery::tasks` refuses state
   in more than one task or partition.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
@@ -196,7 +197,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   operators ask for an epoch without data (`with_no_data_epochs`, compared with the one global watermark). The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `RunState` (`StartChecks` and the state assignment) of a
   query without state, `StateStart` that of one with state. The watermark starts at the later of the newest record's
-  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. Refuses continuous triggers and fall-back.
+  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. `Stateless` and `StatePlan` hold the plan's `FallBackFacts`; a start
+  that falls back past a damaged checkpoint runs the epochs after the older one again (`query/tests/fall_back.rs`: damage, crashes,
+  store errors, refusals). Refuses continuous triggers, and a fall-back with an exactly-once sink.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
