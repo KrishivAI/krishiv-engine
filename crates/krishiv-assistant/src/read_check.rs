@@ -7,7 +7,7 @@
 
 use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
 use krishiv_session::{Session, StatementClass};
-use krishiv_sql::ast::{DescribeKind, ExplainMode, ShowKind, Statement};
+use krishiv_sql::ast::{DeltaCommand, DescribeKind, ExplainMode, ShowKind, Statement};
 
 /// A refusal of a statement that is a read but not one for these tools, with its one audit record
 /// (ADR 0071 point 3). The record carries the session's own refusal of the class, not `why`.
@@ -63,7 +63,7 @@ pub(crate) fn parse_read(session: &Session, sql: &str) -> Result<Statement, Kris
 
 /// Whether `statement` prints the properties or options of a table or a namespace. Their values are
 /// free text, and the redaction of `SHOW` and `DESCRIBE` goes by the key's name alone: a password
-/// under a plain key would reach the model. Delta's history repeats the properties it set.
+/// under a plain key would reach the model. Delta's history repeats the properties it set, and its detail lists them.
 fn shows_properties(statement: &Statement) -> bool {
     match statement {
         Statement::Show(show) => matches!(
@@ -75,9 +75,12 @@ fn shows_properties(statement: &Statement) -> bool {
         Statement::Describe(describe) => match &describe.kind {
             DescribeKind::Table { mode, as_json, .. } => mode.is_some() || *as_json,
             DescribeKind::Namespace { extended, .. } => *extended,
-            DescribeKind::History { .. } => true,
             _ => false,
         },
+        Statement::DeltaCommand(command) => matches!(
+            command,
+            DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. }
+        ),
         _ => false,
     }
 }
@@ -101,4 +104,23 @@ pub(crate) async fn check_analysis(session: &Session, sql: &str) -> Result<(), K
     analysis.check_read_only().inspect_err(|_| {
         let _recorded = session.refuse_read_only(analysis.info.class);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_sql::{ParserOptions, parse_statement};
+
+    use super::shows_properties;
+
+    #[test]
+    fn deltas_history_and_detail_show_properties() {
+        let options = ParserOptions {
+            delta_grammar: true,
+            ..ParserOptions::default()
+        };
+        for sql in ["DESCRIBE HISTORY kept", "DESC DETAIL kept"] {
+            let statement = parse_statement(sql, &options).unwrap();
+            assert!(shows_properties(&statement), "{sql}");
+        }
+    }
 }

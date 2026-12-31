@@ -666,7 +666,6 @@ async fn a_secret_under_a_plain_key_reaches_no_answer() {
         "DESCRIBE FORMATTED kept",
         "DESCRIBE TABLE EXTENDED kept AS JSON",
         "DESCRIBE NAMESPACE EXTENDED ns",
-        "DESCRIBE HISTORY kept",
         "EXPLAIN DESCRIBE TABLE EXTENDED kept",
     ] {
         for tool in ["run_query", "explain"] {
