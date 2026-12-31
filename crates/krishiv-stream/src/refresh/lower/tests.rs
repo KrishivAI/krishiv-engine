@@ -36,14 +36,14 @@ use crate::sink::{
 use crate::source::ReadLimit;
 use crate::task::SourceControl;
 
-const JOIN: OperatorId = OperatorId(1);
-const DISTINCT: OperatorId = OperatorId(2);
-const GROUPS: OperatorId = OperatorId(3);
-const TOTAL: OperatorId = OperatorId(4);
+pub(in crate::refresh) const JOIN: OperatorId = OperatorId(1);
+pub(in crate::refresh) const DISTINCT: OperatorId = OperatorId(2);
+pub(in crate::refresh) const GROUPS: OperatorId = OperatorId(3);
+pub(in crate::refresh) const TOTAL: OperatorId = OperatorId(4);
 
 /// Rows and their summed weights; a row whose weights add up to 0 is not here.
-type Rows = BTreeMap<Vec<Option<i64>>, i64>;
-type Restore = BTreeMap<OperatorId, Vec<StateSnapshot>>;
+pub(in crate::refresh) type Rows = BTreeMap<Vec<Option<i64>>, i64>;
+pub(in crate::refresh) type Restore = BTreeMap<OperatorId, Vec<StateSnapshot>>;
 
 /// Adds up the rows of every task.
 #[derive(Debug, Default)]
@@ -118,11 +118,11 @@ impl StreamSinkWriter for Collector {
     }
 }
 
-fn scan() -> PhysNode {
+pub(in crate::refresh) fn scan() -> PhysNode {
     PhysNode::StreamDeltaScan(Box::new(scan_plan(None, None)))
 }
 
-fn distinct(input: PhysNode) -> PhysNode {
+pub(in crate::refresh) fn distinct(input: PhysNode) -> PhysNode {
     PhysNode::StreamDistinct(StreamDistinctPlan {
         input: Box::new(input),
         operator_id: DISTINCT,
@@ -131,7 +131,7 @@ fn distinct(input: PhysNode) -> PhysNode {
     })
 }
 
-fn aggregate(
+pub(in crate::refresh) fn aggregate(
     operator_id: OperatorId,
     input: PhysNode,
     group_by: Vec<usize>,
@@ -153,7 +153,7 @@ fn aggregate(
 }
 
 /// `SELECT count(*), sum(v)`.
-fn total(input: PhysNode) -> PhysNode {
+pub(in crate::refresh) fn total(input: PhysNode) -> PhysNode {
     let aggregates = vec![
         AggregateExpr::count_star("c"),
         AggregateExpr::new(AggregateFunction::Sum, 0, ArrowType::Int64, "s"),
@@ -162,7 +162,7 @@ fn total(input: PhysNode) -> PhysNode {
 }
 
 /// `SELECT v, count(*) FROM a JOIN b USING (v) GROUP BY v`.
-fn joined() -> PhysNode {
+pub(in crate::refresh) fn joined() -> PhysNode {
     let side = || DeltaJoinInput {
         input: scan(),
         keys: vec![0],
@@ -177,7 +177,7 @@ fn joined() -> PhysNode {
     aggregate(GROUPS, join, vec![0], vec![AggregateExpr::count_star("c")])
 }
 
-fn physical(root: PhysNode) -> PhysicalPlan {
+pub(in crate::refresh) fn physical(root: PhysNode) -> PhysicalPlan {
     let env = ExprEnv {
         ansi: true,
         legacy_statistical_aggregate: false,
@@ -199,7 +199,7 @@ fn physical(root: PhysNode) -> PhysicalPlan {
 }
 
 /// `root` over `tables`, left to right, reading the versions after `from` up to `to`.
-fn lower(
+pub(in crate::refresh) fn lower(
     root: PhysNode,
     tables: &[Arc<MemoryChanges>],
     (from, to): (Option<i64>, i64),
@@ -227,7 +227,11 @@ fn lower(
 }
 
 /// Runs `lowered` as epoch `number` in `count` tasks per fragment: the changes of the view and the state.
-async fn run(lowered: &LoweredRefresh, number: u64, count: u32) -> (Rows, Restore) {
+pub(in crate::refresh) async fn run(
+    lowered: &LoweredRefresh,
+    number: u64,
+    count: u32,
+) -> (Rows, Restore) {
     let (query, executor) = runtime();
     let task_run = TaskRun {
         released: ReleasedThrough::default(),
@@ -325,18 +329,18 @@ async fn run(lowered: &LoweredRefresh, number: u64, count: u32) -> (Rows, Restor
     (rows, state)
 }
 
-fn backend() -> Arc<dyn StateBackend> {
+pub(in crate::refresh) fn backend() -> Arc<dyn StateBackend> {
     Arc::new(MemoryBackend::default())
 }
 
-fn apply(view: &mut Rows, changes: Rows) {
+pub(in crate::refresh) fn apply(view: &mut Rows, changes: Rows) {
     for (row, weight) in changes {
         *view.entry(row).or_default() += weight;
     }
     view.retain(|_, weight| *weight != 0);
 }
 
-fn rows<const N: usize>(rows: &[([i64; N], i64)]) -> Rows {
+pub(in crate::refresh) fn rows<const N: usize>(rows: &[([i64; N], i64)]) -> Rows {
     rows.iter()
         .map(|(row, weight)| (row.iter().copied().map(Some).collect(), *weight))
         .collect()
