@@ -9,6 +9,7 @@ use arrow_array::{Int32Array, RecordBatch, types::Int64Type};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::*;
+use crate::memory_table::BatchSource;
 use krishiv_plan::analyzer::Securable;
 
 /// A source of the rows `0..rows` that counts its reads.
