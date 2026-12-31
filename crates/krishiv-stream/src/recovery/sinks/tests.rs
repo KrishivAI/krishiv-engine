@@ -16,7 +16,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::context::StreamTaskContext;
 use crate::generation::{FallBack, GenerationRestore, VerifyDepth};
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, encode_entry, entry_path};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::recovery::replay::{ConfSource, Replay, ReplayFiles};
 use crate::recovery::{FailedStarts, FormatVersions};
 use crate::sink::{StreamCommitOutcome, StreamSinkWriter};
@@ -186,8 +186,7 @@ fn ack(epoch: u64, prepared: Vec<PreparedTxn>) -> BarrierAck {
 
 /// A start that restored a manifest of `epoch`, generation 3, with one sink.
 fn restored(epoch: u64, groups: &[(u64, &[u64])], open: &[u64]) -> Started {
-    let mut m = sample();
-    m.epoch = EpochId(epoch);
+    let mut m = sample_at(EpochId(epoch));
     m.generation = 3;
     m.staged_cleanup_floor = None;
     m.sinks = BTreeMap::from([(
@@ -499,8 +498,7 @@ async fn unreadable_manifests_are_left_out_of_the_offsets() {
     assert!(log.create_entry(0, &last, &body).await.unwrap());
     // Slot 2 is epoch 6's, which does not read.
     for (slot, e) in [(1, 5), (3, 7), (4, 8)] {
-        let mut m = sample();
-        m.epoch = EpochId(e);
+        let mut m = sample_at(EpochId(e));
         m.generation = 0;
         last = EntryHeader::checkpoint(&last, None, 0, m.epoch);
         let body = EntryBody::Checkpoint(Box::new(m));

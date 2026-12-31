@@ -996,8 +996,8 @@ fn check_snapshots(
     for snapshot in manifest.state.values().flatten() {
         let ns = &snapshot.namespace;
         let what = format!(
-            "snapshot `{}` of operator {:?}, key groups {}..{}, in `{file}`",
-            ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+            "the state snapshot of operator {:?}, key groups {}..{}, in `{file}`",
+            ns.operator, snapshot.groups.start, snapshot.groups.end
         );
         if !snapshot.checksum_ok() {
             damaged.get_or_insert(VerifyError::Damaged {
@@ -1059,8 +1059,8 @@ fn clone_depth<C: StartChecks>(checks: &C, manifest: &Manifest) -> (u16, String)
             deepest = (
                 d,
                 format!(
-                    "`{}` of operator {:?}, key groups {}..{}",
-                    ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+                    "operator {:?}, key groups {}..{}",
+                    ns.operator, snapshot.groups.start, snapshot.groups.end
                 ),
             );
         }

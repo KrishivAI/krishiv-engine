@@ -162,6 +162,7 @@ impl Setup {
                 key_groups: 128,
                 key_group_ranges: 2,
                 next_operator_id: 0,
+                next_state_slot: 0,
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),

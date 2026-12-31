@@ -15,7 +15,7 @@ use super::*;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::encode_record;
 
@@ -72,8 +72,7 @@ fn restore() -> GenerationRestore {
 }
 
 fn manifest_at(epoch: u64) -> Manifest {
-    let mut m = sample();
-    m.epoch = EpochId(epoch);
+    let mut m = sample_at(EpochId(epoch));
     m.generation = 0;
     m
 }
