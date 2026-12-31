@@ -192,6 +192,12 @@ impl Graph {
                 child(left, None);
                 child(right, None);
             }
+            PlanNode::StatefulMap(m) => {
+                child(&m.input, None);
+                if let Some(initial) = &m.initial_state {
+                    child(&initial.input, None);
+                }
+            }
             PlanNode::PythonTableFunction {
                 table_arg: Some(t), ..
             } => child(&t.input, None),

@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use krishiv_optimizer::optimize;
 use krishiv_plan::{
-    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal, LogicalPlan,
-    Plan, PlanNode, PythonEvalType, PythonUdfRef, ResolvedExpr, ResolvedFunction,
+    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, InitialState, Literal,
+    LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfRef, ResolvedExpr, ResolvedFunction,
+    StatefulKind, StatefulMap, TimeMode,
 };
 use krishiv_types::DataType;
 
@@ -47,10 +48,10 @@ fn above_one(c: &BoundColumn) -> Arc<Expr> {
     ))))
 }
 
-/// The scan below `p` (through any single-input nodes).
+/// The columns of the narrowest scan below `p`.
 fn scan_width(p: &LogicalPlan) -> usize {
-    let mut found = 0;
-    p.for_each_child(&mut |c| found = found.max(scan_width(c)));
+    let mut found = usize::MAX;
+    p.for_each_child(&mut |c| found = found.min(scan_width(c)));
     match &p.node {
         PlanNode::Scan(s) => s.output.len(),
         _ => found,
@@ -85,8 +86,20 @@ fn relations(input: &Arc<LogicalPlan>, cols: &[BoundColumn]) -> Vec<LogicalPlan>
             left_keys: vec![column(&cols[0])],
             right_keys: vec![column(&cols[0])],
             udf: udf(PythonEvalType::CogroupedMapArrow),
-            output: x,
+            output: x.clone(),
         }),
+        LogicalPlan::new(PlanNode::StatefulMap(Box::new(StatefulMap {
+            input: Arc::clone(input),
+            keys: vec![column(&cols[0])],
+            initial_state: Some(InitialState {
+                input: Arc::clone(input),
+                keys: vec![column(&cols[0])],
+            }),
+            udf: udf(PythonEvalType::TransformWithStatePandasInitState),
+            output: x,
+            output_mode: krishiv_plan::analyzer::OutputMode::Update,
+            kind: StatefulKind::TransformWithState(TimeMode::ProcessingTime),
+        }))),
     ]
 }
 
