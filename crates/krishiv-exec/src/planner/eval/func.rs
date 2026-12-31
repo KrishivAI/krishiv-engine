@@ -21,6 +21,7 @@ use super::{Input, PhysExpr, Value, literal_array, rendered_zone, unsupported_ex
 use crate::carrier::recarried_array;
 use crate::error::Result;
 use crate::planner::build::internal;
+use crate::task_partitions::TaskPartitions;
 
 /// Binds a session UDF call: wraps the implementation (resolved from the
 /// worker by the caller) like a built-in binding, over the arguments the
@@ -83,6 +84,7 @@ pub(super) fn compile_udf(
             view,
             relabel: false,
             nullable: f.nullable,
+            task: input.env.task,
             partition_shift: 0,
             folded: None,
             constant: false,
@@ -391,6 +393,7 @@ pub(super) fn compile(
             view,
             relabel,
             nullable: f.nullable,
+            task: input.env.task,
             partition_shift: if krishiv_functions::scalar::is_stateful(name) {
                 input.env.partition_shift
             } else {
@@ -424,6 +427,8 @@ struct Call {
     /// Give the result the analyzer's nested field flags.
     relabel: bool,
     nullable: bool,
+    /// Gives the stage's index of the task's partition the function is called for.
+    task: TaskPartitions,
     /// Added to the partition the function draws its stream for.
     partition_shift: u32,
     /// The one-row result of a call over constants that Spark folds once.
@@ -493,9 +498,11 @@ impl Call {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let out =
-            self.function
-                .invoke_in(&args, rows, partition.saturating_add(self.partition_shift))?;
+        let partition = self
+            .task
+            .global(partition)?
+            .saturating_add(self.partition_shift);
+        let out = self.function.invoke_in(&args, rows, partition)?;
         let out = if self.relabel {
             relabeled(&out, &self.out)?
         } else {

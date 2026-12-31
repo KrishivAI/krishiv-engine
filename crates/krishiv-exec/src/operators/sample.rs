@@ -21,6 +21,7 @@ use crate::context::TaskContext;
 use crate::error::Result;
 use crate::operator::{LocalState, Operator, OperatorOutput};
 use crate::sync::{Mutex, lock};
+use crate::task_partitions::TaskPartitions;
 
 /// Spark's `XORShiftRandom`: the seed hashed with Scala's
 /// `MurmurHash3.bytesHash`, then a 64-bit xorshift register.
@@ -105,6 +106,8 @@ pub struct Sample {
     lower: f64,
     upper: f64,
     seed: i64,
+    /// Gives the stage's index of the task's input partition.
+    task: TaskPartitions,
     streams: Mutex<HashMap<u32, XorShiftRandom>>,
 }
 
@@ -121,11 +124,23 @@ impl Sample {
     /// A sample of batches of `schema` keeping draws in `[lower, upper)`,
     /// partition `i` drawing from `XORShiftRandom(seed + i)`.
     pub fn new(schema: SchemaRef, lower: f64, upper: f64, seed: i64) -> Arc<Self> {
+        Self::in_task(schema, (lower, upper), seed, TaskPartitions::WHOLE)
+    }
+
+    /// [`Self::new`] in one task of a stage: `i` is the stage's index of the
+    /// partition, which `task` gives.
+    pub(crate) fn in_task(
+        schema: SchemaRef,
+        (lower, upper): (f64, f64),
+        seed: i64,
+        task: TaskPartitions,
+    ) -> Arc<Self> {
         Arc::new(Self {
             schema,
             lower,
             upper,
             seed,
+            task,
             streams: Mutex::new(HashMap::new()),
         })
     }
@@ -184,7 +199,7 @@ impl Operator for Sample {
             .split()
             .unwrap_or(local.partition)
             .wrapping_sub(local.base);
-        let mask = self.mask(split, input.num_rows());
+        let mask = self.mask(self.task.global(split)?, input.num_rows());
         let out = input.filter(&mask)?;
         if out.num_rows() == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));

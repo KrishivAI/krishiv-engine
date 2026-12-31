@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+use crate::task_partitions::stage_salts;
 
 /// Where the unseeded salts of a loop's runs start, far past any instantiation's own count.
 const RUN_SALTS: u64 = 1 << 40;
@@ -27,10 +28,12 @@ pub(crate) enum LoopRun {
     Round,
 }
 
-/// The first salt of the runs `run` of loop `id`.
-fn run_salts(id: u32, run: LoopRun) -> u64 {
+/// The first salt of the runs `run` of loop `id` in stage `stage`.
+fn run_salts(stage: u32, id: u32, run: LoopRun) -> u64 {
     let slot = u64::from(id) * 2 + u64::from(matches!(run, LoopRun::Round));
-    RUN_SALTS.wrapping_add(slot << 20)
+    stage_salts(stage)
+        .wrapping_add(RUN_SALTS)
+        .wrapping_add(slot << 20)
 }
 
 impl Instantiation<'_> {
@@ -96,7 +99,7 @@ impl Detached {
         // A loop inside a round of an outer loop keeps the outer round's
         // shift: the two compose instead of the inner one replacing it.
         env.partition_shift = env.partition_shift.saturating_add(partition_shift);
-        env.seed_salt = Arc::new(AtomicU64::new(run_salts(id, run)));
+        env.seed_salt = Arc::new(AtomicU64::new(run_salts(self.task.stage, id, run)));
         let run = || {
             let mut cx = Instantiation {
                 worker: &self.worker,
