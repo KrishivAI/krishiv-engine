@@ -845,7 +845,7 @@ fn a_spec_that_does_not_fit_is_refused() {
     outside.session = 2;
     let mut not_a_window = good.clone();
     not_a_window.session = 0;
-    let mut alone = good.clone();
+    let mut alone = good;
     alone.aggregate.group_by = vec![1];
     alone.key_types.remove(0);
     alone.session = 0;
@@ -882,7 +882,8 @@ fn keys_the_state_cannot_tell_apart_are_refused() {
 #[tokio::test]
 async fn the_stored_bytes_are_format_version_1() {
     let mut run = Run::new(spec(&backend(), Append)).await;
-    assert_eq!(run.op.names, ["session", "session_expiry_index"]);
+    // `k1` is the version of the key bytes.
+    assert_eq!(run.op.names, ["session.k1", "session_expiry_index.k1"]);
     run.epoch((NEVER, 0), &[row("a", 1, 5, 7)], BarrierKind::Checkpoint)
         .await;
     let groups = 0..KEY_GROUPS;
@@ -890,7 +891,7 @@ async fn the_stored_bytes_are_format_version_1() {
     let index = contents(&mut run.task().index, &groups).await;
     let key: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
     let norm = run.op.encoder.encode(&[Arc::clone(&key)], 1).expect("norm");
-    let norm: Vec<u8> = norm.iter().next().expect("a key").to_vec();
+    let norm: Vec<u8> = norm.first().expect("a key").clone();
     let group = run.op.encoder.key_groups(&[key], 1).expect("a group")[0];
     let group = group.to_be_bytes();
     // 1,000,000 and 6,000,000 microseconds with the sign bit turned, so that they sort.
