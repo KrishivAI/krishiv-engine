@@ -20,7 +20,7 @@ use crate::delta::DeltaReads;
 use crate::mv::choose::mode_of;
 use crate::mv::data_time::{Before, now_us};
 use crate::mv::pending::{Finished, Pending, resolve};
-use crate::mv::refresh::{RETENTION, Refreshed, SINK, internal, quoted, source_marks};
+use crate::mv::refresh::{Inputs, RETENTION, Refreshed, SINK, internal, quoted, source_marks};
 use crate::mv::refresher::RefreshMode;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, SourceMark};
 use crate::session::Session;
@@ -53,7 +53,7 @@ impl Session {
         entry: &mut MvEntry,
         revision: &mut u64,
         mode: RefreshMode,
-        plan_fp: &str,
+        inputs: &Inputs,
         location: &str,
     ) -> Result<(), KrishivError> {
         if entry.state.pending_root.is_none() {
@@ -63,7 +63,11 @@ impl Session {
         // Kept until the table is read: dropping it cancels the reads.
         let env = self.query_env();
         let table = self.view_sink(&env.catalog.delta, location)?;
-        let found = resolve(&entry.state, plan_fp, async |pending| {
+        let sources = match &inputs.source_versions {
+            Some(versions) => source_marks(versions)?,
+            None => BTreeMap::new(),
+        };
+        let found = resolve(&entry.state, &inputs.plan_fp, &sources, async |pending| {
             commit = newest(&table, &pending.query_id).await?;
             commit.as_ref().map(version_of).transpose()
         })
@@ -119,6 +123,15 @@ impl Session {
                 "the saved state of a materialized view is gone");
             *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
         }
+        // A saved root has a checkpoint. A run without it would start over, and the view would keep its old rows.
+        if reasons.is_empty()
+            && let Some(root) = &entry.state.root
+            && self.checkpoint_is_gone(&root.location).await?
+        {
+            tracing::warn!(target: "krishiv::mv", view = %name, folder = %root.location,
+                "the saved state of a materialized view is gone");
+            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
+        }
         if reasons.is_empty() {
             // Its result may come from another plan than the one now chosen; nothing may go on with it.
             entry.state.abandon_pending(now_us());
@@ -152,7 +165,10 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
-        if entry.state.pending_root.is_none() {
+        if let Some(pending) = &mut entry.state.pending_root {
+            // The run goes on to these versions.
+            pending.source_reads = view.maintained.reads();
+        } else {
             let (location, query_id) = new_root(view.location)?;
             let pending = PendingRoot {
                 location,
@@ -161,6 +177,7 @@ impl Session {
                 deployment_version: None,
                 reasons: reasons.as_slice().iter().map(ToString::to_string).collect(),
                 overwrite: true,
+                source_reads: view.maintained.reads(),
             };
             entry.state.begin_pending(pending, now_us());
         }

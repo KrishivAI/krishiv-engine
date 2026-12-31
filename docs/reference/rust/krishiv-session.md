@@ -8224,6 +8224,7 @@ pub struct PendingRoot {
     pub deployment_version: Option<u64>,
     pub reasons: Vec<String>,
     pub overwrite: bool,
+    pub source_reads: std::collections::BTreeMap<String, SourceMark>,
 }
 ```
 
@@ -8237,6 +8238,7 @@ pub struct PendingRoot {
 | `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
 | `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
 | `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |
+| `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | The sources by table root, as the refresh found them. A refresh of other tables may not go on with the<br>root; without a value none may. |
 
 ##### Implementations
 
@@ -16842,6 +16844,30 @@ pub use metric_view::metric_view_outline;
 
 ```rust
 pub use observation::Observation;
+```
+
+### Re-export `PartitionBatches`
+
+```rust
+pub use partitioned_source::PartitionBatches;
+```
+
+### Re-export `PartitionedSource`
+
+```rust
+pub use partitioned_source::PartitionedSource;
+```
+
+### Re-export `PlannedPartitions`
+
+```rust
+pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `SourceRead`
+
+```rust
+pub use partitioned_source::SourceRead;
 ```
 
 ### Re-export `ExplainVerbose`
