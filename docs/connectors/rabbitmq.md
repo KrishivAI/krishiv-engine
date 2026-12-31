@@ -74,7 +74,7 @@ Set `stream` or `superStream`. Each stream, and each partition of a super stream
 |---|---|---|
 | `stream` or `superStream` | one is required | The name |
 | `startingOffsets` | `latest`; batch `earliest` | `earliest`, `latest`, or JSON by stream: `{"events": 42}`, where a value may also be `"earliest"` or `"latest"`. A batch query cannot start at `latest` |
-| `startingTimestamp` | none | Milliseconds since 1970; not together with `startingOffsets` |
+| `startingTimestamp` | none | Milliseconds since 1970; not together with `startingOffsets`. With no message that new, the query begins at the end of the stream at its start, so it also reads an older time that is written later |
 | `endingOffsets`, `endingTimestamp` | `latest` | The end of a batch query, in the same forms |
 | `maxOffsetsPerTrigger` | none | At most this many offsets in one micro-batch; streaming only |
 | `failOnDataLoss` | `true` | `false` goes on when messages were deleted before they were read |
@@ -94,7 +94,8 @@ Set `stream` or `superStream`. Each stream, and each partition of a super stream
 - A stream that was deleted and made again is noticed only while it is shorter than the position of the query. With
   `failOnDataLoss = false` the query then goes on at the new end and skips the messages already there. With
   `advertisedAddresses = false` a replica that is behind looks the same, so the query first waits up to
-  `reconnectTimeoutMs` for the stream to reach its position.
+  `reconnectTimeoutMs` for the stream to reach its position. A new stream that reaches the position in that time cannot
+  be told from such a replica, and its messages below the position are skipped.
 
 ### Speed
 

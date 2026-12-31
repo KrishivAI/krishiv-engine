@@ -110,6 +110,7 @@ impl Subscriber {
             serial: 0,
             fresh: true,
             connected: false,
+            answer_by: Instant::now(),
             lost: false,
         };
         Self {
@@ -165,6 +166,8 @@ struct Task {
     fresh: bool,
     /// The current connection has subscribed.
     connected: bool,
+    /// Until when the broker has to answer the request that is under way, while the connection is not made.
+    answer_by: Instant,
     /// The session is lost and the query has to stop; its empty successor is not removed yet.
     lost: bool,
 }
@@ -267,7 +270,7 @@ impl Task {
     async fn pump(&mut self, link: &mut Link) -> Result<(), Ended> {
         let seconds = link.server.server_keep_alive.unwrap_or(KEEP_ALIVE);
         let every = Duration::from_secs(u64::from(seconds.max(2))) / 2;
-        let subscribed_by = Instant::now() + self.broker.settings.timeout;
+        self.answer_by = Instant::now() + self.broker.settings.timeout;
         let mut heard = Instant::now();
         let mut check = heard + every;
         loop {
@@ -297,7 +300,7 @@ impl Task {
                     // Nothing was read meanwhile, so the silence says nothing about the broker.
                     heard = Instant::now();
                 }
-                () = sleep_until(subscribed_by), if !self.connected => {
+                () = sleep_until(self.answer_by), if !self.connected => {
                     return Err(MqttError::Timeout.into());
                 }
                 () = sleep_until(check) => {
@@ -377,6 +380,8 @@ impl Task {
                         id: UNSUBSCRIBE,
                         filters: stale.clone(),
                     })?;
+                    // A second request, with its own time to be answered.
+                    self.answer_by = Instant::now() + self.broker.settings.timeout;
                 } else {
                     self.subscribed();
                 }

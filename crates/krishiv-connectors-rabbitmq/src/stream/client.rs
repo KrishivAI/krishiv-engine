@@ -400,8 +400,10 @@ struct Grace {
 }
 
 impl Grace {
-    fn runs(&self) -> bool {
-        self.since.is_some_and(|since| since.elapsed() < self.limit)
+    /// The time left, none when it does not run.
+    fn left(&self) -> Option<Duration> {
+        let left = self.limit.checked_sub(self.since?.elapsed())?;
+        (!left.is_zero()).then_some(left)
     }
 }
 
@@ -436,15 +438,18 @@ impl Subscription {
                     self.link = None;
                     // A replica that is behind has its own time, after which the loss is reported. That time does not
                     // count against the one to reconnect, which is as long and would end first.
-                    let behind = self.grace.as_ref().is_some_and(Grace::runs);
-                    if behind {
-                        self.failing = None;
-                    }
-                    let since = *self.failing.get_or_insert_with(Instant::now);
+                    // Its pauses end with its time, so that the next connection can report the loss.
                     let wait = pause(self.attempt);
-                    if since.elapsed() + wait >= self.broker.settings.reconnect {
-                        return Err(e);
-                    }
+                    let wait = if let Some(left) = self.grace.as_ref().and_then(Grace::left) {
+                        self.failing = None;
+                        wait.min(left)
+                    } else {
+                        let since = *self.failing.get_or_insert_with(Instant::now);
+                        if since.elapsed() + wait >= self.broker.settings.reconnect {
+                            return Err(e);
+                        }
+                        wait
+                    };
                     warn!(error = %e, detail = e.log_detail(), "a RabbitMQ stream was interrupted, connecting again");
                     self.attempt = self.attempt.saturating_add(1);
                     sleep_until(Instant::now() + wait).await;

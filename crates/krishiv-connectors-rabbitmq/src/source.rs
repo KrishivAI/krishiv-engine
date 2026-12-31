@@ -176,10 +176,11 @@ impl Shared {
                 let since = *lock(&self.behind)
                     .entry(split.to_owned())
                     .or_insert_with(Instant::now);
-                if since.elapsed() >= self.broker.settings.reconnect {
+                let left = self.broker.settings.reconnect.checked_sub(since.elapsed());
+                let Some(left) = left.filter(|left| !left.is_zero()) else {
                     break;
-                }
-                sleep(pause(attempt).min(self.broker.settings.reconnect)).await;
+                };
+                sleep(pause(attempt).min(left)).await;
                 attempt = attempt.saturating_add(1);
                 end = self.bounds(split).await?.1;
             }

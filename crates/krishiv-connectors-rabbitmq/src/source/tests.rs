@@ -11,6 +11,7 @@ use krishiv_types::batch::Batch;
 
 use super::*;
 use crate::fake::{Fake, Fault, Kind, record, scope};
+use crate::stream::client::{Step, Subscription};
 
 type Offsets = BTreeMap<SplitId, SourceOffset>;
 
@@ -308,6 +309,43 @@ async fn a_stream_that_was_created_again_is_lost_data() {
     );
     // Not before: a success would say that nothing is new.
     assert!(asked.elapsed() >= std::time::Duration::from_millis(200));
+}
+
+#[tokio::test]
+async fn a_replica_that_stays_behind_is_reported_to_the_reader_as_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["new"]);
+    // As long as the first pause, so that waiting for the replica leaves no time to connect again.
+    let behind = source(
+        &fake,
+        &[
+            ORDERS,
+            ("advertisedAddresses", "false"),
+            ("reconnectTimeoutMs", "100"),
+        ],
+    );
+    let broker = Arc::clone(&behind.shared.broker);
+    let mut reading = Subscription::new(broker, false, "orders".into(), 1_000);
+    // Only a chunk that ends before the offset shows that the broker does not have it, so messages keep coming.
+    let publish = async {
+        for time in 2..=i64::MAX {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            add(&fake, "orders", time, &["more"]);
+        }
+    };
+    let read = async {
+        loop {
+            let step = reading.next().await.unwrap();
+            if !matches!(step, Step::Quiet) {
+                return step;
+            }
+        }
+    };
+    let step = tokio::select! {
+        step = read => step,
+        () = publish => unreachable!("publishing does not end before the loss is reported"),
+    };
+    assert!(matches!(step, Step::Lost { wanted: 1_000, .. }), "{step:?}");
 }
 
 #[tokio::test]
