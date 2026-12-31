@@ -35,13 +35,13 @@ use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
-use super::storage::{canonical_storage, is_managed, located};
+use super::storage::{canonical_storage, holds_catalog, is_managed, located};
 use super::store::{
     DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
-    Surface,
+    Surface, marker,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -366,7 +366,7 @@ struct Existing {
 /// The pipeline a deploy of `prepared` changes, if it exists.
 fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<Existing> {
     let id = match (&prepared.storage, &prepared.request.key) {
-        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
+        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id),
         (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
             catalog.id_of_name(name).map(str::to_owned)
         }
@@ -474,11 +474,12 @@ async fn attempt(
     if conflict {
         return Err(identity_conflict());
     }
-    if existing.is_none()
-        && let Some(uri) = &prepared.storage
-    {
-        check_location(session, &located(uri), request.adopt).await?;
-    }
+    let adopted_marker = match &prepared.storage {
+        Some(uri) if existing.is_none() => {
+            check_location(session, &located(uri), request.adopt, chosen.as_deref()).await?
+        }
+        _ => None,
+    };
 
     let owner = existing
         .as_ref()
@@ -589,14 +590,20 @@ async fn attempt(
         if let (PipelineKey::Storage(_), Some(alias), Some(id)) =
             (&request.key, &request.display_name, &existing_id)
         {
-            store.change_pipelines(|catalog| catalog.offer_alias(id, alias.clone()));
+            let (id, alias) = (id.clone(), alias.clone());
+            store
+                .commit_pipelines(move |catalog| catalog.offer_alias(&id, alias))
+                .await?;
         }
         if let (Some(deploy_id), Some(id), Some(version)) =
             (&prepared.deploy_id, &existing_id, version)
         {
-            let recorded = store.change_pipelines(|catalog| {
-                catalog.record_unchanged_deploy(id, deploy_id, version)
-            });
+            let (pipeline, deploy_id) = (id.clone(), deploy_id.clone());
+            let recorded = store
+                .commit_pipelines(move |catalog| {
+                    catalog.record_unchanged_deploy(&pipeline, &deploy_id, version)
+                })
+                .await?;
             if recorded != version {
                 return Ok(Some(repeated(store, id.clone(), recorded)));
             }
@@ -625,7 +632,7 @@ async fn attempt(
         storage: match (&existing, &prepared.storage) {
             (None, Some(uri)) => Some(StorageClaim {
                 uri: uri.clone(),
-                adopted_marker: None,
+                adopted_marker,
                 read_at,
             }),
             _ => None,
@@ -636,7 +643,7 @@ async fn attempt(
             refreshed,
         },
     };
-    match store.deploy_pipeline(write) {
+    match store.deploy_pipeline(write).await? {
         Ok(()) => Ok(Some(plan(
             &changes,
             &shape,
@@ -775,6 +782,11 @@ async fn authorize_pipeline(
     existing: Option<&Existing>,
 ) -> Result<(), KrishivError> {
     let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
+    if let Some(uri) = &prepared.storage
+        && holds_catalog(&session.query_env().config, uri)
+    {
+        return Err(denied());
+    }
     // A direct child of the server's managed storage root needs no `WRITE FILES` (design M4 §6).
     if let Some(uri) = &prepared.storage
         && !is_managed(&session.query_env().config, uri)
@@ -794,11 +806,18 @@ async fn authorize_pipeline(
     }
 }
 
-/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
+/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none. Returns the pipeline that the
+/// marker at the location names, when the deploy may take it over.
 ///
-/// The catalog has no lasting id yet, so a marker cannot be told from another catalog's: it is
-/// refused with `adopt` too, which takes a `checkpoints/` tree only.
-async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
+/// That is a marker this durable catalog wrote (its record was lost, or an older state restored): with `adopt`, or
+/// when it names `chosen`, the id the caller's writer picked, whose own data this is then. Every other marker is
+/// refused with `adopt` too, which otherwise takes a `checkpoints/` tree only.
+async fn check_location(
+    session: &Session,
+    uri: &str,
+    adopt: bool,
+    chosen: Option<&str>,
+) -> Result<Option<String>, KrishivError> {
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();
     let at = object_paths(session, &env.config).locate(uri)?;
@@ -806,16 +825,26 @@ async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(),
         return Err(refused());
     }
     let Some(objects) = env.io.list_directory(&at.store, &at.path).await? else {
-        return Ok(());
+        return Ok(None);
     };
-    let checkpoints = at.path.clone().join("checkpoints");
-    for object in objects {
-        let marker = object.location.filename() == Some(MARKER);
-        if marker || (!adopt && object.location.prefix_matches(&checkpoints)) {
-            return Err(refused());
-        }
+    let own = at.path.clone().join(MARKER);
+    let mut marked = None;
+    if objects.iter().any(|object| object.location == own) {
+        let catalog_id = session.state.runtime.catalog_store.pipeline_catalog_id();
+        let found = env.io.get_object(&at.store, &own).await?;
+        let pipeline = found.and_then(|found| marker::pipeline_of(&found, catalog_id));
+        marked = Some(pipeline.ok_or_else(refused)?);
     }
-    Ok(())
+    let adopt = adopt || (marked.is_some() && marked.as_deref() == chosen);
+    let checkpoints = at.path.clone().join("checkpoints");
+    let foreign = objects.iter().any(|object| {
+        let below = object.location != own && object.location.filename() == Some(MARKER);
+        below || (!adopt && object.location.prefix_matches(&checkpoints))
+    });
+    if foreign || (marked.is_some() && !adopt) {
+        return Err(refused());
+    }
+    Ok(marked)
 }
 
 /// How a query of `session` places paths.

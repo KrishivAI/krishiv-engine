@@ -40,6 +40,24 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_ASSISTANT_FAILED" : {
+    "message" : [
+      "The assistant could not run the question: <reason>."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_ASSISTANT_SESSION_STORE" : {
+    "message" : [
+      "The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory."
+    ],
+    "sqlState" : "58030"
+  },
+  "KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED" : {
+    "message" : [
+      "This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_AUTH_IMPERSONATION_DENIED" : {
     "message" : [
       "The caller may not act for this user. An administrator grants acting for others with \"krishiv.auth.principals.CALLER.privileges\" = impersonate and lists whom in \"krishiv.auth.principals.CALLER.impersonates\", where CALLER is the caller's principal name; the server's audit log has the reason."
@@ -780,6 +798,18 @@
       "The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_CATALOG_REPLACED" : {
+    "message" : [
+      "Another server has taken over the pipeline catalog of this one, so this server neither changes nor runs pipelines any more. Send the request to the other server. If both servers should run, give each its own krishiv.pipeline.catalogLocation and restart this one."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_CATALOG_UNAVAILABLE" : {
+    "message" : [
+      "The store of the pipeline catalog does not answer as it should: <reason>. Try again; if it goes on, check the location in krishiv.pipeline.catalogLocation and the server's log."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
     "message" : [

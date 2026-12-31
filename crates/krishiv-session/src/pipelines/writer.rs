@@ -15,8 +15,8 @@ use crate::Session;
 /// A control plane that may start the same pipeline from more than one place gives each start a token. The request id
 /// makes a start repeatable: the same request gets the same run.
 ///
-/// A pipeline run records its writer but does not enforce the token yet: a lower token is not refused, and a higher one
-/// does not stop an older run. Only a streaming query started with a token does both.
+/// The token holds where a streaming query runs: its checkpoint refuses a lower token, and a higher one stops an older
+/// query. The refreshes of a pipeline run do not check it, so such a run is not enforced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]

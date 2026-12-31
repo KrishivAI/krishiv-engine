@@ -30,18 +30,20 @@ fn file(writer: u8) -> Vec<u8> {
 
 /// What the next PUT and GET do.
 #[derive(Default)]
-struct Faults {
+pub(crate) struct Faults {
     /// The PUT lands, then the caller sees "already exists" (its retry after a 5xx).
-    land_then_exists: bool,
+    pub(crate) land_then_exists: bool,
     /// The GET fails with a transient error.
-    get_fails: bool,
+    pub(crate) get_fails: bool,
+    /// A PUT to a path that contains this text lands, then the caller sees a transient error.
+    pub(crate) lose_answer_of: Option<&'static str>,
     /// A create overwrites, as on a store that ignores `If-None-Match`.
-    ignore_create: bool,
+    pub(crate) ignore_create: bool,
 }
 
 #[derive(Default)]
-struct FaultStore {
-    inner: InMemory,
+pub(crate) struct FaultStore {
+    pub(crate) inner: InMemory,
     faults: Mutex<Faults>,
 }
 
@@ -80,6 +82,10 @@ impl ObjectStore for FaultStore {
             .lock()
             .is_ok_and(|mut f| std::mem::take(&mut f.land_then_exists));
         let r = self.inner.put_opts(location, payload, opts).await;
+        let lost = self.faults.lock().ok().and_then(|f| f.lose_answer_of);
+        if lost.is_some_and(|text| location.as_ref().contains(text)) {
+            return r.and_then(|_| Err(generic("the answer was lost")));
+        }
         if land_then_exists && r.is_ok() {
             return Err(object_store::Error::AlreadyExists {
                 path: location.to_string(),
@@ -155,7 +161,7 @@ pub(crate) fn root_ignoring_create() -> CheckpointRoot {
     root
 }
 
-fn set(store: &FaultStore, f: Faults) {
+pub(crate) fn set(store: &FaultStore, f: Faults) {
     if let Ok(mut g) = store.faults.lock() {
         *g = f;
     }

@@ -1184,6 +1184,30 @@ fn a_managed_root_that_is_no_location_stops_the_start() {
     );
 }
 
+#[test]
+fn a_catalog_location_that_cannot_be_used_stops_the_start() {
+    let root = "file:///srv/pipelines";
+    for location in [
+        "not a location",
+        "file:/srv/pipelines/",
+        "file:///srv",
+        "file:///srv/pipelines/catalog",
+    ] {
+        let error = Session::builder()
+            .config("krishiv.pipeline.managedStorageRoot", root)
+            .config("krishiv.pipeline.catalogLocation", location)
+            .build()
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{error}"
+        );
+        assert!(!error.to_string().contains(location), "{error}");
+    }
+}
+
 /// A request for one materialized view filtered by `filter`, with the deploy keys of the graph.
 fn keyed(f: &Fixture, filter: u32, id: Option<&str>, parent: Option<&str>) -> DeployRequest {
     let sql = format!("SELECT k FROM src WHERE k > {filter}");

@@ -118,11 +118,11 @@ pub(crate) struct RunRecord {
     pub(crate) instance: String,
     /// The writer the run was started for; none for a start that names no writer.
     pub(crate) writer: Option<RunWriter>,
-    /// What each streaming flow of the run recorded at its start, before its first epoch. Empty until a run hands its
-    /// writer to its flows, so such a run is not enforced.
+    /// What each streaming flow of the run recorded at its start, before its first epoch. A flow the run has not come to
+    /// is absent.
     #[serde(default)]
     pub(crate) flows: Vec<FlowRun>,
-    /// What closed the run; none while it is open.
+    /// What closed the run; none while it is open, and after its end while work of it is left or was dropped part-way.
     pub(crate) ended_by: Option<EndedBy>,
 }
 
@@ -131,7 +131,7 @@ pub(crate) struct RunRecord {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EndedBy {
-    /// The run itself, or a stop before it began.
+    /// The run itself, or a stop before it began: nothing of it still writes.
     Run,
     /// Another server process, which found that the run's own one is gone from the catalog. That process may still be
     /// at work.

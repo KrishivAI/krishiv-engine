@@ -137,7 +137,8 @@ pub struct MemberRun {
     /// record does not say.
     pub refresh_kind: Option<RefreshKind>,
     /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
-    /// `decision_full_refresh` or `definition_changed`.
+    /// `decision_full_refresh`, `definition_changed` or `full_recompute_only` (the
+    /// refresher computed a member planned as incremental in full).
     pub refresh_reasons: Vec<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
@@ -298,15 +299,17 @@ pub(super) async fn change(
 ) -> Result<PipelineStatus, KrishivError> {
     writable(session)?;
     let target = resolve(session, key).await?;
+    let (id, caller) = (target.id, target.caller);
     let now = crate::table_commands::now_ms();
     session
         .state
         .runtime
         .catalog_store
-        .change_pipelines(|catalog| {
-            catalog.change_state(&target.id, &target.caller, change, foreign_code, now)?;
-            status_of(catalog, &target.id).ok_or(LifecycleRefused::NotFound)
+        .commit_pipelines(move |catalog| {
+            catalog.change_state(&id, &caller, change, foreign_code, now)?;
+            status_of(catalog, &id).ok_or(LifecycleRefused::NotFound)
         })
+        .await?
         .map_err(|refused| refusal(refused, &target.shown))
 }
 
@@ -326,14 +329,15 @@ pub(super) async fn transfer(
             Privilege::Manage,
         ));
     }
+    let (id, caller, name) = (target.id, target.caller, name.to_owned());
     let now = crate::table_commands::now_ms();
     session
         .state
         .runtime
         .catalog_store
-        .change_pipelines(|catalog| {
+        .commit_pipelines(move |catalog| {
             let owner = catalog
-                .row(&target.id)
+                .row(&id)
                 .map(|row| row.owner.clone())
                 .ok_or(LifecycleRefused::NotFound)?;
             let to = OwnerIdentity {
@@ -342,11 +346,12 @@ pub(super) async fn transfer(
                     _ => OwnerKind::User,
                 },
                 tenant: owner.tenant,
-                name: name.to_owned(),
+                name,
             };
-            catalog.transfer(&target.id, to, &target.caller, now)?;
-            status_of(catalog, &target.id).ok_or(LifecycleRefused::NotFound)
+            catalog.transfer(&id, to, &caller, now)?;
+            status_of(catalog, &id).ok_or(LifecycleRefused::NotFound)
         })
+        .await?
         .map_err(|refused| refusal(refused, &target.shown))
 }
 

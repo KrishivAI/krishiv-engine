@@ -308,8 +308,8 @@ async fn a_run_is_found_by_its_writers_request() {
     assert!(!body["instance"].as_str().unwrap().is_empty(), "{body}");
     // No streaming flow recorded its start, so nothing vouches for the token.
     assert_ne!(body["enforced"], true, "{body}");
-    // The end of a run does not say that all its work had stopped.
-    assert_eq!(body["atWork"], "unknown", "{body}");
+    // It ended by itself, after the last of its work had stopped.
+    assert_eq!(body["atWork"], "no", "{body}");
     assert_eq!(answers[1], answers[0]);
     assert_eq!(answers[2], answers[0]);
 

@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -1026,6 +1050,22 @@ SQLSTATE `55000`.
 
 ~~~text
 The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
+~~~
+
+## KRISHIV_PIPELINE_CATALOG_REPLACED
+
+SQLSTATE `55000`.
+
+~~~text
+Another server has taken over the pipeline catalog of this one, so this server neither changes nor runs pipelines any more. Send the request to the other server. If both servers should run, give each its own krishiv.pipeline.catalogLocation and restart this one.
+~~~
+
+## KRISHIV_PIPELINE_CATALOG_UNAVAILABLE
+
+SQLSTATE `58030`.
+
+~~~text
+The store of the pipeline catalog does not answer as it should: <reason>. Try again; if it goes on, check the location in krishiv.pipeline.catalogLocation and the server's log.
 ~~~
 
 ## KRISHIV_PIPELINE_CONCURRENT_DEPLOY

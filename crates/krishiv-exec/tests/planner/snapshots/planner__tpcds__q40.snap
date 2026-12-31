@@ -1,0 +1,36 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [w_state#71 ASC NULLS FIRST, i_item_id#76 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [w_state#71 ASC NULLS FIRST, i_item_id#76 ASC NULLS FIRST]
+      +- Project [w_state#71, i_item_id#76, sum(CASE WHEN (d_date#99 < DATE '2000-03-11')#4611686018427388034 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END)#4611686018427388036 AS sales_before#125, sum(CASE WHEN (d_date#99 >= DATE '2000-03-11')#4611686018427388035 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END)#4611686018427388037 AS sales_after#126]
+         +- HashAggregate keys=[w_state#71, i_item_id#76], functions=[sum(CASE WHEN (d_date#99 < DATE '2000-03-11')#4611686018427388034 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END), sum(CASE WHEN (d_date#99 >= DATE '2000-03-11')#4611686018427388035 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END)]
+            +- Exchange hashpartitioning(w_state#71, i_item_id#76)
+               +- PartialHashAggregate keys=[w_state#71, i_item_id#76], functions=[sum(CASE WHEN (d_date#99 < DATE '2000-03-11')#4611686018427388034 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END), sum(CASE WHEN (d_date#99 >= DATE '2000-03-11')#4611686018427388035 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END)]
+                  +- Project [w_state#71, i_item_id#76, CASE WHEN (d_date#99 < DATE '2000-03-11')#4611686018427388034 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END, CASE WHEN (d_date#99 >= DATE '2000-03-11')#4611686018427388035 THEN (cs_sales_price#21 - coalesce(CAST(cr_refunded_cash#57 AS DECIMAL(12,2)), 0.00)) ELSE 0.00 END]
+                     +- Project [i_item_id#76, cs_sales_price#21, cr_refunded_cash#57, w_state#71, (d_date#99 < DATE '2000-03-11')#4611686018427388034, (d_date#99 >= DATE '2000-03-11')#4611686018427388035]
+                        +- HashJoin Inner, [i_item_sk#75] = [cs_item_sk#15], RuntimeFilter #6: i_item_sk#75 -> spark_catalog.default.item.i_item_sk, computes on build: (d_date#99 < DATE '2000-03-11')#4611686018427388034, (d_date#99 >= DATE '2000-03-11')#4611686018427388035 (4 B -> 2 B a row)
+                           :- Project [i_item_sk#75, i_item_id#76]
+                           :  +- Scan spark_catalog.default.item [i_item_sk#75, i_item_id#76, i_current_price#80], PushedFilters: [(((i_current_price#80 >= 0.99) and (i_current_price#80 <= 1.49)) and isnotnull(i_item_sk#75))]
+                           +- BroadcastExchange
+                              +- Project [cs_item_sk#15, cs_sales_price#21, cr_refunded_cash#57, w_state#71, (d_date#99 < DATE '2000-03-11') AS (d_date#99 < DATE '2000-03-11')#4611686018427388034, (d_date#99 >= DATE '2000-03-11') AS (d_date#99 >= DATE '2000-03-11')#4611686018427388035]
+                                 +- Project [d_date#99, cs_item_sk#15, cs_sales_price#21, cr_refunded_cash#57, w_state#71]
+                                    +- HashJoin Inner, [d_date_sk#97] = [cs_sold_date_sk#0], RuntimeFilter #5: d_date_sk#97 -> spark_catalog.default.date_dim.d_date_sk
+                                       :- Scan spark_catalog.default.date_dim [d_date_sk#97, d_date#99], PushedFilters: [(((d_date#99 >= DATE '2000-02-10') and (d_date#99 <= DATE '2000-04-10')) and isnotnull(d_date_sk#97))]
+                                       +- BroadcastExchange
+                                          +- Project [cs_sold_date_sk#0, cs_item_sk#15, cs_sales_price#21, cr_refunded_cash#57, w_state#71]
+                                             +- HashJoin Inner, [cs_warehouse_sk#14] = [w_warehouse_sk#61], RuntimeFilter #4: cs_warehouse_sk#14 -> spark_catalog.default.catalog_sales.cs_warehouse_sk (bloom)
+                                                :- Project [cs_sold_date_sk#0, cs_warehouse_sk#14, cs_item_sk#15, cs_sales_price#21, cr_refunded_cash#57]
+                                                :  +- HashJoin RightOuter, [cr_order_number#50, cr_item_sk#36] = [cs_order_number#17, cs_item_sk#15], RuntimeFilter #2: cr_order_number#50 -> spark_catalog.default.catalog_returns.cr_order_number (bloom), RuntimeFilter #3: cr_item_sk#36 -> spark_catalog.default.catalog_returns.cr_item_sk (bloom), builds left (left: 11333 rows / 0.3 MiB, statistics; right: 1439749 rows / 33.0 MiB, statistics)
+                                                :     :- Exchange hashpartitioning(cr_order_number#50, cr_item_sk#36)
+                                                :     :  +- Scan spark_catalog.default.catalog_returns [cr_item_sk#36, cr_order_number#50, cr_refunded_cash#57], PushedFilters: [(isnotnull(cr_item_sk#36) and isnotnull(cr_order_number#50))]
+                                                :     +- Exchange hashpartitioning(cs_order_number#17, cs_item_sk#15)
+                                                :        +- HashJoin LeftSemi, [cs_item_sk#15] = [i_item_sk#202], RuntimeFilter #1: cs_item_sk#15 -> spark_catalog.default.catalog_sales.cs_item_sk (bloom)
+                                                :           :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#0, cs_warehouse_sk#14, cs_item_sk#15, cs_order_number#17, cs_sales_price#21], PushedFilters: [((isnotnull(cs_warehouse_sk#14) and isnotnull(cs_item_sk#15)) and isnotnull(cs_sold_date_sk#0))]
+                                                :           +- BroadcastExchange
+                                                :              +- Project [i_item_sk#75] (ids +127)
+                                                :                 +- Scan spark_catalog.default.item [i_item_sk#75, i_current_price#80], PushedFilters: [(((i_current_price#80 >= 0.99) and (i_current_price#80 <= 1.49)) and isnotnull(i_item_sk#75))]
+                                                +- BroadcastExchange
+                                                   +- Scan spark_catalog.default.warehouse [w_warehouse_sk#61, w_state#71], PushedFilters: [isnotnull(w_warehouse_sk#61)]

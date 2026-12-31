@@ -140,6 +140,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             checkpoint,
             rights,
             reported,
+            flow: None,
         },
     )
     .await?;
@@ -170,7 +171,7 @@ fn memory_view(
     let table = session.source_table(
         "memory",
         Arc::clone(schema),
-        crate::partitioned_source::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
+        crate::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
         None,
     )?;
     Ok((name, table))
@@ -401,7 +402,7 @@ fn sink(
                 let function: ForeachBatchFn = Arc::new(move |epoch, rows| {
                     // Waits for this query inside the function are refused: they would never end.
                     let _working = launch.enter();
-                    call(epoch, rows)
+                    call(&launch, epoch, rows)
                 });
                 Ok(Arc::new(ForeachBatchSink::new(id, function)) as Arc<dyn StreamSink>)
             })
@@ -457,18 +458,24 @@ impl Drop for OwnWriter {
 }
 
 /// Calls `function` with an epoch's rows as a batch frame of `session`. Holds the session weakly: a query that held
-/// it would keep a session its owner dropped, which has to stop its queries.
-fn batch_call(session: &Session, schema: SchemaRef, function: BatchFunction) -> ForeachBatchFn {
+/// it would keep a session its owner dropped, which has to stop its queries. A batch between that drop and the stop is
+/// not run and not committed; [`Launch::session_gone`] makes its error the stop.
+fn batch_call(
+    session: &Session,
+    schema: SchemaRef,
+    function: BatchFunction,
+) -> impl Fn(&Launch, u64, &[RecordBatch]) -> Result<(), String> + Send + Sync + 'static {
     let state = Arc::downgrade(&session.state);
-    Arc::new(move |epoch, rows| {
+    move |launch, epoch, rows| {
         let Some(state) = state.upgrade() else {
+            launch.session_gone();
             return Err("the session of the query was closed".to_owned());
         };
         let session = Session::of_state(state);
         futures::executor::block_on(session.script_result(Arc::clone(&schema), rows.to_vec()))
             .and_then(|frame| function(frame, epoch))
             .map_err(|e| e.to_string())
-    })
+    }
 }
 
 fn batches(id: SinkId, function: ForeachBatchFn) -> SinkFactory {

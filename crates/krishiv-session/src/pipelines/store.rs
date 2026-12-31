@@ -6,15 +6,20 @@
 //! lock. A deploy is one [`PipelineCatalog::deploy`]: it checks every condition first and changes
 //! nothing when one fails, so a refused deploy leaves no trace and a crash cannot leave half of
 //! one.
+//!
+//! A clone is cheap, because the pipelines are shared until one of them changes: a durable catalog is changed on a
+//! clone, which replaces the one that is read once the change is written.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::DatasetName;
 use super::diff::Progress;
-use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
+use super::record::{OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
+use image::PipelineImage;
 
+pub(crate) mod image;
 pub(crate) mod runs;
 
 /// How many versions stay only because a member was last refreshed with them or before them: the
@@ -46,7 +51,7 @@ pub(crate) struct CarriedDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineRow {
     pub(crate) current_version: u64,
-    /// When the first version was deployed, in milliseconds since the Unix epoch.
+    /// When the first version was deployed, in microseconds since the Unix epoch.
     pub(crate) created_at: i64,
     pub(crate) owner: OwnerIdentity,
     pub(crate) state: PipelineState,
@@ -125,41 +130,40 @@ pub(crate) enum DeployRefused {
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
 /// The pipelines of one catalog.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct PipelineCatalog {
-    rows: BTreeMap<String, PipelineRow>,
-    deployments: BTreeMap<String, BTreeMap<u64, Arc<PipelineDeployment>>>,
+    /// What is known of each pipeline. The other maps find one by something it holds.
+    pipelines: BTreeMap<String, Arc<PipelineImage>>,
     names: BTreeMap<String, String>,
     /// The display names of storage-keyed pipelines: found by the lifecycle and status calls, never by a
     /// deploy, so a name-keyed deploy cannot take such a pipeline over.
     aliases: BTreeMap<String, String>,
-    storage: BTreeMap<String, StorageMapping>,
+    storage: BTreeMap<String, String>,
     storage_version: u64,
     owners: BTreeMap<DatasetName, String>,
-    /// The runs of each pipeline, oldest first.
-    runs: BTreeMap<String, Vec<RunRecord>>,
-    /// The version each member was last refreshed under, by pipeline.
-    refreshed: BTreeMap<String, BTreeMap<DatasetName, u64>>,
-    /// The definition each member was last refreshed with. A view outside the pipeline can change it
-    /// without a new version.
-    refreshed_defs: BTreeMap<String, BTreeMap<DatasetName, DefFp>>,
-    /// The last epoch each pipeline committed. Kept apart from `runs`, whose old entries are dropped.
-    epochs: BTreeMap<String, u64>,
-    /// The members of each pipeline refreshed since its last epoch, also by runs no longer in `runs`.
-    out_of_step: BTreeMap<String, BTreeSet<DatasetName>>,
-    /// The last version that removed each member a deploy took out: a run of an older version that
-    /// is still open records no refresh of it.
-    removed_at: BTreeMap<String, BTreeMap<DatasetName, u64>>,
     /// The running runs a stop asked to end. A later resume does not take the stop back.
     stopping: BTreeSet<String>,
-    /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
-    unchanged_deploys: BTreeMap<String, VecDeque<(String, u64)>>,
 }
 
 impl PipelineCatalog {
+    fn pipeline(&self, pipeline_id: &str) -> Option<&PipelineImage> {
+        self.pipelines.get(pipeline_id).map(Arc::as_ref)
+    }
+
+    /// The pipeline to change, as this catalog's own copy.
+    fn pipeline_mut(&mut self, pipeline_id: &str) -> Option<&mut PipelineImage> {
+        self.pipelines.get_mut(pipeline_id).map(Arc::make_mut)
+    }
+
     /// The row of a pipeline.
     pub(crate) fn row(&self, pipeline_id: &str) -> Option<&PipelineRow> {
-        self.rows.get(pipeline_id)
+        self.pipeline(pipeline_id).map(|pipeline| &pipeline.row)
+    }
+
+    /// The row of a pipeline to change.
+    #[cfg(test)]
+    pub(crate) fn row_mut(&mut self, pipeline_id: &str) -> &mut PipelineRow {
+        &mut self.pipeline_mut(pipeline_id).unwrap().row
     }
 
     /// One retained version of a pipeline.
@@ -168,25 +172,28 @@ impl PipelineCatalog {
         pipeline_id: &str,
         version: u64,
     ) -> Option<&Arc<PipelineDeployment>> {
-        self.deployments.get(pipeline_id)?.get(&version)
+        self.pipeline(pipeline_id)?.deployments.get(&version)
     }
 
     /// Every pipeline with its id.
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &PipelineRow)> {
-        self.rows.iter().map(|(id, row)| (id.as_str(), row))
+        self.pipelines
+            .iter()
+            .map(|(id, pipeline)| (id.as_str(), &pipeline.row))
     }
 
     /// The version that the deploy `deploy_id` returned: the retained one it made, or the one it
     /// found unchanged.
     pub(crate) fn version_of_deploy(&self, pipeline_id: &str, deploy_id: &str) -> Option<u64> {
-        let versions = self.deployments.get(pipeline_id)?;
-        let made = versions
+        let pipeline = self.pipeline(pipeline_id)?;
+        let made = pipeline
+            .deployments
             .values()
             .find(|d| d.deploy_id.as_deref() == Some(deploy_id))
             .map(|d| d.version);
         made.or_else(|| {
-            let unchanged = self.unchanged_deploys.get(pipeline_id)?;
-            unchanged
+            pipeline
+                .unchanged_deploys
                 .iter()
                 .find(|(id, _)| id == deploy_id)
                 .map(|(_, version)| *version)
@@ -195,11 +202,17 @@ impl PipelineCatalog {
 
     /// Registers `alias` for a pipeline that has no name, unless another pipeline holds it.
     pub(crate) fn offer_alias(&mut self, pipeline_id: &str, alias: String) {
-        if self.rows.contains_key(pipeline_id) && self.name_of(pipeline_id).is_none() {
-            self.aliases
-                .entry(alias)
-                .or_insert_with(|| pipeline_id.to_owned());
+        let Some(pipeline) = self.pipelines.get_mut(pipeline_id) else {
+            return;
+        };
+        if pipeline.name.is_some() || self.aliases.contains_key(&alias) {
+            return;
         }
+        // Every one finds the pipeline; the first in order is the one it is shown under.
+        if pipeline.alias.as_ref().is_none_or(|shown| alias < *shown) {
+            Arc::make_mut(pipeline).alias = Some(alias.clone());
+        }
+        self.aliases.insert(alias, pipeline_id.to_owned());
     }
 
     /// Records that the deploy `deploy_id` changed nothing and returned `version`, so that sending
@@ -215,10 +228,10 @@ impl PipelineCatalog {
         if let Some(recorded) = self.version_of_deploy(pipeline_id, deploy_id) {
             return recorded;
         }
-        let unchanged = self
-            .unchanged_deploys
-            .entry(pipeline_id.to_owned())
-            .or_default();
+        let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
+            return version;
+        };
+        let unchanged = &mut pipeline.unchanged_deploys;
         unchanged.push_back((deploy_id.to_owned(), version));
         if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
             unchanged.pop_front();
@@ -228,42 +241,33 @@ impl PipelineCatalog {
 
     /// The recorded runs of a pipeline, oldest first.
     pub(crate) fn runs_of(&self, pipeline_id: &str) -> &[RunRecord] {
-        self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
+        self.pipeline(pipeline_id)
+            .map_or(&[], |pipeline| pipeline.runs.as_slice())
     }
 
     /// Drops one version, as the cap on kept versions does.
     #[cfg(test)]
     pub(crate) fn forget_version_for_test(&mut self, pipeline_id: &str, version: u64) {
-        let versions = self.deployments.get_mut(pipeline_id).unwrap();
-        versions.remove(&version).unwrap();
+        let pipeline = self.pipeline_mut(pipeline_id).unwrap();
+        pipeline.deployments.remove(&version).unwrap();
     }
 
     /// The explicit name of a pipeline keyed by one.
     pub(crate) fn name_of(&self, pipeline_id: &str) -> Option<&str> {
-        self.names
-            .iter()
-            .find(|(_, id)| *id == pipeline_id)
-            .map(|(name, _)| name.as_str())
+        self.pipeline(pipeline_id)?.name.as_deref()
     }
 
     /// The retained versions of a pipeline, oldest first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once a durable catalog keeps the record")
-    )]
+    #[cfg(test)]
     pub(crate) fn versions(&self, pipeline_id: &str) -> impl Iterator<Item = u64> + '_ {
-        self.deployments
-            .get(pipeline_id)
+        self.pipeline(pipeline_id)
             .into_iter()
-            .flat_map(|versions| versions.keys().copied())
+            .flat_map(|pipeline| pipeline.deployments.keys().copied())
     }
 
     /// The display name of a storage-keyed pipeline.
     pub(crate) fn alias_of(&self, pipeline_id: &str) -> Option<&str> {
-        self.aliases
-            .iter()
-            .find(|(_, id)| *id == pipeline_id)
-            .map(|(alias, _)| alias.as_str())
+        self.pipeline(pipeline_id)?.alias.as_deref()
     }
 
     /// The pipeline of an explicit name, else of a display name.
@@ -278,8 +282,12 @@ impl PipelineCatalog {
     }
 
     /// The pipeline at a canonical location.
-    pub(crate) fn storage_mapping(&self, uri: &str) -> Option<&StorageMapping> {
-        self.storage.get(uri)
+    pub(crate) fn storage_mapping(&self, uri: &str) -> Option<StorageMapping> {
+        let pipeline = self.pipeline(self.storage.get(uri)?)?;
+        Some(StorageMapping {
+            pipeline_id: pipeline.id.clone(),
+            adopted_marker: pipeline.adopted_marker.clone(),
+        })
     }
 
     /// Counts the locations taken so far; a deploy that takes one compares it.
@@ -297,7 +305,7 @@ impl PipelineCatalog {
         self.storage
             .iter()
             .find(|(taken, _)| contains(taken, uri) || contains(uri, taken))
-            .map(|(_, mapping)| mapping.pipeline_id.as_str())
+            .map(|(_, id)| id.as_str())
     }
 
     /// How far the runs of a pipeline got, given the version each member was last refreshed under.
@@ -314,15 +322,15 @@ impl PipelineCatalog {
         let since = |member: &DatasetName, version: u64| {
             refreshed.get(member).is_some_and(|last| *last < version)
         };
-        if let Some(row) = self.rows.get(pipeline_id) {
-            for (member, carried) in &row.carried_decisions {
-                if carried.decision == StoredDecision::FullRefresh && since(member, carried.version)
-                {
-                    progress.pending_full.insert(member.clone());
-                }
+        let Some(pipeline) = self.pipeline(pipeline_id) else {
+            return progress;
+        };
+        for (member, carried) in &pipeline.row.carried_decisions {
+            if carried.decision == StoredDecision::FullRefresh && since(member, carried.version) {
+                progress.pending_full.insert(member.clone());
             }
         }
-        for (version, deployment) in self.deployments.get(pipeline_id).into_iter().flatten() {
+        for (version, deployment) in &pipeline.deployments {
             for member in &deployment.members {
                 if member.decision == Some(StoredDecision::FullRefresh)
                     && since(&member.ident, *version)
@@ -351,35 +359,26 @@ impl PipelineCatalog {
         retention.held.extend(self.versions_in_use(&id));
         let version = deployment.version;
 
-        let unnamed = name.is_none() && self.name_of(&id).is_none();
-        self.forget_removed(&id, &deployment);
-        let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
-            current_version: version,
-            created_at: deployment.deployed_at,
-            owner: deployment.owner.clone(),
-            state: PipelineState::default(),
-            awaiting_owner: None,
-            storage: storage.as_ref().map(|claim| claim.uri.clone()),
-            carried_decisions: BTreeMap::new(),
-            untag_pending: BTreeSet::new(),
+        let pipeline = self.pipelines.entry(id.clone()).or_insert_with(|| {
+            let (uri, adopted_marker) = storage
+                .as_ref()
+                .map(|claim| (claim.uri.clone(), claim.adopted_marker.clone()))
+                .unzip();
+            Arc::new(PipelineImage::first(
+                &deployment,
+                uri,
+                adopted_marker.flatten(),
+            ))
         });
-        row.current_version = version;
+        let pipeline = Arc::make_mut(pipeline);
+        pipeline.forget_removed(&deployment);
+        pipeline.row.current_version = version;
         if let Some(name) = name {
+            pipeline.name = Some(name.clone());
             self.names.insert(name, id.clone());
         }
-        if let Some(alias) = alias
-            && unnamed
-        {
-            self.aliases.entry(alias).or_insert_with(|| id.clone());
-        }
         if let Some(claim) = storage {
-            self.storage.insert(
-                claim.uri,
-                StorageMapping {
-                    pipeline_id: id.clone(),
-                    adopted_marker: claim.adopted_marker,
-                },
-            );
+            self.storage.insert(claim.uri, id.clone());
             self.storage_version += 1;
         }
 
@@ -387,66 +386,31 @@ impl PipelineCatalog {
         self.owners.retain(|dataset, owner| {
             let stays = *owner != id || members.contains(dataset);
             if !stays {
-                row.untag_pending.insert(dataset.clone());
+                pipeline.row.untag_pending.insert(dataset.clone());
             }
             stays
         });
         for member in &members {
-            row.untag_pending.remove(*member);
+            pipeline.row.untag_pending.remove(*member);
             self.owners.insert((*member).clone(), id.clone());
         }
+        pipeline.members = members.iter().copied().cloned().collect();
 
-        let versions = self.deployments.entry(id).or_default();
+        let versions = &mut pipeline.deployments;
         versions.insert(version, Arc::clone(&deployment));
         let dropped = age_out(versions, &members, &retention);
-        carry(row, &dropped, &members, &retention.refreshed);
+        carry(&mut pipeline.row, &dropped, &members, &retention.refreshed);
+        if let Some(alias) = alias {
+            self.offer_alias(&id, alias);
+        }
         Ok(())
-    }
-
-    /// Drops the refresh state of the members `deployment` no longer has (a temporary view has
-    /// none): a member added again is a new one, refreshed from the start.
-    fn forget_removed(&mut self, id: &str, deployment: &PipelineDeployment) {
-        let kept: BTreeSet<&DatasetName> = deployment
-            .members
-            .iter()
-            .filter(|member| member.kind != StoredKind::TemporaryView)
-            .map(|member| &member.ident)
-            .collect();
-        let mut removed = BTreeSet::new();
-        if let Some(refreshed) = self.refreshed.get_mut(id) {
-            refreshed.retain(|member, _| {
-                let stays = kept.contains(member);
-                if !stays {
-                    removed.insert(member.clone());
-                }
-                stays
-            });
-        }
-        // An open run may refresh a member it has not recorded yet.
-        let previous = self.deployments.get(id).into_iter().flatten();
-        removed.extend(
-            previous
-                .flat_map(|(_, old)| old.members.iter())
-                .filter(|member| !kept.contains(&member.ident))
-                .map(|member| member.ident.clone()),
-        );
-        if let Some(defs) = self.refreshed_defs.get_mut(id) {
-            defs.retain(|member, _| kept.contains(member));
-        }
-        if let Some(members) = self.out_of_step.get_mut(id) {
-            members.retain(|member| kept.contains(member));
-        }
-        let at = self.removed_at.entry(id.to_owned()).or_default();
-        for member in removed {
-            at.insert(member, deployment.version);
-        }
     }
 
     /// Every condition of a deploy, before anything changes.
     fn check(&self, write: &DeployWrite) -> Result<(), DeployRefused> {
         let deployment = &write.deployment;
         let id = &deployment.pipeline_id;
-        let row = self.rows.get(id);
+        let row = self.row(id);
         let current = row.map(|row| row.current_version);
         // A transfer since the deploy was prepared makes its analysis one of the wrong owner.
         if current != write.expected || row.is_some_and(|row| row.owner != deployment.owner) {
@@ -456,7 +420,7 @@ impl PipelineCatalog {
             && other != id
         {
             return Err(DeployRefused::Moved {
-                version: self.rows.get(other).map(|row| row.current_version),
+                version: self.row(other).map(|row| row.current_version),
             });
         }
         if let Some(claim) = &write.storage {
@@ -500,7 +464,7 @@ fn datasets(deployment: &PipelineDeployment) -> impl Iterator<Item = &DatasetNam
 
 /// Whether `inner` is `outer` or lies under it, by whole segments: `s3://b/p` contains
 /// `s3://b/p/x` and not `s3://b/p2`.
-fn contains(outer: &str, inner: &str) -> bool {
+pub(super) fn contains(outer: &str, inner: &str) -> bool {
     inner
         .strip_prefix(outer)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))

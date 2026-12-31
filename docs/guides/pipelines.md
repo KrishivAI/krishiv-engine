@@ -74,6 +74,9 @@ for member in plan.members:
 
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
+A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
+`refresh_reasons`. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`full_recompute_only`.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces
@@ -120,6 +123,32 @@ spark.pipelines.resume(name="sales")
 
 In Rust the same calls are on `Session::pipelines()`.
 
+## Keep pipelines across restarts
+
+A server keeps its pipelines in memory unless `krishiv.pipeline.catalogLocation` names a folder or an object store
+path. With it, pipeline ids, deployed versions and run history are still there after a restart, and a deploy to
+the same `storage` goes on with the same pipeline:
+
+```properties
+krishiv.pipeline.catalogLocation  s3://my-bucket/krishiv/pipelines
+```
+
+- The setting is read when the server starts. The server uses its own `fs.*` settings to reach the location, and no
+  session can read or write it, an administrator's included. Keep it apart from your data: a path above it is refused
+  too.
+- The object store must support creating an object only when none has its name. The server does not start on one that
+  does not.
+- **One server uses a location at a time.** A server started on it takes over. The one before answers every
+  pipeline call with `KRISHIV_PIPELINE_CATALOG_REPLACED` until it is restarted.
+- Runs that were open when a server stopped are closed as failed, with `KRISHIV_PIPELINE_RUN_ABANDONED`, by the next
+  start.
+- While the store cannot be written, deploys and starts fail with `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` and change
+  nothing. A run that is under way goes on, and what it refreshed is recorded once the store is back. When the store is
+  still down at the end of the run, the run fails with the same error, and the next run refreshes those datasets again.
+- A missing, damaged or newer file stops the start, and the error names the file. Restore it from a backup; the files
+  are not meant to be edited.
+- The files hold the pipelines' definitions as written. Give only the server access to them.
+
 ## From JavaScript
 
 `session.pipelines` has the same calls in an embedded session. A remote session refuses them with
@@ -153,7 +182,7 @@ krishiv pipeline list                         # also show, runs, stop, pause and
 `--json` prints any answer with the field names of the Python API; progress goes to the error output. The command exits
 with 1 when the run fails.
 
-The embedded catalog is in memory, so a pipeline and its run history last only as long as one command: `list` is empty
+The embedded catalog is in memory by default, so a pipeline and its run history last only as long as one command: `list` is empty
 in the next one, and `show`, `runs`, `stop`, `pause` and `resume` answer `KRISHIV_PIPELINE_NOT_FOUND`. For pipelines
 that stay, start `krishiv server` and use Spark's own command against it:
 

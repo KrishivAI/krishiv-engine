@@ -2,8 +2,8 @@
 //! One run with what a control plane needs to know of it: the writer it was started for, what its streaming flows
 //! recorded at their start, and whether it may still write (ADR 0085).
 //!
-//! It is built from the stored run record alone, so an ended run answers as an open one does, for as long as the
-//! catalog keeps the record.
+//! It is built from the stored run record and this server's open work, so an ended run answers as an open one does,
+//! for as long as the catalog keeps the record.
 
 use std::collections::BTreeMap;
 
@@ -36,12 +36,11 @@ impl RunRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AtWork {
-    /// This server holds the run, and it has not ended.
+    /// This server holds the run, and the run is open or some of its work has not stopped.
     Yes,
-    /// The run ended, and nothing of it was still running when its end was recorded.
+    /// The run ended by itself, after the last of its work had stopped.
     No,
-    /// This server cannot tell: another one holds or held the run, or its end does not say whether all its work had
-    /// stopped.
+    /// This server cannot tell: another one holds or held the run, or some of its work was dropped part-way.
     Unknown,
 }
 
@@ -53,16 +52,6 @@ impl AtWork {
             Self::Yes => "yes",
             Self::No => "no",
             Self::Unknown => "unknown",
-        }
-    }
-
-    /// What `instance` can say of `run`. The end of a run is recorded without a look at the work it leaves behind, so
-    /// an ended run is never `No` here.
-    fn of(run: &StoredRun, instance: &str) -> Self {
-        if run.is_open() && run.instance == instance {
-            Self::Yes
-        } else {
-            Self::Unknown
         }
     }
 }
@@ -148,7 +137,7 @@ pub struct RunState {
 }
 
 impl RunState {
-    fn of(run: &StoredRun, instance: &str) -> Self {
+    fn of(run: &StoredRun, at_work: AtWork) -> Self {
         Self {
             run: RunRecord::from(run),
             writer: run.writer.clone(),
@@ -156,7 +145,7 @@ impl RunState {
             enforced: run.is_enforced(),
             ended_by: run.ended_by,
             instance: run.instance.clone(),
-            at_work: AtWork::of(run, instance),
+            at_work,
         }
     }
 }
@@ -174,7 +163,10 @@ pub(super) async fn run_state(
             .runs_of(&target.id)
             .iter()
             .find(|stored| run.names(stored))
-            .map(|stored| RunState::of(stored, runtime.pipeline_runs.instance()))
+            .map(|stored| {
+                let runs = &runtime.pipeline_runs;
+                RunState::of(stored, runs.work.of(stored, runs.instance()))
+            })
     }))
 }
 
