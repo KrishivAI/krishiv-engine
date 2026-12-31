@@ -101,15 +101,15 @@ use krishiv_common::config::{
     RUNTIME_FILTER_BLOOM_MAX_BYTES, RUNTIME_FILTER_BLOOM_MAX_ITEMS,
     RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS,
     RUNTIME_FILTER_ENABLED, RUNTIME_FILTER_EQUATED_SITES, RUNTIME_FILTER_EXACT_SET_MAX_VALUES,
-    RUNTIME_FILTER_IN_LIST_MAX_VALUES, RUNTIME_FILTER_RESIDUAL_BOUNDS,
-    RUNTIME_FILTER_SMALL_TABLE_WAIT, SESSION_MEMORY_LIMIT,
+    RUNTIME_FILTER_IN_LIST_MAX_VALUES, RUNTIME_FILTER_PREDICATE_TRANSFER,
+    RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT, SESSION_MEMORY_LIMIT,
 };
 use krishiv_io::runtime_filter::RuntimeBloom;
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{AttrId, Expr, ExprNode, ReadSource, ResolvedExpr};
 
 use super::build::{Planned, Planner, column_of};
-use crate::operators::RowStageSettings;
+use crate::operators::{RowStageSettings, ScanPushdown};
 use crate::physical::{JoinFilterPlan, PhysNode, ScanId, ScanRuntimeFilter};
 
 /// A scan column a runtime filter from above may target.
@@ -136,6 +136,31 @@ pub(crate) struct Site {
     pub(crate) scan_name: String,
     /// What the scan reads.
     pub(crate) source: Arc<ReadSource>,
+    /// The column's type in the scan's output, when every value the relation has in `attr` is one
+    /// the scan reads there ([`scan_key`]): the scan then holds all keys of the relation. `None`
+    /// for a branch of a union.
+    pub(crate) keys: Option<DataType>,
+}
+
+impl Site {
+    /// The site as a union above it has it: the other branches bring other keys.
+    pub(crate) fn of_a_branch(&self) -> Self {
+        Self {
+            keys: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// [`Site::keys`] of a scan's own column. A corrupt-record column has none: its values depend on
+/// which other columns are read.
+pub(crate) fn scan_key(
+    scan: &dyn ScanPushdown,
+    column: &ColumnPath,
+    field: &arrow_schema::Field,
+) -> Option<DataType> {
+    let name = column.0.first()?;
+    (!scan.only_reads_corrupt_record(&[name.as_str()])).then(|| field.data_type().clone())
 }
 
 /// The settings planning reads (see the module docs).
@@ -165,6 +190,9 @@ pub(crate) struct Settings {
     /// `krishiv.runtimeFilter.smallTableWait`: a small scan waits for a
     /// build that only filters its own table ([`Settings::scan_waits`]).
     small_table_wait: bool,
+    /// `krishiv.runtimeFilter.predicateTransfer`: transfer steps over the
+    /// join trees (`transfer.rs`).
+    pub(crate) predicate_transfer: bool,
     row: RowStageSettings,
 }
 
@@ -228,6 +256,11 @@ impl Settings {
             equated_sites: flag(&RUNTIME_FILTER_EQUATED_SITES),
             residual_bounds: flag(&RUNTIME_FILTER_RESIDUAL_BOUNDS),
             small_table_wait: flag(&RUNTIME_FILTER_SMALL_TABLE_WAIT),
+            predicate_transfer: flag(&RUNTIME_FILTER_ENABLED)
+                && config
+                    .get(&RUNTIME_FILTER_PREDICATE_TRANSFER)
+                    .and_then(ConfigValue::as_bool)
+                    .unwrap_or(false),
             row: RowStageSettings {
                 min_rows: count(&RUNTIME_FILTER_ADAPTIVE_MIN_ROWS, 65_536).max(1),
                 max_pass_rate,
@@ -276,6 +309,28 @@ impl Settings {
             self.bloom_max_items = self.bloom_max_items.max(BLOOM_AT_SCALE_MAX_ITEMS).max(tier);
         }
         self
+    }
+
+    /// The forms of a transfer step's filter from a scan of `source_rows` to one of `scan_rows`, or
+    /// `None` when neither could hold. Each source is reduced by an unknown amount, so there is no
+    /// test of the ratio: a filter that grows past its limits is dropped as the step runs.
+    #[expect(clippy::cast_precision_loss, reason = "limits compared with estimates")]
+    pub(crate) fn transfer_options(
+        &self,
+        scan_rows: f64,
+        source_rows: f64,
+    ) -> Option<KeyFilterOptions> {
+        let s = self.for_scan(scan_rows, source_rows.min(self.bloom_max_items as f64));
+        let bloom = s.bloom && scan_rows >= s.min_application_rows as f64;
+        (bloom || source_rows <= s.exact_max_values as f64).then(|| KeyFilterOptions {
+            max_values: s.max_values,
+            exact_max_values: s.exact_max_values,
+            bloom,
+            scan_waits: true,
+            bloom_max_items: s.bloom_max_items,
+            bloom_max_bytes: s.bloom_max_bytes,
+            ..KeyFilterOptions::default()
+        })
     }
 
     /// The size of the fixed Bloom a guessed build keeps past its cap
@@ -742,6 +797,7 @@ mod tests {
             scan_rows,
             scan_name: path.to_owned(),
             source: Arc::new(files(path)),
+            keys: None,
         }
     }
 

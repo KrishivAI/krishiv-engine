@@ -67,6 +67,9 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-assistant`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
 | L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
+`krishiv-workspace-hack` has no layer: cargo-hakari generates it, and it is a dev-dependency of every crate, so that
+`cargo nextest run -p <crate>` compiles third-party packages with the same features as the workspace build.
+
 `krishiv-scheduler` cuts a plan into stages at its exchanges and runs them as tasks in one process over
 `krishiv-shuffle`'s local shuffle (P2-T176 unit 1); the session still runs every query on one worker.
 
@@ -81,7 +84,7 @@ Several crates are placeholders with a short `lib.rs` and no implementation yet:
 | Scalar function execution | `crates/krishiv-functions/src/scalar/` (`bind_scalar`, one module per family) over `krishiv-kernels` |
 | Type coercion | `crates/krishiv-plan/src/analyzer/coerce.rs`; cast kernels in `crates/krishiv-kernels/src/cast/` |
 | Data types and the Arrow mapping | `crates/krishiv-types/src/data_type.rs`, `arrow.rs`, `ddl.rs` |
-| Config keys | `crates/krishiv-common/src/config/registry.rs` (`REGISTRY` and the sorted `INDEX`); lookup and parsing in `config/mod.rs`; per-session values in `crates/krishiv-session/src/conf.rs` |
+| Config keys | one topic file per key family in `crates/krishiv-common/src/config/registry/`; `registry.rs` (`REGISTRY` and the sorted `INDEX`, computed from them); lookup and parsing in `config/mod.rs`; per-session values in `crates/krishiv-session/src/conf.rs` |
 | Error classes | `crates/krishiv-common/vendored/spark-error-conditions.json` (Spark 4.3.0), `spark-error-conditions-4.2.1.json` (vendored; the classes are their union, `ErrorClass::message_template_for(SparkRelease)` gives each release's text) and `krishiv-error-classes.json` (`KRISHIV_*`), compiled by `crates/krishiv-common/build.rs` into typed constructors |
 | Spark-version profiles | `SparkProfile` (3.5, 4.0, 4.1, 4.2) in `crates/krishiv-functions/src/signature.rs`; set with `SessionBuilder::profile`; kernel version in `crates/krishiv-kernels/src/version.rs` |
 | Plan codec and its feature flags | `crates/krishiv-plan-codec/src/features.rs` (registry, `feature_of`), `proto/krishiv/plan/v1/plan.proto`, `tools/plan-protogen/`; goldens in `crates/krishiv-plan-codec/tests/golden/` |
