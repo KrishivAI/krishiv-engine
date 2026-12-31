@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # The Kubernetes operator on a kind cluster: create, query, resize, upgrade, stop, start and delete one KrishivCluster,
-# with a change of operator, an operator killed while a query holds up an upgrade, a version that does not start, and a
-# given certificate that is renewed.
+# with a change of operator, an operator killed while a query holds up an upgrade, a version that does not start, a
+# given certificate that is renewed, and a pod with a node selector, a toleration and a runtime class.
 #
 #   tests/kind/run.sh KUBE_CONTEXT
 #
@@ -346,6 +346,39 @@ query read
 [ "$(uid)" = "$pod" ] || fail "renewed Secrets replaced the pod"
 restarts=$(k get pod analytics-0 -o 'jsonpath={.status.containerStatuses[0].restartCount}')
 [ "$restarts" = 0 ] || fail "the server restarted '$restarts' times"
+
+echo "== placement =="
+for bad in '{"operator":"Exists"}' '{"key":"node.kubernetes.io/unschedulable","operator":"Exists"}'; do
+  if k patch krishivcluster analytics --type merge -p "{\"spec\":{\"pod\":{\"tolerations\":[$bad]}}}" 2>"$work/err"; then
+    fail "the toleration $bad was accepted"
+  fi
+  grep -q "toleration" "$work/err" || { cat "$work/err"; fail "another refusal than expected"; }
+done
+k apply -f - <<'YAML'
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: { name: placed }
+handler: runc
+YAML
+node=$(k get pod analytics-0 -o 'jsonpath={.spec.nodeName}')
+k taint node "$node" example.com/pool=a:NoSchedule
+pod=$(uid)
+k patch krishivcluster analytics --type merge -p '{"spec":{"pod":{"nodeSelector":{"example.com/pool":"a"},
+  "tolerations":[{"key":"example.com/pool","operator":"Equal","value":"a","effect":"NoSchedule"}],
+  "runtimeClassName":"placed"}}}'
+unplaced=
+for _ in $(seq 1 60); do
+  unplaced=$(k get pod analytics-0 -o "jsonpath={.status.conditions[?(@.type=='PodScheduled')].reason}" 2>/dev/null) || true
+  [ "$unplaced" = Unschedulable ] && [ "$(uid)" != "$pod" ] && break
+  sleep 2
+done
+[ "$unplaced" = Unschedulable ] || fail "the pod did not wait for a node with its label"
+k label node "$node" example.com/pool=a
+replaced "$pod" kind-2
+class=$(k get pod analytics-0 -o 'jsonpath={.spec.runtimeClassName}')
+[ "$class" = placed ] || fail "the new pod has the runtime class '$class'"
+query read
+k taint node "$node" example.com/pool-
 
 echo "== delete =="
 k delete krishivcluster analytics --timeout=60s
