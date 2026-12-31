@@ -1,0 +1,32 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Project i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53, sum_sales#102, avg_monthly_sales#103
++- TopN 100, [(sum_sales#102 - avg_monthly_sales#103) ASC NULLS FIRST, s_store_name#78 ASC NULLS FIRST, i_category#12 ASC NULLS FIRST, i_class#10 ASC NULLS FIRST, i_brand#8 ASC NULLS FIRST, s_company_name#90 ASC NULLS FIRST, d_moy#53 ASC NULLS FIRST, sum_sales#102 ASC NULLS FIRST, avg_monthly_sales#103 ASC NULLS FIRST]
+   +- Exchange SinglePartition
+      +- LocalTopN 100, [(sum_sales#102 - avg_monthly_sales#103) ASC NULLS FIRST, s_store_name#78 ASC NULLS FIRST, i_category#12 ASC NULLS FIRST, i_class#10 ASC NULLS FIRST, i_brand#8 ASC NULLS FIRST, s_company_name#90 ASC NULLS FIRST, d_moy#53 ASC NULLS FIRST, sum_sales#102 ASC NULLS FIRST, avg_monthly_sales#103 ASC NULLS FIRST]
+         +- Project [(sum_sales#102 - avg_monthly_sales#103), s_store_name#78, i_category#12, i_class#10, i_brand#8, s_company_name#90, d_moy#53, sum_sales#102, avg_monthly_sales#103]
+            +- Project [i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53, sum_sales#102, _we0#104 AS avg_monthly_sales#103]
+               +- Filter (CASE WHEN (NOT (_we0#104 == 0.000000)) THEN (abs((sum_sales#102 - _we0#104)) / _we0#104) ELSE CAST(NULL AS DECIMAL(38,16)) END > 0.1000000000000000)
+                  +- Window [_we0], partition=[i_category#12, i_brand#8, s_store_name#78, s_company_name#90], order=[]
+                     +- Sort [i_category#12 ASC NULLS FIRST, i_brand#8 ASC NULLS FIRST, s_store_name#78 ASC NULLS FIRST, s_company_name#90 ASC NULLS FIRST]
+                        +- Exchange hashpartitioning(i_category#12, i_brand#8, s_store_name#78, s_company_name#90)
+                           +- Project [i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53, sum(ss_sales_price#35)#4611686018427387992 AS sum_sales#102]
+                              +- HashAggregate keys=[i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53], functions=[sum(ss_sales_price#35)]
+                                 +- Exchange hashpartitioning(i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53)
+                                    +- PartialHashAggregate keys=[i_category#12, i_class#10, i_brand#8, s_store_name#78, s_company_name#90, d_moy#53], functions=[sum(ss_sales_price#35)]
+                                       +- Project [d_moy#53, i_brand#8, i_class#10, i_category#12, ss_sales_price#35, s_store_name#78, s_company_name#90]
+                                          +- HashJoin Inner, [d_date_sk#45] = [ss_sold_date_sk#22], RuntimeFilter #3: d_date_sk#45 -> spark_catalog.default.date_dim.d_date_sk
+                                             :- Project [d_date_sk#45, d_moy#53]
+                                             :  +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51, d_moy#53], PushedFilters: [((d_year#51 == 1999) and isnotnull(d_date_sk#45))]
+                                             +- BroadcastExchange
+                                                +- Project [i_brand#8, i_class#10, i_category#12, ss_sold_date_sk#22, ss_sales_price#35, s_store_name#78, s_company_name#90]
+                                                   +- HashJoin Inner, [i_item_sk#0] = [ss_item_sk#24], RuntimeFilter #2: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                                                      :- Scan spark_catalog.default.item [i_item_sk#0, i_brand#8, i_class#10, i_category#12], PushedFilters: [((((i_category#12 IN ('Books', 'Electronics', 'Sports')) and (i_class#10 IN ('computers', 'stereo', 'football'))) or ((i_category#12 IN ('Men', 'Jewelry', 'Women')) and (i_class#10 IN ('shirts', 'birdal', 'dresses')))) and isnotnull(i_item_sk#0))]
+                                                      +- BroadcastExchange
+                                                         +- Project [ss_sold_date_sk#22, ss_item_sk#24, ss_sales_price#35, s_store_name#78, s_company_name#90]
+                                                            +- HashJoin Inner, [ss_store_sk#29] = [s_store_sk#73], RuntimeFilter #1: ss_store_sk#29 -> spark_catalog.default.store_sales.ss_store_sk (bloom)
+                                                               :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#22, ss_item_sk#24, ss_store_sk#29, ss_sales_price#35], PushedFilters: [((isnotnull(ss_item_sk#24) and isnotnull(ss_sold_date_sk#22)) and isnotnull(ss_store_sk#29))]
+                                                               +- BroadcastExchange
+                                                                  +- Scan spark_catalog.default.store [s_store_sk#73, s_store_name#78, s_company_name#90], PushedFilters: [isnotnull(s_store_sk#73)]
