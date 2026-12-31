@@ -15,6 +15,8 @@ use super::merge;
 use super::output::{self, OutputLimits};
 use super::read::Reader;
 use super::types::{DataFiles, FileEntry, Fragment, MergeJob, NextName, Stamp, Version};
+use super::verify;
+use crate::verify::VerifyDepth;
 
 /// The data files of one store.
 #[derive(Debug, Clone)]
@@ -29,6 +31,15 @@ impl Data {
             reader: Reader::new(files, cache),
             limits,
         }
+    }
+
+    /// Checks the files of `entries`, each once; see [`verify::verify`].
+    pub(crate) async fn verify(
+        &self,
+        entries: impl IntoIterator<Item = Arc<FileEntry>>,
+        depth: VerifyDepth,
+    ) -> Result<(), StoreError> {
+        verify::verify(&self.reader, entries, depth).await
     }
 }
 

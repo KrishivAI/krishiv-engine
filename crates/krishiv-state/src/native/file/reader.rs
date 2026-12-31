@@ -17,6 +17,8 @@ use crate::native::types::{Cut, CutStamp, FileEntry};
 
 /// The first request reads this much from the end: footer and index of most files.
 const END_BYTES: u64 = 64 << 10;
+/// A check of a whole file reads this much at a time, or one larger block.
+pub(crate) const AHEAD_BYTES: u64 = 1 << 20;
 
 impl FormatError {
     /// This error as one about the file `file`.
@@ -80,6 +82,15 @@ impl DataFile {
         let index = Index::decode(&framed, index_at).map_err(|e| e.of(&entry.name))?;
         if index.blocks.is_empty() != (footer.rows == 0) {
             return Err(damaged("its row count does not match its blocks"));
+        }
+        // Bounds that are too narrow would make lookups pass the file by.
+        let first = index.blocks.first().map(|b| &b.first_key);
+        if first
+            .is_some_and(|key| key[..] < entry.first[..] || entry.last.is_before(&index.last_key))
+        {
+            return Err(damaged(
+                "it has keys outside the bounds of its manifest entry",
+            ));
         }
         Ok(Self {
             name: Arc::clone(&entry.name),
@@ -199,17 +210,20 @@ impl DataFile {
         let header = read(files, &self.name, 0..HEADER_BYTES as u64).await?;
         check_header(&header, &self.footer).map_err(of)?;
 
+        // Filter parts and blocks each lie in order, but not next to each other.
+        let ahead = |to| Ahead::new(files, &self.name, to);
+        let (mut blocks, mut filters) = (ahead(self.footer.index.0), ahead(self.footer.index.0));
         let (mut rows, mut deletes) = (0u64, 0u64);
         let mut last: Vec<u8> = Vec::new();
         let mut open_filter: Option<(Range<u64>, Filter)> = None;
         for (n, at) in self.index.blocks.iter().enumerate() {
-            let block = self.block(n, &read(files, &self.name, at.at.clone()).await?)?;
+            let block = self.block(n, &blocks.read(at.at.clone()).await?)?;
             let part_at = self
                 .filter_at(n)
                 .ok_or_else(|| damaged("a block has no filter part"))?;
             let filter = match open_filter.take() {
                 Some((at, filter)) if at == part_at => filter,
-                _ => self.filter(&read(files, &self.name, part_at.clone()).await?)?,
+                _ => self.filter(&filters.read(part_at.clone()).await?)?,
             };
             let mut cursor = block.cursor();
             while let Some((key, value)) = cursor.advance().map_err(of)? {
@@ -228,7 +242,7 @@ impl DataFile {
         }
         let mut cuts = 0;
         for piece in &self.index.cuts {
-            let stored = read(files, &self.name, piece.at.clone()).await?;
+            let stored = filters.read(piece.at.clone()).await?;
             for cut in self.cuts(entry, &stored)? {
                 let inside = (piece.slots.0..=piece.slots.1).contains(&cut.slot)
                     && piece.groups.start <= cut.groups.start
@@ -264,6 +278,44 @@ impl Filter {
     /// The memory the part takes.
     pub(crate) const fn bytes(&self) -> usize {
         self.0.len()
+    }
+}
+
+/// Reads parts of a file that lie one behind the other, [`AHEAD_BYTES`] with each request.
+struct Ahead<'a> {
+    files: &'a dyn StateFiles,
+    name: &'a Arc<str>,
+    /// Never reads ahead beyond this.
+    to: u64,
+    /// The bytes read last, and where they are.
+    held: (u64, Bytes),
+}
+
+impl<'a> Ahead<'a> {
+    const fn new(files: &'a dyn StateFiles, name: &'a Arc<str>, to: u64) -> Self {
+        Self {
+            files,
+            name,
+            to,
+            held: (0, Bytes::new()),
+        }
+    }
+
+    async fn read(&mut self, range: Range<u64>) -> Result<Bytes, StoreError> {
+        let len = range.end.saturating_sub(range.start);
+        let held = |held: &(u64, Bytes)| slice(&held.1, range.start.checked_sub(held.0)?, len);
+        if let Some(part) = held(&self.held) {
+            return Ok(part);
+        }
+        self.held.1 = Bytes::new();
+        let ahead = range.start.saturating_add(AHEAD_BYTES).min(self.to);
+        let end = range.end.max(ahead);
+        self.held = (
+            range.start,
+            read(self.files, self.name, range.start..end).await?,
+        );
+        held(&self.held)
+            .ok_or_else(|| FormatError::damaged("the file", "it ends early").of(self.name))
     }
 }
 

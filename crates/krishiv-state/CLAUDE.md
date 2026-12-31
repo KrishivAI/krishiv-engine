@@ -52,7 +52,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge; `cuts.rs`: which
   rows the range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so
-  the cuts of a file are cached without it. `model.rs`: all of it against a `BTreeMap`, with late merges and rescales.
+  the cuts of a file are cached without it. `verify.rs`: the check of all files before a start, and `Pins`, the files in
+  use, which nobody may delete. `model.rs`: all of it against a `BTreeMap`, with late merges and rescales.
 - `store.rs`: `StateStore`, the object store a durable backend may write to (a directory always gets fsync; any other
   store must come from the store registry for a remote scheme).
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
