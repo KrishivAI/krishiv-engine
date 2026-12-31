@@ -20,6 +20,7 @@ pub(super) async fn task_over(spec: SymmetricJoinSpec, groups: Range<u32>, epoch
         local,
         budget: 200,
         returned: Vec::new(),
+        keys: Default::default(),
         epoch,
     }
 }
@@ -159,8 +160,9 @@ async fn a_hot_key_larger_than_memory_joins_within_the_budget() {
         let step = run.op.prefetch(1, &right, BUDGET, &mut run.local).await;
         let step = step.expect("prefetch");
         let cursor = run.task().cursor.as_ref().expect("a cursor");
-        let largest = cursor.pinned.iter().map(|row| row.value.len()).max();
+        let largest = cursor.pairs.pinned.iter().map(|row| row.value.len()).max();
         let held = cursor
+            .pairs
             .pinned
             .iter()
             .map(|row| row.key.len() + row.value.len());

@@ -5,8 +5,10 @@ use arrow_schema::{DataType as ArrowType, Field, Fields, Schema, TimeUnit};
 use krishiv_exec::FnPredicate;
 use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamJoinTime};
 use krishiv_state::MemoryBackend;
+use krishiv_types::stream::NoDataEpoch;
 
 use super::super::symmetric::SymmetricJoin;
+use crate::operator::StreamStateOp;
 use krishiv_exec::physical::StreamJoinType;
 
 use super::*;
@@ -109,6 +111,7 @@ fn lower_with(
     let state = JoinState {
         backend: Arc::new(MemoryBackend::new()),
         restore: Vec::new(),
+        spill: None,
     };
     join_spec(
         plan,
@@ -156,12 +159,13 @@ fn an_interval_join_keeps_each_sides_range_time_and_keys() {
     assert_eq!(spec.left.keys.len(), 1);
     assert_eq!(spec.bucket_us, None);
 
-    // Spark bounds a side by a time range only when both sides have a watermark.
-    let error = SymmetricJoin::new(spec).expect_err("refused").to_string();
-    assert!(error.contains("a watermark on both sides"), "{error}");
+    // Spark expires a side by a time range only when both sides have a watermark, so nothing moves this join's state.
+    let join = SymmetricJoin::new(spec).expect("a join");
+    assert_eq!(join.no_data_epoch(), NoDataEpoch::Never);
     let mut plan = interval();
     plan.right = side(false, true, false);
-    SymmetricJoin::new(lower(&plan).expect("a spec")).expect("a join");
+    let join = SymmetricJoin::new(lower(&plan).expect("a spec")).expect("a join");
+    assert_eq!(join.no_data_epoch(), NoDataEpoch::OnWatermarkAdvance);
 }
 
 #[test]

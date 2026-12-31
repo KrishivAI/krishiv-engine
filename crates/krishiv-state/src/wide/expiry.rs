@@ -150,4 +150,9 @@ impl ExpiryIndex {
     pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         self.overlay.commit_epoch(epoch).await
     }
+
+    /// As [`Overlay::release`].
+    pub async fn release(&mut self, through: EpochId) {
+        self.overlay.release(through).await;
+    }
 }

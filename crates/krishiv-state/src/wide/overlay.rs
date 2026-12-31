@@ -301,6 +301,11 @@ impl Overlay {
         }
         Ok(snapshot)
     }
+
+    /// Lets go of the handle's snapshots of epochs up to `through` ([`StateHandle::release`]).
+    pub async fn release(&mut self, through: EpochId) {
+        self.inner.release(through).await;
+    }
 }
 
 /// The runs' part of a scan, read chunk by chunk.

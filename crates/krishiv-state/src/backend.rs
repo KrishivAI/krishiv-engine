@@ -73,7 +73,7 @@ pub struct SweepReport {
 }
 
 /// One open state: reads see committed epochs only; writes are buffered until `commit_epoch`.
-pub trait StateHandle: Send {
+pub trait StateHandle: Send + Sync {
     /// The values of `keys` (sorted) committed at or before `at` (never uncommitted writes).
     fn multi_get<'a>(
         &'a self,

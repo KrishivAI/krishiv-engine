@@ -10,6 +10,7 @@ use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
     StreamJoinRange, StreamJoinSide, StreamSymmetricJoinPlan,
 };
+use krishiv_memory::SpillScope;
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 
@@ -29,6 +30,8 @@ pub struct JoinState {
     pub backend: Arc<dyn StateBackend>,
     /// The snapshots to start from; empty for new state.
     pub restore: Vec<StateSnapshot>,
+    /// Where a join that stores its rows key first puts an epoch's writes when memory runs out.
+    pub spill: Option<SpillScope>,
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
@@ -48,22 +51,7 @@ pub fn join_spec(
     if let Some(fault) = plan.fault() {
         return Err(internal(fault));
     }
-    let bounds = match plan.bound {
-        StreamJoinBound::Key(ordinal) => {
-            check_time_key(plan, ordinal)?;
-            let ordinal = u32::try_from(ordinal)
-                .map_err(|_| internal("a stream join's key position does not fit 32 bits"))?;
-            let bound = SideBound::KeyWatermark { ordinal };
-            JoinStateBounds {
-                left: bound,
-                right: bound,
-            }
-        }
-        StreamJoinBound::Time { left, right } => JoinStateBounds {
-            left: side_bound(left),
-            right: side_bound(right),
-        },
-    };
+    let bounds = state_bounds(plan)?;
     Ok(SymmetricJoinSpec {
         join_type: plan.join_type,
         operator: StateOperatorId(plan.operator_id.0),
@@ -82,8 +70,32 @@ pub fn join_spec(
         bounds,
         residual: predicates.residual,
         bucket_us: state_bucket_us(conf)?,
+        spill: state.spill,
         backend: state.backend,
         restore: state.restore,
+    })
+}
+
+/// Which rows of each side a row of the other one reads, and with that how long the state of `plan` is kept.
+///
+/// # Errors
+/// An internal error for a plan that is bounded by a key that is not both sides' event time.
+pub(crate) fn state_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
+    Ok(match plan.bound {
+        StreamJoinBound::Key(ordinal) => {
+            check_time_key(plan, ordinal)?;
+            let ordinal = u32::try_from(ordinal)
+                .map_err(|_| internal("a stream join's key position does not fit 32 bits"))?;
+            let bound = SideBound::KeyWatermark { ordinal };
+            JoinStateBounds {
+                left: bound,
+                right: bound,
+            }
+        }
+        StreamJoinBound::Time { left, right } => JoinStateBounds {
+            left: side_bound(left),
+            right: side_bound(right),
+        },
     })
 }
 

@@ -17,6 +17,7 @@ use super::*;
 use krishiv_types::stream::QueryId;
 
 mod goldens;
+mod key_first;
 mod outer;
 mod probes;
 mod recovery;
@@ -128,6 +129,7 @@ fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
         bucket_us: Some(S),
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         restore: Vec::new(),
+        spill: None,
     }
 }
 
@@ -181,6 +183,8 @@ struct Run {
     epoch: u64,
     /// What the barriers returned, until a test takes it.
     returned: Vec<Batch>,
+    /// The keys each side's batches had, for a join that stores its rows by key.
+    keys: [BTreeSet<(KeyGroup, Vec<u8>)>; 2],
 }
 
 impl Run {
@@ -201,6 +205,7 @@ impl Run {
             budget: usize::MAX,
             epoch: 0,
             returned: Vec::new(),
+            keys: Default::default(),
         }
     }
 
@@ -248,9 +253,22 @@ impl Run {
         snapshots.expect("a checkpoint has snapshots")
     }
 
+    /// Notes the keys of a batch, for [`Run::stored`].
+    fn note(&mut self, side: JoinSide, batch: &Batch) {
+        if !matches!(self.op.layout, Layout::KeyFirst { .. }) {
+            return;
+        }
+        let rows = (self.op.side(side))
+            .rows(batch.data(), &self.op.encoder, i64::MIN, true)
+            .expect("the batch's rows")
+            .rows;
+        self.keys[index(side)].extend(rows.into_iter().map(|row| (row.group, row.key)));
+    }
+
     /// The slices of one batch, each the ids of its pairs.
     async fn slices(&mut self, side: JoinSide, batch: &Batch) -> Vec<Vec<(i64, i64)>> {
         let input = side.input();
+        self.note(side, batch);
         let mut slices = Vec::new();
         loop {
             let step = self
@@ -289,6 +307,12 @@ impl Run {
 
     /// How many rows a side holds, those of NULL time included and those of passed buckets not.
     async fn stored(&mut self, side: JoinSide) -> usize {
+        if let Layout::KeyFirst { .. } = self.op.layout {
+            let task = super::key_first::task_of(&mut self.local).expect("the join's state");
+            let keys = self.keys[index(side)].iter();
+            let keys = keys.map(|(group, key)| (*group, key.as_slice()));
+            return task.rows_of(side, keys).await.expect("the side's rows");
+        }
         let state = &self.task().sides[index(side)];
         let evicted = |key: &[u8]| {
             let meta = &state.meta[&group_of(key)];
@@ -760,18 +784,9 @@ fn a_join_that_cannot_run_is_refused() {
         refusal(&|s| s.left.keys[0].data_type = DataType::Timestamp).contains("differ in type")
     );
     assert!(
-        refusal(&|s| s.bounds.left = SideBound::None).contains("without a time bound on both ends")
+        refusal(&|s| s.bounds.left = SideBound::KeyWatermark { ordinal: 0 })
+            .contains("a watermarked key on one side only")
     );
-    for left in [true, false] {
-        let one_watermark = refusal(&|s| {
-            let side = if left { &mut s.left } else { &mut s.right };
-            side.time.as_mut().expect("a time").late = false;
-        });
-        assert!(
-            one_watermark.contains("needs a watermark on both sides"),
-            "{one_watermark}"
-        );
-    }
     assert!(refusal(&|s| s.bucket_us = Some(0)).contains("a join bucket of 0 us"));
     assert!(
         refusal(&|s| {

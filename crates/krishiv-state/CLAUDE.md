@@ -81,7 +81,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `clear`, `barrier` (rows move inline under
   `back_inline_bytes`, out at `inline_bytes` inside the epoch; an empty key's header is deleted; wide- and hot-key
   report). `evict_below` and `barrier` do every read before their first change, so a failed read changes nothing;
-  `memory_bytes` counts the epoch's writes and the loaded headers with their inline rows. `expiry.rs` `ExpiryIndex` (idle keys, per-entry TTL; `take_expired` removes what it returns, one range
+  `unload_headers` writes and forgets the loaded headers inside an epoch, so that a
+  `flush` after it frees all but the emptied keys'. `memory_bytes` counts the epoch's writes and the loaded headers with their inline rows. `expiry.rs` `ExpiryIndex` (idle keys, per-entry TTL; `take_expired` removes what it returns, one range
   delete per key group). `topk.rs` SpaceSaving, k = 32. Tests
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`

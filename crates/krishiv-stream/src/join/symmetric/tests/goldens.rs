@@ -11,22 +11,13 @@ use super::*;
 const GOLDEN: &str =
     include_str!("../../../../../../tests/spark-golden/streaming/join/spark-4.2.0.json");
 
-/// Conditions that bound at most one end of a side's state. Their state is laid out key first, which waits for the
-/// wide keys of the state crate.
+/// Conditions whose state is laid out key first: they bound at most one end of a side, or not both sides.
 const KEY_FIRST: [&str; 5] = [
     "equi_only",
     "interval_cast_long",
     "lower_only",
     "non_time_residual",
     "upper_only",
-];
-
-/// The outer runs of those conditions.
-const KEY_FIRST_UNMATCHED: [&str; 4] = [
-    "full_outer-lower_only",
-    "full_outer-upper_only",
-    "left_outer-lower_only",
-    "right_outer-upper_only",
 ];
 
 /// Key, event time in microseconds (the end, for a window), value.
@@ -182,7 +173,9 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
     let kept = preserved(spec.join_type);
     for (side, name) in [(&mut spec.left, "left"), (&mut spec.right, "right")] {
         // The planner keeps the NULL times of a preserved side, except a window key's.
-        if kept[usize::from(name == "right")] && !window {
+        // A join without a time condition keeps them all: they match by key.
+        let timeless = matches!(condition, "equi_only" | "non_time_residual");
+        if kept[usize::from(name == "right")] && !window || timeless {
             side.time.as_mut().expect("a time").null = NullTime::Keep;
         }
         side.schema = schema(window);
@@ -204,28 +197,50 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
         "interval_gt_lt" => (-5, 15, true),
         "interval_ge_le" => (0, 60, false),
         "interval_arith_both" => (-5, 10, true),
-        // The key-first conditions: a side without a bound of its own keeps its rows for ever.
-        "equi_only" | "non_time_residual" => return unbounded(spec, [None, None]),
+        "equi_only" => return bounded(spec, SideBound::None, SideBound::None),
+        "non_time_residual" => {
+            spec.residual = Some(Arc::new(FnPredicate(|b: &RecordBatch| {
+                let left = b.column(2).as_string::<i32>().iter();
+                let pairs = left.zip(b.column(5).as_string::<i32>().iter());
+                Ok(pairs.map(|(l, r)| Some(l? != r?)).collect())
+            })));
+            return bounded(spec, SideBound::None, SideBound::None);
+        }
+        // Spark finds a bound for the left side alone in this one.
         "interval_cast_long" => {
-            let left = SideBound::Interval {
+            spec.residual = Some(Arc::new(FnPredicate(|b: &RecordBatch| {
+                let time = |at: usize| {
+                    let column = b.column(at);
+                    column.as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+                };
+                let pairs = time(1).iter().zip(time(4));
+                let near = |(l, r): (Option<i64>, Option<i64>)| {
+                    Some((-5..=15).contains(&(l?.div_euclid(S) - r?.div_euclid(S))))
+                };
+                Ok(pairs.map(near).collect())
+            })));
+            let left = SideBound::LowerOnly {
                 lower: TimeEnd::inclusive(-5 * S),
-                upper: TimeEnd::inclusive(15 * S),
             };
-            return unbounded(spec, [Some(left), None]);
+            return bounded(spec, left, SideBound::None);
         }
         "lower_only" => {
-            let left = SideBound::Interval {
+            let left = SideBound::LowerOnly {
                 lower: TimeEnd::strict(-8 * S),
-                upper: TimeEnd::inclusive(i64::MAX),
             };
-            return unbounded(spec, [Some(left), None]);
+            let right = SideBound::UpperOnly {
+                upper: TimeEnd::strict(8 * S),
+            };
+            return bounded(spec, left, right);
         }
         "upper_only" => {
-            let right = SideBound::Interval {
-                lower: TimeEnd::strict(-8 * S),
-                upper: TimeEnd::inclusive(i64::MAX),
+            let left = SideBound::UpperOnly {
+                upper: TimeEnd::strict(8 * S),
             };
-            return unbounded(spec, [None, Some(right)]);
+            let right = SideBound::LowerOnly {
+                lower: TimeEnd::strict(-8 * S),
+            };
+            return bounded(spec, left, right);
         }
         other => panic!("no bounds are written down for {other}"),
     };
@@ -244,21 +259,9 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
     spec
 }
 
-/// `spec` with these state bounds, where a side may have none.
-fn unbounded(mut spec: SymmetricJoinSpec, bounds: [Option<SideBound>; 2]) -> SymmetricJoinSpec {
-    let [left, right] = bounds.map(|bound| bound.unwrap_or(SideBound::None));
+fn bounded(mut spec: SymmetricJoinSpec, left: SideBound, right: SideBound) -> SymmetricJoinSpec {
     spec.bounds = JoinStateBounds { left, right };
     spec
-}
-
-/// The key-first conditions are refused, not run with state that nothing evicts.
-fn assert_refused(golden: &Value, how: Replay) {
-    let refused = error(SymmetricJoin::new(spec(golden, how.bucket_us)));
-    assert!(
-        refused.contains("without a time bound on both ends"),
-        "{}: {refused}",
-        golden["id"]
-    );
 }
 
 fn join_type(golden: &Value) -> StreamJoinType {
@@ -283,6 +286,7 @@ fn preserved(join_type: StreamJoinType) -> [bool; 2] {
 }
 
 async fn push(run: &mut Run, side: JoinSide, batch: &Batch, window: bool) -> Vec<(Text, Text)> {
+    run.note(side, batch);
     let mut rows = Vec::new();
     loop {
         let step = run
@@ -400,8 +404,9 @@ async fn replay(golden: &Value, how: Replay) {
             }
             let total = [run.stored(Left).await, run.stored(Right).await].map(|n| n as u64);
             let expected = number(&spark["numRowsTotal"]);
-            if how.bucket_us == Some(S) {
-                // Every time is a whole second, so no bucket holds rows on both sides of a bound.
+            if how.bucket_us == Some(S) || KEY_FIRST.contains(&condition) {
+                // Every time is a whole second, so no bucket holds rows on both sides of a bound. Rows stored by key
+                // go one by one.
                 assert_eq!(total[0] + total[1], expected, "{at}: state");
                 // Spark leaves the rows of a preserved side out of its count.
                 let removed: u64 = [0, 1]
@@ -424,48 +429,30 @@ async fn replay(golden: &Value, how: Replay) {
     }
 }
 
-/// Replays every outer and left semi run that Spark ran over a bucket-first condition.
-async fn replay_all_unmatched(how: Replay) {
+/// Replays every run that Spark ran, the inner ones or the others, and checks how many there are and how many of them
+/// store their rows key first.
+async fn replay_all(inner: bool, how: Replay, runs: [usize; 2]) {
     let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file");
-    let (mut replayed, mut skipped) = (0, Vec::new());
+    let mut replayed = [0, 0];
     for run in list(&golden["runs"]) {
         let (Some(join), Some(condition)) = (run["how"].as_str(), run["cond"].as_str()) else {
             continue;
         };
-        if join == "inner" || run["observed"]["kind"] != "steps" {
-            continue;
-        }
-        if KEY_FIRST.contains(&condition) {
-            assert_refused(run, how);
-            skipped.push(run["id"].as_str().expect("an id"));
+        if (join == "inner") != inner || run["observed"]["kind"] != "steps" {
             continue;
         }
         replay(run, how).await;
-        replayed += 1;
+        replayed[usize::from(KEY_FIRST.contains(&condition))] += 1;
     }
-    skipped.sort_unstable();
-    assert_eq!(skipped, KEY_FIRST_UNMATCHED);
-    assert_eq!(replayed, 45);
+    assert_eq!(replayed, runs);
 }
 
-/// Replays every inner run of a bucket-first condition; the key-first ones are skipped by name.
-async fn replay_all(how: Replay) {
-    let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file");
-    let (mut replayed, mut skipped) = (0, Vec::new());
-    for run in list(&golden["runs"]).iter().filter(|r| r["how"] == "inner") {
-        let condition = run["cond"].as_str().expect("a condition");
-        if KEY_FIRST.contains(&condition) {
-            assert_refused(run, how);
-            skipped.push(condition);
-            continue;
-        }
-        replay(run, how).await;
-        replayed += 1;
-    }
-    skipped.sort_unstable();
-    skipped.dedup();
-    assert_eq!(skipped, KEY_FIRST);
-    assert_eq!(replayed, 23);
+async fn replay_inner(how: Replay) {
+    replay_all(true, how, [23, 9]).await;
+}
+
+async fn replay_unmatched(how: Replay) {
+    replay_all(false, how, [45, 4]).await;
 }
 
 const EXACT: Replay = Replay {
@@ -477,12 +464,12 @@ const EXACT: Replay = Replay {
 
 #[tokio::test]
 async fn the_inner_join_matches_spark_batch_by_batch() {
-    replay_all(EXACT).await;
+    replay_inner(EXACT).await;
 }
 
 #[tokio::test]
 async fn the_inner_join_matches_spark_right_first_in_slices() {
-    replay_all(Replay {
+    replay_inner(Replay {
         right_first: true,
         budget: 1,
         checkpoint_every: 3,
@@ -493,7 +480,7 @@ async fn the_inner_join_matches_spark_right_first_in_slices() {
 
 #[tokio::test]
 async fn the_inner_join_matches_spark_with_default_buckets() {
-    replay_all(Replay {
+    replay_inner(Replay {
         bucket_us: None,
         checkpoint_every: 2,
         ..EXACT
@@ -505,7 +492,7 @@ async fn the_inner_join_matches_spark_with_default_buckets() {
 #[tokio::test]
 async fn the_inner_join_matches_spark_with_wide_buckets() {
     for checkpoint_every in [1, 3] {
-        replay_all(Replay {
+        replay_inner(Replay {
             bucket_us: Some(60 * S),
             checkpoint_every,
             ..EXACT
@@ -516,12 +503,12 @@ async fn the_inner_join_matches_spark_with_wide_buckets() {
 
 #[tokio::test]
 async fn outer_and_semi_joins_match_spark_batch_by_batch() {
-    replay_all_unmatched(EXACT).await;
+    replay_unmatched(EXACT).await;
 }
 
 #[tokio::test]
 async fn outer_and_semi_joins_match_spark_right_first_in_slices() {
-    replay_all_unmatched(Replay {
+    replay_unmatched(Replay {
         right_first: true,
         budget: 1,
         checkpoint_every: 3,
@@ -532,7 +519,7 @@ async fn outer_and_semi_joins_match_spark_right_first_in_slices() {
 
 #[tokio::test]
 async fn outer_and_semi_joins_match_spark_with_default_buckets() {
-    replay_all_unmatched(Replay {
+    replay_unmatched(Replay {
         bucket_us: None,
         checkpoint_every: 2,
         ..EXACT
@@ -543,7 +530,7 @@ async fn outer_and_semi_joins_match_spark_with_default_buckets() {
 #[tokio::test]
 async fn outer_and_semi_joins_match_spark_with_wide_buckets() {
     for checkpoint_every in [1, 3] {
-        replay_all_unmatched(Replay {
+        replay_unmatched(Replay {
             bucket_us: Some(60 * S),
             checkpoint_every,
             ..EXACT

@@ -1,0 +1,1 @@
+Structured Streaming: joins of two streams with a time bound on one side only, or none, keep their rows in the checkpoint's state too. As in Spark, the rows of a side without a lower time bound are never dropped, so that state grows with the input.

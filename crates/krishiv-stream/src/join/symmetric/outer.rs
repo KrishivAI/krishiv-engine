@@ -67,7 +67,7 @@ impl SymmetricJoin {
     fn eviction(&self, task: &JoinTask) -> Eviction {
         let mut pending = Vec::new();
         for side in [JoinSide::Left, JoinSide::Right] {
-            let expired = self.expired_us(task, side);
+            let expired = self.expired_us(&task.watermark, side);
             let Some(expired) = expired.filter(|_| preserves(self.spec.join_type, side)) else {
                 continue;
             };
@@ -105,8 +105,10 @@ impl SymmetricJoin {
             }
             side = next_side;
             let state = &task.sides[index(side)];
-            let (Some(expired), Some(meta)) = (self.expired_us(task, side), state.meta.get(&group))
-            else {
+            let (Some(expired), Some(meta)) = (
+                self.expired_us(&task.watermark, side),
+                state.meta.get(&group),
+            ) else {
                 return Err(internal(
                     "a stream join evicts from a group it does not own",
                 ));

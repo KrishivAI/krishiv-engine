@@ -56,7 +56,7 @@ fn side(
 fn store(side: &mut KeyFirstSide, key: &[u8], times: &[i64]) -> Result<()> {
     block_on(side.load(&[(g(), key)]))?;
     for t in times {
-        side.store(g(), key, *t, Bytes::from(t.to_string()))?;
+        side.store(g(), key, *t, Bytes::from(t.to_string()), false)?;
     }
     Ok(())
 }
@@ -99,8 +99,10 @@ fn evict(
 ) -> Result<Vec<(Bytes, Vec<String>)>> {
     let mut out = Vec::new();
     while let Some(e) = block_on(side.evict_step(watermark, 1, budget))? {
-        let rows = payloads(&e.rows).into_iter().map(str::to_owned).collect();
-        out.push((e.key, rows));
+        if !e.rows.is_empty() {
+            let rows = payloads(&e.rows).into_iter().map(str::to_owned).collect();
+            out.push((e.key, rows));
+        }
     }
     Ok(out)
 }
@@ -190,10 +192,10 @@ fn nothing_changes_between_eviction_steps() -> Test {
     let mut s = side(&MemoryBackend::default(), Some(0), true, 0, None)?;
     store(&mut s, b"k", &(0..50).collect::<Vec<_>>())?;
     assert!(block_on(s.evict_step(100, 8, 64))?.is_some());
-    assert!(s.store(g(), b"k", 200, Bytes::new()).is_err());
+    assert!(s.store(g(), b"k", 200, Bytes::new(), false).is_err());
     assert!(block_on(s.commit_epoch(EpochId(1))).is_err());
     evict(&mut s, 100, 64)?;
-    s.store(g(), b"k", 200, Bytes::from_static(b"200"))?;
+    s.store(g(), b"k", 200, Bytes::from_static(b"200"), false)?;
     assert_eq!(all(&s, b"k")?, ["200"]);
     assert_eq!(evict(&mut s, 200, 64)?.len(), 1);
     // A watermark that moves in the middle is refused.
@@ -238,9 +240,27 @@ fn extreme_times_and_offsets() -> Test {
     assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1);
     assert_eq!(all(&s, b"k")?.len(), 2);
     let mut s = side(&MemoryBackend::default(), Some(-10), true, 0, None)?;
-    store(&mut s, b"k", &[i64::MIN, i64::MAX])?;
+    store(&mut s, b"k", &[i64::MIN, i64::MAX - 1])?;
     assert_eq!(evict(&mut s, i64::MIN, 64)?.len(), 1);
     assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1);
+    assert!(all(&s, b"k")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_row_without_an_event_time_never_expires() -> Test {
+    for inline in [4096, 0] {
+        for offset in [-10, 0, 10] {
+            let mut s = side(&MemoryBackend::default(), Some(offset), true, inline, None)?;
+            store(&mut s, b"k", &[NULL_TIME, 5])?;
+            store(&mut s, b"n", &[NULL_TIME])?;
+            assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1, "offset {offset}");
+            assert_eq!(all(&s, b"k")?, [NULL_TIME.to_string()]);
+            assert_eq!(all(&s, b"n")?, [NULL_TIME.to_string()]);
+            let (rows, _) = probe(&s, b"k", None, Some(NULL_TIME - 1), 1 << 20)?;
+            assert!(rows.is_empty());
+        }
+    }
     Ok(())
 }
 
@@ -261,6 +281,32 @@ fn a_restart_goes_on_from_the_snapshots() -> Test {
         assert_eq!(all(&s, b"k")?, ["20"], "inline {inline}");
         block_on(s.flush())?;
         assert!(s.memory_bytes() > 0);
+    }
+    Ok(())
+}
+
+/// A row stored as matched is not returned when it expires, a step says how many rows it read and removed, and
+/// headers unloaded in the middle of an epoch are read again.
+#[test]
+fn steps_count_their_rows_and_skip_matched_ones() -> Test {
+    for inline in [4096, 0] {
+        let mut s = side(&MemoryBackend::default(), Some(0), true, inline, None)?;
+        store(&mut s, b"k", &[1, 2, 50])?;
+        let next = s.next_seq(g(), b"k")?;
+        s.store(g(), b"k", 3, Bytes::from_static(b"3"), true)?;
+        assert_eq!(s.next_seq(g(), b"k")?, next + 1);
+        s.unload_headers();
+        assert!(s.next_seq(g(), b"k").is_err());
+        block_on(s.load(&[(g(), b"k")]))?;
+        let (mut rows, mut scanned, mut removed) = (Vec::new(), 0, 0);
+        while let Some(step) = block_on(s.evict_step(10, 8, 1 << 20))? {
+            rows.extend(step.rows);
+            scanned += step.scanned;
+            removed += step.removed;
+        }
+        assert_eq!(payloads(&rows), ["1", "2"], "inline {inline}");
+        assert_eq!((scanned, removed), (4, 3), "inline {inline}");
+        assert_eq!(all(&s, b"k")?, ["50"]);
     }
     Ok(())
 }

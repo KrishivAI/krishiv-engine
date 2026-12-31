@@ -5,7 +5,7 @@
 //! budget; evicting the rows below a bound is one `delete_range`.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bytes::Bytes;
 use krishiv_types::stream::EpochId;
@@ -38,6 +38,18 @@ pub struct WideKeyLimits {
     pub report_bytes: u64,
     /// A key with at least this many rows is reported wide.
     pub report_rows: u64,
+}
+
+impl WideKeyLimits {
+    /// The report on a key at or over a report limit.
+    fn wide(&self, prefix: &Bytes, header: &Header) -> Option<WideKey> {
+        let over = header.rows >= self.report_rows || header.bytes >= self.report_bytes;
+        over.then(|| WideKey {
+            prefix: prefix.clone(),
+            rows: header.rows,
+            bytes: header.bytes,
+        })
+    }
 }
 
 impl Default for WideKeyLimits {
@@ -102,6 +114,8 @@ pub struct WideKeyState {
     headers: HashMap<Bytes, Cached>,
     /// The sum of [`Cached::held`] over `headers`.
     headers_held: usize,
+    /// The keys at or over a report limit when [`WideKeyState::unload_headers`] forgot them.
+    unloaded_wide: BTreeMap<Bytes, WideKey>,
     limits: WideKeyLimits,
     topk: TopK,
 }
@@ -141,6 +155,7 @@ impl WideKeyState {
             overlay: Overlay::with_spill(handle, spill),
             headers: HashMap::new(),
             headers_held: 0,
+            unloaded_wide: BTreeMap::new(),
             limits,
             topk: TopK::default(),
         }
@@ -667,13 +682,8 @@ impl WideKeyState {
                 h.form = Form::Inline(rows);
                 report.moved_inline += 1;
             }
-            if h.rows >= self.limits.report_rows || h.bytes >= self.limits.report_bytes {
-                report.wide.push(WideKey {
-                    prefix: prefix.clone(),
-                    rows: h.rows,
-                    bytes: h.bytes,
-                });
-            }
+            self.unloaded_wide.remove(&prefix);
+            report.wide.extend(self.limits.wide(&prefix, h));
             let mut hk = prefix.to_vec();
             hk.push(crate::wide::encode::HEADER_TAG);
             if h.rows == 0 {
@@ -687,8 +697,38 @@ impl WideKeyState {
                 self.overlay.put(Bytes::from(hk), h.encode());
             }
         }
+        let unloaded = std::mem::take(&mut self.unloaded_wide);
+        report.wide.extend(unloaded.into_values());
         report.wide.sort_by(|a, b| a.prefix.cmp(&b.prefix));
         Ok(report)
+    }
+
+    /// Writes the changed headers among the epoch's writes and forgets the loaded ones, inside an
+    /// epoch: with a [`flush`](Self::flush) after it, the memory of the keys written so far is
+    /// free. A key must be loaded again before another call names it.
+    ///
+    /// Unlike [`barrier`](Self::barrier) it moves no rows, so a read of a key can go on from its
+    /// cursor, and it keeps the header of a key that lost its last row: the key's `seq` goes on
+    /// from there within the epoch.
+    pub fn unload_headers(&mut self) {
+        self.headers_held = 0;
+        for (prefix, c) in std::mem::take(&mut self.headers) {
+            if !c.dirty {
+                continue;
+            }
+            if c.header.rows == 0 {
+                self.headers_held += c.held(&prefix);
+                self.headers.insert(prefix, c);
+                continue;
+            }
+            match self.limits.wide(&prefix, &c.header) {
+                Some(wide) => self.unloaded_wide.insert(prefix.clone(), wide),
+                None => self.unloaded_wide.remove(&prefix),
+            };
+            let mut key = prefix.to_vec();
+            key.push(crate::wide::encode::HEADER_TAG);
+            self.overlay.put(Bytes::from(key), c.header.encode());
+        }
     }
 
     /// Flushes the handle's buffered writes and, with an [`OverlaySpill`], moves the epoch's
@@ -708,6 +748,11 @@ impl WideKeyState {
         let report = self.barrier().await?;
         let snapshot = self.overlay.commit_epoch(epoch).await?;
         Ok((snapshot, report))
+    }
+
+    /// As [`Overlay::release`].
+    pub async fn release(&mut self, through: EpochId) {
+        self.overlay.release(through).await;
     }
 }
 

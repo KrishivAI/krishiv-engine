@@ -16,9 +16,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/key_first.rs`: the layout of the joins that are not bounded on both ends by both watermarks (a one-sided
+  bound, no time condition, an interval with one watermark; `bounds::key_first_expiry` decides, `KeyFirstMeta` records
+  it). Each side is a `KeyFirstSide`; the rows of a batch probe one after another, unlike the ranges by buckets, which are
+  read together. A side without a lower bound is never evicted. `Operator::spill` moves the epoch's writes to disk; the
+  keys of the slice under way are loaded again. A right row of a left semi join that the epoch evicts is not stored and
+  meets the left rows of earlier epochs only (`first_seq`). The report on wide and hot keys is dropped at a commit.
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
-  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  batch (rows, late, stored, removed), in both layouts.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/key_first.rs`: random runs of every join type and bound over spills, checkpoints and restarts against
+  a nested loop; other bounds, layouts and join types refused at a restart.
   `symmetric/tests/probes.rs`: the reads of a slice run together and give what reading in turn gives.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.

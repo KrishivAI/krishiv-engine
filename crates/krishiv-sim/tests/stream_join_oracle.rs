@@ -462,6 +462,7 @@ impl Task {
         let state = JoinState {
             backend: Arc::clone(backend) as _,
             restore,
+            spill: None,
         };
         let spec = join_spec(
             &schedule.plan(),
