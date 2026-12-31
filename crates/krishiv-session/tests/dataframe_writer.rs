@@ -387,16 +387,18 @@ fn partition_by_with_bogus_mode_reports_invalid_save_mode() {
 }
 
 #[test]
-fn unknown_format_fails_with_unsupported_feature() {
+fn a_write_to_binary_file_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = session();
-    // A Spark built-in source without an implementation, through `format`.
-    let path = out(&dir, "orc");
-    let err = block_on(s.table("people").write().format("orc").save(&path)).unwrap_err();
-    assert_eq!(err.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(err.to_string().contains("writing the orc format"), "{err}");
+    // Spark's own refusal: `binaryFile` is read only.
+    let path = out(&dir, "binary");
+    let err = block_on(s.table("people").write().format("binaryFile").save(&path)).unwrap_err();
+    assert_eq!(
+        err.error_class().name(),
+        "UNSUPPORTED_FEATURE.WRITE_FOR_BINARY_SOURCE"
+    );
     // The failed write leaves nothing behind.
-    assert!(!dir.path().join("orc").exists());
+    assert!(!dir.path().join("binary").exists());
 }
 
 #[test]

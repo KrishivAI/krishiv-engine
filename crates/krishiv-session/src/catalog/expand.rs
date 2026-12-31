@@ -86,6 +86,16 @@ pub(crate) struct ReachedView {
     pub(crate) query: Option<Arc<LogicalPlan>>,
 }
 
+fn is_file_view(entry: &TempTable) -> bool {
+    matches!(
+        entry,
+        TempTable::Files {
+            permanent: false,
+            ..
+        }
+    )
+}
+
 impl<'a> Expander<'a> {
     /// An expansion of a plan written inside `namespace` (none: the query's own) under `view_path`.
     pub(super) fn new(
@@ -245,6 +255,28 @@ impl Expander<'_> {
         Err(krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into())
     }
 
+    fn is_file_view(&self, view: &str) -> bool {
+        self.catalog
+            .get(view, self.case_sensitive)
+            .is_some_and(|entry| is_file_view(&entry))
+    }
+
+    /// A DataFrame temp view over files is still a view in Spark, with no
+    /// metadata output. The scan below the alias keeps `_metadata`, which
+    /// `input_file_name()` reads.
+    fn as_file_view(&mut self, read: Arc<LogicalPlan>, alias: String) -> Arc<LogicalPlan> {
+        self.temp_texts.push(Arc::clone(&read));
+        let origin = read.origin;
+        Arc::new(
+            LogicalPlan::new(PlanNode::SubqueryAlias {
+                input: read,
+                alias,
+                columns: Vec::new(),
+            })
+            .with_origin(origin),
+        )
+    }
+
     /// The view of `session.view` or `system.session.view` in the query's own text, where the
     /// profile takes the qualifier. The caller checks that the temporary view exists.
     fn session_view_name<'n>(&self, name: &'n [String]) -> Option<&'n str> {
@@ -317,19 +349,20 @@ impl Expander<'_> {
         // lowered by the analyzer, after this walk: its text's views would never be inlined. Lower it
         // here and expand that; text that does not parse, or reads no view, stays as the analyzer's
         // own to report and lower.
-        if let PlanNode::Sql {
-            query,
-            args: krishiv_plan::SqlArgs::None,
-        } = &plan.node
+        if let PlanNode::Sql { query, args } = &plan.node
             && let Some(stored) = self.stored
+            // With arguments, the text they are bound into (one that does not bind stays).
+            && let Ok(text) = crate::execute_immediate::bind_arguments(query, args, stored.parser)
             && let Ok(krishiv_sql::ast::Statement::Query(parsed)) =
-                krishiv_sql::parse_statement(query, &stored.parser)
+                krishiv_sql::parse_statement(&text, &stored.parser)
             && let Ok(lowered) = krishiv_sql::lower_with(
                 &parsed,
                 (stored.next_source)(),
                 stored.parser.case_sensitive,
             )
         {
+            // Its `read_files` calls are the reads they stand for, as in `Session::sql` text.
+            let root = crate::read_files_call::rewrite_calls(lowered.root())?;
             // A trial walk on a copy of the walk's inputs: only a text that reads a view is replaced
             // (its reads and checks are then recorded by the real walk, once).
             let mut trial = Expander::new(
@@ -340,14 +373,16 @@ impl Expander<'_> {
                 self.view_path.clone(),
             );
             trial.declared_source.clone_from(&self.declared_source);
-            trial.go(Arc::clone(lowered.root()), &mut scope.clone())?;
+            trial.go(Arc::clone(&root), &mut scope.clone())?;
             // (The names in a declared view's source are replaced even when none is a view.)
-            if trial.inlined_temp > 0
-                || trial.inlined_declared > 0
-                || trial.declared_source.is_some()
-                || !trial.reached.is_empty()
-            {
-                let expanded = self.go(Arc::clone(lowered.root()), scope)?;
+            // A text with arguments is replaced only for a `read_files` call: the analyzer binds it.
+            let reads_views = matches!(args, krishiv_plan::SqlArgs::None)
+                && (trial.inlined_temp > 0
+                    || trial.inlined_declared > 0
+                    || trial.declared_source.is_some()
+                    || !trial.reached.is_empty());
+            if !Arc::ptr_eq(&root, lowered.root()) || reads_views {
+                let expanded = self.go(root, scope)?;
                 // The `SQL` relation is gone: its `plan_id` goes to the plan that replaces it.
                 return Ok(match plan.origin.plan_id {
                     Some(id) => {
@@ -452,6 +487,17 @@ impl Expander<'_> {
                 )),
                 _ => None,
             };
+            if qualified.is_none()
+                && let Some((view, Some(entry))) = &found
+                && is_file_view(entry)
+            {
+                let alias = if name.len() == 2 {
+                    format!("{GLOBAL_NAMESPACE}{ALIAS_PART_SEP}{view}")
+                } else {
+                    (*view).to_owned()
+                };
+                return Ok(self.as_file_view(Arc::clone(&plan), alias));
+            }
             if let Some((view, Some(entry))) = found
                 && let TempTable::View {
                     plan: definition,
@@ -488,6 +534,7 @@ impl Expander<'_> {
                 };
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
+                let definition = crate::read_files_call::rewrite_calls(&definition)?;
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
@@ -554,7 +601,12 @@ impl Expander<'_> {
                 options: options.clone(),
             };
             let plan = Arc::new(LogicalPlan::new(PlanNode::Read(bare)).with_origin(plan.origin));
-            return self.expand_stored(plan, scope);
+            let read = self.expand_stored(plan, scope)?;
+            return Ok(if self.is_file_view(view) {
+                self.as_file_view(read, view.to_owned())
+            } else {
+                read
+            });
         }
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let (input, ctes) = (Arc::clone(input), ctes.clone());
@@ -916,6 +968,7 @@ impl Expander<'_> {
         // Its `table_changes` calls are the reads they stand for before they are qualified.
         #[cfg(feature = "delta")]
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
+        let text = crate::read_files_call::rewrite_calls(&text)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),
