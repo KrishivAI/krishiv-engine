@@ -771,6 +771,19 @@ impl Node {
         u.granted = granted;
     }
 
+    /// [`release_for`](Self::release_for) of spill scratch, which was
+    /// granted exactly: the bytes leave the grant too, so rounding the rest
+    /// up does not keep them. Slack from before the scratch stays.
+    fn release_scratch_for(&self, consumer: &Consumer, bytes: usize) {
+        let mut u = lock(&consumer.usage);
+        let bytes = bytes.min(u.used);
+        u.used -= bytes;
+        // At least `used`: the grant covered `used + bytes` before.
+        let granted = (u.granted - bytes).min(round_up(u.used, consumer.quantum));
+        self.sub_chain(u.granted - granted);
+        u.granted = granted;
+    }
+
     /// The quantum for a consumer registered here.
     fn consumer_quantum(&self) -> usize {
         let mut q = self.shared.quantum;
@@ -1157,6 +1170,12 @@ impl MemoryPool for TreePool {
     fn release(&self, id: ConsumerId, bytes: usize) {
         if let Ok(c) = self.node.consumer(id) {
             self.node.release_for(&c, bytes);
+        }
+    }
+
+    fn release_scratch(&self, id: ConsumerId, bytes: usize) {
+        if let Ok(c) = self.node.consumer(id) {
+            self.node.release_scratch_for(&c, bytes);
         }
     }
 
