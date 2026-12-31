@@ -1474,6 +1474,13 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_SINK_CHANGED" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint epoch <epoch> holds rows for <staged>, and whether they are committed there is not known. The query now writes to <now>, where they could be lost or stored twice. Start the query once with its old sink, which commits them, and change the sink after that; or use a new checkpoint location."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE" : {
     "message" : [
       "The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>"

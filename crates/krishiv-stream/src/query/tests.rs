@@ -865,6 +865,29 @@ async fn a_group_whose_commit_failed_is_committed_by_the_restart() {
     }
 }
 
+/// Such a sink would leave the rows out: the offsets of the checkpoint are past them.
+#[tokio::test]
+async fn a_sink_that_stages_nothing_is_refused_while_staged_rows_wait() {
+    let query = Query::new();
+    let staging = Arc::new(Staging::new(1));
+    let tables = MemoryTables::new();
+    let memory = || MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    query.source.add(rows(&[1, 2])).unwrap();
+    let run = Arc::<Staging>::clone(&staging);
+    query.available_now(run).await.unwrap_err();
+
+    let error = query.available_now(Arc::new(memory())).await.unwrap_err();
+    let class = error.error_class().name();
+    assert_eq!(class, "KRISHIV_STREAM_SINK_CHANGED", "{error}");
+
+    // The old sink commits them, and the change is free after that.
+    let run = Arc::<Staging>::clone(&staging);
+    query.available_now(run).await.unwrap();
+    assert_eq!(staging.rows(), vec![1, 2]);
+    query.source.add(rows(&[3])).unwrap();
+    query.available_now(Arc::new(memory())).await.unwrap();
+}
+
 /// The marker says more than the manifest, which was written before the commit.
 #[tokio::test]
 async fn a_restart_knows_the_group_the_last_marker_closed() {

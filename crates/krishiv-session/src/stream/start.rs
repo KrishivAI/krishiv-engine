@@ -146,8 +146,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let mut restoring = None;
     let checkpoint = match &request.checkpoint {
         Some(text) => {
-            let (root, location) = session.checkpoint_root(text, &analysis.env).await?;
-            uses.extend(location_uses(&location));
+            let also = checkpoint_reads(&request.target);
+            let (root, location) = session.checkpoint_root(text, also, &analysis.env).await?;
+            uses.extend(location_uses(&location, also));
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
@@ -321,13 +322,30 @@ async fn memory_restart(
     Err(LegacyErrorTemp1299 { checkpoint_path }.into())
 }
 
+/// What a query into `target` needs on its checkpoint folder besides the write. A PostgreSQL sink keeps the
+/// rows themselves there, and a restart copies them into the table its caller names.
+fn checkpoint_reads(target: &Target) -> &'static [Privilege] {
+    match target {
+        #[cfg(feature = "jdbc")]
+        Target::Postgres => &[Privilege::Select],
+        _ => &[],
+    }
+}
+
 /// The rights a query needs on its checkpoint folder for as long as it runs: those its start asked for.
-fn location_uses(location: &str) -> [SecurableUse; 2] {
-    [Privilege::Modify, Privilege::Create].map(|privilege| SecurableUse {
-        securable: Securable::Path(OptionValue::from_user("path", location)),
-        privilege,
-        columns: BTreeSet::new(),
-    })
+fn location_uses<'a>(
+    location: &'a str,
+    also: &'a [Privilege],
+) -> impl Iterator<Item = SecurableUse> + 'a {
+    let write = [Privilege::Modify, Privilege::Create];
+    write
+        .into_iter()
+        .chain(also.iter().copied())
+        .map(move |privilege| SecurableUse {
+            securable: Securable::Path(OptionValue::from_user("path", location)),
+            privilege,
+            columns: BTreeSet::new(),
+        })
 }
 
 /// Asks the policy again for what the query's analysis read and for its checkpoint folder. The query is not analyzed again: that would follow a

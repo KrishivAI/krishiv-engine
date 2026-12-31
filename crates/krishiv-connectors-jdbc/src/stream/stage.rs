@@ -10,7 +10,8 @@
 //! carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the written columns
 //! in the target's order, the delete column last when there is one.
 //!
-//! Format version 1 of a prepared transaction, integers in little-endian order: fragment `u32`,
+//! Format version 1 of a prepared transaction starts with where its rows are to go
+//! (`stream/destination.rs`). Then, integers in little-endian order: fragment `u32`,
 //! partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
 //! `u64`, the length of its stream `u64`, and the stream itself or the file's path (length `u16`).
 
@@ -264,7 +265,7 @@ impl Staged {
         !self.chunks.is_empty()
     }
 
-    /// The bytes of a prepared transaction, format version [`FORMAT`].
+    /// The bytes of the rows in a prepared transaction, format version [`FORMAT`].
     ///
     /// # Errors
     /// [`StageError::Damaged`] when a part is too long for the format.
@@ -298,7 +299,7 @@ impl Staged {
         Ok(out)
     }
 
-    /// Reads a prepared transaction of format `version`.
+    /// Reads the rows of a prepared transaction of format `version`.
     ///
     /// # Errors
     /// [`StageError::Version`], [`StageError::Damaged`].
@@ -345,13 +346,13 @@ impl Staged {
 
 const SHORT: StageError = StageError::Damaged("it ends too early");
 
-fn take<'a>(from: &mut &'a [u8], length: usize) -> Result<&'a [u8], StageError> {
+pub(super) fn take<'a>(from: &mut &'a [u8], length: usize) -> Result<&'a [u8], StageError> {
     let (head, rest) = from.split_at_checked(length).ok_or(SHORT)?;
     *from = rest;
     Ok(head)
 }
 
-fn array<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], StageError> {
+pub(super) fn array<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], StageError> {
     take(from, N)?.try_into().map_err(|_| SHORT)
 }
 

@@ -181,7 +181,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are
-  committed again, all of them are kept by `recover`; a rolled back checkpoint is refused for such a sink.
+  committed again, all of them are kept by `recover`; a rolled back checkpoint is refused for such a sink. A sink that
+  stages nothing is refused (`KRISHIV_STREAM_SINK_CHANGED`) while the checkpoint holds uncommitted staged rows of the one before.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),

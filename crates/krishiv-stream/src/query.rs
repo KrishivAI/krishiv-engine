@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStreamSinkChanged, KrishivUnsupportedFeature,
+};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
@@ -340,10 +342,12 @@ async fn run_generation(
             "a rolled back checkpoint with a sink that stages its rows",
         ));
     }
-    let keep = restored
-        .filter(|_| staged)
-        .map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
-    let start = local_start(restored, &run.sink_id, &keep, stored.committed);
+    let named = restored.map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
+    let keep = if staged { named.as_slice() } else { &[] };
+    let start = local_start(restored, &run.sink_id, keep, stored.committed);
+    if !staged {
+        refuse_dropped_rows(&named, start.committed_through)?;
+    }
     // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
     // their epochs are replayed.
     let writers = log.start_writers().await?;
@@ -357,7 +361,7 @@ async fn run_generation(
                 writer: log.writer(),
                 committed_through: start.committed_through,
                 floor: None,
-                keep: &keep,
+                keep,
                 writers: &writers,
             },
         )
@@ -751,6 +755,25 @@ fn staged_txns(manifest: &Manifest, sink_id: &SinkId) -> Vec<PreparedTxn> {
         .flat_map(|s| s.groups.iter().flat_map(|g| &g.txns).chain(&s.open))
         .cloned()
         .collect()
+}
+
+/// Refuses a sink that stages no rows while the checkpoint holds staged rows of the sink before it
+/// above `through`, the newest group known to be committed: the source offsets are past them, so
+/// nothing would write them any more.
+fn refuse_dropped_rows(
+    staged: &[PreparedTxn],
+    through: Option<EpochId>,
+) -> Result<(), KrishivError> {
+    let waits = |txn: &&PreparedTxn| txn.has_file_actions && Some(txn.epoch) > through;
+    match staged.iter().filter(waits).map(|txn| txn.epoch).min() {
+        None => Ok(()),
+        Some(epoch) => Err(KrishivStreamSinkChanged {
+            epoch: epoch.0.to_string(),
+            staged: "a sink that commits them after the checkpoint".to_owned(),
+            now: "a sink that does not read them".to_owned(),
+        }
+        .into()),
+    }
 }
 
 fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {

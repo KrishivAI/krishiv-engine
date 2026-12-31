@@ -12,8 +12,8 @@ use arrow_schema::{Field as ArrowField, Schema};
 use futures::future::BoxFuture;
 use krishiv_common::error::{
     FailedJdbcConnection, FailedJdbcUnclassified, InternalError, KrishivError,
-    KrishivSinkWriterConflict, KrishivStreamCommitMarkLost, KrishivStreamSinkKeyNotUnique,
-    KrishivStreamSinkKeyUnproven, KrishivStreamSinkMarkTable,
+    KrishivSinkWriterConflict, KrishivStreamCommitMarkLost, KrishivStreamSinkChanged,
+    KrishivStreamSinkKeyNotUnique, KrishivStreamSinkKeyUnproven, KrishivStreamSinkMarkTable,
 };
 use krishiv_exec::Result;
 use krishiv_kernels::datetime::ZoneRef;
@@ -31,8 +31,9 @@ use object_store::path::Path;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::checks::{self, CheckError, Wanted};
+use super::destination::Destination;
 use super::group::{Failure, Limits, MarkRow, Outcome, Transactions};
-use super::mark::{Group, Lineage, Owner, Refusal};
+use super::mark::{Group, Lineage, OnLostMark, Owner, Refusal};
 use super::options::{Delivery as Asked, SinkOptions};
 use super::retry::{self, GiveUp, Open, OpenError, Retries, is_transient};
 use super::stage::{self, Stage, StageError, StageWriter, Staged, StagedRows};
@@ -119,14 +120,13 @@ struct Shared {
     lineage: Arc<dyn Lineage>,
     options: SinkOptions,
     limits: Limits,
-    mark_table: String,
+    destination: Destination,
     target: checks::Target,
     statements: Arc<super::statement::Statements>,
     /// The staged columns, the delete column last.
     columns: Vec<String>,
     zone: ZoneRef,
     stage: Arc<Stage>,
-    place: String,
     open: Arc<dyn Open>,
     kept: Arc<AsyncMutex<Kept>>,
     /// The staged files of the groups this run committed, by epoch, until a later commit deletes them.
@@ -284,6 +284,12 @@ impl PostgresSink {
             writer,
             token,
         };
+        let destination = Destination {
+            target_oid: owner.target_oid,
+            place,
+            target_name: owner.target_name.clone(),
+            mark_table,
+        };
         let shared = Arc::new(Shared {
             stage: Arc::new(Stage::new(store, root, id.to_string())),
             statements: Arc::new(target.statements.clone()),
@@ -295,11 +301,10 @@ impl PostgresSink {
             lineage,
             options,
             limits,
-            mark_table,
+            destination,
             target,
             columns,
             zone,
-            place,
             open,
         });
         shared.keep(session).await;
@@ -310,7 +315,7 @@ impl PostgresSink {
 impl Shared {
     fn mark(&self) -> MarkRow<'_> {
         MarkRow {
-            table: &self.mark_table,
+            table: &self.destination.mark_table,
             owner: &self.owner,
             lineage: self.lineage.as_ref(),
         }
@@ -358,13 +363,52 @@ impl Shared {
     }
 
     fn decode(&self, txn: &PreparedTxn) -> Result<Staged> {
+        Ok(self.decode_whole(txn)?.1)
+    }
+
+    /// Where the rows of `txn` were to go, and the rows.
+    fn decode_whole(&self, txn: &PreparedTxn) -> Result<(Destination, Staged)> {
         let TxnPayload::Inline(bytes) = &txn.payload else {
             return Err(internal(format!(
                 "sink {} got a prepared transaction it did not write",
                 self.id
             )));
         };
-        Staged::decode(txn.format_version, bytes).map_err(|error| self.staged(&error))
+        let read = || {
+            if txn.format_version != stage::FORMAT {
+                return Err(StageError::Version(txn.format_version));
+            }
+            let (destination, rows) = Destination::split(bytes)?;
+            Ok((destination, Staged::decode(txn.format_version, rows)?))
+        };
+        read().map_err(|error| self.staged(&error))
+    }
+
+    /// Refuses rows that wait for a commit elsewhere: only the mark they were staged for says whether
+    /// they are stored already. `through` is the newest group known to be committed.
+    ///
+    /// The options for a lost mark answer that question too. `skip` does so only above a known group:
+    /// without one, a commit takes a missing mark for its first and writes the rows.
+    fn check_destination(
+        &self,
+        epoch: EpochId,
+        staged: &Destination,
+        through: Option<EpochId>,
+    ) -> Result<()> {
+        let answered = match self.options.on_lost_mark {
+            OnLostMark::Fail => false,
+            OnLostMark::Skip => through.is_some(),
+            OnLostMark::Commit => true,
+        };
+        if answered || Some(epoch) <= through || staged.same_mark(&self.destination) {
+            return Ok(());
+        }
+        Err(KrishivStreamSinkChanged {
+            epoch: epoch.0.to_string(),
+            staged: staged.to_string(),
+            now: self.destination.to_string(),
+        }
+        .into())
     }
 
     fn failure(&self, group: Option<Group>, error: &Failure) -> KrishivError {
@@ -387,24 +431,24 @@ impl Shared {
             }
             .into(),
             Failure::Server { error, .. } if error.state().is_none() => {
-                not_connected(&self.place, error.to_string())
+                not_connected(&self.destination.place, error.to_string())
             }
             Failure::Staged(text) => internal(format!(
                 "staged rows of sink {}: {text}",
                 self.owner.sink_id
             )),
-            other => failed(&self.place, other.to_string()),
+            other => failed(&self.destination.place, other.to_string()),
         }
     }
 
     fn give_up(&self, group: Group, error: &GiveUp) -> KrishivError {
         match error {
             GiveUp::Failed(failure) => self.failure(Some(group), failure),
-            GiveUp::Refused(text) => not_connected(&self.place, text.clone()),
+            GiveUp::Refused(text) => not_connected(&self.destination.place, text.clone()),
             // The next start reads the mark, so the rows are not stored twice.
-            GiveUp::Unknown(failure) => failed(&self.place, error.to_string())
+            GiveUp::Unknown(failure) => failed(&self.destination.place, error.to_string())
                 .with_cause(self.failure(Some(group), failure)),
-            GiveUp::RefusedUnknown(_) => failed(&self.place, error.to_string()),
+            GiveUp::RefusedUnknown(_) => failed(&self.destination.place, error.to_string()),
         }
     }
 
@@ -515,7 +559,9 @@ impl Shared {
                 None => self.open.open().await,
             };
             let error = match session {
-                Err(OpenError::Refused(text)) => return Err(not_connected(&self.place, text)),
+                Err(OpenError::Refused(text)) => {
+                    return Err(not_connected(&self.destination.place, text));
+                }
                 Err(OpenError::Server(error)) => Failure::Server {
                     error,
                     mark_read: false,
@@ -593,11 +639,14 @@ impl StreamSink for PostgresSink {
         Box::pin(async move {
             let shared = &self.shared;
             shared.own(query_id, sink_id)?;
-            let keep = cleanup
-                .keep
-                .iter()
-                .map(|txn| shared.decode(txn))
-                .collect::<Result<Vec<_>>>()?;
+            let mut keep = Vec::with_capacity(cleanup.keep.len());
+            for txn in cleanup.keep {
+                let (destination, staged) = shared.decode_whole(txn)?;
+                if staged.has_rows() {
+                    shared.check_destination(txn.epoch, &destination, cleanup.committed_through)?;
+                }
+                keep.push(staged);
+            }
             // First, so an older run cannot commit rows whose files go away below.
             shared.claim().await?;
             shared
@@ -673,7 +722,7 @@ impl Writer {
                 .check(array.as_ref(), written.not_null, skip)
                 .map_err(|error| {
                     failed(
-                        &shared.place,
+                        &shared.destination.place,
                         format!(
                             "column {} of table {}: {error}",
                             written.name, shared.owner.target_name
@@ -738,7 +787,10 @@ impl StreamSinkWriter for Writer {
                 .await
                 .map_err(|error| shared.staged(&error))?;
             self.memory.shrink(self.memory.size());
-            let payload = staged.encode().map_err(|error| shared.staged(&error))?;
+            let payload = staged
+                .encode()
+                .and_then(|rows| shared.destination.frame(&rows))
+                .map_err(|error| shared.staged(&error))?;
             Ok(PreparedTxn {
                 sink_id: shared.id.clone(),
                 epoch,

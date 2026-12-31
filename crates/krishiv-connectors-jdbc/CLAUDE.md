@@ -44,6 +44,7 @@ ADR 0068 (krishiv-internal).
   - `sink.rs`: the engine's `StreamSink`; staging in the tasks, one transaction per commit group in the coordinator.
   - `options.rs`: its options. `checks.rs`: what is checked on the target before the first epoch. `types.rs`: which column type takes which field, and the value checks in the task.
   - `mark.rs`: the mark row, who may change it, and what a group does given what it says. `group.rs`: a group and its mark in one transaction. `retry.rs`: which failures are tried again, and how an unknown `COMMIT` is settled from the mark.
+  - `destination.rs`: the server, table and mark table staged rows are for, in front of each payload; a restart that writes elsewhere is refused while rows wait.
   - `stage.rs`: the staged files under the checkpoint root. `statement.rs`: the upsert and delete text and parameters. `server.rs`: what the sink dials.
 - `write/postgres_golden_tests.rs`: the write against what real Spark ran (`tests/scripts/gen_jdbc_write_postgres_goldens.py`).
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).

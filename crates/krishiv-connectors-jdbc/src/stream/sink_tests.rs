@@ -641,3 +641,63 @@ async fn a_restart_applies_a_prepared_group_from_its_files() {
     second.commit(group(3, Some(2)), vec![next]).await.unwrap();
     assert_eq!(staged(&store).await, ["g1/e3"]);
 }
+
+/// The old mark alone says whether the group is stored, so a restart that looks elsewhere may not
+/// apply it.
+#[tokio::test]
+async fn a_restart_that_writes_elsewhere_is_refused_while_rows_wait() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let first = run(&server, &store, "first").await;
+    let prepared = stage(&first, 2, Some(large(2))).await;
+    let empty = stage(&first, 2, None).await;
+    drop(first);
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let restart = async |more: &[(&'static str, &'static str)],
+                         place: &str,
+                         through: Option<u64>,
+                         keep: &PreparedTxn| {
+        let options = [&KEYED[..], more].concat();
+        let mut asked = start(&server, &options);
+        asked.store = Arc::clone(&store);
+        asked.writer = "second".into();
+        asked.lineage = Arc::new(Restarts);
+        asked.place = place.into();
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let keep = [keep.clone()];
+        let asked = StagedCleanup {
+            committed_through: through.map(EpochId),
+            keep: &keep,
+            ..cleanup(&ours)
+        };
+        sink.recover(QUERY, &sink_id(), asked).await
+    };
+    let same = "postgresql://db:5432/app";
+    let other = "postgresql://other:5432/app";
+    let marks = ("markTable", "other_marks");
+    let skip = ("onLostCommitMark", "skip");
+    let commit = ("onLostCommitMark", "commit");
+
+    let before = server.with(|database| database.mark.clone().map(|mark| mark.epoch));
+    for (more, place, through) in [
+        (&[marks][..], same, Some(1)),
+        (&[], other, Some(1)),
+        (&[], other, None),
+        (&[marks, skip], same, None),
+    ] {
+        let error = restart(more, place, through, &prepared).await.unwrap_err();
+        let text = told(&error);
+        assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+        assert!(text.contains("epoch 2") && text.contains(place), "{text}");
+    }
+    let after = server.with(|database| database.mark.clone().map(|mark| mark.epoch));
+    assert_eq!(after, before, "a refused start claims no mark");
+    assert_eq!(staged(&store).await, ["g0/e2"]);
+
+    restart(&[marks], same, Some(1), &empty).await.unwrap();
+    restart(&[marks], same, Some(2), &prepared).await.unwrap();
+    restart(&[marks, skip], same, Some(1), &prepared)
+        .await
+        .unwrap();
+    restart(&[commit], other, None, &prepared).await.unwrap();
+}
