@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shutil
 import tempfile
 from typing import Any
 
@@ -65,7 +66,8 @@ def to_rrd(
             raise ValueError(f"to_rrd: {argument} names no column {column!r}; the columns are {', '.join(names)}")
 
     writer = _Writer(rr, pa, _parts(entity))
-    target = os.path.abspath(os.fspath(path))
+    # Links are followed first, as a plain write would: `link/../out.rrd` is beside what `link` points to.
+    target = os.path.realpath(os.fspath(path))
     rows = 0
     # Written beside the target and renamed: a failed export leaves an existing recording as it was.
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".to_rrd-") as scratch:
@@ -85,6 +87,8 @@ def to_rrd(
             recording.flush()
         finally:
             recording.disconnect()
+        if os.path.exists(target):
+            shutil.copymode(target, written)
         os.replace(written, target)
     return rows
 
@@ -222,9 +226,11 @@ class _Writer:
         if data is not None and image_format is not None and _is_binary(pa, data.type):
             if not _is_string(pa, image_format.type):
                 return set()
-            valid = self.all_valid(data, image_format)
+            valid = self.all_valid(data)
             blobs = data.filter(pa.array(valid)).to_pylist()
-            media = [_media_type(f) for f in image_format.filter(pa.array(valid)).to_pylist()]
+            formats = image_format.filter(pa.array(valid)).to_pylist()
+            # Every row gets a type: the viewer would keep showing an earlier row's otherwise.
+            media = [_media_type(f) if f else _sniff(blob) for f, blob in zip(formats, blobs, strict=True)]
             if blobs:
                 columns = rr.EncodedImage.columns(blob=blobs, media_type=media)
                 self.send(recording, parts, _where(times, valid), columns)
@@ -280,6 +286,15 @@ class _Writer:
 
 def _where(times: tuple[str, Any], valid: Any) -> tuple[str, Any]:
     return times[0], times[1][valid]
+
+
+def _sniff(data: bytes) -> str:
+    """The media type of an image with no ``format``, from its first bytes."""
+    if data.startswith(b"\x89PNG"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    return "application/octet-stream"
 
 
 def _media_type(image_format: str) -> str:

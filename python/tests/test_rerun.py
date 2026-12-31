@@ -138,6 +138,33 @@ def test_a_failed_export_leaves_an_existing_recording(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == [out]
 
 
+def test_an_image_without_a_format_is_typed_by_its_bytes(tmp_path: Path) -> None:
+    image = pa.struct([("format", pa.string()), ("data", pa.binary())])
+    rows = [{"format": None, "data": b"\x89PNG"}, {"format": None, "data": b"\xff\xd8"}]
+    out = tmp_path / "image.rrd"
+    to_rrd(pa.table({"camera": pa.array(rows, image)}), out)
+    chunks = _chunks(out)
+    assert list(chunks) == ["/camera"]
+    assert "image/png" in chunks["/camera"]
+    assert "image/jpeg" in chunks["/camera"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symbolic links")
+def test_replaces_the_file_a_plain_write_would_keeping_its_permissions(tmp_path: Path) -> None:
+    real = tmp_path / "a" / "b"
+    real.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real)
+    unrelated = tmp_path / "out.rrd"
+    unrelated.write_bytes(b"unrelated")
+    target = tmp_path / "a" / "out.rrd"
+    target.write_bytes(b"private")
+    target.chmod(0o600)
+    to_rrd(pa.table({"v": [1]}), f"{tmp_path}/link/../out.rrd")
+    assert unrelated.read_bytes() == b"unrelated"
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert list(_chunks(target)) == ["/v"]
+
+
 @pytest.mark.parametrize(
     ("table", "options", "error", "message"),
     [
