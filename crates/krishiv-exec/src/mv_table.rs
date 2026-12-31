@@ -570,6 +570,15 @@ pub trait MvSink: MvTable {
         self::delta::unsupported("this format's")
     }
 
+    /// Refuses `commit` when the table `table_id` names now stores a higher writer token or
+    /// generation for its fence's scope, whichever query wrote it: what a commit checks, for the
+    /// answers that make none. A commit without a fence, and a table with another id, pass.
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
+
     /// Puts the table back to `to`, a version this sink's table had, in one commit that also
     /// carries `commit`'s mark and stores its fence (`SinkFence`, whose token is required): the
     /// first commit of a start after a rollback, made on a table whose head is still `to` too.
@@ -635,8 +644,9 @@ fn in_table(own: &OwnCommit, table_id: &str) -> bool {
 
 /// [`mark_check`] of the sink's newest commit, after the check of its writer: a commit of
 /// another run is no replay, whatever its epoch. A writer whose token that commit's tag refuses
-/// is told so here rather than answered with a no-op; the check that decides is the one inside
-/// the table's commit.
+/// is told so here rather than answered with a no-op, and so is one that the table's own record
+/// refuses: another query of its scope may have written since. For a write, the check that
+/// decides is the one inside the table's commit.
 async fn replayed<S: MvSink + ?Sized>(
     sink: &S,
     commit: &MvCommit,
@@ -654,7 +664,11 @@ async fn replayed<S: MvSink + ?Sized>(
         let tag = own.tags.iter().find(|(key, _)| key == SINK_FENCE);
         fence.admit_tag(table_id, tag.map(|(_, text)| text.as_str()))?;
     }
-    Ok(mark_check(own.as_ref(), table_id, commit.epoch()))
+    let done = mark_check(own.as_ref(), table_id, commit.epoch());
+    if done.is_some() {
+        sink.admit_fence(commit, table_id).await?;
+    }
+    Ok(done)
 }
 
 /// An incremental append (design §3.2, linear MVs): the mark check, `SkippedEmpty` for
@@ -674,6 +688,7 @@ pub async fn commit_append<S: MvSink + ?Sized>(
         return Ok(done);
     }
     if rows.iter().all(|b| b.num_rows() == 0) {
+        sink.admit_fence(commit, table_id).await?;
         return Ok(SinkCommit::SkippedEmpty);
     }
     let check = sink.check(checked, commit.mark(), table_id).await?;

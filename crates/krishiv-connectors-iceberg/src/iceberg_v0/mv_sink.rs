@@ -667,6 +667,28 @@ impl MvSink for IcebergMvTable {
         self.run_apply(commit, head, delta).boxed()
     }
 
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async move {
+            if commit.fence().is_none() {
+                return Ok(());
+            }
+            let m = self.committer.load(true).await?;
+            if !m.uuid().to_string().eq_ignore_ascii_case(table_id.trim()) {
+                return Ok(());
+            }
+            let validation = Validation {
+                fence: commit.fence().cloned(),
+                ..Validation::none()
+            };
+            validation.admit_fence(&m, &self.committer.name())
+        }
+        .boxed()
+    }
+
     fn restore<'a>(
         &'a self,
         commit: &'a MvCommit,

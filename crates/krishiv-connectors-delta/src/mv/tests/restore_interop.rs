@@ -40,7 +40,7 @@ fn table(out: &Path, name: &str) -> Env {
     env.commit(&[
         info("CREATE TABLE", &json!({})),
         protocol(&["deletionVectors"]),
-        metadata(TABLE_ID, &base_fields(), &[], &mv_config()),
+        metadata(TABLE_ID, &base_fields(), &[], &stream_config()),
     ]);
     env
 }

@@ -1,0 +1,13 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 20, [n#19 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 20, [n#19 DESC NULLS LAST]
+      +- Project [UserID#1, ((EventTime#2 div CAST(3600 AS BIGINT)) % CAST(24 AS BIGINT))#4611686018427387905 AS h#18, count(1)#4611686018427387904 AS n#19]
+         +- HashAggregate keys=[UserID#1, ((EventTime#2 div CAST(3600 AS BIGINT)) % CAST(24 AS BIGINT))], functions=[count(1)]
+            +- Exchange hashpartitioning(UserID#1, _key2#4611686018427387905)
+               +- PartialHashAggregate keys=[UserID#1, ((EventTime#2 div CAST(3600 AS BIGINT)) % CAST(24 AS BIGINT))], functions=[count(1)]
+                  +- Project [UserID#1, ((EventTime#2 div CAST(3600 AS BIGINT)) % CAST(24 AS BIGINT))]
+                     +- Scan spark_catalog.default.hits [UserID#1, EventTime#2]

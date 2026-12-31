@@ -21,6 +21,7 @@
 //! - A repeated restore of the same start (scope, sink, token, generation, ref, snapshot) finds
 //!   the first by its idempotency key and answers `NoOp`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use iceberg::spec::{Snapshot, TableMetadata};
@@ -181,7 +182,15 @@ fn check_mark(
     table: &str,
 ) -> Result<(), KrishivError> {
     let mut at = restored;
+    let mut seen = HashSet::new();
     loop {
+        if !seen.insert(at.snapshot_id()) {
+            return Err(refused(format!(
+                "restoring the Iceberg table {table} to snapshot {}, whose ancestors form a \
+                 cycle, so the epochs of the stream it holds cannot be checked",
+                restored.snapshot_id()
+            )));
+        }
         if let Some((mark, epoch)) = mark_of(at)
             && mark == *commit.mark()
         {

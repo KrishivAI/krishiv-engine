@@ -84,7 +84,7 @@ fn assert_lower_token(r: Result<TableVersion, KrishivError>) {
 
 #[test]
 fn a_restore_undoes_later_epochs_and_the_restarted_run_writes_them_again() {
-    let env = Env::bare();
+    let env = Env::stream();
     let at = env.epochs(4);
     assert_eq!(env.kv(), rows(0..8));
 
@@ -127,7 +127,7 @@ fn a_restore_undoes_later_epochs_and_the_restarted_run_writes_them_again() {
 
 #[test]
 fn a_table_still_at_the_version_gets_the_restore_commit_too() {
-    let env = Env::bare();
+    let env = Env::stream();
     let at = env.epochs(1);
     let done = committed(&env.restore(&by(6, 1), at[0]).unwrap());
     assert_eq!(done, at[0] + 1);
@@ -139,7 +139,7 @@ fn a_table_still_at_the_version_gets_the_restore_commit_too() {
 #[test]
 fn a_commit_in_flight_during_the_restore_is_refused() {
     for later in [0, 2] {
-        let env = Env::bare();
+        let env = Env::stream();
         let at = env.epochs(1 + later);
         let base = env.head();
         committed(&env.restore(&by(6, 1), at[0]).unwrap());
@@ -151,7 +151,7 @@ fn a_commit_in_flight_during_the_restore_is_refused() {
 /// The other order: a commit lands between the restore's plan and its commit, and is undone.
 #[test]
 fn a_commit_landing_during_the_restore_is_undone() {
-    let env = Env::bare();
+    let env = Env::stream();
     let at = env.epochs(1);
     let head = env.head();
     let (log, app) = (env.log.clone(), own().delta_app_id());
@@ -185,7 +185,7 @@ fn a_commit_landing_during_the_restore_is_undone() {
 
 #[test]
 fn a_repeated_restore_is_a_no_op_until_a_newer_start() {
-    let env = Env::bare();
+    let env = Env::stream();
     let at = env.epochs(3);
     let done = committed(&env.restore(&by(6, 1), at[0]).unwrap());
     env.write(&by(6, 2), done, &[2, 3]).unwrap();
@@ -208,7 +208,7 @@ fn a_repeated_restore_is_a_no_op_until_a_newer_start() {
 
 #[test]
 fn a_file_comes_back_with_the_deletion_vector_it_had() {
-    let env = Env::bare();
+    let env = Env::stream();
     env.write(&by(5, 1), env.head(), &[0, 1, 2, 3]).unwrap();
     let whole = env.head();
     let sink = env.sink();
@@ -248,24 +248,24 @@ fn a_file_comes_back_with_the_deletion_vector_it_had() {
 
 #[test]
 fn a_changed_schema_is_put_back() {
-    let mut env = Env::bare();
+    let mut env = Env::stream();
     let at = env.epochs(1);
     env.sync();
     let fields = json!([field("k", true), field("v", true), field("w", true)]);
-    env.alter(&fields, &[], &mv_config());
+    env.alter(&fields, &[], &stream_config());
     let done = committed(&env.restore(&by(6, 1), at[0]).unwrap());
     let metadata = env.of_kind(done, "metaData").remove(0);
     let schema: Value = serde_json::from_str(metadata["schemaString"].as_str().unwrap()).unwrap();
     assert_eq!(schema["fields"], base_fields());
     assert_eq!(metadata["id"], TABLE_ID);
-    assert_eq!(metadata["configuration"], mv_config());
+    assert_eq!(metadata["configuration"], stream_config());
     env.write(&by(6, 2), done, &[2, 3]).unwrap();
     assert_eq!(env.kv(), rows(0..4));
 }
 
 #[test]
 fn a_restore_that_cannot_be_right_is_refused() {
-    let mut env = Env::bare();
+    let mut env = Env::stream();
     let at = env.epochs(2);
     env.assert_refused(&group(1), at[0], "without a writer token");
     env.assert_refused(&by(6, 1), at[1], "holds epoch 2");
@@ -301,14 +301,14 @@ fn a_restore_that_cannot_be_right_is_refused() {
         ("delta.appendOnly", "append-only"),
         ("delta.enableChangeDataFeed", "change data feed"),
     ] {
-        let mut config = mv_config();
+        let mut config = stream_config();
         config[key] = json!("true");
         env.alter(&base_fields(), &[], &config);
         env.assert_refused(&by(6, 1), at[0], why);
     }
 
     // CHECK constraints: on the table now every write is refused; dropped since, the restore is.
-    let mut config = mv_config();
+    let mut config = stream_config();
     config["delta.constraints.c"] = json!("true");
     env.alter(&base_fields(), &[], &config);
     let constrained = env.head();
@@ -319,6 +319,25 @@ fn a_restore_that_cannot_be_right_is_refused() {
         "{err}"
     );
     assert_eq!(env.head(), constrained, "nothing is committed");
-    env.alter(&base_fields(), &[], &mv_config());
+    env.alter(&base_fields(), &[], &stream_config());
     env.assert_refused(&by(6, 2), constrained, "CHECK constraints");
+}
+
+/// A reader skips an expired `txn`, so a table that lets them expire, now or at the version, could
+/// hide an earlier restore or a later epoch.
+#[test]
+fn a_restore_is_refused_when_the_marks_can_expire() {
+    const RETENTION: &str = "delta.setTransactionRetentionDuration";
+    let mut env = Env::stream();
+    let at = env.epochs(2);
+    let config = with(&stream_config(), RETENTION, "interval 1 hours");
+    env.sync();
+    let expiring = env.alter(&base_fields(), &[], &config);
+    env.assert_refused(&by(6, 1), at[0], RETENTION);
+
+    // Unset since: only a version that had it is refused.
+    env.alter(&base_fields(), &[], &stream_config());
+    env.assert_refused(&by(6, 2), expiring, RETENTION);
+    committed(&env.restore(&by(6, 1), at[0]).unwrap());
+    assert_eq!(env.kv(), rows(0..2));
 }

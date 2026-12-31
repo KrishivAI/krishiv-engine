@@ -16,7 +16,9 @@
 //! - The table keeps its id, properties and protocol. Refused: another partitioning, column
 //!   mapping mode or set of `CHECK` constraints than the version's; another schema on a table with
 //!   column mapping or clustering; an append-only or change-data-feed table; a file or deletion
-//!   vector to put back that a `VACUUM` deleted.
+//!   vector to put back that a `VACUUM` deleted; `delta.setTransactionRetentionDuration` at the
+//!   head or at the version, whose reader skips an expired `txn`, so that neither an earlier
+//!   restore nor the version's epoch could be told.
 //! - A repeated restore of the same start (scope, sink, token, generation, version) finds the
 //!   first by its idempotency key and answers `NoOp`.
 
@@ -33,7 +35,7 @@ use delta_kernel::{KernelError, SnapshotRef, StorageHandler as _};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::mv_table::{MetadataChange, MvCommit, SinkCommit, TableCheck, TableVersion};
 
-use super::sink::{is_conflict, lost_race, sink_txn};
+use super::sink::{RETENTION, is_conflict, lost_race, sink_txn};
 use super::{DeltaMvTable, LogState, delta, internal};
 use crate::commit::actions::{
     MetadataChange as NewMetadata, Restore, TableActions, evolve_metadata,
@@ -103,6 +105,11 @@ impl DeltaMvTable {
                     writer: None,
                 }));
             }
+            // The keys looked up below are `txn`s, which such a table forgets: a repeated restore
+            // would undo what was written since, and a version could hide the epochs it holds.
+            if state.configuration.contains_key(RETENTION) {
+                return Err(self.forgets(snapshot.version()));
+            }
             if self.holds_mark(&snapshot, &done_before).await? {
                 return self.restored_before(&done_before, snapshot.version()).await;
             }
@@ -159,6 +166,15 @@ impl DeltaMvTable {
         }
     }
 
+    /// The refusal of a table that has [`RETENTION`] at `version`.
+    fn forgets(&self, version: u64) -> KrishivError {
+        refused(format!(
+            "restoring the Delta table {}, which sets {RETENTION} at version {version}: the \
+             stream's record of what it wrote can expire there",
+            self.label()
+        ))
+    }
+
     async fn restored_before(&self, key: &SinkTxn, head: u64) -> Result<SinkCommit, KrishivError> {
         let version = self.marked_version(&key.app_id, key.version, head).await;
         Ok(SinkCommit::NoOp {
@@ -183,6 +199,9 @@ impl DeltaMvTable {
         let state = LogState::of(restored)?;
         if state.id != head.id {
             return no(", which belongs to a table that was replaced since");
+        }
+        if state.configuration.contains_key(RETENTION) {
+            return Err(self.forgets(version));
         }
         let on = |key: &str| {
             (head.configuration.get(key)).is_some_and(|v| v.eq_ignore_ascii_case("true"))

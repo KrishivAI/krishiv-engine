@@ -496,6 +496,21 @@ impl DeltaMvTable {
         }
     }
 
+    /// The fence's check of a commit, on the table's newest version.
+    async fn run_admit_fence(&self, commit: &MvCommit, table_id: &str) -> Result<(), KrishivError> {
+        let Some(fence) = FenceTxn::of(commit)? else {
+            return Ok(());
+        };
+        let snapshot = self.latest().await?;
+        if LogState::of(&snapshot)?.id != table_id {
+            return Ok(());
+        }
+        let name = self.label();
+        self.engine
+            .delta_blocking(move |e| fence.check_snapshot(e, &snapshot, &name))
+            .await?
+    }
+
     /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
     /// Another run's newest commit is refused first.
     pub(super) async fn holds_mark(
@@ -736,6 +751,14 @@ impl MvSink for DeltaMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         self.apply_boxed(commit, table_id, head, delta)
+    }
+
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
+        self.run_admit_fence(commit, table_id).boxed()
     }
 
     fn restore<'a>(
