@@ -24,9 +24,8 @@ name: Wheels
 # kept 90 days). On a pull request the label-aware gate `wheel-sizes` in
 # pr-policy.yml compares that measurement with the one main-measure.yml made
 # on main for the commit it was built on, so the `budget-approved` label can
-# approve growth after the run (labels do not re-run CI). On a push to main
-# `sizes` only reports the drift; nightly and manual runs are gated on main's
-# measurement. The job name `sizes`, the caller's name `wheels-targets` and the
+# approve growth after the run (labels do not re-run CI). Nightly and manual
+# runs are gated on main's measurement. The job name `sizes`, the caller's name `wheels-targets` and the
 # artifact name are read by .github/scripts/budgets-measurement.sh; keep them
 # in sync.
 on:
@@ -502,8 +501,8 @@ jobs:
   # `wheel-sizes-main`). On a pull request the measurement also records the main
   # commit it was made against (`measured-base-sha`). Elsewhere the sizes are
   # compared with main's measurement for the merge-base with main: a nightly or
-  # manual run is gated on it, a push to main only reports the drift in the job
-  # summary (growth merged under `budget-approved` stays visible). No pull
+  # manual run is gated on it (main-measure.yml's own run only reports the drift in
+  # the job summary, so growth merged under `budget-approved` stays visible). No pull
   # request carries a label there, so growth is not approvable.
   sizes:
     # Not on merge-queue runs: the size of a wheel is a property of the pull

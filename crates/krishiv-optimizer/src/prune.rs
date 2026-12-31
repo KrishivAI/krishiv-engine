@@ -467,10 +467,7 @@ impl Rewrite<'_> {
 
 /// `node` with a new node kind, its origin kept.
 fn replace(like: &LogicalPlan, node: PlanNode) -> Arc<LogicalPlan> {
-    Arc::new(LogicalPlan {
-        node,
-        origin: like.origin,
-    })
+    Arc::new(LogicalPlan::new(node).with_origin(like.origin))
 }
 
 /// `input`, under a projection onto `need` when it outputs more.
@@ -506,13 +503,13 @@ fn narrow_as(input: &Arc<LogicalPlan>, need: &Attrs, origin: Origin) -> Arc<Logi
     if exprs.len() == out.len() {
         return Arc::clone(input);
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: Arc::clone(input),
             exprs,
-        },
-        origin,
-    })
+        })
+        .with_origin(origin),
+    )
 }
 
 /// Whether `p` holds a common-subexpression projection (an alias named

@@ -118,11 +118,10 @@ fn age(dir: &Path, dead: &str) {
         .unwrap();
     // The fourth commit is the `DELETE`.
     let commit = dir.join("_delta_log/00000000000000000003.json");
-    let stamp = (SystemTime::now() - HOUR)
+    let since_epoch = (SystemTime::now() - HOUR)
         .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    let stamp = u64::try_from(stamp).unwrap();
+        .unwrap();
+    let stamp = u64::try_from(since_epoch.as_millis()).unwrap();
     let mut tombstones = 0;
     let text: String = std::fs::read_to_string(&commit)
         .unwrap()

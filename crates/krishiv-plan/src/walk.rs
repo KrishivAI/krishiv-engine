@@ -286,6 +286,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | ExprNode::Pipe { .. }
                 | ExprNode::Collate { .. }
                 | ExprNode::StoredField { .. }
+                | ExprNode::WithMetadata { .. }
                 | ExprNode::MultiAlias { .. } => false,
                 ExprNode::Cast { mode, .. } => match mode {
                     CastMode::Default => false,
@@ -625,6 +626,7 @@ impl Teardown {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }
