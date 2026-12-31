@@ -104,6 +104,38 @@ fn a_legacy_writers_ingest_mark_moves_and_fences() {
     }
 }
 
+/// A table whose transactions expire takes no ingest mark, on either path: neither of a new stream
+/// nor of one that has written, since a checkpoint may drop the mark and keep the rows.
+#[test]
+fn a_table_whose_marks_expire_takes_no_ingest_stream() {
+    let env = Env::new();
+    env.commit(&env.snapshot(), marked("w1", None, 10, "a.parquet"))
+        .unwrap();
+    let latest = env.latest() + 1;
+    let mut m = metadata_partitioned_by(&["p", "n", "d", "ts"]);
+    m["metaData"]["configuration"]["delta.setTransactionRetentionDuration"] =
+        json!("interval 7 days");
+    env.write_commit(
+        latest,
+        &[json!({"commitInfo": {"operation": "SET TBLPROPERTIES"}}), m],
+    );
+    let s = env.snapshot();
+    for limits in [fast(), own()] {
+        for expected in [None, Some(10)] {
+            let staged = marked("w2", expected, 25, "b.parquet");
+            let (c, text) = class(env.commit_with(&s, staged, limits));
+            assert_eq!(c, ErrorClass::KrishivIngestMarkExpires, "{text}");
+            assert!(
+                text.contains("delta.setTransactionRetentionDuration"),
+                "{text}"
+            );
+            assert_eq!(env.latest(), latest, "no commit was made");
+        }
+    }
+    // A write without a mark is taken.
+    env.commit(&s, append("plain")).unwrap();
+}
+
 /// P3: a CHECK constraint in use refuses the write before anything is sent.
 #[test]
 fn a_gated_feature_in_use_writes_no_commit_file() {

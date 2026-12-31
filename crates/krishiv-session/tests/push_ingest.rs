@@ -404,6 +404,45 @@ fn a_changed_table_ends_the_open_stream_and_a_new_one_goes_on() {
     assert_eq!(ids(&s), [1, 3]);
 }
 
+/// A checkpoint can drop the offset of such a table and keep the rows, so a client that lost the
+/// first answer would send them again.
+#[test]
+fn a_table_whose_offsets_expire_takes_no_stream_until_the_property_is_gone() {
+    let (s, _dir) = table();
+    let run = async |sql: &str| s.sql(sql).await.unwrap().collect().await.unwrap();
+    let target = |stream: &str| PushTarget {
+        catalog: None,
+        schema: None,
+        table: "t".to_owned(),
+        stream: stream.to_owned(),
+    };
+    block_on(async {
+        let mut old = open(&s, "a").await;
+        append(&mut old, vec![1], 1).await.unwrap();
+        run("ALTER TABLE t SET TBLPROPERTIES \
+             ('delta.setTransactionRetentionDuration' = 'interval 7 days')")
+        .await;
+        append(&mut old, vec![2], 2).await.unwrap_err();
+        drop(old);
+        for (stream, start) in [
+            ("a", PushStart::New),
+            ("a", PushStart::Resume),
+            ("b", PushStart::New),
+        ] {
+            let refused = s.open_push(target(stream), schema(), start).await;
+            let error = refused.err().unwrap();
+            let class = error.error_class();
+            assert_eq!(class, ErrorClass::KrishivIngestMarkExpires, "{error}");
+        }
+        run("ALTER TABLE t UNSET TBLPROPERTIES ('delta.setTransactionRetentionDuration')").await;
+        let again = s.open_push(target("a"), schema(), PushStart::Resume).await;
+        let mut again = again.unwrap();
+        assert_eq!(again.committed(), Some(1));
+        append(&mut again, vec![3], 2).await.unwrap();
+    });
+    assert_eq!(ids(&s), [1, 3]);
+}
+
 #[test]
 fn an_offset_below_zero_is_refused() {
     let (s, _dir) = table();

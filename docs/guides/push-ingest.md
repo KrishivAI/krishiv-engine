@@ -54,6 +54,10 @@ first connection is not tried again: `open_stream` raises at once.
 Pass `resume=True` once the stream has written to the table. If the table then has no offset for the stream, for example
 because it was dropped and made again, the open fails with `KRISHIV_INGEST_MARK_LOST` instead of starting over.
 
+A Delta table with the property `delta.setTransactionRetentionDuration` takes no stream
+(`KRISHIV_INGEST_MARK_EXPIRES`): a checkpoint could drop the offset of a quiet stream and keep its rows, and the rows
+would then be sent twice. After you remove the property, open a stream that has written before with `resume=True`.
+
 ## Stream ids
 
 A stream id is 1 to 64 letters, digits, `_` or `-`. One program at a time uses it. When a second program opens the same
@@ -87,6 +91,7 @@ the error class:
 | Class | Meaning |
 |---|---|
 | `KRISHIV_INGEST_FENCED` | Another program uses the stream id. |
+| `KRISHIV_INGEST_MARK_EXPIRES` | The Delta table has the property `delta.setTransactionRetentionDuration`, which can drop the stream's offset. |
 | `KRISHIV_INGEST_MARK_LOST` | `resume=True`, but the table has no offset of the stream. |
 | `KRISHIV_INGEST_UNSUPPORTED_TABLE` | The table is a view, is in a catalog that only reads, or has a format other than Delta or Iceberg. |
 | `KRISHIV_INGEST_STREAM_ID` | The stream id is not valid. |

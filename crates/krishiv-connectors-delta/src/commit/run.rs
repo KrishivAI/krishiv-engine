@@ -17,7 +17,7 @@ use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
     DeltaLogFileNotFound, DeltaMaxCommitRetriesExceeded, ErrorClass, InternalError,
-    KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
+    KrishivDeltaCommitStateUnknown, KrishivError, KrishivIngestMarkExpires, OperationCanceled,
 };
 
 use super::actions;
@@ -35,6 +35,7 @@ use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write, table_operation};
+use crate::mv::RETENTION as TXN_RETENTION;
 use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
@@ -486,12 +487,25 @@ async fn check_ingest_mark(
 }
 
 /// The offset `snapshot` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `KRISHIV_INGEST_MARK_EXPIRES` when the table's transactions expire. A checkpoint of any engine
+/// may then have dropped the mark and kept its rows, so `None` would not mean that the stream has
+/// written nothing. Both an open and every commit attempt read the mark here.
 pub(crate) async fn held_ingest_mark(
     engine: &DeltaEngine,
     snapshot: &SnapshotRef,
     stream: &str,
     table: &str,
 ) -> Result<Option<i64>, KrishivError> {
+    let metadata = snapshot.table_configuration().metadata();
+    if metadata.configuration().contains_key(TXN_RETENTION) {
+        return Err(KrishivIngestMarkExpires {
+            table_name: table.to_owned(),
+            property: TXN_RETENTION.to_owned(),
+        }
+        .into());
+    }
     let (s, app, table) = (
         Arc::clone(snapshot),
         super::ingest_app_id(stream),
