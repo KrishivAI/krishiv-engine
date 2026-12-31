@@ -1,0 +1,12 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 5, [n#18 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 5, [n#18 DESC NULLS LAST]
+      +- Project [WatchID#0, UserID#1, count(1)#4611686018427387904 AS n#18, sum(IsDownload#16)#4611686018427387905 AS sum(IsDownload)#19]
+         +- HashAggregate keys=[WatchID#0, UserID#1], functions=[count(1), sum(IsDownload#16)]
+            +- Exchange hashpartitioning(WatchID#0, UserID#1)
+               +- PartialHashAggregate keys=[WatchID#0, UserID#1], functions=[count(1), sum(IsDownload#16)]
+                  +- Scan spark_catalog.default.hits [WatchID#0, UserID#1, IsDownload#16]
