@@ -476,6 +476,11 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// The top-level columns an `UPDATE` must not assign, such as the ones a row is found by. Default: none.
+    fn fixed_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.
     ///

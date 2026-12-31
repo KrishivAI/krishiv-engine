@@ -80,6 +80,13 @@ impl StateStore {
                 ),
             }
             .into()),
+            ObjectScheme::Hdfs => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "streaming state under {}: the hdfs scheme cannot hold streaming state",
+                    url.display
+                ),
+            }
+            .into()),
         }
     }
 
