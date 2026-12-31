@@ -1,14 +1,12 @@
 name: Main push
 
-# CI split (owner 2026-12-10, tier D): each push to main builds the full wheel matrix (wheels.yml, every platform),
-# the binaries and the image, and runs the publish dry run; nightly.yml runs them too. The wheel matrix and the dry
-# run run on neither a pull request nor the merge queue. CodeQL (codeql.yml) and CodSpeed (codspeed.yml) are the other tier-D workflows.
+# By hand only (owner 2026-12-31): the full wheel matrix (wheels.yml, every platform), the binaries, the image, the npm
+# packages and the publish dry run of one ref. nightly.yml runs all five every night. A run per push to main held many
+# runners and was mostly cancelled by the next merge.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
-# Only the newest commit of main matters: a newer push cancels a run still going.
+# Only the newest commit of a ref matters: a newer run cancels one still going.
 concurrency:
   group: main-push-${{ github.ref }}
   cancel-in-progress: true
@@ -42,7 +40,7 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: .github/scripts/publish-dry-run.sh
 
-  # Off pull requests and the merge queue unless build files changed (their own path filter); nightly.yml runs both too.
+  # Off pull requests and the merge queue unless build files changed (their own path filter); nightly.yml runs both.
   binaries:
     permissions:
       contents: read
