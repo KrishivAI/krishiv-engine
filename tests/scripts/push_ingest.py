@@ -91,7 +91,7 @@ class Server:
 
     def sql(self, *statements: str) -> list[tuple]:
         """Runs the statements in one session and returns the rows of the last."""
-        import adbc_driver_flightsql.dbapi as flight_sql  # ty: ignore[unresolved-import]  # the script's own uv env
+        import adbc_driver_flightsql.dbapi as flight_sql  # the script's own uv env
 
         kwargs = {
             "adbc.flight.sql.rpc.with_cookie_middleware": "true",
