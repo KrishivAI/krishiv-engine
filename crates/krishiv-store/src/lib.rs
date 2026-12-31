@@ -43,6 +43,7 @@ mod policy;
 mod refreshing;
 mod scope;
 mod settings;
+pub mod signer_calls;
 mod stores;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
