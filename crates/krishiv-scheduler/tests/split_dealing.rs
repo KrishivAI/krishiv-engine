@@ -258,7 +258,7 @@ impl Fixture {
 
     /// The ids one task reads of `plan`, in stream order.
     fn task(&self, plan: &PhysicalPlan, spec: &TaskSpec) -> Vec<i32> {
-        ids(&self.task_rows(plan, spec, self.query()))
+        ids(&self.task_rows(plan, spec, &self.query()))
     }
 
     /// The result of one task of `plan` as `query`, in stream order.
@@ -266,12 +266,12 @@ impl Fixture {
         &self,
         plan: &PhysicalPlan,
         spec: &TaskSpec,
-        query: Arc<QueryContext>,
+        query: &Arc<QueryContext>,
     ) -> Vec<RecordBatch> {
         let node = instantiate_task(plan, &self.worker, spec).unwrap();
         let runner = QueryRunner::new(Arc::clone(&self.executor) as _);
         self.rt.block_on(async {
-            let stream = runner.execute(node, Arc::clone(&query)).await.unwrap();
+            let stream = runner.execute(node, Arc::clone(query)).await.unwrap();
             let batches: Vec<_> = stream.map(|b| b.unwrap().into_parts().0).collect().await;
             query.finished().await;
             batches

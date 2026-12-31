@@ -25,6 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `morsel.rs` cursor + finalize countdown
 - `testing.rs` test operators
 - `numbering.rs` the partition index each operator of a `UNION ALL` group sees
+- `task_partitions.rs` `TaskPartitions`: that index in the whole stage, different in every task; `physical/instantiate/partitions.rs` the nodes that keep the task's own
 - `output_spill.rs` spill hook of finished breaker output
 - `cohort.rs` `reserve_in_cohort`: a request the pool refuses waits while another member of a query cohort holds memory it frees on its own
 - `loom_model.rs`

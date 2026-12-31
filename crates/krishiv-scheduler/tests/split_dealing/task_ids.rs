@@ -71,7 +71,7 @@ impl Fixture {
 
     /// What one task of `plan` returns.
     fn one(&self, plan: &PhysicalPlan, spec: &TaskSpec) -> Vec<String> {
-        values(&self.task_rows(plan, spec, self.query()))
+        values(&self.task_rows(plan, spec, &self.query()))
     }
 }
 
@@ -126,7 +126,7 @@ fn a_task_of_one_partition_draws_as_sparks_task_does() {
     let ids = f.plan("SELECT spark_partition_id(), monotonically_increasing_id() FROM t");
     let mut read = 0;
     for (task, spec) in (0_i64..).zip(f.specs(&ids, 8)) {
-        let batches = f.task_rows(&ids, &spec, f.query());
+        let batches = f.task_rows(&ids, &spec, &f.query());
         let column =
             |i: usize| -> Vec<String> { batches.iter().flat_map(|b| texts(b.column(i))).collect() };
         let rows = column(0).len();
