@@ -2010,6 +2010,7 @@ fn release_publishing_is_manual_and_gated() {
     // (release 0.4, `raft-log-one`). krishiv-connectors-jdbc and krishiv-format-vortex are listed
     // because krishiv-session depends on them (#1630, V5). krishiv-connectors-kafka is listed because the
     // krishiv crate depends on it (owner 2026-12-30). krishiv-ext-wasm, krishiv-ext-js and the guest
+    // library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner 2026-12-29).
     // krishiv-ext-package is listed because krishiv-session depends on it (#1667).
     assert_eq!(listed.len(), 42, "the release publishes 42 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
