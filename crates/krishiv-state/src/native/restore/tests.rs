@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use bytes::Bytes;
+use krishiv_common::checksum::crc32c;
 use krishiv_types::stream::QueryId;
 use proptest::prelude::*;
 
@@ -183,6 +184,17 @@ async fn snapshots_that_do_not_fit_are_refused() {
     ));
     let opened = try_open(&next, &ns(1), 2, 0..4, &SLOTS, (1, &sealed)).await;
     assert!(opened.is_err());
+
+    // One that is whole, of the same length.
+    let mut bytes = files.read(&at.name, 0..at.length).await.unwrap().to_vec();
+    let body = bytes.len() - 4;
+    let crc = crc32c(&bytes[..body]);
+    bytes[body..].copy_from_slice(&crc.to_le_bytes());
+    files.delete(&at.name).await.unwrap();
+    files.create(&at.name, vec![bytes.into()]).await.unwrap();
+    let other = next.verify(&sealed[0], VerifyDepth::Structure).await;
+    let why = format!("{:?}", other.unwrap_err());
+    assert!(why.contains("that the snapshot names"), "{why}");
 }
 
 /// Verified once for all handles of a start, and again when the next start asks.

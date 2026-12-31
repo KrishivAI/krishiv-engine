@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What one checkpoint costs in our shared store: every handle commits, then one `seal`, over an in-memory object store
-//! with the soak's S3-like delays. Nothing is merged.
+//! with the soak's S3-like delays. Merges run beside it.
 //!
 //! `cargo bench -p krishiv-state --features native --bench state_seal -- [--handles N] [--epochs N] [--rows N]
-//! [--row-bytes N] [--latency SCALE]`. The rows are per handle and epoch.
+//! [--row-bytes N] [--latency SCALE] [--every MS]`. The rows are per handle and epoch. An epoch starts `--every` milliseconds
+//! after the one before, or at once when that took longer; 0, the default, leaves no time for merges in between.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
 #![expect(clippy::print_stdout, reason = "the summary")]
@@ -46,6 +47,7 @@ struct Options {
     rows: u64,
     row_bytes: usize,
     latency: f64,
+    every: Duration,
 }
 
 fn options() -> Options {
@@ -55,6 +57,7 @@ fn options() -> Options {
         rows: 20,
         row_bytes: 200,
         latency: 1.0,
+        every: Duration::ZERO,
     };
     let mut args = std::env::args().skip(1).filter(|a| a != "--bench");
     while let Some(flag) = args.next() {
@@ -68,6 +71,7 @@ fn options() -> Options {
             "--rows" => o.rows = value.parse().unwrap_or_else(|_| bad()),
             "--row-bytes" => o.row_bytes = value.parse().unwrap_or_else(|_| bad()),
             "--latency" => o.latency = value.parse().unwrap_or_else(|_| bad()),
+            "--every" => o.every = Duration::from_millis(value.parse().unwrap_or_else(|_| bad())),
             _ => panic!("unknown flag {flag}"),
         }
     }
@@ -128,7 +132,8 @@ async fn main() {
         Path::from("bench"),
     ));
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let backend = NativeBackend::new(files, pool, NativeOptions::default());
+    let backend =
+        NativeBackend::new(files, pool, NativeOptions::default()).unwrap_or_else(|e| panic!("{e}"));
 
     let mut handles = Vec::new();
     for i in 0..o.handles {
@@ -150,7 +155,10 @@ async fn main() {
     let mut slowest = Duration::ZERO;
     let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
     let mut before = counters.counts();
+    let mut next = Instant::now();
     for e in 1..=WARM_UP + o.epochs {
+        tokio::time::sleep(next.saturating_duration_since(Instant::now())).await;
+        next = Instant::now() + o.every;
         if e == WARM_UP + 1 {
             before = counters.counts();
         }
@@ -174,8 +182,8 @@ async fn main() {
     }
     let wrote = counters.counts().since(&before);
     println!(
-        "{} handles, {} rows of {} B each per epoch, {} epochs, delays x{}",
-        o.handles, o.rows, o.row_bytes, o.epochs, o.latency
+        "{} handles, {} rows of {} B each per epoch, {} epochs every {:?}, delays x{}",
+        o.handles, o.rows, o.row_bytes, o.epochs, o.every, o.latency
     );
     for (name, h) in [("commit", &commits), ("commit + seal", &total)] {
         let (p50, p99) = (h.quantile_ms(0.5), h.quantile_ms(0.99));

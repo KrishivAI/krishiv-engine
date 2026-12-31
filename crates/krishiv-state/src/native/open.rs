@@ -14,6 +14,7 @@ use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_types::stream::EpochId;
 use uuid::Uuid;
 
+use super::budget::Budget as ReadBudget;
 use super::buffer::Found;
 use super::cache::Cache;
 use super::data::Data;
@@ -79,6 +80,9 @@ pub struct NativeBackend {
     pool: Arc<dyn MemoryPool>,
     options: NativeOptions,
     new_uuid: Arc<dyn Fn() -> Uuid + Send + Sync>,
+    /// The size of the waiting writes that counts as full, if not the one of the options.
+    #[cfg(feature = "test-store")]
+    full_at: Option<usize>,
     /// The store of the newest generation, made by its first open.
     store: Mutex<Option<Arc<Shared>>>,
 }
@@ -94,18 +98,24 @@ impl fmt::Debug for NativeBackend {
 
 impl NativeBackend {
     /// A backend that keeps its state in `files` and its memory in `pool`.
-    #[must_use]
+    ///
+    /// # Errors
+    /// The pool has not the memory that reads and merges need at least.
     pub fn new(
         files: Arc<dyn StateFiles>,
         pool: Arc<dyn MemoryPool>,
         options: NativeOptions,
-    ) -> Self {
+    ) -> Result<Self> {
         let cache = Arc::new(Cache::new(Arc::clone(&pool), options.cache_bytes));
         let limits = OutputLimits::default();
-        let data = Arc::new(Data::new(Arc::clone(&files), cache, limits));
+        let data = Arc::new(Data::new(
+            Arc::clone(&files),
+            ReadBudget::new(cache)?,
+            limits,
+        ));
         let uses = Arc::<InUse>::default();
         let loads = Loads::new(Arc::clone(&files), Arc::clone(&pool), Arc::clone(&uses));
-        Self {
+        Ok(Self {
             files,
             data,
             loads: Arc::new(loads),
@@ -114,14 +124,24 @@ impl NativeBackend {
             pool,
             options,
             new_uuid: Arc::new(Uuid::new_v4),
+            #[cfg(feature = "test-store")]
+            full_at: None,
             store: Mutex::new(None),
-        }
+        })
     }
 
     /// Takes the ids of new stores from `new_uuid` (deterministic simulation). An id must never repeat under one root.
     #[must_use]
-    pub fn with_store_ids(mut self, new_uuid: Arc<dyn Fn() -> Uuid + Send + Sync>) -> Self {
-        self.new_uuid = new_uuid;
+    pub fn with_store_ids(mut self, ids: impl Fn() -> u128 + Send + Sync + 'static) -> Self {
+        self.new_uuid = Arc::new(move || Uuid::from_u128(ids()));
+        self
+    }
+
+    /// Lets `bytes` of waiting writes count as a full buffer, so that a test spills without many rows.
+    #[cfg(feature = "test-store")]
+    #[must_use]
+    pub fn with_full_buffer_at(mut self, bytes: usize) -> Self {
+        self.full_at = Some(bytes);
         self
     }
 
@@ -160,6 +180,9 @@ impl NativeBackend {
         let mut base = reservation("state store write buffer");
         base.try_grow(bytes)?;
         let excess = reservation("state store write buffer excess");
+        let limit = bytes - BUILD_BYTES;
+        #[cfg(feature = "test-store")]
+        let limit = self.full_at.unwrap_or(limit);
         let dir = StoreDir {
             generation,
             uuid: (self.new_uuid)(),
@@ -169,7 +192,7 @@ impl NativeBackend {
             dir,
             Arc::clone(&self.files),
             Arc::<Data>::clone(&self.data),
-            Budget::new(bytes - BUILD_BYTES, base, excess),
+            Budget::new(limit, base, excess),
             Arc::clone(&self.uses),
         ));
         self.uses.add_store(&new);
@@ -203,12 +226,13 @@ impl NativeBackend {
         if let Err(why) = check_sources(groups, from.epoch, &sources) {
             return fail(&why);
         }
-        let live: Arc<[_]> = Arc::from(slots.live());
+        // The rows of a retired slot can be read until the first commit, whose cuts then hide them.
+        let every: Arc<[_]> = slots.all().collect();
         let parts = (named.iter())
             .map(|(s, at)| (s, at, overlap(groups, &s.groups)))
             .filter(|(_, _, groups)| !groups.is_empty())
             .map(|(s, at, groups)| {
-                let slots = Arc::clone(&live);
+                let slots = Arc::clone(&every);
                 async move {
                     let loaded = self.loads.get(at).await.map_err(read_err)?;
                     if loaded.query != ns.query || loaded.version.epoch != s.epoch {
@@ -312,8 +336,17 @@ impl StateBackend for NativeBackend {
             };
             let epoch = restored.as_ref().map(|r| r.epoch);
             let shared = self.store(ns, generation, |s| s.outdated(ns, &groups, slots, epoch))?;
-            let record = shared.add(ns, groups, slots, restored)?;
-            Ok(Box::new(NativeHandle { shared, record }) as Box<dyn StateHandle>)
+            let record = shared.add(ns, groups.clone(), slots, restored)?;
+            let handle = NativeHandle { shared, record };
+            if epoch.is_some() {
+                // Reads see them only once they are committed.
+                handle.write(None, 0, |b| {
+                    for (from, to) in slots.retired_ranges(groups) {
+                        b.delete_range(&from, &to);
+                    }
+                });
+            }
+            Ok(Box::new(handle) as Box<dyn StateHandle>)
         }
         .boxed()
     }
@@ -456,9 +489,9 @@ impl NativeHandle {
         Ok(out)
     }
 
-    /// The parts of `[from, to)` in the live slots of this handle's key groups, in key order.
+    /// The parts of `[from, to)` in the slots of this handle's key groups, in key order.
     fn pieces(&self, from: Bytes, to: Bytes) -> impl Iterator<Item = Range<Bytes>> + use<> {
-        let mut slots = self.record.slots.live().to_vec();
+        let mut slots: Vec<_> = self.record.slots.all().collect();
         slots.sort_unstable();
         let first = crate::key::key_group_of(&from).map_or(0, |g| u32::from(g.get()));
         let last = crate::key::key_group_of(&to).map_or(KEY_GROUPS, |g| u32::from(g.get()) + 1);

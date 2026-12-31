@@ -365,6 +365,12 @@ impl Manifest {
         Ok(Bytes::from(out))
     }
 
+    /// What tells the encoded manifest `bytes` from others of its length: the checksum it ends with, over all before it.
+    /// One over all of `bytes` would be the same for every manifest of a length.
+    pub(crate) fn checksum(bytes: &[u8]) -> u32 {
+        crc32c(&bytes[..bytes.len().saturating_sub(CRC_BYTES)])
+    }
+
     /// Reads the object `name`, whose bytes are `bytes`.
     ///
     /// # Errors

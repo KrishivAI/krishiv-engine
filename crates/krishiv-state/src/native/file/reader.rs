@@ -6,10 +6,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use krishiv_common::checksum::crc32c_append;
 
-use super::block::Block;
+use super::block::{Block, MAX_COMPRESSED_BODY};
 use super::index::{CutsAt, Index};
-use super::{Footer, FormatError, HEADER_BYTES, TAIL_BYTES, check_header, cuts, filter};
+use super::wire::{add_crc, crc_of};
+use super::{Footer, FormatError, HEADER_BYTES, Sums, TAIL_BYTES, check_header, cuts, filter};
 use crate::backend::internal;
 use crate::key::StateSlot;
 use crate::native::files::{StateFiles, StoreError};
@@ -63,6 +65,9 @@ impl DataFile {
         if crc != entry.footer_crc {
             return Err(damaged("its footer is not the one the manifest names"));
         }
+        if footer.name != entry.name {
+            return Err(damaged(&format!("it was written as {}", footer.name)));
+        }
         let same = footer.rows == entry.rows
             && footer.cuts == entry.cuts
             && footer.largest_block == entry.largest_block
@@ -79,6 +84,9 @@ impl DataFile {
                 .ok_or_else(|| damaged("its index lies outside of it"))?,
             None => read(files, &entry.name, index_range).await?,
         };
+        if crc_of(&framed) != footer.sums.index {
+            return Err(damaged("its index is not the one of its footer"));
+        }
         let index = Index::decode(&framed, index_at).map_err(|e| e.of(&entry.name))?;
         if index.blocks.is_empty() != (footer.rows == 0) {
             return Err(damaged("its row count does not match its blocks"));
@@ -129,8 +137,16 @@ impl DataFile {
         self.index.block_of(key)
     }
 
-    /// The blocks that may have keys of `[from, to)`.
-    pub(crate) fn blocks_in(&self, from: &[u8], to: &[u8]) -> Range<usize> {
+    /// The memory that walking the rows takes, about: a block as stored and decoded (each less than twice the block
+    /// size, except for a large row) and copies of its longest key.
+    pub(crate) fn walk_bytes(&self) -> usize {
+        // A key above the block size makes its row a block, whose first key it is.
+        let longest = self.index.blocks.iter().map(|b| b.first_key.len()).max();
+        (64 << 10) + 3 * longest.unwrap_or_default()
+    }
+
+    /// The blocks that may have keys of `[from, to)`, or of all from `from` on.
+    pub(crate) fn blocks_in(&self, from: &[u8], to: Option<&[u8]>) -> Range<usize> {
         self.index.blocks_in(from, to)
     }
 
@@ -179,6 +195,16 @@ impl DataFile {
         Ok(block)
     }
 
+    /// Block `n`, which is a large row, to be read on its own.
+    pub(crate) fn large_row(&self, n: usize) -> Option<LargeRow> {
+        let block = self.index.blocks.get(n).filter(|b| b.large)?;
+        Some(LargeRow {
+            file: Arc::clone(&self.name),
+            at: block.at.clone(),
+            largest: self.footer.largest_block,
+        })
+    }
+
     /// Checks the stored bytes of a filter part.
     pub(crate) fn filter(&self, stored: &Bytes) -> Result<Filter, StoreError> {
         let bits = filter::open(stored).map_err(|e| e.of(&self.name))?.len();
@@ -209,21 +235,42 @@ impl DataFile {
         let damaged = |why: &str| of(FormatError::damaged("the file", why));
         let header = read(files, &self.name, 0..HEADER_BYTES as u64).await?;
         check_header(&header, &self.footer).map_err(of)?;
+        let mut rows_sum = Sum {
+            at: HEADER_BYTES as u64,
+            sum: 0,
+        };
 
         // Filter parts and blocks each lie in order, but not next to each other.
-        let ahead = |to| Ahead::new(files, &self.name, to);
-        let (mut blocks, mut filters) = (ahead(self.footer.index.0), ahead(self.footer.index.0));
+        let (index_at, index_len) = self.footer.index;
+        let end = index_at.saturating_add(index_len.into());
+        let rows_end = self
+            .index
+            .blocks
+            .last()
+            .map_or(HEADER_BYTES as u64, |b| b.at.end);
+        let mut side_sum = Sum {
+            at: rows_end,
+            sum: 0,
+        };
+        let mut blocks = Ahead::new(files, &self.name, rows_end);
+        let mut filters = Ahead::new(files, &self.name, end);
         let (mut rows, mut deletes) = (0u64, 0u64);
         let mut last: Vec<u8> = Vec::new();
         let mut open_filter: Option<(Range<u64>, Filter)> = None;
         for (n, at) in self.index.blocks.iter().enumerate() {
-            let block = self.block(n, &blocks.read(at.at.clone()).await?)?;
+            let stored = blocks.read(at.at.clone()).await?;
+            rows_sum.add(&at.at, &stored).map_err(of)?;
+            let block = self.block(n, &stored)?;
             let part_at = self
                 .filter_at(n)
                 .ok_or_else(|| damaged("a block has no filter part"))?;
             let filter = match open_filter.take() {
                 Some((at, filter)) if at == part_at => filter,
-                _ => self.filter(&filters.read(part_at.clone()).await?)?,
+                _ => {
+                    let stored = filters.read(part_at.clone()).await?;
+                    side_sum.add(&part_at, &stored).map_err(of)?;
+                    self.filter(&stored)?
+                }
             };
             let mut cursor = block.cursor();
             while let Some((key, value)) = cursor.advance().map_err(of)? {
@@ -243,6 +290,7 @@ impl DataFile {
         let mut cuts = 0;
         for piece in &self.index.cuts {
             let stored = filters.read(piece.at.clone()).await?;
+            side_sum.add(&piece.at, &stored).map_err(of)?;
             for cut in self.cuts(entry, &stored)? {
                 let inside = (piece.slots.0..=piece.slots.1).contains(&cut.slot)
                     && piece.groups.start <= cut.groups.start
@@ -253,6 +301,27 @@ impl DataFile {
                 cuts += 1;
             }
         }
+        // The index too: what `open` decoded may have come from the cache.
+        let index_end = end.saturating_sub(4);
+        let (mut at, mut index_sum) = (index_at, 0);
+        while at < index_end {
+            let piece = at..index_end.min(at.saturating_add(AHEAD_BYTES));
+            index_sum = crc32c_append(index_sum, &filters.read(piece.clone()).await?);
+            at = piece.end;
+        }
+        let whole = crc_of(&filters.read(index_end..end).await?) == index_sum
+            && rows_sum.at == rows_end
+            && side_sum.at == index_at;
+        let sums = Sums {
+            blocks: rows_sum.sum,
+            sides: side_sum.sum,
+            index: index_sum,
+        };
+        if !whole || sums != self.footer.sums {
+            return Err(damaged(
+                "its bytes are not those its footer was written for",
+            ));
+        }
         let same = rows == self.footer.rows
             && deletes == self.footer.deletes
             && cuts == self.footer.cuts
@@ -261,6 +330,48 @@ impl DataFile {
             Ok(())
         } else {
             Err(damaged("its rows or cuts differ from its footer or index"))
+        }
+    }
+}
+
+/// Where a row larger than a block is. It does not keep the file open.
+#[derive(Debug, Clone)]
+pub(crate) struct LargeRow {
+    pub(crate) file: Arc<str>,
+    pub(crate) at: Range<u64>,
+    largest: u32,
+}
+
+impl LargeRow {
+    /// The memory that reading it takes: the stored bytes, and the decoded ones if they may be compressed.
+    pub(crate) fn bytes(&self) -> usize {
+        let of = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let stored = of(self.at.end.saturating_sub(self.at.start));
+        let decoded = of(self.largest.into()).min(MAX_COMPRESSED_BODY);
+        if stored > MAX_COMPRESSED_BODY {
+            stored
+        } else {
+            stored + decoded
+        }
+    }
+
+    /// Checks and decodes the stored bytes of the row.
+    pub(crate) fn open(&self, stored: &Bytes) -> Result<Block, StoreError> {
+        Block::open(stored, self.largest).map_err(|e| e.of(&self.file))
+    }
+
+    /// The value in `block`, `None` for a delete mark. The row must be its only one and have `key`.
+    pub(crate) fn value(&self, block: &Block, key: &[u8]) -> Result<Option<Bytes>, StoreError> {
+        let of = |e: FormatError| e.of(&self.file);
+        let mut cursor = block.cursor();
+        let value = cursor.advance().map_err(of)?;
+        let value = value.filter(|(found, _)| *found == key).map(|(_, v)| v);
+        match (value, cursor.advance().map_err(of)?) {
+            (Some(value), None) => Ok(value),
+            _ => {
+                let why = "it is not the one row the index says";
+                Err(of(FormatError::damaged("a block", why)))
+            }
         }
     }
 }
@@ -278,6 +389,29 @@ impl Filter {
     /// The memory the part takes.
     pub(crate) const fn bytes(&self) -> usize {
         self.0.len()
+    }
+}
+
+/// One of the [`Sums`], over parts that follow each other without a gap.
+#[derive(Debug)]
+struct Sum {
+    /// Where the next part starts.
+    at: u64,
+    sum: u32,
+}
+
+impl Sum {
+    /// Adds the part at `range`. Its own checksum is checked where it is decoded.
+    fn add(&mut self, range: &Range<u64>, stored: &[u8]) -> Result<(), FormatError> {
+        if range.start != self.at {
+            return Err(FormatError::damaged(
+                "the index",
+                "it leaves out a part of the file",
+            ));
+        }
+        self.at = range.end;
+        self.sum = add_crc(self.sum, stored);
+        Ok(())
     }
 }
 
@@ -377,8 +511,8 @@ mod tests {
     fn sample(rows: u32, value: usize) -> (MemFiles, FileEntry) {
         let mut writer = FileWriter::new();
         for i in 0..rows {
-            let value = vec![i.to_le_bytes()[0]; value];
-            let value = (i % 7 != 0).then_some(&value[..]);
+            let value = Bytes::from(vec![i.to_le_bytes()[0]; value]);
+            let value = (i % 7 != 0).then_some(&value);
             writer.add_row(&key(i), value).unwrap();
         }
         writer.add_cut(&cut(CutStamp::OfFile { part: 3 }));
@@ -386,14 +520,47 @@ mod tests {
             epoch: EpochId(1),
             part: 9,
         })));
-        let built = writer.finish().unwrap();
+        let built = writer.finish(Arc::from("f")).unwrap();
         let at = Stamp {
             epoch: EpochId(40),
             part: 3,
         };
         let files = MemFiles::default();
         files.put("f", Bytes::from(built.chunks.concat()));
-        (files, built.entry(Arc::from("f"), at, 0))
+        (files, built.entry(at, 0))
+    }
+
+    /// Such an index is intact, and its offsets fit too.
+    #[test]
+    fn a_file_with_the_index_of_another_does_not_open() {
+        let build = |user: &[u8]| {
+            let key = encode_key(KeyGroup::new(1).unwrap(), StateSlot(2), user);
+            let mut writer = FileWriter::new();
+            writer
+                .add_row(&key, Some(&Bytes::from_static(b"v")))
+                .unwrap();
+            let built = writer.finish(Arc::from("f")).unwrap();
+            let at = Stamp {
+                epoch: EpochId(1),
+                part: 0,
+            };
+            (built.chunks.concat(), built.entry(at, 0))
+        };
+        let ((mut bytes, mut entry), (other, _)) = (build(b"a"), build(b"b"));
+        entry.last.bytes = Bytes::from_static(&[0xFF; 4]);
+        let files = MemFiles::default();
+        files.put("f", Bytes::from(bytes.clone()));
+        let (at, len) = block_on(DataFile::open(&files, &entry))
+            .unwrap()
+            .footer
+            .index;
+        let from = usize::try_from(at).unwrap();
+        let index = from..from + usize::try_from(len).unwrap();
+        assert_ne!(bytes[index.clone()], other[index.clone()]);
+        bytes[index.clone()].copy_from_slice(&other[index]);
+        files.put("f", Bytes::from(bytes));
+        let refused = block_on(DataFile::open(&files, &entry)).unwrap_err();
+        assert!(refused.to_string().contains("index is not the one"));
     }
 
     fn check(files: &MemFiles, entry: &FileEntry) -> Result<(), StoreError> {

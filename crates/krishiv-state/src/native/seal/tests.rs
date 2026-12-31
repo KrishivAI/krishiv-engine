@@ -38,7 +38,7 @@ pub(in crate::native) fn setup() -> (NativeBackend, Arc<dyn StateFiles>) {
 /// The backend of a new process over `files`.
 pub(in crate::native) fn process(files: &Arc<dyn StateFiles>) -> NativeBackend {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    NativeBackend::new(Arc::clone(files), pool, NativeOptions::default())
+    NativeBackend::new(Arc::clone(files), pool, NativeOptions::default()).unwrap()
 }
 
 pub(in crate::native) async fn open(
@@ -114,7 +114,7 @@ async fn one_manifest_holds_all_handles_and_reads_stay_the_same() {
         panic!("{named:?}")
     };
     let bytes = files.read(&m.name, 0..m.length).await.unwrap();
-    assert_eq!(crc32c(&bytes), m.crc);
+    assert_eq!(Manifest::checksum(&bytes), m.crc);
     let manifest = Manifest::decode(&m.name, &bytes).unwrap();
     assert_eq!((manifest.epoch, manifest.files.len()), (EpochId(1), 1));
 

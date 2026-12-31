@@ -87,6 +87,57 @@ fn a_whole_slot_takes_in_its_older_ranges_beside_the_next_slot() {
 }
 
 #[test]
+fn an_empty_or_reversed_range_deletes_nothing() {
+    let mut buffer = OpenBuffer::default();
+    buffer.write(key(1, 1, b"a"), Some(b("v")));
+    buffer.write(key(1, 2, b"a"), Some(b("v")));
+    let slot = |n| slot_start(KeyGroup::new(1).unwrap(), StateSlot(n));
+    buffer.delete_range(&slot(2), &slot(1));
+    buffer.delete_range(&key(1, 1, b"b"), &key(1, 1, b"a"));
+    buffer.delete_range(&key(1, 1, b"a"), &key(1, 1, b"a"));
+    let run = buffer.take();
+    assert_eq!((run.rows.len(), run.cuts(AT).len()), (2, 0));
+}
+
+#[test]
+fn the_end_of_a_range_is_never_longer_than_a_key() {
+    let user = MAX_KEY_BYTES - KEY_HEAD_BYTES;
+    // The end is `x`, 0xFF as far as a key goes, and 20 MiB more. The longest key below it goes, `y` stays.
+    let mut long = vec![u8::MAX; 20 << 20];
+    long[0] = b'x';
+    let mut last = vec![u8::MAX; user];
+    last[0] = b'x';
+    let mut buffer = OpenBuffer::default();
+    for k in [&b"a"[..], &last, b"y"] {
+        buffer.write(key(1, 1, k), Some(b("v")));
+    }
+    buffer.delete_range(&key(1, 1, b"a"), &key(1, 1, &long));
+    let run = buffer.take();
+    assert_eq!(run.rows, [(key(1, 1, b"y"), Some(b("v")))]);
+    assert_eq!(run.cuts(AT)[0].to, Some(b("y")));
+
+    // The last byte that a key can have counts, those after it do not.
+    let mut long = vec![b'k'; user + 1];
+    long[user] = 0;
+    let mut buffer = OpenBuffer::default();
+    buffer.write(key(1, 1, &long[..user]), Some(b("below")));
+    let mut above = long[..user].to_vec();
+    above[user - 1] += 1;
+    buffer.write(key(1, 1, &above), Some(b("above")));
+    buffer.delete_range(&key(1, 1, b"a"), &key(1, 1, &long));
+    let run = buffer.take();
+    assert_eq!(run.rows, [(key(1, 1, &above), Some(b("above")))]);
+    assert_eq!(run.cuts(AT)[0].to, Some(Bytes::from(above)));
+
+    // Nothing but 0xFF: to the end of the slot, also of the last one.
+    for slot in [1, u16::MAX] {
+        let mut buffer = OpenBuffer::default();
+        buffer.delete_range(&key(1, slot, b"a"), &key(1, slot, &vec![u8::MAX; user + 1]));
+        assert_eq!(buffer.take().cuts(AT)[0].to, None);
+    }
+}
+
+#[test]
 fn cuts_join_only_with_equal_bounds_and_age() {
     let cut = |groups, to: &'static str, part| Cut {
         slot: StateSlot(1),

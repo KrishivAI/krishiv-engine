@@ -5,7 +5,7 @@
 //! ```text
 //! version u8, kind u8, query u128, operator u32, key groups start u32 and end u32, epoch u64, then
 //!   kind 0 (provisional): uuid of the store, number of the handle u64
-//!   kind 1 (sealed): length u64 and crc32c u32 of the manifest, its name (the rest)
+//!   kind 1 (sealed): length u64 of the manifest, crc32c u32 of all of it before its own checksum, its name (the rest)
 //! ```
 //!
 //! Integers are big-endian. Operator and key groups are here again because the snapshot's own checksum does not cover

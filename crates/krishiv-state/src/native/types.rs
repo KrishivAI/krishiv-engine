@@ -292,9 +292,11 @@ pub trait DataFiles: Send + Sync + fmt::Debug {
     /// The merge `version` needs most, if any, without a file named in `busy` (inputs of running merges).
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob>;
 
-    /// Runs `job`. The entries have the stamp of the newest input **with rows**; their valid part is [`Valid::All`].
-    /// Cuts of the inputs that are still needed are written as [`CutStamp::Fixed`] with their own age. The inputs stay:
-    /// the next seal takes them out of the version, and release deletes them.
+    /// Runs `job`. The entries have the stamp of the newest input **with rows**. Their valid part is what
+    /// counts in any input, slot by slot, and [`Valid::All`] only if an input has that or none has rows. Cuts of the
+    /// inputs that are still needed are written as [`CutStamp::Fixed`] with their own age. The inputs stay: the next
+    /// seal takes them out of the version, and release deletes them. Without memory for the merge the inputs
+    /// themselves come back a level higher, under their names, which release must then keep.
     fn merge(
         &self,
         job: MergeJob,

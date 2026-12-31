@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use super::types::{Cut, CutStamp, Row, Stamp};
-use crate::key::{KEY_HEAD_BYTES, key_group_of, slot_end, slot_of};
+use crate::key::{KEY_HEAD_BYTES, MAX_KEY_BYTES, key_group_of, slot_end, slot_of};
 
 /// What a row costs in memory beside its bytes: two `Bytes` and its share of a tree node.
 const ROW_OVERHEAD: usize = 96;
@@ -22,6 +22,28 @@ fn row_bytes(key: &Bytes, value: Option<&Bytes>) -> usize {
 
 fn range_bytes(from: &Bytes, to: &Bytes) -> usize {
     RANGE_OVERHEAD + from.len() + to.len()
+}
+
+/// The end `to` of a range, in at most [`MAX_KEY_BYTES`]: a longer one gives way to the shortest that no key lies
+/// between, since no key is longer.
+fn short_end(to: &[u8]) -> Bytes {
+    let Some((head, user)) = (to.get(..MAX_KEY_BYTES))
+        .filter(|_| to.len() > MAX_KEY_BYTES)
+        .and_then(|cut| cut.split_at_checked(KEY_HEAD_BYTES))
+    else {
+        return Bytes::copy_from_slice(to);
+    };
+    match user.iter().rposition(|b| *b != u8::MAX) {
+        Some(last) => {
+            let kept = user.iter().take(last + 1).enumerate();
+            let next = kept.map(|(i, b)| if i == last { b.saturating_add(1) } else { *b });
+            head.iter().copied().chain(next).collect()
+        }
+        None => match key_group_of(to).zip(slot_of(to)) {
+            Some((group, slot)) => slot_end(group, slot),
+            None => Bytes::copy_from_slice(to),
+        },
+    }
 }
 
 /// The writes since the last commit or spill. Each key is there once. A range delete drops the rows that came before
@@ -59,7 +81,7 @@ impl OpenBuffer {
         if from >= to {
             return;
         }
-        let mut joined = (Bytes::copy_from_slice(from), Bytes::copy_from_slice(to));
+        let mut joined = (Bytes::copy_from_slice(from), short_end(to));
         let gone: usize = (self.rows)
             .extract_if(joined.0.clone()..joined.1.clone(), |_, _| true)
             .map(|(k, v)| row_bytes(&k, v.as_ref()))

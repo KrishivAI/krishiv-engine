@@ -17,6 +17,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use tokio::sync::watch;
 
 use super::buffer::{OpenBuffer, Run, cuts_of};
+use super::compact::Merges;
 use super::files::StateFiles;
 use super::handle::{self, Target};
 use super::manifest::{MAX_FILES, StoreDir};
@@ -356,10 +357,9 @@ pub(crate) struct Restored {
 impl Record {
     /// Whether a handle of `ns` over `groups` with `slots` would share keys or its place with this one.
     fn meets(&self, ns: &StateNamespace, groups: &Range<u32>, slots: &StateSlots) -> bool {
-        let live = self.slots.live();
         self.groups.start < groups.end
             && groups.start < self.groups.end
-            && (self.ns == *ns || slots.live().iter().any(|s| live.contains(s)))
+            && (self.ns == *ns || slots.all().any(|s| self.slots.all().any(|o| o == s)))
     }
 }
 
@@ -384,6 +384,7 @@ pub(crate) struct Inner {
     pub(crate) manifests: Vec<Kept>,
     /// How far the open handles have released.
     pub(crate) released: Released,
+    pub(crate) merges: Merges,
 }
 
 impl Inner {
@@ -447,7 +448,7 @@ pub(crate) struct Shared {
     /// One task at a time deletes them; `clean` asks it for another round.
     pub(crate) cleaning: tokio::sync::Mutex<()>,
     pub(crate) clean: AtomicBool,
-    /// Goes up when a seal or a spill ends or the store breaks.
+    /// Goes up when a seal, a spill or a merge ends or the store breaks.
     changed: watch::Sender<u64>,
 }
 
@@ -491,6 +492,7 @@ impl Shared {
                 sealed: None,
                 manifests: Vec::new(),
                 released: Released::default(),
+                merges: Merges::default(),
             }),
             doomed: Doomed::default(),
             cleaning: tokio::sync::Mutex::new(()),
@@ -526,7 +528,12 @@ impl Shared {
         first
     }
 
-    /// Wakes the commits that wait for a seal or a spill.
+    /// Sees every [`Shared::announce`] from now on.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// Wakes the commits that wait for a seal or a spill, and the seals that wait for a merge.
     pub(crate) fn announce(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -558,7 +565,7 @@ impl Shared {
             && (inner.regions.iter()).any(|(taken, g)| {
                 g.start < groups.end
                     && groups.start < g.end
-                    && slots.live().iter().any(|s| taken.contains(s))
+                    && slots.all().any(|s| taken.contains(&s))
             });
         met || from.is_some_and(|from| inner.sealed > Some(from))
     }
@@ -586,7 +593,7 @@ impl Shared {
                     "state {ns:?} key groups {groups:?}: {:?} has key groups {:?} open with slots {:?}",
                     other.ns,
                     other.groups,
-                    other.slots.live()
+                    other.slots.all().collect::<Vec<_>>()
                 )));
             }
         }
@@ -713,6 +720,10 @@ impl Shared {
         self.budget.release(before - state.unsealed_bytes());
         if state.layers.is_empty() && state.sealed.is_none() {
             inner.records.remove(&record.id);
+        }
+        drop(state);
+        if inner.records.values().all(|r| lock(&r.state).closed) {
+            inner.merges.stop();
         }
     }
 

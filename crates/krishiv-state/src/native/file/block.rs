@@ -26,7 +26,7 @@ const LZ4: u8 = 1;
 const TRAILER_BYTES: usize = 9;
 /// A larger body (one large row) stays plain: compressing and decoding it would each need a second
 /// buffer of its size, which the memory of a merge does not have.
-const MAX_COMPRESSED_BODY: usize = 1 << 20;
+pub(super) const MAX_COMPRESSED_BODY: usize = 1 << 20;
 
 /// Collects the sorted rows of one block.
 #[derive(Debug, Default)]
@@ -99,6 +99,29 @@ impl BlockBuilder {
         put_crc(&mut stored);
         Ok((stored, body_len))
     }
+}
+
+/// The stored bytes around `value` in a plain block with this one row, and the length of its body. They are the same
+/// as those of a [`BlockBuilder`], but the value need not be copied.
+pub(super) fn around(key: &[u8], value: &[u8]) -> Result<(Vec<u8>, Vec<u8>, u32), FormatError> {
+    let mut before = Vec::with_capacity(key.len() + 32);
+    put_len(&mut before, 0);
+    put_len(&mut before, key.len());
+    put_len(&mut before, value.len() + 1);
+    before.extend_from_slice(key);
+    // One restart, at 0, and their number.
+    let mut behind = Vec::with_capacity(8 + TRAILER_BYTES);
+    behind.extend_from_slice(&0u32.to_le_bytes());
+    behind.extend_from_slice(&1u32.to_le_bytes());
+    let body = u32::try_from(before.len() + value.len() + behind.len())
+        .map_err(|_| FormatError::TooLarge("a block of 4 GiB".into()))?;
+    behind.push(PLAIN);
+    behind.extend_from_slice(&body.to_le_bytes());
+    let crc = [&before[..], value, &behind[..]]
+        .into_iter()
+        .fold(0, krishiv_common::checksum::crc32c_append);
+    behind.extend_from_slice(&crc.to_le_bytes());
+    Ok((before, behind, body))
 }
 
 /// A decoded block.
@@ -330,6 +353,19 @@ mod tests {
                 (format!("key-{:06}", i * 2).into_bytes(), value)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_large_row_is_stored_the_same_without_a_copy() {
+        for len in [MAX_COMPRESSED_BODY, MAX_COMPRESSED_BODY + 77] {
+            let value = vec![7; len];
+            let mut builder = BlockBuilder::default();
+            builder.add(b"the key", Some(&value)).unwrap();
+            let (stored, body) = builder.finish().unwrap();
+            let (before, behind, len) = around(b"the key", &value).unwrap();
+            assert!([before, value, behind].concat() == stored);
+            assert_eq!(len, body);
+        }
     }
 
     #[test]

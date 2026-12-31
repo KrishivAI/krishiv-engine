@@ -83,6 +83,7 @@ fn native() -> NativeBackend {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     let files = PlainFiles::new(store, Path::from("q1"));
     NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The backends under test, by name.

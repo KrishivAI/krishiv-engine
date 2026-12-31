@@ -56,6 +56,12 @@ impl StateSlots {
         &self.retired
     }
 
+    /// The live and the retired slots.
+    #[cfg(feature = "native")]
+    pub(crate) fn all(&self) -> impl Iterator<Item = StateSlot> + '_ {
+        self.live.iter().chain(&self.retired).copied()
+    }
+
     /// Refuses a slot named twice: two states would share their keys, or an open would delete a
     /// live state's rows.
     pub(crate) fn check(&self, ns: &StateNamespace) -> Result<()> {

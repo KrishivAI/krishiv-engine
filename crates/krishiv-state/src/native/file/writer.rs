@@ -7,10 +7,13 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::block::BlockBuilder;
+use super::block::{self, BlockBuilder, MAX_COMPRESSED_BODY};
 use super::cuts::CutsBuilder;
 use super::index::{BlockAt, CutsAt, FilterAt, Index};
-use super::{CURRENT_VERSION, Footer, FormatError, KNOWN_FEATURES, filter, header};
+use super::wire::{add_crc, crc_of};
+use super::{
+    CURRENT_VERSION, Footer, FormatError, KNOWN_FEATURES, MAX_NAME_BYTES, Sums, filter, header,
+};
 use crate::key::{KEY_HEAD_BYTES, StateSlot, slot_of};
 use crate::native::types::{Cut, FileEntry, KeyEnd, MAX_BOUND_BYTES, SlotBounds, Stamp, Valid};
 
@@ -33,14 +36,15 @@ struct Chunks {
 }
 
 impl Chunks {
-    fn push(&mut self, bytes: Vec<u8>) {
+    fn push(&mut self, bytes: impl Into<Bytes>) {
+        let bytes = bytes.into();
         self.len += bytes.len() as u64;
         if self.open.len() + bytes.len() > CHUNK_BYTES {
             self.end_chunk();
         }
         if bytes.len() >= CHUNK_BYTES / 4 {
             self.end_chunk();
-            self.done.push(Bytes::from(bytes));
+            self.done.push(bytes);
         } else {
             self.open.extend_from_slice(&bytes);
         }
@@ -53,7 +57,7 @@ impl Chunks {
     }
 }
 
-/// A finished file and what its entry says, without a name and an age.
+/// A finished file and what its entry says, without an age.
 #[derive(Debug)]
 pub(crate) struct BuiltFile {
     /// All bytes, in order.
@@ -67,10 +71,10 @@ pub(crate) struct BuiltFile {
 }
 
 impl BuiltFile {
-    /// The entry of the file under `name`.
-    pub(crate) fn entry(&self, name: Arc<str>, at: Stamp, level: u8) -> FileEntry {
+    /// The entry of the file.
+    pub(crate) fn entry(&self, at: Stamp, level: u8) -> FileEntry {
         FileEntry {
-            name,
+            name: Arc::clone(&self.footer.name),
             size: self.size,
             footer_crc: self.footer_crc,
             at,
@@ -92,6 +96,7 @@ impl BuiltFile {
 #[derive(Debug, Default)]
 pub(crate) struct FileWriter {
     out: Chunks,
+    sums: Sums,
     block: BlockBuilder,
     index: Index,
     /// The filter parts, which follow the last block.
@@ -103,6 +108,8 @@ pub(crate) struct FileWriter {
     cuts: CutsBuilder,
     /// Bytes of filter parts and index entries.
     side_bytes: usize,
+    /// The index entries among them.
+    index_bytes: usize,
     rows: u64,
     deletes: u64,
     largest_block: u32,
@@ -133,24 +140,30 @@ impl FileWriter {
         self.side_bytes + self.cuts.bytes() + 8 * self.hashes.len()
     }
 
+    /// The bytes of the index entries of blocks, about.
+    pub(crate) const fn index_bytes(&self) -> usize {
+        self.index_bytes
+    }
+
     /// Adds a range delete.
     pub(crate) fn add_cut(&mut self, cut: &Cut) {
         self.cuts.add(cut);
     }
 
-    /// Adds a row; its full key must be above the last one.
-    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), FormatError> {
+    /// Adds a row; its full key must be above the last one. A large value is kept as it is, not copied.
+    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&Bytes>) -> Result<(), FormatError> {
         let (Some(slot), Some(user)) = (slot_of(key), key.get(KEY_HEAD_BYTES..)) else {
             return Err(FormatError::Unsorted("a key without key group and slot"));
         };
         if self.rows > 0 && key <= &self.last_key[..] {
             return Err(FormatError::Unsorted("keys that do not ascend"));
         }
-        let row = key.len() + value.map_or(0, <[u8]>::len);
+        let row = key.len() + value.map_or(0, Bytes::len);
         if !self.block.is_empty() && self.block.body_bytes() + row > BLOCK_BYTES {
             self.end_block()?;
         }
         if self.block.is_empty() {
+            self.index_bytes += key.len() + INDEX_ENTRY_BYTES;
             self.side_bytes += key.len() + INDEX_ENTRY_BYTES;
             self.index.blocks.push(BlockAt {
                 first_key: Bytes::copy_from_slice(key),
@@ -158,8 +171,19 @@ impl FileWriter {
                 at: 0..0,
             });
         }
-        self.block.add(key, value)?;
         self.hashes.push(filter::key_hash(key));
+        match value.filter(|v| v.len() > MAX_COMPRESSED_BODY) {
+            Some(value) => {
+                let (before, behind, body) = block::around(key, value)?;
+                let from = self.out.len;
+                self.out.push(before);
+                self.out.push(value.clone());
+                self.sums.blocks = add_crc(self.sums.blocks, &behind);
+                self.out.push(behind);
+                self.block_added(from, body);
+            }
+            None => self.block.add(key, value.map(|v| &v[..]))?,
+        }
         self.rows += 1;
         self.deletes += u64::from(value.is_none());
         self.last_key.clear();
@@ -173,17 +197,23 @@ impl FileWriter {
 
     fn end_block(&mut self) -> Result<(), FormatError> {
         let (stored, body) = self.block.finish()?;
+        let from = self.out.len;
+        self.sums.blocks = add_crc(self.sums.blocks, &stored);
+        self.out.push(stored);
+        self.block_added(from, body);
+        Ok(())
+    }
+
+    /// Notes the block that starts at `from` and is the last of `out`.
+    fn block_added(&mut self, from: u64, body: u32) {
         self.largest_block = self.largest_block.max(body);
         self.filter_rows_bytes += body as usize;
-        let from = self.out.len;
-        self.out.push(stored);
         if let Some(block) = self.index.blocks.last_mut() {
             block.at = from..self.out.len;
         }
         if self.filter_rows_bytes >= FILTER_ROWS_BYTES {
             self.end_filter();
         }
-        Ok(())
     }
 
     fn end_filter(&mut self) {
@@ -195,8 +225,14 @@ impl FileWriter {
         self.hashes.clear();
     }
 
-    /// The finished file.
-    pub(crate) fn finish(mut self) -> Result<BuiltFile, FormatError> {
+    /// The finished file, which holds `name` and can only be used under it.
+    pub(crate) fn finish(mut self, name: Arc<str>) -> Result<BuiltFile, FormatError> {
+        if name.len() > MAX_NAME_BYTES {
+            return Err(FormatError::TooLarge(format!(
+                "a name of {} bytes",
+                name.len()
+            )));
+        }
         if !self.block.is_empty() {
             self.end_block()?;
         }
@@ -206,6 +242,7 @@ impl FileWriter {
         self.index.last_key = Bytes::copy_from_slice(&self.last_key);
         for (first_block, part) in std::mem::take(&mut self.filters) {
             let from = self.out.len;
+            self.sums.sides = add_crc(self.sums.sides, &part);
             self.out.push(part);
             self.index.filters.push(FilterAt {
                 first_block,
@@ -215,6 +252,7 @@ impl FileWriter {
         let cuts = self.cuts.cuts();
         for piece in std::mem::take(&mut self.cuts).finish() {
             let from = self.out.len;
+            self.sums.sides = add_crc(self.sums.sides, &piece.stored);
             self.out.push(piece.stored);
             self.index.cuts.push(CutsAt {
                 at: from..self.out.len,
@@ -226,8 +264,11 @@ impl FileWriter {
         let index = self.index.encode();
         let index_len = u32::try_from(index.len())
             .map_err(|_| FormatError::TooLarge("an index of 4 GiB".into()))?;
+        self.sums.index = crc_of(&index);
         self.out.push(index);
         let footer = Footer {
+            name,
+            sums: self.sums,
             index: (index_at, index_len),
             rows: self.rows,
             deletes: self.deletes,
@@ -333,6 +374,25 @@ mod tests {
         (footer, crc, index)
     }
 
+    /// Rows this large are not compressed, so both files have the same layout.
+    #[test]
+    fn files_of_one_layout_have_the_same_sums_only_with_the_same_bytes() {
+        let sums = |byte: u8, user: &[u8]| {
+            let mut writer = FileWriter::new();
+            let value = Bytes::from(vec![byte; 2 << 20]);
+            writer.add_row(&key(1, 1, user), Some(&value)).unwrap();
+            let built = writer.finish(Arc::from("a")).unwrap();
+            (built.size, built.footer.sums)
+        };
+        let ((size, a), (same_size, b)) = (sums(7, b"k"), sums(8, b"k"));
+        assert_eq!((size, a), sums(7, b"k"));
+        assert_eq!((size, a.sides, a.index), (same_size, b.sides, b.index));
+        assert_ne!(a.blocks, b.blocks);
+        let (same_size, c) = sums(7, b"l");
+        assert_eq!(size, same_size);
+        assert!(a.blocks != c.blocks && a.sides != c.sides && a.index != c.index);
+    }
+
     #[test]
     fn a_file_holds_its_rows_filters_cuts_and_bounds() {
         let mut writer = FileWriter::new();
@@ -351,7 +411,7 @@ mod tests {
         // One row far above the size of a block.
         rows.push((key(5, 1, b"big"), Some(Bytes::from(vec![9u8; 3 << 20]))));
         for (k, v) in &rows {
-            writer.add_row(k, v.as_deref()).unwrap();
+            writer.add_row(k, v.as_ref()).unwrap();
         }
         let cut = Cut {
             slot: StateSlot(2),
@@ -361,9 +421,9 @@ mod tests {
             at: CutStamp::OfFile { part: 4 },
         };
         writer.add_cut(&cut);
-        let built = writer.finish().unwrap();
+        let built = writer.finish(Arc::from("a")).unwrap();
         let file = whole(&built);
-        let entry = built.entry(Arc::from("a"), at(), 0);
+        let entry = built.entry(at(), 0);
         let (footer, crc, index) = parts(&file);
         assert_eq!((entry.size, entry.footer_crc), (file.len() as u64, crc));
         assert_eq!((entry.rows, entry.cuts), (rows.len() as u64, 1));
@@ -411,8 +471,8 @@ mod tests {
             at: CutStamp::OfFile { part: 0 },
         });
         assert!(!writer.is_empty());
-        let built = writer.finish().unwrap();
-        let entry = built.entry(Arc::from("cuts"), at(), 0);
+        let built = writer.finish(Arc::from("cuts")).unwrap();
+        let entry = built.entry(at(), 0);
         assert_eq!((entry.rows, entry.cuts), (0, 1));
         assert!(entry.first.is_empty() && entry.last.bytes.is_empty() && !entry.last.open);
         assert!(parts(&whole(&built)).2.blocks.is_empty());
@@ -420,7 +480,7 @@ mod tests {
         let mut writer = FileWriter::new();
         let long = key(3, 1, &[5; 900]);
         writer.add_row(&long, None).unwrap();
-        let entry = writer.finish().unwrap().entry(Arc::from("l"), at(), 0);
+        let entry = writer.finish(Arc::from("l")).unwrap().entry(at(), 0);
         assert!(entry.first.len() == MAX_BOUND_BYTES && entry.last.open);
         assert!(entry.may_hold(&long) && !entry.may_hold(&key(3, 1, &[6])));
     }
@@ -446,7 +506,7 @@ mod tests {
                 .add_row(&key(0, slot, &slot.to_be_bytes()), None)
                 .unwrap();
         }
-        let entry = writer.finish().unwrap().entry(Arc::from("s"), at(), 0);
+        let entry = writer.finish(Arc::from("s")).unwrap().entry(at(), 0);
         assert!(entry.slots.len() <= MAX_SLOT_BOUNDS);
         for slot in 0..200u16 {
             let b = entry

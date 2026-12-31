@@ -186,13 +186,15 @@ impl Index {
             .checked_sub(1)
     }
 
-    /// The blocks that may hold keys of `[from, to)`.
-    pub(super) fn blocks_in(&self, from: &[u8], to: &[u8]) -> Range<usize> {
-        if from >= to || from > &self.last_key[..] {
+    /// The blocks that may hold keys of `[from, to)`, or of all from `from` on.
+    pub(super) fn blocks_in(&self, from: &[u8], to: Option<&[u8]>) -> Range<usize> {
+        if to.is_some_and(|to| from >= to) || from > &self.last_key[..] {
             return 0..0;
         }
         let first = self.blocks.partition_point(|b| b.first_key <= from);
-        let end = self.blocks.partition_point(|b| b.first_key < to);
+        let end = to.map_or(self.blocks.len(), |to| {
+            self.blocks.partition_point(|b| b.first_key < to)
+        });
         first.saturating_sub(1).min(end)..end
     }
 
@@ -289,7 +291,7 @@ mod tests {
             ("b", "a", 0..0),
         ] {
             assert_eq!(
-                index.blocks_in(from.as_bytes(), to.as_bytes()),
+                index.blocks_in(from.as_bytes(), Some(to.as_bytes())),
                 blocks,
                 "{from}..{to}"
             );

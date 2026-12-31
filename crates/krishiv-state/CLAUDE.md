@@ -50,10 +50,22 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
   reader, blocks, filter and index; `output.rs`: rows to files of a limited size; `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
-  and merges; `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge; `cuts.rs`: which
+  and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
+  two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
+  `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge, which without memory gives its
+  inputs back a level higher, under their names; `cuts.rs`: which
   rows the range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so
-  the cuts of a file are cached without it. `verify.rs`: the check of all files before a start, and `Pins`, the files in
+  the cuts of a file are cached without it. Its footer holds its own name and a sum of the checksums of all its parts: a file in the
+  place of another is damage. `verify.rs`: the check of all files before a start, and `Pins`, the files in
   use, which nobody may delete. `model.rs`: all of it against a `BTreeMap`, with late merges and rescales.
+  The commit side: `open.rs` `NativeBackend`; `shared.rs` `Shared`, the one store of a query and process: its handles, their
+  waiting epochs, the version of the last seal, and when a new store must take its place; `buffer.rs`: the rows of open and
+  waiting epochs; `spill.rs`: the largest buffer to files once the budget is half used; `handle.rs`: snapshot handle bytes, provisional
+  or sealed; `seal.rs`: one epoch of all handles to data files and one manifest (a failed or cancelled seal breaks the
+  store); `manifest.rs`: its format; `version.rs`: which cuts and files a version still needs; `compact.rs`: when merges
+  run, and how the next seal takes their result; `restore.rs`: exact restart, rescale, also in the process that still has
+  the store open; `release.rs`: deletes manifests and files that no retained epoch needs; `sweep.rs`: what dead stores left.
+  Only a seal changes the version, and only a merge drops a file that holds cuts.
 - `store.rs`: `StateStore`, the object store a durable backend may write to (a directory always gets fsync; any other
   store must come from the store registry for a remote scheme).
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.

@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use futures::future::try_join_all;
-use krishiv_common::checksum::crc32c;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_types::stream::{EpochId, QueryId};
@@ -84,7 +83,7 @@ impl Loads {
             ));
         }
         let bytes = self.files.read(&at.name, 0..size).await?;
-        if crc32c(&bytes) != at.crc {
+        if Manifest::checksum(&bytes) != at.crc {
             return Err(damaged(
                 at,
                 "its checksum is not the one that the snapshot names",

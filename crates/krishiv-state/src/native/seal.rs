@@ -7,10 +7,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use krishiv_common::checksum::crc32c;
 use krishiv_types::stream::EpochId;
 
 use super::buffer::{Run, cuts_of, merge_runs};
+use super::compact;
 use super::files::StoreError;
 use super::handle::{self, ManifestRef, Target};
 use super::manifest::Manifest;
@@ -53,7 +53,7 @@ struct Picked {
 
 /// Seals `epoch`; see [`StateBackend::seal`](crate::StateBackend::seal).
 pub(crate) async fn seal(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     epoch: EpochId,
     snapshots: &[StateSnapshot],
 ) -> Result<Vec<StateSnapshot>> {
@@ -64,12 +64,13 @@ pub(crate) async fn seal(
 }
 
 async fn run(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     epoch: EpochId,
     snapshots: &[StateSnapshot],
 ) -> Result<Vec<StateSnapshot>> {
     let _one = shared.sealing.lock().await;
     shared.check()?;
+    compact::wait_for_room(shared).await?;
     let picked = {
         // A spill that is under way swaps its runs first, and the next one sees what this seal has taken.
         let _no_spill = shared.spilling.lock().await;
@@ -104,7 +105,20 @@ async fn run(
         return Ok(same);
     }
 
-    let (cuts, block) = split_for_manifest(cuts);
+    let mut version = Version {
+        epoch,
+        files,
+        cuts: Arc::from(cuts),
+    };
+    let (merged, merging) = {
+        let mut inner = lock(&shared.inner);
+        let merged = inner.merges.take(&mut version);
+        (merged, inner.merges.inputs())
+    };
+    let Version {
+        mut files, cuts, ..
+    } = version;
+    let (cuts, block) = split_for_manifest(needed(cuts.to_vec(), &files));
     let rows = sorted_rows(runs.iter());
     if !rows.is_empty() || !block.is_empty() {
         let part = Fragment { rows, cuts: block };
@@ -114,7 +128,7 @@ async fn run(
             .map_err(|e| write_err(&format!("epoch {}", epoch.0), &e))?;
         files.extend(written.into_iter().map(Arc::new));
     }
-    files.retain(|f| !hidden(f, &cuts));
+    files.retain(|f| merging.contains(&f.name) || !hidden(f, &cuts));
     sort_files(&mut files);
     let version = shared.uses.version(Version {
         epoch,
@@ -125,6 +139,7 @@ async fn run(
     for (spill, _) in picked.taken.iter().flat_map(|t| &t.spilled) {
         spill.name(&names);
     }
+    merged.keep(&names);
     shared.count_entries(picked.base.files.len(), version.files.len())?;
     let manifest = store_manifest(shared, &version).await?;
     let sealed = (picked.listed.iter())
@@ -237,7 +252,9 @@ fn spilled_files(taken: &[Taken], epoch: EpochId) -> Result<Vec<Arc<FileEntry>>>
             Valid::All
         } else {
             // The others were closed before they committed these rows.
-            valid_part(records.iter().map(|r| (r.slots.live(), &r.groups)))
+            let slots = records.iter().map(|r| r.slots.all().collect());
+            let slots: Vec<Vec<_>> = slots.collect();
+            valid_part((slots.iter().zip(&records)).map(|(s, r)| (&s[..], &r.groups)))
         };
         files.extend(spill.files.iter().map(|f| {
             Arc::new(FileEntry {
@@ -255,8 +272,8 @@ pub(crate) fn valid_part<'a>(
     parts: impl Iterator<Item = (&'a [StateSlot], &'a Range<u32>)>,
 ) -> Valid {
     let mut slots: BTreeMap<StateSlot, Vec<Range<u32>>> = BTreeMap::new();
-    for (live, groups) in parts.filter(|(_, g)| !g.is_empty()) {
-        for slot in live {
+    for (named, groups) in parts.filter(|(_, g)| !g.is_empty()) {
+        for slot in named {
             slots.entry(*slot).or_default().push(groups.clone());
         }
     }
@@ -298,7 +315,7 @@ async fn store_manifest(shared: &Shared, version: &Version) -> Result<ManifestRe
     let manifest = ManifestRef {
         name: Arc::clone(&name),
         length: bytes.len() as u64,
-        crc: crc32c(&bytes),
+        crc: Manifest::checksum(&bytes),
     };
     let failed = |e: &StoreError| write_err(&format!("manifest of epoch {}", epoch.0), e);
     match shared.files.create(&name, vec![bytes.clone()]).await {
@@ -322,7 +339,7 @@ async fn store_manifest(shared: &Shared, version: &Version) -> Result<ManifestRe
 
 /// Makes `new` (`None` after an idle epoch) the state that reads and the next seal start from.
 fn publish(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     epoch: EpochId,
     picked: &Picked,
     new: Option<(Arc<Version>, &Vec<StateSnapshot>)>,
@@ -352,6 +369,8 @@ fn publish(
         state.rebase(&base, epoch, taken, &shared.uses);
         !state.closed || !state.layers.is_empty() || listed.contains(id)
     });
+    compact::retry(&mut inner);
+    compact::start(shared, &mut inner);
     drop(inner);
     shared.budget.release(freed);
     shared.announce();

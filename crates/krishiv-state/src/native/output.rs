@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use bytes::Bytes;
+
 use super::file::FormatError;
 use super::file::writer::FileWriter;
 use super::files::{StateFiles, StoreError};
@@ -14,8 +16,10 @@ use super::types::{Cut, FileEntry, Fragment, NextName, Stamp};
 pub(crate) struct OutputLimits {
     /// Bytes of row blocks. One larger row still gets a file.
     pub(crate) rows: u64,
-    /// Bytes of index, filter parts and cut pieces.
+    /// Bytes of index, filter parts and cut pieces. The index alone gets half, since readers hold it whole.
     pub(crate) side: usize,
+    /// For [`rows`](Self::rows) of a merge, if the pool gives it the difference.
+    pub(crate) merged_rows: u64,
 }
 
 impl Default for OutputLimits {
@@ -23,6 +27,7 @@ impl Default for OutputLimits {
         Self {
             rows: 16 << 20,
             side: 8 << 20,
+            merged_rows: 64 << 20,
         }
     }
 }
@@ -74,17 +79,29 @@ impl<'a> Outputs<'a> {
     }
 
     /// Adds a row; keys ascend.
-    pub(crate) async fn row(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), StoreError> {
-        let row = key.len() + value.map_or(0, <[u8]>::len);
-        let rows = self.writer.row_bytes();
-        let full = rows + row as u64 > self.limits.rows && !self.writer.is_empty();
-        if full || self.writer.side_bytes() >= self.limits.side {
-            self.end_file().await?;
-        }
+    pub(crate) async fn row(
+        &mut self,
+        key: &[u8],
+        value: Option<&Bytes>,
+    ) -> Result<(), StoreError> {
+        let row = key.len() + value.map_or(0, Bytes::len);
+        self.room_for(row).await?;
         self.writer
             .add_row(key, value)
             .map_err(|e: FormatError| e.of(&Arc::from("(not yet written)")))?;
         self.pause(row).await;
+        Ok(())
+    }
+
+    /// Ends the file at hand if a row of `bytes` does not go into it.
+    pub(crate) async fn room_for(&mut self, bytes: usize) -> Result<(), StoreError> {
+        let rows = self.writer.row_bytes().saturating_add(bytes as u64);
+        if (rows > self.limits.rows && !self.writer.is_empty())
+            || self.writer.side_bytes() >= self.limits.side
+            || self.writer.index_bytes() >= self.limits.side / 2
+        {
+            self.end_file().await?;
+        }
         Ok(())
     }
 
@@ -102,10 +119,10 @@ impl<'a> Outputs<'a> {
             return Ok(());
         }
         let name = (self.names)();
-        let mut built = writer.finish().map_err(|e| e.of(&name))?;
+        let mut built = writer.finish(Arc::clone(&name)).map_err(|e| e.of(&name))?;
         let chunks = std::mem::take(&mut built.chunks);
         self.files.create(&name, chunks).await?;
-        self.done.push(built.entry(name, self.at, self.level));
+        self.done.push(built.entry(self.at, self.level));
         Ok(())
     }
 
@@ -129,7 +146,7 @@ pub(crate) async fn write(
         out.cut(cut).await?;
     }
     for (key, value) in &part.rows {
-        out.row(key, value.as_deref()).await?;
+        out.row(key, value.as_ref()).await?;
     }
     out.finish().await
 }
@@ -138,7 +155,6 @@ pub(crate) async fn write(
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use bytes::Bytes;
     use futures::executor::block_on;
     use krishiv_types::stream::EpochId;
 
@@ -238,6 +254,7 @@ mod tests {
         let limits = OutputLimits {
             rows: 1 << 30,
             side: 8 << 20,
+            merged_rows: 1 << 30,
         };
         let entries = check(&part, limits).1;
         assert!(entries.len() > 3, "{}", entries.len());
@@ -262,6 +279,7 @@ mod tests {
         let limits = OutputLimits {
             rows: 1 << 20,
             side: 64 << 10,
+            merged_rows: 1 << 20,
         };
         let (files, entries) = check(&part, limits);
         assert!(entries.len() > 2);
