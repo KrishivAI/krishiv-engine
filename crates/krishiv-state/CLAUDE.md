@@ -83,6 +83,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   without `slatedb` (`--no-default-features`).
 - `benches/state_idle.rs`: memory, tasks and CPU of 200, 600 and 1,024 idle instances (sizes
   `krishiv.state.maxInstancesPerWorker`).
+- `benches/state_join.rs`: a join's three states in one instance next to one instance each: `multi_get` and commit
+  latency, objects and bytes written.
 - `wide/` (0.4 S8, design `design/0.4-S8-wide-hot-keys.md` in krishiv-internal): state for wide keys that never
   holds one key's rows in memory. `encode.rs` key layout: header `(kg)(slot)(key escaped)0x00`, row
   `(kg)(slot)(key)0x01(sort cut at 256)(seq u64 BE)`, matched marker = row key + `0x01`. `header.rs` header format v1

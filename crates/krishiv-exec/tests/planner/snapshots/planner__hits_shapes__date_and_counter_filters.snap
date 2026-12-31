@@ -1,0 +1,13 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 15, [views#18 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 15, [views#18 DESC NULLS LAST]
+      +- Project [Referer#8, count(1)#4611686018427387918 AS views#18]
+         +- HashAggregate keys=[Referer#8], functions=[count(1)]
+            +- Exchange hashpartitioning(Referer#8)
+               +- PartialHashAggregate keys=[Referer#8], functions=[count(1)]
+                  +- Project [Referer#8]
+                     +- Scan spark_catalog.default.hits [EventDate#3, CounterID#4, Referer#8, IsRefresh#15], PushedFilters: [(((CounterID#4 == 4242) and ((EventDate#3 >= 20000) and (EventDate#3 <= 20006))) and ((CAST(IsRefresh#15 AS INT) == 0) and (NOT (Referer#8 == ''))))]

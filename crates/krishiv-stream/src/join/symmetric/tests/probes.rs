@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use krishiv_state::{Restore, StateSlots, SweepReport, VerifyDepth, VerifyError};
+use krishiv_state::StateSnapshot;
+use krishiv_state::{Restore, StateNamespace, StateSlots, SweepReport, VerifyDepth, VerifyError};
 
 use super::*;
 

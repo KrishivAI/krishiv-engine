@@ -19,7 +19,7 @@ use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
-use krishiv_state::{KeyGroup, StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{KeyGroup, StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch};

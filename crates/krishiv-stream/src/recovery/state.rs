@@ -553,7 +553,7 @@ impl StateStart {
             for o in &openings {
                 match opened.next().await {
                     Some(Ok(handle)) => {
-                        state.handles.entry(o.ns.operator).or_default().push(handle)
+                        state.handles.entry(o.ns.operator).or_default().push(handle);
                     }
                     Some(Err(e)) => {
                         failed = Some(e);

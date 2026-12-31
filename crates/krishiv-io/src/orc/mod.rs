@@ -30,5 +30,5 @@ mod spark_tests;
 pub(crate) mod statistics;
 pub(crate) mod stripe;
 
-pub(crate) use format::OrcFormat;
+pub(crate) use format::{OrcFormat, OrcMetadata, read_meta};
 pub(crate) use row_selection::RowSelection;

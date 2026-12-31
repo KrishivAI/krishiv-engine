@@ -359,7 +359,7 @@ impl Query {
             initial_state_key_ordinals: if self.with_initial { vec![0] } else { vec![] },
             event_time: Some(2),
             backend: Arc::clone(&self.backend),
-            restore: restore_from(restore),
+            restore: RestoreFrom::for_tests(restore),
             restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: self.max_rows,
@@ -372,13 +372,6 @@ impl Query {
     async fn whole(&self, restore: &[StateSnapshot]) -> TaskRun {
         self.task(0..KEY_GROUPS, restore).await
     }
-}
-
-/// The restore of a checkpoint at the newest epoch of `snapshots`.
-fn restore_from(snapshots: &[StateSnapshot]) -> Option<RestoreFrom> {
-    let epoch = snapshots.iter().map(|s| s.epoch).max()?;
-    let snapshots = snapshots.to_vec();
-    Some(RestoreFrom { epoch, snapshots })
 }
 
 struct TaskRun {
@@ -1079,7 +1072,7 @@ async fn a_restore_needs_a_snapshot_that_covers_the_task() {
     let mut task = query.task(0..half, &[]).await;
     let (_, snapshots) = task.epoch(0, at_ms(1), &[]).await;
     let operator = StatefulOperator::new(StatefulOperatorSpec {
-        restore: restore_from(&snapshots),
+        restore: RestoreFrom::for_tests(&snapshots),
         ..checks_spec(&query)
     })
     .unwrap();
