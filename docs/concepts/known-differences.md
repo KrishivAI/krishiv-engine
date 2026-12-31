@@ -122,8 +122,8 @@ Every other zone the images know gave the same offsets at those instants. A Spar
 whose zone data was updated, has the newer rules too. Instants, and results in `UTC` or a fixed offset, do not depend
 on the rules.
 
-The JVM also knows 13 zone ids that are not in the IANA data, `SystemV/AST4` to `SystemV/YST9YDT`. Spark accepts
-them; Krishiv refuses them with `INVALID_TIMEZONE`.
+The JVM also knows 13 zone ids that are not in the IANA data, `SystemV/AST4` to `SystemV/YST9YDT`. Spark and
+Krishiv both accept them.
 
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
@@ -259,6 +259,27 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
+## Literal arguments that Spark's interpreter answers differently
+
+Spark folds a call with literal arguments through its interpreted path, which differs from its generated code for two
+functions. Krishiv gives the generated-code answer, the one Spark returns for the same values read from a column.
+
+- `slice(a, start, length)` with `start + length` past the `INT` range: Spark's folded literal is `[]`; Krishiv returns
+  the elements from `start` to the end.
+- `levenshtein(a, b, NULL)`: Spark's folded literal is `-1`; Krishiv returns NULL.
+
+## Results that follow 4.0 under the Spark 3.5 profile
+
+- With ANSI off, `smallint(<timestamp>)` and `tinyint(<timestamp>)` are NULL when the epoch seconds do not fit; Spark 3.5
+  wraps them (`smallint(TIMESTAMP '2024-01-02 03:04:05')` is `32037`). Spark 4.0 and later return NULL.
+- A `DECIMAL(38,0)` value outside the range of the common type, compared with a decimal such as `0.1` (`>=`, `BETWEEN`),
+  gives `false`; Spark 3.5 gives NULL with ANSI off and `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Spark 4.0 and later give `false`.
+
+## `version()` has no build hash
+
+`version()` returns the first release of the profile's line (`4.0.0` for every 4.0.x client). Spark returns the running
+release and its git hash (`4.0.5 <hash>`).
+
 ## Table constraints
 
 Krishiv refuses a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY` on every table, in `CREATE TABLE` and in
@@ -287,6 +308,10 @@ For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Kris
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+- A timestamp arithmetic overflow carries SQLSTATE `22008`; Spark 4.2.0 and 4.3.0 let a Java exception through, with
+  no error class or SQLSTATE.
+- With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
+  bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
 
 ## Spark internal errors, reproduced by class
 
@@ -600,6 +625,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## A padded Parquet `BYTE_ARRAY` decimal read as `binary`
+
+A decimal stored as a Parquet `BYTE_ARRAY` in a non-minimal form (extra leading sign bytes) and read as `binary` loses
+those padding bytes: Krishiv returns the minimal form, Spark keeps the stored bytes, and neither raises. Minimally
+encoded `BYTE_ARRAY` decimals and `FIXED_LEN_BYTE_ARRAY` decimals read as their stored bytes, as in Spark.
+
 ## `VARIANT` inputs to Python functions
 
 Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv does this for scalar Python UDFs, also the
@@ -682,12 +713,6 @@ join follows Spark's dynamic partition pruning, with these differences:
   different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
   and raises the first failing expression's, so the error class is the same and the value it names can differ. With
   the setting on, both raise the first failing variant column's error.
-
-## Temporary views whose names differ only in case
-
-With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
-both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
-answers it. Read each in its own query.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
@@ -1583,6 +1608,18 @@ from 4.1 to 4.3 for `'ſ' ILIKE 'S'` over a column (false on 4.0); Krishiv follo
 Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
+
+## `replace` and `translate` over ICU collations
+
+Both find what Spark finds, except as follows. Thai (`th`, `th_CI`, ...) is refused with `KRISHIV_UNSUPPORTED_FEATURE`:
+Spark's own search misses text there that is present. The accent-insensitive collations of Greenlandic, Lakota,
+Lingala, Northern Sami, Inari Sami and Yiddish (`kl_CI_AI`, `lkt_CI_AI`, `ln_CI_AI`, `se_CI_AI`, `smn_CI_AI`,
+`yi_CI_AI`) are refused too: Krishiv's ICU library does not know those languages' own letters and takes them for
+accented ones. Comparing, grouping and sorting in those languages follow the general Unicode order for the same reason,
+where Spark follows the language: `'ȟ' = 'h' COLLATE lkt_CI_AI` is true in Krishiv and false in Spark. In Vietnamese
+`vi_CI_AI`, Spark finds `ô` in `ơ` followed by a separate circumflex and Krishiv does not. In the languages whose search normalizes text first
+(such as `bn`, `hi` and `ta`), a letter followed by several marks in a non-standard order may be found by Spark and
+not by Krishiv.
 
 ## Comparing arrays and structs of collated strings
 

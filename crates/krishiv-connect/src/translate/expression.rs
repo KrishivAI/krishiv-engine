@@ -159,21 +159,21 @@ impl Translator<'_> {
                 return Ok(parsed);
             }
             ExprType::Alias(a) => {
-                let [name] = a.name.as_slice() else {
-                    return if a.name.is_empty() {
-                        Err(field_empty("name", "spark.connect.Expression.Alias"))
-                    } else {
-                        Err(unsupported_field(
-                            "Expression.Alias",
-                            "name",
-                            "aliases with several names",
-                        ))
-                    };
-                };
-                let value = self.required_expression(a.expr.as_deref())?;
-                ExprNode::Alias {
-                    expr: with_metadata(value, a.metadata.as_deref())?,
-                    name: name.clone(),
+                let expr = self.required_expression(a.expr.as_deref())?;
+                match a.name.as_slice() {
+                    [] => return Err(field_empty("name", "spark.connect.Expression.Alias")),
+                    [name] => ExprNode::Alias {
+                        expr: with_metadata(expr, a.metadata.as_deref())?,
+                        name: name.clone(),
+                    },
+                    // Spark refuses the field when it is set, also with empty text.
+                    _ if a.metadata.is_some() => {
+                        return Err(krishiv_common::error::ConnectInvalidPlanAliasWithMultipleIdentifiersAndMetadata {}.into());
+                    }
+                    names => ExprNode::MultiAlias {
+                        expr,
+                        names: names.to_vec(),
+                    },
                 }
             }
             ExprType::Cast(c) => {

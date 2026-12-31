@@ -130,15 +130,12 @@ impl Session {
             }
             .into());
         }
-        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(
-            operation,
-            "ALTER TABLE"
-                | "ALTER TABLE ... DROP CONSTRAINT"
-                | "COMMENT ON TABLE"
-                | "OPTIMIZE"
-                | "REORG"
-        ) {
+        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens);
+        // `ADD CONSTRAINT` lists the whole path.
+        let path = if matches!(operation, "COMMENT ON TABLE" | "OPTIMIZE" | "REORG")
+            || (operation.starts_with("ALTER TABLE")
+                && operation != super::alter_columns::ADD_CONSTRAINT)
+        {
             self.table_search_path()
         } else {
             self.search_path()

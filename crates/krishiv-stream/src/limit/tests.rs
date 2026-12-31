@@ -51,8 +51,8 @@ fn context(key_groups: Range<u32>) -> StreamTaskContext {
         writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
+        released: crate::released::ReleasedThrough::default(),
         exec: standalone_task_context().expect("a task context"),
-        released: crate::ReleasedThrough::default(),
     }
 }
 

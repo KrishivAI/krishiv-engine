@@ -95,7 +95,7 @@ A crate depends only on crates in the same or a lower layer.
 - L2 kernels, functions, io, aws
 - L3 sql, plan, optimizer
 - L4 exec, plan-codec, state, stream, sql-wasm
-- L5 shuffle, scheduler, connectors-{kafka,kinesis,pulsar,nats,redis,fluss,iceberg,delta,cdc}
+- L5 metadata, shuffle, scheduler, connectors-{kafka,kinesis,pulsar,nats,redis,fluss,iceberg,delta,cdc}
 - L6 connect, flight-sql, mcp, server, python, ui-assets
 - L7 krishiv (facade), krishiv-cli (binary `krishiv`), krishiv-cluster-operator (Kubernetes operator, own binary); test
   infrastructure krishiv-testkit (conformance harness) and krishiv-sim (deterministic simulation), both

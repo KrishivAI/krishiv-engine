@@ -1222,6 +1222,11 @@ impl ParquetDecoder {
     /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them). `None`
     /// too for a range of a chunk [`CodeStage`] holds.
     fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
+        // Asked for every range of every row group still to read, at each
+        // step: nothing is held in most scans, so look up nothing then.
+        if self.prefixes.is_empty() && !self.codes.holds_any() {
+            return Some(r);
+        }
         if self.codes.slice(&r).is_some() {
             return None;
         }
