@@ -24,7 +24,12 @@ mod plan_reasons;
 mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
+#[cfg(feature = "delta")]
+mod schedule;
 pub mod store;
+
+#[cfg(feature = "delta")]
+pub use schedule::{OwnerSessions, ViewSchedule};
 
 #[cfg(feature = "delta")]
 use std::collections::HashMap;
@@ -40,6 +45,8 @@ use store::{MemoryMvStore, MvName, MvStore};
 pub(crate) struct Mvs {
     pub(crate) store: Arc<dyn MvStore>,
     locks: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
+    /// Whether a schedule refreshes the views that have an interval.
+    scheduled: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "delta")]
@@ -48,6 +55,7 @@ impl Mvs {
         Self {
             store,
             locks: Mutex::default(),
+            scheduled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }

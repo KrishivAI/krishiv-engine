@@ -71,6 +71,8 @@ use crate::{coordinator_dir, server_telemetry, stderr_report};
 use admin::{LateMetrics, admin_router};
 
 mod gate;
+#[cfg(feature = "delta")]
+mod views;
 
 use gate::{check_confirmed_programs, compute_check, open_gate, with_open_gate};
 
@@ -820,6 +822,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    #[cfg(feature = "delta")]
+    let views_base = base.clone();
     // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
     auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
@@ -1111,6 +1115,8 @@ async fn run_listeners(
         // `/metrics` is behind the admin token: print it once.
         println!("krishiv server: admin token {token}");
     }
+    #[cfg(feature = "delta")]
+    let view_schedule = views::start(&views_base, config, authenticated, Arc::clone(&denials))?;
     // A SIGTERM during start-up may already have started a drain: do not undo its readiness.
     drainer.mark_serving_unless_draining(&ready);
     let served = connect
@@ -1130,6 +1136,10 @@ async fn run_listeners(
     if let Some((api, sweeper)) = statements {
         sweeper.abort();
         api.shutdown(grace).await;
+    }
+    #[cfg(feature = "delta")]
+    if let Some(schedule) = view_schedule {
+        schedule.stop().await;
     }
     signals.abort();
     if let Some(checker) = checker {

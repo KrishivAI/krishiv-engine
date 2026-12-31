@@ -140,6 +140,13 @@ await session.pipelines.pause({ name: "sales" });
 `session.pipelines.define` takes the SQL as text instead of files. `run` resolves when the run has ended, also when it failed (check `status`); an aborted
 `signal` cancels it.
 
+## When a dataset fails
+
+A dataset whose refresh fails fails the run. The datasets that read it, directly or through others, are left as they
+were; the rest of the run goes on, so one broken dataset does not hold back those that do not depend on it. The run
+history names the error of each failed dataset. After the cause is fixed, the next run brings the ones left out up to
+date.
+
 ## From the command line
 
 `krishiv pipeline` runs a project's SQL files on the embedded engine, as `krishiv sql` does for a query. It looks for

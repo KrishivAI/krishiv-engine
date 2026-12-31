@@ -304,7 +304,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
   `-1` when its last one is retracted.
 - `delta_scan.rs` (0.4 M1): `StreamDeltaScan`, the changes of a table between two versions as a `StreamSource`, over a
-  caller's `krishiv_exec::change_source::ChangeSource` (its units and readers); `delta_scan` builds it from the plan node. `delta_scan/tests.rs`: a table in memory.
+  caller's `krishiv_exec::change_source::ChangeSource` (its units and readers); `delta_scan` builds it from the plan node.
+  `Position` is what its offset means: a version, or (offset version 2) a part of the snapshot it starts with, which a
+  byte limit cuts between its units when `ChangeSource::snapshot_bytes` tells their sizes. A part of a snapshot is not the
+  table at any version: only state may hold it. `delta_scan/tests.rs`: a table in memory.
 - `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
   the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
   `BarrierStep` over two refreshes, and the nodes it refuses.
@@ -335,8 +338,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
   commits them with its own, in one table commit. A failure to delete old staged files is a warning.
+  `snapshot_bytes` bounds what one epoch of the first refresh reads of each table. Such a refresh runs epochs until every
+  table is read to its end; they move the state and stage rows, and one table commit writes them all. The first epoch fixes
+  the versions, and what a crash left is read on at those (`Work::FinishSnapshot`). Limit: that one commit still reads
+  all staged rows into memory, so the view's own rows are not bounded, only the changes of an epoch.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
-  holds yet, `open` while held and as a group once it is to be committed.
+  holds yet, `open` while held or inside a first snapshot, and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a
   view table in memory.
 - `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit

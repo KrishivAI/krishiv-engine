@@ -6,9 +6,12 @@
 //! business: a [`ChangeSource`] plans the range into [`ChangeUnit`]s and reads them. This module makes them a
 //! source an epoch-batched task drives as any other.
 //!
-//! There is one split, and its offset is a version. A range is read whole: a commit cannot be applied in part,
-//! so [`ReadLimit`] does not divide it. Versions are compared only for equality, because the snapshot ids of
-//! some formats are not ordered. The scan has no state: a replay plans the same offsets again, and the source
+//! There is one split, and its offset is a [`Position`]: a version, or a part of the first one read. A range of
+//! changes is read whole: a commit cannot be applied in part, so [`ReadLimit`] does not divide it. The snapshot a
+//! scan starts with holds only insertions, so a byte limit cuts it between its units when the source tells their
+//! sizes. What is read before its last part is not the table at any version, and only the state may hold it.
+//! Versions are compared only for equality, because the snapshot ids of some formats are not ordered. The scan has
+//! no state: a replay plans the same offsets again, and the source
 //! must answer with the same units and rows.
 
 use std::collections::BTreeMap;
@@ -32,6 +35,8 @@ pub(crate) mod tests;
 
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
+/// The version of the offset inside a snapshot. A build that only knows whole versions refuses it.
+const PART_VERSION: u16 = 2;
 const UNIT_VERSION: u16 = 1;
 /// Bytes of a read unit in front of the source's own descriptor: a flag for `from`, `from`, `to`, and the
 /// version of the descriptor.
@@ -89,18 +94,27 @@ impl StreamDeltaScan {
         from: SourceOffset,
         to: Option<SourceOffset>,
     ) -> Result<Vec<ReadUnit>> {
-        let from = version_of(&from)?;
+        let from = Position::of(&from)?;
         let to = match to {
-            Some(offset) => version_of(&offset)?,
-            None => Some(self.to),
+            Some(offset) => Position::of(&offset)?,
+            None => Position::At(self.to),
         };
         if from == to {
             return Ok(Vec::new());
         }
-        let Some(to) = to else {
-            return Err(internal("a delta scan cannot end before the first version"));
+        let (from, to, units) = match (from, to) {
+            (Position::At(from), Position::At(to)) => {
+                (Some(from), to, self.source.units(Some(from), to).await?)
+            }
+            (Position::Start, Position::At(to)) => (None, to, self.source.units(None, to).await?),
+            (Position::Start | Position::Part(_), Position::At(_) | Position::Part(_)) => {
+                let (to, units) = self.snapshot_part(from, to).await?;
+                (None, to, units)
+            }
+            (_, Position::Start) | (Position::At(_), Position::Part(_)) => {
+                return Err(internal("a delta scan cannot end before its start"));
+            }
         };
-        let units = self.source.units(from, to).await?;
         units
             .into_iter()
             .enumerate()
@@ -114,6 +128,71 @@ impl StreamDeltaScan {
                 })
             })
             .collect()
+    }
+
+    /// The version and the units of a snapshot between two positions, of which at least one is inside it.
+    async fn snapshot_part(
+        &self,
+        from: Position,
+        to: Position,
+    ) -> Result<(TableVersion, Vec<ChangeUnit>)> {
+        let wrong = || internal("the parts of a delta scan's snapshot do not follow each other");
+        let version = to.version().ok_or_else(wrong)?;
+        if from.version().is_some_and(|from| from != version) {
+            return Err(wrong());
+        }
+        let mut units = self.source.units(None, version).await?;
+        let at = |position: Position| match position {
+            Position::Start => Ok(0),
+            Position::At(_) => Ok(units.len()),
+            Position::Part(part) if part.of == units.len() => Ok(part.done),
+            Position::Part(part) => Err(internal(format!(
+                "the snapshot of a table at version {} has {} parts and had {} when its first ones were read",
+                version.0,
+                units.len(),
+                part.of
+            ))),
+        };
+        let (start, end) = (at(from)?, at(to)?);
+        if start > end || end > units.len() {
+            return Err(wrong());
+        }
+        units.truncate(end);
+        Ok((version, units.split_off(start)))
+    }
+
+    /// Where the next epoch ends: at the scan's version, or inside its snapshot when that has more than `limit`.
+    async fn end(&self, start: Position, limit: &ReadLimit) -> Result<Position> {
+        let (version, done) = match start {
+            Position::At(_) => return Ok(Position::At(self.to)),
+            Position::Start => (self.to, 0),
+            Position::Part(part) => (part.version, part.done),
+        };
+        let whole = Position::At(version);
+        let Some(limit) = byte_limit(limit) else {
+            return Ok(whole);
+        };
+        let Some(sizes) = self.source.snapshot_bytes(version).await? else {
+            return Ok(whole);
+        };
+        let mut bytes = 0_u64;
+        // One unit is always read, or a limit below its size would never end.
+        let more = (sizes.iter().skip(done).enumerate())
+            .take_while(|(i, size)| {
+                bytes = bytes.saturating_add(**size);
+                *i == 0 || bytes <= limit
+            })
+            .count();
+        let done = done.saturating_add(more);
+        Ok(if done >= sizes.len() {
+            whole
+        } else {
+            Position::Part(Part {
+                version,
+                done,
+                of: sizes.len(),
+            })
+        })
     }
 
     async fn open(&self, unit: ReadUnit) -> Result<Box<dyn SplitReader>> {
@@ -151,16 +230,24 @@ impl StreamSource for StreamDeltaScan {
         _split: SplitId,
         _at_query_start: bool,
     ) -> BoxFuture<'_, Result<SourceOffset>> {
-        ready(Ok(offset_of(self.from))).boxed()
+        ready(Ok(self.from.map_or(Position::Start, Position::At).offset())).boxed()
     }
 
     fn latest_offset<'a>(
         &'a self,
-        _start: &'a BTreeMap<SplitId, SourceOffset>,
-        _limit: &'a ReadLimit,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
-        let end = BTreeMap::from([(SplitId::new(SPLIT), offset_of(Some(self.to)))]);
-        ready(Ok(end)).boxed()
+        async move {
+            let split = SplitId::new(SPLIT);
+            let start = match start.get(&split) {
+                Some(offset) => Position::of(offset)?,
+                None => self.from.map_or(Position::Start, Position::At),
+            };
+            let end = self.end(start, limit).await?;
+            Ok(BTreeMap::from([(split, end.offset())]))
+        }
+        .boxed()
     }
 
     fn read_units(
@@ -226,7 +313,11 @@ impl SplitReader for DeltaReader {
     }
 
     fn position(&self) -> SourceOffset {
-        offset_of(if self.ended { Some(self.to) } else { self.from })
+        // Of the unit's range. Nobody combines the positions of a delta scan, so a part needs none of its own.
+        if self.ended {
+            return Position::At(self.to).offset();
+        }
+        self.from.map_or(Position::Start, Position::At).offset()
     }
 }
 
@@ -243,25 +334,89 @@ fn check_columns(schema: &SchemaRef, batch: &Batch) -> Result<()> {
     ))
 }
 
-/// The offset after `version`; no bytes when nothing has been read.
-fn offset_of(version: Option<TableVersion>) -> SourceOffset {
-    match version {
-        Some(TableVersion(version)) => SourceOffset::new(OFFSET_VERSION, &version.to_le_bytes()),
-        None => SourceOffset::new(OFFSET_VERSION, &[]),
+/// The most bytes `limit` lets an epoch read, when it sets any.
+fn byte_limit(limit: &ReadLimit) -> Option<u64> {
+    if limit.reads_all() {
+        return None;
+    }
+    match limit {
+        ReadLimit::MaxBytes(bytes) => Some(*bytes),
+        ReadLimit::Composite(limits) => limits.iter().filter_map(byte_limit).min(),
+        _ => None,
     }
 }
 
-/// The version a scan has read up to at `offset`.
-pub(crate) fn version_of(offset: &SourceOffset) -> Result<Option<TableVersion>> {
-    if offset.version == OFFSET_VERSION {
-        if offset.bytes.is_empty() {
-            return Ok(None);
-        }
-        if let Ok(bytes) = <[u8; 8]>::try_from(&offset.bytes[..]) {
-            return Ok(Some(TableVersion(i64::from_le_bytes(bytes))));
+/// How far a scan has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Position {
+    /// Nothing is read.
+    Start,
+    /// Some of the units of the snapshot the scan starts with.
+    Part(Part),
+    /// Everything up to and including the version.
+    At(TableVersion),
+}
+
+/// A position inside a snapshot: `done` of its `of` units are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Part {
+    version: TableVersion,
+    done: usize,
+    of: usize,
+}
+
+impl Position {
+    /// The position an offset of a delta scan stands for.
+    pub(crate) fn of(offset: &SourceOffset) -> Result<Self> {
+        let position = match offset.version {
+            OFFSET_VERSION if offset.bytes.is_empty() => Some(Self::Start),
+            OFFSET_VERSION => <[u8; 8]>::try_from(&offset.bytes[..])
+                .ok()
+                .map(|bytes| Self::At(TableVersion(i64::from_le_bytes(bytes)))),
+            PART_VERSION => part_of(&offset.bytes).map(Self::Part),
+            _ => None,
+        };
+        position.ok_or_else(|| internal("not an offset of a delta scan"))
+    }
+
+    fn offset(self) -> SourceOffset {
+        match self {
+            Self::Start => SourceOffset::new(OFFSET_VERSION, &[]),
+            Self::At(version) => SourceOffset::new(OFFSET_VERSION, &version.0.to_le_bytes()),
+            Self::Part(part) => {
+                let mut bytes = part.version.0.to_le_bytes().to_vec();
+                bytes.extend_from_slice(&(part.done as u64).to_le_bytes());
+                bytes.extend_from_slice(&(part.of as u64).to_le_bytes());
+                SourceOffset::new(PART_VERSION, &bytes)
+            }
         }
     }
-    Err(internal("not an offset of a delta scan"))
+
+    /// The version read, in whole or in part.
+    pub(crate) const fn version(self) -> Option<TableVersion> {
+        match self {
+            Self::Start => None,
+            Self::Part(part) => Some(part.version),
+            Self::At(version) => Some(version),
+        }
+    }
+
+    /// Whether the rows read are only a part of a snapshot.
+    pub(crate) const fn is_part(self) -> bool {
+        matches!(self, Self::Part(_))
+    }
+}
+
+fn part_of(bytes: &[u8]) -> Option<Part> {
+    let (version, bytes) = bytes.split_first_chunk::<8>()?;
+    let (done, bytes) = bytes.split_first_chunk::<8>()?;
+    let of = <[u8; 8]>::try_from(bytes).ok()?;
+    let part = Part {
+        version: TableVersion(i64::from_le_bytes(*version)),
+        done: usize::try_from(u64::from_le_bytes(*done)).ok()?,
+        of: usize::try_from(u64::from_le_bytes(of)).ok()?,
+    };
+    (part.done < part.of).then_some(part)
 }
 
 fn encode_unit(from: Option<TableVersion>, to: TableVersion, unit: &ChangeUnit) -> Arc<[u8]> {

@@ -23,6 +23,7 @@ Paths are relative to this crate.
 - `src/mcp_http.rs` (feature `mcp-http`) opens the `/mcp` endpoint for `krishiv server`; `src/mcp_auth.rs` `krishiv auth mcp-key init`,
   `mcp-token` (only the token on stdout) and `mcp-revoke` (admin API; the bearer goes over plain HTTP to loopback only)
 - `src/stderr_report.rs` (feature `server`) the `external` access provider's outage lines: handed to a writer thread through a bounded queue, so a stalled standard error delays no check (further lines are dropped)
+- `src/server/views.rs` (feature `delta`): starts the schedule of `REFRESH EVERY` views, or says why it does not
 - `src/server/signals.rs` (feature `server`): SIGTERM and SIGINT for the server's drain
 - `src/server/reload.rs` (feature `server`): what SIGHUP reads again (TLS files, statement API origins)
 - `src/tls_watch.rs` (feature `server`) reloads the TLS certificate, key and client CA when their files change: a look at file metadata every 10 s, then `ServerTls::reload`; files that fail to load are retried and reported once

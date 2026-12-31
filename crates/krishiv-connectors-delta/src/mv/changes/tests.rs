@@ -454,3 +454,22 @@ fn a_rewrite_without_metrics_is_unknown() {
     write_commit(&env, 3, &commit);
     assert_eq!(counts(&env, 2, 3), None);
 }
+
+/// A first refresh cuts the snapshot by them, so they must be those of the units, one for one.
+#[test]
+fn the_sizes_of_a_snapshot_are_those_of_its_units() {
+    let env = compacted();
+    let changes = changes(&env, &[]);
+    let to = changes.table.version();
+    let sizes = env.block_on(changes.snapshot_bytes(version(to))).unwrap();
+    let size = |unit: &Unit| {
+        let Unit::File { path, .. } = unit else {
+            panic!("a snapshot is read from files");
+        };
+        let mut files = changes.table.units().iter();
+        files.find(|file| file.path == *path).unwrap().size
+    };
+    let of_units: Vec<u64> = units(&env, &changes, None, to).iter().map(size).collect();
+    assert!(!of_units.is_empty() && of_units.iter().all(|size| *size > 0));
+    assert_eq!(sizes, Some(of_units));
+}

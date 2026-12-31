@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, STREAM_RECOVERY_MAX_ANCESTORS,
+    Config, ConfigEntry, ConfigValue, IVM_SNAPSHOT_BYTES_PER_EPOCH, STREAM_RECOVERY_MAX_ANCESTORS,
     STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     STREAM_RECOVERY_VERIFY_STATE,
 };
@@ -379,6 +379,9 @@ impl Session {
                 texts
             }),
             hold: false,
+            snapshot_bytes: (config.get(&IVM_SNAPSHOT_BYTES_PER_EPOCH))
+                .and_then(ConfigValue::as_size)
+                .filter(|bytes| *bytes > 0),
             parallelism: u32::try_from(executor.parallelism()).unwrap_or(u32::MAX),
             settings: state.conf.explicit_entries().into_iter().collect(),
             spark_line: state.conf.profile().line().to_owned(),

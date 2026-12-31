@@ -20,6 +20,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::{SourceGap, SourceLoss};
+use crate::delta_scan::Position;
 use crate::ivm_state::internal;
 use crate::late_rows::LateRowsAlert;
 use crate::local::LocalIo;
@@ -52,6 +53,8 @@ pub(super) struct SinkState {
     entry: SinkManifest,
     /// The rows read, by source.
     rows: BTreeMap<SourceId, u64>,
+    /// The newest manifest stands inside the first snapshot of a table, so what is held is not yet the view.
+    part: bool,
 }
 
 impl SinkState {
@@ -65,7 +68,14 @@ impl SinkState {
         Self {
             entry,
             rows: BTreeMap::new(),
+            part: false,
         }
+    }
+
+    /// Whether the held transactions are all the view ever wrote: no table commit is known, given the newest
+    /// `committed` epoch a marker names.
+    pub(super) fn never_committed(&self, committed: Option<EpochId>) -> bool {
+        committed.is_none() && self.entry.committed_through.is_none()
     }
 
     /// Whether a group was closed whose table commit is not known to be done.
@@ -96,6 +106,11 @@ impl RefreshIo {
         self.state().rows.get(&source).copied().unwrap_or_default()
     }
 
+    /// Whether the newest epoch ended inside the first snapshot of a table.
+    pub(super) fn is_part(&self) -> bool {
+        self.state().part
+    }
+
     async fn commit_group(&self, c: EpochId) -> Result<()> {
         let (committed_through, txns) = {
             let state = self.state();
@@ -123,6 +138,16 @@ impl RefreshIo {
         }
         Ok(())
     }
+}
+
+/// Whether `offsets` stand inside the first snapshot of a table.
+pub(super) fn is_part(offsets: &Offsets) -> Result<bool> {
+    for offset in offsets.values() {
+        if Position::of(offset)?.is_part() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl CheckpointWriter for RefreshIo {
@@ -158,7 +183,9 @@ impl CheckpointWriter for RefreshIo {
             }
             new.push(txn.clone());
         }
+        let part = is_part(&manifest.source_offsets)?;
         let mut state = self.state();
+        state.part = part;
         for ack in acks.iter().filter(|ack| ack.epoch == epoch) {
             if let Some(source) = self.task_sources.get(&ack.task) {
                 let rows = state.rows.entry(*source).or_default();
@@ -166,7 +193,8 @@ impl CheckpointWriter for RefreshIo {
             }
         }
         state.entry.open.append(&mut new);
-        if !self.hold {
+        // A closed group is what a refresh after a crash commits first, so a part of a snapshot closes none.
+        if !self.hold && !part {
             let txns = std::mem::take(&mut state.entry.open);
             state.entry.groups.push(SinkGroup { c: epoch, txns });
         }

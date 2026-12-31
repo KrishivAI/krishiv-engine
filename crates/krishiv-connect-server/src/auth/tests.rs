@@ -360,6 +360,32 @@ fn every_command_has_its_class() {
     }
 }
 
+/// A scheduled refresh knows its view's owner by name, not by a token and its role.
+#[test]
+fn an_owners_session_needs_a_provider_that_asks_for_no_role() {
+    let sessions = |roles_decide_data: Option<bool>| {
+        let extra = roles_decide_data.map(|roles_decide_data| super::ExtraProvider {
+            policy: Arc::new(|| Arc::new(krishiv_session::AllowAll) as Arc<_>),
+            roles_decide_data,
+        });
+        super::owner_sessions(
+            krishiv_session::Session::new().expect("session"),
+            &krishiv_common::config::Config::new(),
+            Arc::default(),
+            extra,
+        )
+        .expect("factory")
+    };
+    assert!(sessions(None).is_none());
+    assert!(sessions(Some(true)).is_none());
+    let open = sessions(Some(false)).expect("the provider decides");
+    let owner = krishiv_common::principal::Principal::new("carol", PrincipalKind::User);
+    let session = open(owner).expect("session");
+    block_on(async { session.sql("SELECT 1").await?.collect().await }).expect("allowed");
+    // The server's own objects stay with the roles.
+    block_on(super::enforce(&udf_usage(), &session)).expect_err("denied");
+}
+
 #[test]
 fn enforce_asks_the_session_policy() {
     use krishiv_session::auth::RolePolicy;

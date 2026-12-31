@@ -381,6 +381,51 @@ async fn a_failed_member_ends_the_run_and_its_readers_catch_up_in_the_next() {
     assert_eq!(jobs, [again("base"), again("other"), again("top")]);
 }
 
+/// `top` reads the failing `base` through a temporary view, `other` does not read it.
+#[tokio::test]
+async fn a_failed_member_holds_back_its_readers_and_no_other_member() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, chain()).await;
+    let recorder = Arc::new(Recorder::default());
+    recorder.fails.lock().unwrap().push("base");
+    let mut events: Vec<RunEvent> = Vec::new();
+    let refresher: Arc<dyn Refresher> = Arc::<Recorder>::clone(&recorder);
+    run_with(
+        &f.session,
+        everything(&key),
+        &mut |event| events.push(event),
+        refresher,
+    )
+    .await
+    .unwrap_err();
+    let mut jobs = recorder.take();
+    jobs.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(jobs, [first("base"), first("other")]);
+    let skipped: Vec<_> = events
+        .iter()
+        .filter(|event| event.message.contains("is not refreshed"))
+        .collect();
+    assert_eq!(skipped.len(), 1, "{events:?}");
+    let member = skipped[0].member.as_ref().unwrap();
+    assert_eq!(member.last().unwrap(), "top");
+
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.last_epoch, None, "a failed run ends no epoch");
+    let run = status.last_run.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    let mut ended: Vec<_> = run.members.iter().map(|member| member.status).collect();
+    ended.sort_by_key(|status| *status == RunStatus::Failed);
+    assert_eq!(ended, [RunStatus::Succeeded, RunStatus::Failed]);
+
+    recorder.fails.lock().unwrap().clear();
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    let mut jobs = recorder.take();
+    jobs.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(jobs, [first("base"), again("other"), first("top")]);
+}
+
 #[tokio::test]
 async fn a_changed_definition_needs_a_decision_and_a_full_refresh_is_not_repeated() {
     let f = Fixture::new().await;
