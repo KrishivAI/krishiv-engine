@@ -49,6 +49,7 @@ impl Env {
             timeout: Duration::from_secs(30),
             backoff_min: Duration::from_millis(1),
             backoff_max: Duration::from_millis(2),
+            own_commit: false,
         };
         self.mv
             .clone()

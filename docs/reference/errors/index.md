@@ -1695,6 +1695,11 @@ Krishiv raises.
 | [`DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED`](delta.md#delta_alter_table_cluster_by_on_partitioned_table_not_allowed) | `42000` |
 | [`DELTA_CANNOT_MODIFY_APPEND_ONLY`](delta.md#delta_cannot_modify_append_only) | `42809` |
 | [`DELTA_CANNOT_VACUUM_LITE`](delta.md#delta_cannot_vacuum_lite) | `55000` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA`](delta.md#delta_cannot_write_empty_schema) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_ALL_VOID_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_all_void_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_NO_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_no_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_all_void_columns) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_NO_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_no_columns) | `428GU` |
 | [`DELTA_CANNOT_WRITE_INTO_VIEW`](delta.md#delta_cannot_write_into_view) | `0A000` |
 | [`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`](delta.md#delta_cast_overflow_in_table_write) | `22003` |
 | [`DELTA_CDC_READ_NULL_RANGE_BOUNDARY`](delta.md#delta_cdc_read_null_range_boundary) | `22004` |

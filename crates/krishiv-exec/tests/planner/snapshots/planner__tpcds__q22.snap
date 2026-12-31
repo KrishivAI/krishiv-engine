@@ -1,0 +1,22 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [qoh#55 ASC NULLS FIRST, i_product_name#56 ASC NULLS FIRST, i_brand#57 ASC NULLS FIRST, i_class#58 ASC NULLS FIRST, i_category#59 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [qoh#55 ASC NULLS FIRST, i_product_name#56 ASC NULLS FIRST, i_brand#57 ASC NULLS FIRST, i_class#58 ASC NULLS FIRST, i_category#59 ASC NULLS FIRST]
+      +- Project [i_product_name#56, i_brand#57, i_class#58, i_category#59, avg(state(avg#sum#60, avg#count#61))#4611686018427387948 AS qoh#55]
+         +- HashAggregate keys=[i_product_name#56, i_brand#57, i_class#58, i_category#59, spark_grouping_id#54], functions=[avg(state(avg#sum#60, avg#count#61))]
+            +- Exchange hashpartitioning(i_product_name#56, i_brand#57, i_class#58, i_category#59, spark_grouping_id#54)
+               +- PartialHashAggregate keys=[i_product_name#56, i_brand#57, i_class#58, i_category#59, spark_grouping_id#54], functions=[avg(state(avg#sum#60, avg#count#61))]
+                  +- Expand 5 projections [i_product_name, i_brand, i_class, i_category, spark_grouping_id, avg#sum, avg#count]
+                     +- PartialHashAggregate keys=[i_brand#40, i_class#42, i_category#44, i_product_name#53], functions=[avg(inv_quantity_on_hand#3)]
+                        +- HashJoin Inner, [i_item_sk#32] = [inv_item_sk#1], RuntimeFilter #2: i_item_sk#32 -> spark_catalog.default.item.i_item_sk
+                           :- Scan spark_catalog.default.item [i_item_sk#32, i_brand#40, i_class#42, i_category#44, i_product_name#53], PushedFilters: [isnotnull(i_item_sk#32)]
+                           +- BroadcastExchange
+                              +- Project [inv_item_sk#1, inv_quantity_on_hand#3]
+                                 +- HashJoin Inner, [inv_date_sk#0] = [d_date_sk#4], RuntimeFilter #1: inv_date_sk#0 -> spark_catalog.default.inventory.inv_date_sk (bloom)
+                                    :- Scan spark_catalog.default.inventory [inv_date_sk#0, inv_item_sk#1, inv_quantity_on_hand#3], PushedFilters: [(isnotnull(inv_item_sk#1) and isnotnull(inv_date_sk#0))]
+                                    +- BroadcastExchange
+                                       +- Project [d_date_sk#4]
+                                          +- Scan spark_catalog.default.date_dim [d_date_sk#4, d_month_seq#7], PushedFilters: [((isnotnull(d_date_sk#4) and (d_month_seq#7 <= 1211)) and (d_month_seq#7 >= 1200))]
