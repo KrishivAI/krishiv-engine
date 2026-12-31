@@ -53,6 +53,7 @@ impl PhysNode {
             | Self::PythonAggregate { input, .. }
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_ref()],
+            Self::PythonStateful(s) => s.children(),
             Self::Exchange(e) => vec![e.input.as_ref()],
             Self::StreamExchange(e) => vec![e.input.as_ref()],
             Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
@@ -135,6 +136,7 @@ impl PhysNode {
             | Self::PythonAggregate { input, .. }
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_mut()],
+            Self::PythonStateful(s) => s.children_mut(),
             Self::Exchange(e) => vec![e.input.as_mut()],
             Self::StreamExchange(e) => vec![e.input.as_mut()],
             Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],

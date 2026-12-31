@@ -112,6 +112,18 @@ pub struct RelationCallSpec {
     /// arguments, partitioning and `analyze` result. `None` for every other
     /// kind.
     pub udtf: Option<crate::python_udtf::UdtfCall>,
+    /// The call of a stateful kind (eval types 208 and 211 to 214), `None` for every other: the task keeps
+    /// a state per key while it runs. With an initial state side 0 is its rows and side 1 the input's.
+    pub stateful: Option<StatefulCall>,
+}
+
+/// What a stateful Python UDF is called with, besides its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatefulCall {
+    /// The API the UDF is written for.
+    pub kind: krishiv_plan::StatefulKind,
+    /// The output mode the call names.
+    pub output_mode: krishiv_plan::analyzer::OutputMode,
 }
 
 /// The settings a Python runner reads (Spark's runner conf).

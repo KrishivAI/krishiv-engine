@@ -15,11 +15,11 @@ use krishiv_types::arrow::client_arrow_type;
 
 use super::python_eval::udf_arg_types;
 use crate::operators::ScalarExpr;
-use crate::physical::{PythonCallPlan, PythonRelationPlan, PythonUdtfPlan};
+use crate::physical::{PythonCallPlan, PythonInitialState, PythonRelationPlan, PythonUdtfPlan};
 use crate::python_eval::{ARG_NAMES_CONF, arg_names_conf};
 use crate::python_relation::{
     DEFAULT_WINDOW, InputColumn, PreparedRelationUdf, RelationCallSpec, RelationLane,
-    RelationLimits, RelationShape, RelationSink, RunnerConf,
+    RelationLimits, RelationShape, RelationSink, RunnerConf, StatefulCall,
 };
 
 /// Spark's `spark.sql.execution.arrow.maxBytesPerBatch`, read as the
@@ -52,6 +52,22 @@ impl Instantiation<'_> {
                     side: *side,
                 },
             ),
+            PhysNode::PythonStateful(s) => {
+                let keys = s.keys.clone();
+                let shape = match &s.initial_state {
+                    None => RelationShape::Grouped { keys },
+                    Some(PythonInitialState::Merged { side }) => {
+                        RelationShape::CoGrouped { keys, side: *side }
+                    }
+                    Some(PythonInitialState::Apart { .. }) => {
+                        return Err(internal(
+                            "stateful Python of a streaming query reached batch instantiation"
+                                .to_owned(),
+                        ));
+                    }
+                };
+                (&s.input, shape)
+            }
             PhysNode::PythonAggregate {
                 input,
                 keys,
@@ -92,7 +108,14 @@ impl Instantiation<'_> {
                     | RelationShape::Aggregate { .. }
                     | RelationShape::Aligned { .. } => 0,
                 };
-                self.relation_lane(&input.schema, udf, keys, &conf)?
+                self.relation_lane(&input.schema, udf, keys, &conf, None)?
+            }
+            PhysNode::PythonStateful(s) => {
+                let call = StatefulCall {
+                    kind: s.kind.clone(),
+                    output_mode: s.output_mode,
+                };
+                self.relation_lane(&input.schema, &s.udf, s.keys.len(), &conf, Some(call))?
             }
             PhysNode::PythonUdtf { udf, call, .. } => {
                 self.udtf_lane(&input.schema, udf, call, &conf)?
@@ -203,6 +226,7 @@ impl Instantiation<'_> {
         plan: &PythonRelationPlan,
         key_count: usize,
         conf: &RunnerConf,
+        stateful: Option<StatefulCall>,
     ) -> Result<(Vec<RelationLane>, SchemaRef)> {
         let canonical: Vec<Field> = plan
             .output
@@ -254,6 +278,7 @@ impl Instantiation<'_> {
             output_arrow: Arc::new(Schema::new(client_fields)),
             conf: conf.clone(),
             udtf: None,
+            stateful,
         };
         let udf = self.prepare_relation(&plan.udf, &spec)?;
         let lane = RelationLane {
@@ -397,6 +422,7 @@ impl Instantiation<'_> {
             output_arrow: Arc::new(Schema::new(client_fields)),
             conf: conf.clone(),
             udtf: Some(udtf),
+            stateful: None,
         };
         let udf = self.prepare_relation(&plan.udf, &spec)?;
         let lane = RelationLane {
@@ -545,6 +571,7 @@ impl Instantiation<'_> {
                 output_arrow: Arc::new(Schema::new(vec![Field::new(&name, client.clone(), true)])),
                 conf: conf.clone(),
                 udtf: None,
+                stateful: None,
             };
             let bound = window.and_then(|w| w.get(i)).copied();
             // The names of the UDF's own arguments: a bounded window's two frame

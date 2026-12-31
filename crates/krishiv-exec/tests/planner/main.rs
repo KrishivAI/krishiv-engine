@@ -44,6 +44,7 @@ mod plan_stats;
 mod pre_expand;
 mod prefix_cache;
 mod python_relations;
+mod python_stateful;
 mod residual_bounds;
 mod rollup_chain;
 mod rule_differential;

@@ -128,6 +128,7 @@ plan_data!(enum PhysNode {
     PythonMap { input, udf },
     PythonGroupMap { input, keys, udf },
     PythonCoGroupMap { input, keys, side, udf },
+    PythonStateful(plan),
     PythonUdtf { input, udf, call },
     PythonAggregate { input, layout, keys, key_values, calls, window },
     Generate { input, layout, kind, outer, arg, subqueries },
@@ -168,6 +169,13 @@ plan_data!(enum PhysNode {
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
+plan_data!(struct PythonStatefulPlan { input, keys, initial_state, udf, output_mode, kind });
+plan_data!(
+    enum PythonInitialState {
+        Merged { side },
+        Apart { input, keys },
+    }
+);
 plan_data!(struct PythonFrameSide { columns, names, types });
 plan_data!(struct PythonOutputColumn { name, data_type, nullable });
 plan_data!(struct PythonUdtfPlan { arg_names, table, carried, analyzed });

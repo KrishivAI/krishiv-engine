@@ -1113,6 +1113,7 @@ impl Instantiation<'_> {
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }
             | PhysNode::PythonCoGroupMap { .. }
+            | PhysNode::PythonStateful(_)
             | PhysNode::PythonUdtf { .. }
             | PhysNode::PythonAggregate { .. } => self.python_relation(n),
             PhysNode::Scan(s) => self.scan(s),

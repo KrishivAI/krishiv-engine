@@ -104,6 +104,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
 - `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote
 - `src/python_relation.rs` the Python relation seam
+- `src/physical/python_stateful.rs`, `src/planner/python_stateful.rs` stateful Python (`PhysNode::PythonStateful`)
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink
 - `src/planner/ndv_sample.rs` `FileTable::sample_distinct`

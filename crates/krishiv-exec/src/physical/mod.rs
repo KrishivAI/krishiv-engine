@@ -68,6 +68,7 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod plan_walks;
+mod python_stateful;
 mod transfer;
 mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
@@ -90,6 +91,7 @@ pub use instantiate::{
     stream_operators,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
+pub use python_stateful::{PythonInitialState, PythonStatefulPlan};
 pub use splits::{
     ScanDeal, ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges,
     files_of, partitions_of, plan_file_partitions,
@@ -572,6 +574,8 @@ pub enum PhysNode {
         /// The UDF and its declared result; two frame sides.
         udf: PythonRelationPlan,
     },
+    /// `transformWithState` or `applyInPandasWithState`: a grouped map that keeps state per key.
+    PythonStateful(Box<PythonStatefulPlan>),
     /// A Python table function (UDTF, eval types 300-302; Spark's
     /// `BatchEvalPythonUDTFExec` / `ArrowEvalPythonUDTFExec`): each
     /// partition of `input` sent to one UDTF task, `eval` per row (per batch

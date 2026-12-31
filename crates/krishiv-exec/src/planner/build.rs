@@ -679,6 +679,10 @@ impl<'a> Planner<'a> {
                 krishiv_plan::check_python_relation_determinism(&p.node)?;
                 self.cogroup_map(left, right, left_keys, right_keys, udf, output)
             }
+            PlanNode::StatefulMap(map) => {
+                krishiv_plan::check_python_relation_determinism(&p.node)?;
+                self.stateful_map(map)
+            }
             PlanNode::PythonTableFunction {
                 args,
                 table_arg,
