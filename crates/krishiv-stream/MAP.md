@@ -350,11 +350,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, that `lower_refresh` finds every state named that an operator writes, and a refresh under an earlier plan's ids.
-  `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one),
+  `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one; a
+  scan the lowering refuses, with read options or time travel, is refused here first, while the view can be recomputed),
   `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
   full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
+  `refresh/lost.rs`: `has_checkpoint`; without one a saved state must not be run on.
   `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a
   crash left comes first and is then all it does (`RefreshEnd::finished_open`): a table commit whose marker is missing, or
   an epoch with a record and no checkpoint, at that record's versions; `RefreshRun::source_versions` names those. A scan

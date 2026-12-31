@@ -7945,6 +7945,7 @@ pub struct MvState {
     pub pending_root: Option<PendingRoot>,
     pub abandoned_roots: Vec<AbandonedRoot>,
     pub source_reads: std::collections::BTreeMap<String, SourceMark>,
+    pub row_sum: Option<String>,
 }
 ```
 
@@ -7963,6 +7964,7 @@ pub struct MvState {
 | `pending_root` | `Option<PendingRoot>` | The root of a full refresh that has begun and is not yet recorded as [`Self::root`]. |
 | `abandoned_roots` | `Vec<AbandonedRoot>` | The roots given up, whose refresher may still commit to the view's table. |
 | `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | What each source was read at, by the root of its table. |
+| `row_sum` | `Option<String>` | The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as<br>`<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it. |
 
 ##### Implementations
 
@@ -8222,6 +8224,7 @@ pub struct PendingRoot {
     pub deployment_version: Option<u64>,
     pub reasons: Vec<String>,
     pub overwrite: bool,
+    pub source_reads: std::collections::BTreeMap<String, SourceMark>,
 }
 ```
 
@@ -8235,6 +8238,7 @@ pub struct PendingRoot {
 | `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
 | `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
 | `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |
+| `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | The sources by table root, as the refresh found them. A refresh of other tables may not go on with the<br>root; without a value none may. |
 
 ##### Implementations
 

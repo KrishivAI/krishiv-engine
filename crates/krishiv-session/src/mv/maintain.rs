@@ -34,6 +34,7 @@ use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::recovery::{
     CheckpointLocation, QueryState, StartConfig, WriterClaim, instance_budget,
 };
+use krishiv_stream::refresh::lost::has_checkpoint;
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
 use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
@@ -291,12 +292,7 @@ impl Session {
         let folder = Path::new(job.root);
         std::fs::create_dir_all(folder)
             .map_err(|e| internal(format!("the view's checkpoint folder cannot be made: {e}")))?;
-        let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
-            internal(format!(
-                "the view's checkpoint folder cannot be opened: {e}"
-            ))
-        })?;
-        let root = CheckpointRoot::new(Arc::new(files), object_store::path::Path::default());
+        let root = checkpoint_root(folder)?;
         let stream_id = uuid::Uuid::try_parse(job.query_id)
             .map_err(|e| internal(format!("the id of a view's checkpoint: {e}")))?;
 
@@ -396,6 +392,17 @@ impl Session {
         })
     }
 
+    /// Whether the folder of a view's saved state is gone, or the checkpoints in it.
+    ///
+    /// # Errors
+    /// The folder cannot be read.
+    pub(super) async fn checkpoint_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+        let folder = Path::new(folder);
+        let exists = (folder.try_exists())
+            .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
+        Ok(!exists || !has_checkpoint(&checkpoint_root(folder)?).await?)
+    }
+
     fn incremental_context(&self, env: &crate::session::QueryEnv) -> PlanningContext {
         PlanningContext::new(
             Arc::clone(&env.catalog) as Arc<dyn TableProviderResolver>,
@@ -408,6 +415,18 @@ impl Session {
         .with_inspection(false)
         .with_spark_version(self.state.profile.kernel_version())
     }
+}
+
+fn checkpoint_root(folder: &Path) -> Result<CheckpointRoot, KrishivError> {
+    let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
+        internal(format!(
+            "the view's checkpoint folder cannot be opened: {e}"
+        ))
+    })?;
+    Ok(CheckpointRoot::new(
+        Arc::new(files),
+        object_store::path::Path::default(),
+    ))
 }
 
 /// What a run read each source at, once it knows.
