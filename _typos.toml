@@ -80,6 +80,8 @@ extend-ignore-re = [
     '"Basic [A-Za-z0-9+/=]+"',
     # malformed boolean option values in the krishiv-kernels text option tests
     '"(tru|t\\u\{1d400\}ue)"',
+    # the magic of Iceberg's encrypted stream format ("AES GCM stream", version 1)
+    '\b(AGS1|ags1)',
     # crate hashes in the mangled Rust symbol names of pgo/*.provenance.toml (base-62, generated)
     '"Cs[0-9A-Za-z]{10,14}_[0-9]+krishiv_[a-z0-9_]+"',
     # the operator's spec hash (16 hex digits) in its golden objects
