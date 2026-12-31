@@ -31,11 +31,9 @@ use serde_json::{Map, Value, json};
 const GOLDEN: &str =
     include_str!("../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
 
-/// An aggregate over the rows of another one is not lowered yet.
-const NOT_YET: [&str; 2] = [
-    "multi_agg_windowed_chain_append",
-    "multi_agg_windowed_chain_append_allowMultiple_false",
-];
+/// Spark drops the upper aggregate's rows as late under `spark.sql.streaming.statefulOperator.allowMultiple=false`, a
+/// setting that Krishiv does not read (`docs/reference/streaming/support.md`): it gives the rows of the default, `true`.
+const NOT_SPARK: &str = "multi_agg_windowed_chain_append_allowMultiple_false";
 
 /// The cases of other tests: every aggregate function (`krishiv-stream`), windows of a batch, state layouts.
 const ELSEWHERE: [&str; 4] = ["_meta", "agg_fn_", "expansion_", "state_format_"];
@@ -172,6 +170,14 @@ fn query(name: &str) -> (Option<&'static str>, String) {
         _ if name.starts_with("tumbling_") || name.starts_with("null_time_tumbling") => {
             (wm, windowed(ten, "", BOTH))
         }
+        "multi_agg_windowed_chain_append" => {
+            let tens = format!("SELECT window, count(*) AS c FROM s GROUP BY {ten}");
+            let chain = format!(
+                "SELECT CAST(window.start AS BIGINT) AS ws, CAST(window.end AS BIGINT) AS we, sum(c) AS total \
+                 FROM ({tens}) GROUP BY window(window_time(window), '20 seconds')"
+            );
+            (wm, chain)
+        }
         _ if name.starts_with("multi_agg_plain_chain") => {
             let counts = format!("SELECT k {BOTH} FROM s GROUP BY k");
             (
@@ -287,7 +293,7 @@ fn goldens() -> Map<String, Value> {
 /// The cases of this file that are no restart.
 fn cases() -> Vec<(String, Value)> {
     let cases = goldens().into_iter().filter(|(name, _)| {
-        !NOT_YET.contains(&name.as_str())
+        name != NOT_SPARK
             && !name.contains(SESSION)
             && !name.starts_with("restart_")
             && !ELSEWHERE.iter().any(|other| name.starts_with(other))
@@ -358,7 +364,7 @@ fn a_running_query_emits_what_spark_emitted() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(ran, 24);
+    assert_eq!(ran, 25);
 }
 
 /// A new query over the same checkpoint for every step: the groups, the sessions and the watermark come back from it.
@@ -427,20 +433,6 @@ fn a_refused_query_is_refused_as_in_spark() {
             "tumbling_append_nowm_refused",
         ]
     );
-}
-
-/// Spark runs this chain ([`NOT_YET`]). Until this engine does, it says so.
-#[test]
-fn a_windowed_aggregate_over_another_is_refused() {
-    let sql = "SELECT window(window_time(w), '20 seconds') AS w2, sum(c) AS total FROM \
-               (SELECT window AS w, count(*) AS c FROM s GROUP BY window(ts, '10 seconds')) \
-               GROUP BY window(window_time(w), '20 seconds')";
-    let run = Run::new(&Value::Null);
-    run.steps.add(&[]);
-    let query = (Some("5 seconds"), sql.to_owned());
-    let error = block_on(run.start(&query, "append", Trigger::AvailableNow, None)).unwrap_err();
-    let class = error.error_class().name();
-    assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
 }
 
 /// The generator's `ro_*` queries.
