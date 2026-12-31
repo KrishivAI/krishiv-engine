@@ -121,6 +121,8 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
         DataType::Binary => pad(a.as_binary::<i32>().value(i).len()),
         DataType::LargeBinary => pad(a.as_binary::<i64>().value(i).len()),
         DataType::BinaryView => pad(a.as_binary_view().value(i).len()),
+        // Iceberg's `fixed(n)`, a binary value to Spark.
+        DataType::FixedSizeBinary(n) => pad(usize::try_from(*n).unwrap_or(0)),
         // Spark's `UnsafeWriter.write(int, VariantVal)`: a 4-byte length, then
         // the value and the metadata, rounded up to 8 bytes.
         t if is_variant_struct(t) => {

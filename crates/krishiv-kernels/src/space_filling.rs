@@ -115,21 +115,28 @@ struct Turn {
     columns: Vec<usize>,
 }
 
-/// The columns that take part at each byte position of an interleaved key, from the first: one
-/// entry per distinct width, however wide the keys are.
-fn turns(widths: &[usize]) -> Vec<Turn> {
+/// The columns that take part at each byte position of an interleaved key of `width` bytes, from
+/// the first: one entry per distinct width, however wide the keys are, and none past the end of
+/// the key. A turn fills at least one byte of the key for each column it names, so all but the
+/// last together name at most `width` columns.
+fn turns(widths: &[usize], width: usize) -> Vec<Turn> {
     let mut ends: Vec<usize> = widths.iter().copied().filter(|width| *width > 0).collect();
     ends.sort_unstable();
     ends.dedup();
-    let mut start = 0;
-    ends.into_iter()
-        .map(|end| Turn {
-            bytes: std::mem::replace(&mut start, end)..end,
-            columns: (0..widths.len())
-                .filter(|column| widths.get(*column).is_some_and(|width| *width >= end))
-                .collect(),
-        })
-        .collect()
+    let mut turns = Vec::new();
+    let (mut start, mut left) = (0, width);
+    for end in ends {
+        if left == 0 {
+            break;
+        }
+        let bytes = std::mem::replace(&mut start, end)..end;
+        let columns: Vec<usize> = (0..widths.len())
+            .filter(|column| widths.get(*column).is_some_and(|width| *width >= end))
+            .collect();
+        left = left.saturating_sub(bytes.len().saturating_mul(columns.len()));
+        turns.push(Turn { bytes, columns });
+    }
+    turns
 }
 
 /// Writes the bits of `row` (one key per column) in turn to the zeroed `key`, the most
@@ -175,7 +182,10 @@ pub fn zorder(columns: &[KeyColumn], max_width: usize) -> Result<KeyColumn, TryR
     });
     let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
     let mut out = KeyColumn::zeroed(rows, width)?;
-    let turns = turns(&widths);
+    if rows == 0 {
+        return Ok(out);
+    }
+    let turns = turns(&widths, width);
     let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
     let mut row = Vec::with_capacity(columns.len());
     for key in out.keys_mut() {
@@ -240,7 +250,10 @@ pub fn hilbert(columns: &[KeyColumn]) -> Result<KeyColumn, TryReserveError> {
     let width = columns.len().saturating_mul(NUMBER_BYTES);
     let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
     let mut out = KeyColumn::zeroed(rows, width)?;
-    let turns = turns(&widths);
+    if rows == 0 {
+        return Ok(out);
+    }
+    let turns = turns(&widths, width);
     let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
     let mut axes = Vec::with_capacity(columns.len());
     let mut bytes: Vec<[u8; NUMBER_BYTES]> = Vec::with_capacity(columns.len());
@@ -299,9 +312,33 @@ mod tests {
     /// What says whose bit comes next does not grow with the keys.
     #[test]
     fn wide_keys_take_as_many_turns_as_there_are_widths() {
-        let turns = turns(&[1 << 20, NUMBER_BYTES, 0, 1 << 20]);
+        let turns = turns(&[1 << 20, NUMBER_BYTES, 0, 1 << 20], usize::MAX);
         let turns: Vec<_> = turns.into_iter().map(|t| (t.bytes, t.columns)).collect();
         assert_eq!(turns, [(0..8, vec![0, 1, 3]), (8..1 << 20, vec![0, 3])]);
+    }
+
+    /// Many columns of different widths, cut to a short key, take only the turns that fill it.
+    #[test]
+    fn turns_end_with_the_key() {
+        let widths: Vec<usize> = (1..=100).collect();
+        assert_eq!(turns(&widths, 0).len(), 0);
+        assert_eq!(turns(&widths, 1).len(), 1);
+        assert_eq!(turns(&widths, 100).len(), 1);
+        let two = turns(&widths, 101);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1].columns.len(), 99);
+        assert_eq!(turns(&widths, usize::MAX).len(), 100);
+
+        // The cut key is the start of the whole one.
+        let columns: Vec<KeyColumn> = (1..=9u8)
+            .map(|width| column(&[&vec![0x5a ^ width; usize::from(width)]]))
+            .collect();
+        let whole = zorder(&columns, usize::MAX).unwrap().into_bytes();
+        assert_eq!(whole.len(), 45);
+        for width in 0..=whole.len() {
+            let cut = zorder(&columns, width).unwrap().into_bytes();
+            assert_eq!(cut, whole[..width], "{width}");
+        }
     }
 
     #[test]
