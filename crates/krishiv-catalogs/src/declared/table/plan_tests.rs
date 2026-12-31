@@ -9,9 +9,10 @@ use std::time::Duration;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
+use krishiv_session::catalog_decl::DeclMode;
 use serde_json::{Value, json};
 
-use super::super::super::read_tests::{rows, session};
+use super::super::super::read_tests::{rows, session, session_with};
 use super::super::super::vended_read_tests::{self, WRITER, ids, s3_table, signed_with, vended};
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3};
@@ -206,15 +207,54 @@ fn a_dropped_read_cancels_its_plan() {
     });
 }
 
+/// On a catalog that takes writes, so that the refusal is the planned table's and not the read-only catalog's.
 #[test]
-fn a_write_to_a_planned_table_is_refused_before_a_request_for_a_plan() {
+fn a_change_of_a_planned_table_is_refused_before_a_request_for_a_plan() {
     let dir = tempfile::tempdir().unwrap();
     let (table, _) = table(dir.path());
-    let server = catalog(&table, |_| panic!("no planning call"));
+    let server = catalog(&table, |r| {
+        panic!("no request below the table: {} {}", r.method, r.target)
+    });
+    let s = session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        &[],
+    );
+    for sql in [
+        "INSERT INTO lake.db.t VALUES (4, 'd')",
+        "DELETE FROM lake.db.t WHERE id = 1",
+        "ALTER TABLE lake.db.t CREATE TAG t1",
+        "CALL lake.system.rewrite_manifests('db.t')",
+    ] {
+        let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+        assert!(
+            e.to_string().contains("whose scans the catalog plans"),
+            "{sql}: {e}"
+        );
+    }
+    assert!(calls(&server).is_empty(), "{:?}", calls(&server));
+}
+
+#[test]
+fn a_time_travelled_read_asks_for_its_snapshot_and_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let first = table.snapshots[0];
+    let plan = json!({"status": "completed", "file-scan-tasks": [tasks[0]]});
+    let server = catalog(&table, move |_| ok(&plan));
     let s = session(&server, None);
-    let sql = "INSERT INTO lake.db.t VALUES (4, 'd')";
-    block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
-    assert!(calls(&server).is_empty());
+    let sql = format!("SELECT id, name FROM lake.db.t VERSION AS OF {first}");
+    assert_eq!(rows(&s, &sql), named(&[(1, "a"), (2, "b")]));
+    let seen = server.seen();
+    let plan = seen.iter().find(|r| r.target.ends_with("/plan")).unwrap();
+    let body: Value = serde_json::from_str(&plan.body).unwrap();
+    assert_eq!(body["snapshot-id"], json!(first));
+    assert_eq!(body["use-snapshot-schema"], json!(true));
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
