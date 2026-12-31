@@ -1,0 +1,25 @@
+name: Math exact
+description: Every math function against the JVM in the pinned Spark 4.2.0 image, bit for bit, on this runner's CPU.
+runs:
+  using: composite
+  steps:
+    - name: Toolchain (from rust-toolchain.toml)
+      shell: bash
+      run: rustup show active-toolchain
+    - uses: $/.github/actions/setup-uv
+    - name: Inputs and the JVM's answers
+      shell: bash
+      run: |
+        d="$RUNNER_TEMP/math"
+        mkdir -p "$d"
+        uv run --no-project --with numpy python tests/scripts/math_exact/gen_inputs.py --out "$d/inputs.bin"
+        tests/scripts/math_exact/run_oracle.sh \
+          apache/spark:4.2.0@sha256:fc64959c04bd87b0ac686be9aaa9008b69cdb1afc695400528279c8b01f43d89 \
+          "$d/inputs.bin" "$d/out"
+    - name: Compare
+      shell: bash
+      env:
+        MATH_EXACT_DIR: ${{ runner.temp }}/math
+        # Set, so every Spark function must match on every input.
+        MATH_EXACT_MAX: ""
+      run: cargo test -p krishiv-kernels --release --locked --test math_exact -- --nocapture

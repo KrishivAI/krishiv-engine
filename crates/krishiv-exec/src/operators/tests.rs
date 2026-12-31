@@ -1054,9 +1054,21 @@ fn expand_streams_one_copy_per_projection_and_keeps_weights() {
         .is_none()
     );
     assert!(matches!(
-        op.execute(&ints(&[7]), &mut local),
+        op.execute(&input, &mut local),
         Ok(OperatorOutput::HaveMoreOutput(_))
     ));
+    // A small unweighted input is answered at once: every copy in one batch.
+    let mut local = op.local_state(&ctx).unwrap_or_else(|e| unreachable!("{e}"));
+    let Ok(OperatorOutput::NeedMoreInput(Some(all))) = op.execute(&ints(&[7]), &mut local) else {
+        unreachable!("every copy in one batch")
+    };
+    assert_eq!(all.data().num_rows(), 3);
+    // The one batch is still of the input's scan split.
+    let tagged = ints(&[7]).with_split(Some(5));
+    let Ok(OperatorOutput::NeedMoreInput(Some(all))) = op.execute(&tagged, &mut local) else {
+        unreachable!("every copy in one batch")
+    };
+    assert_eq!(all.split(), Some(5));
 }
 
 #[test]
