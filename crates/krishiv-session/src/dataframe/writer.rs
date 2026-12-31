@@ -223,7 +223,7 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         if crate::jdbc_write::handles(&self.format) {
             self.assert_not_bucketed("save")?;
             // The table is in the options: a path means nothing here, as in Spark.
@@ -641,7 +641,7 @@ impl DataFrameWriter {
     /// # Errors
     /// A refused option, address, column type or right, before anything is written; the server's own
     /// refusals; as [`Self::save`].
-    #[cfg(feature = "jdbc")]
+    #[cfg(feature = "postgres")]
     pub async fn jdbc(
         self,
         url: &str,

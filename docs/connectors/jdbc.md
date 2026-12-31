@@ -4,10 +4,11 @@ description: "Write a DataFrame to a PostgreSQL, MySQL or SQL Server table with 
 
 # JDBC (PostgreSQL, MySQL, SQL Server)
 
-**Source: no. Sink: yes, batch, for PostgreSQL, MySQL and SQL Server.** `df.write().format("jdbc")` writes a DataFrame to a table
+**Source: PostgreSQL, experimental (`krishiv.experimental.jdbc`). Sink: yes, batch, for PostgreSQL, MySQL and SQL Server.** `df.write().format("jdbc")` writes a DataFrame to a table
 of one of these servers with the options of Spark's JDBC writer. There is no JVM and no driver to install.
 
-No release artifact has it yet: build the `krishiv` crate from source with the `jdbc` feature. The Python package refuses
+The released CLI and Docker image have PostgreSQL. MySQL and SQL Server need a source build of the `krishiv` crate with the
+`jdbc` feature; without it their URLs are refused with `KRISHIV_UNSUPPORTED_FEATURE`. The Python package refuses
 `format("jdbc")`, `read.jdbc` and `write.jdbc` with `KRISHIV_UNSUPPORTED_FEATURE`; use a
 [Python data source](python-data-sources.md) there.
 

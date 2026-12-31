@@ -105,7 +105,7 @@ impl QueryCatalog {
             else {
                 continue;
             };
-            #[cfg(feature = "jdbc")]
+            #[cfg(feature = "postgres")]
             if crate::jdbc_write::handles(format) {
                 // A table of a server, never listed as files. The analysis described it
                 // after asking the access policy.

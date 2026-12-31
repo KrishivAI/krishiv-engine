@@ -177,6 +177,9 @@ struct Row {
 /// Why no wheel has Vortex.
 const WHEEL_VORTEX: &str = "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang";
 
+/// Why no wheel has PostgreSQL.
+const WHEEL_POSTGRES: &str = "no published wheel enables `postgres` yet";
+
 const ROWS: &[Row] = &[
     Row {
         key: "delta",
@@ -217,6 +220,26 @@ const ROWS: &[Row] = &[
                 "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name",
             ),
             ("npm", "the addon does not enable `vortex` yet"),
+        ],
+    },
+    Row {
+        key: "postgres",
+        name: "PostgreSQL tables (`format(\"jdbc\")`: read, preview; write)",
+        source: Source::Feature("krishiv-session", "postgres"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_POSTGRES),
+            ("wheel-cp314t", WHEEL_POSTGRES),
+            (
+                "cargo-install",
+                "the CLI's default features have no `postgres`; `cargo install krishiv-cli --features postgres`",
+            ),
+            ("crate", "opt-in feature `postgres`"),
+            (
+                "crate-full",
+                "`full` does not include `postgres`; enable it by name",
+            ),
+            ("npm", "the addon does not enable `postgres` yet"),
         ],
     },
     Row {

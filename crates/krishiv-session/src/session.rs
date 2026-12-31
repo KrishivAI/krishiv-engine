@@ -1189,7 +1189,7 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
-            #[cfg(feature = "jdbc")]
+            #[cfg(feature = "postgres")]
             jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),

@@ -4,7 +4,7 @@
 //!
 //! A test binary of its own: it installs the process's one global log subscriber, because actions run
 //! on the session's executor threads.
-#![cfg(all(test, feature = "jdbc"))]
+#![cfg(all(test, feature = "postgres"))]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::io::Write;

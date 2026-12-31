@@ -117,14 +117,14 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
-    #[cfg(feature = "jdbc")]
+    #[cfg(feature = "postgres")]
     jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
 
 impl SessionFiles {
     /// The reads of one query, sharing the loads its planner scans.
     #[cfg_attr(
-        not(feature = "jdbc"),
+        not(feature = "postgres"),
         expect(unused_variables, reason = "read by the `jdbc` feature only")
     )]
     pub(crate) fn new(
@@ -135,7 +135,7 @@ impl SessionFiles {
         Arc::new(Self {
             files,
             delta,
-            #[cfg(feature = "jdbc")]
+            #[cfg(feature = "postgres")]
             jdbc: Arc::clone(&catalog.scans.jdbc),
         })
     }
@@ -159,7 +159,7 @@ impl FileSchemaResolver for SessionFiles {
         format: &str,
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<Vec<OptionValue>, KrishivError> {
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         if crate::jdbc_write::handles(format) {
             return self.jdbc.also_reads(options);
         }
@@ -179,7 +179,7 @@ impl FileSchemaResolver for SessionFiles {
                 self.delta.columns(&source, None).await
             });
         }
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         if crate::jdbc_write::handles(format) {
             return Box::pin(self.jdbc.columns(options));
         }
@@ -203,7 +203,7 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         if crate::jdbc_write::handles(format) {
             return Box::pin(async {
                 Err(krishiv_common::error::KrishivUnsupportedFeature {
@@ -231,7 +231,7 @@ impl FileSchemaResolver for SessionFiles {
             return true;
         }
         // Spark's JDBC relation keeps the nullability the server reports.
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         if crate::jdbc_write::handles(format) {
             return true;
         }

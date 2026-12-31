@@ -25,8 +25,10 @@ use krishiv_common::error::{
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::dialect::{self, ColumnType, Database, Dialect, TypeRules};
+#[cfg(feature = "jdbc")]
 use krishiv_connectors_jdbc::mysql;
 use krishiv_connectors_jdbc::options::Release;
+#[cfg(feature = "jdbc")]
 use krishiv_connectors_jdbc::sqlserver;
 use krishiv_connectors_jdbc::url;
 use krishiv_connectors_jdbc::write::columns::{Field, Names};
@@ -68,7 +70,10 @@ pub(crate) fn handles(format: &str) -> bool {
 }
 
 /// What a URL of a database without a driver is refused with.
+#[cfg(feature = "jdbc")]
 const OTHER_URL: &str = "a JDBC URL other than jdbc:postgresql:, jdbc:mysql: and jdbc:sqlserver:";
+#[cfg(not(feature = "jdbc"))]
+const OTHER_URL: &str = "a JDBC URL other than jdbc:postgresql: in this build";
 
 /// A write whose options were read and checked. Nothing was dialled.
 struct Checked {
@@ -376,6 +381,7 @@ impl Session {
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(feature = "jdbc")]
             Database::MySql => {
                 let target = mysql::url::resolve(address, properties).map_err(|e| match e {
                     mysql::url::UrlError::Unsupported(_) | mysql::url::UrlError::Hosts => {
@@ -390,6 +396,7 @@ impl Session {
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(feature = "jdbc")]
             Database::SqlServer => {
                 let target = sqlserver::url::resolve(address, properties).map_err(|e| match e {
                     sqlserver::url::UrlError::Unsupported(_)
@@ -403,6 +410,8 @@ impl Session {
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(not(feature = "jdbc"))]
+            Database::MySql | Database::SqlServer => Err(unsupported(OTHER_URL)),
             Database::Oracle => Err(unsupported(OTHER_URL)),
         }
     }

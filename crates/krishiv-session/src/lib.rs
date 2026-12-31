@@ -80,9 +80,9 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
-#[cfg(feature = "jdbc")]
+#[cfg(feature = "postgres")]
 mod jdbc_read;
-#[cfg(feature = "jdbc")]
+#[cfg(feature = "postgres")]
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
 mod js_udfs;

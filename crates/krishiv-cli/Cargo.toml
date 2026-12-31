@@ -83,7 +83,9 @@ delta = ["krishiv/delta"]
 streaming = ["krishiv/streaming"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
 vortex = ["krishiv/vortex"]
-jdbc = ["krishiv/jdbc"]
+# `format("jdbc")` on PostgreSQL; `jdbc` adds writes into MySQL and SQL Server.
+postgres = ["krishiv/postgres"]
+jdbc = ["postgres", "krishiv/jdbc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
