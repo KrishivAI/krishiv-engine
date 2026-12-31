@@ -2124,6 +2124,14 @@ SQLSTATE `0A000`.
 The feature <feature> is not supported by Krishiv yet.
 ~~~
 
+## KRISHIV_WATERMARK_DELAY_NEGATIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: delay threshold (<delay>) should not be negative.
+~~~
+
 ## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN
 
 SQLSTATE `40003`.

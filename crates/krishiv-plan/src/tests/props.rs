@@ -468,7 +468,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 39 };
+        let kinds = if depth == 0 { 4 } else { 40 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -624,6 +624,11 @@ impl Gen<'_> {
                 input: self.input(d),
                 name: self.name(),
                 metrics: self.exprs(),
+            },
+            39 => PlanNode::EventTimeWatermark {
+                input: self.input(d),
+                column: Arc::new(self.expr(1)),
+                delay_ms: i64::from(self.pick(9)),
             },
             35 => PlanNode::MetricViewRead {
                 input: self.input(d),
@@ -1550,6 +1555,14 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             metrics,
         } => m_string(name, w) || m_exprs(metrics, w) || m_plan(input, w),
+        PlanNode::EventTimeWatermark {
+            input,
+            column,
+            delay_ms,
+        } => {
+            site!(w, *delay_ms += 1);
+            m_expr(column, w) || m_plan(input, w)
+        }
         PlanNode::MetricViewRead {
             input,
             name,

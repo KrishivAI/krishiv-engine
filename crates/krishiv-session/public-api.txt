@@ -3837,6 +3837,7 @@ pub fn krishiv_session::DataFrame::union_all(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::with_column_renamed(&self, &str, &str) -> Self
 pub fn krishiv_session::DataFrame::with_columns<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, krishiv_session::Column)>) -> Self
 pub fn krishiv_session::DataFrame::with_columns_renamed<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
+pub fn krishiv_session::DataFrame::with_watermark(&self, &str, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::corr(&self, &str, &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::cov(&self, &str, &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>

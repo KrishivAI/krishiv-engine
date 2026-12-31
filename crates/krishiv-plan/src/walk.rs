@@ -261,6 +261,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::CollectMetrics { .. }
+                | PlanNode::EventTimeWatermark { .. }
                 | PlanNode::Expand { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::Sample { .. }
@@ -535,6 +536,10 @@ impl Teardown {
             } => {
                 self.plans.push(input);
                 self.exprs.extend(params);
+            }
+            PlanNode::EventTimeWatermark { input, column, .. } => {
+                self.plans.push(input);
+                self.exprs.push(column);
             }
             PlanNode::MetricViewRead {
                 input,

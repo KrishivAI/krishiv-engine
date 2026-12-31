@@ -85,6 +85,7 @@
 //! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
 //! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::EventTimeWatermark` | U, R | - | `withWatermark` |
 //! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
 //! | `PlanNode::SecurityBarrier` | R | - | - |
@@ -140,6 +141,7 @@ pub mod cache;
 mod dag;
 mod display;
 mod encode;
+pub mod event_time;
 mod expr;
 mod fingerprint;
 pub mod function;

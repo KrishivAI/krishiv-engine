@@ -174,7 +174,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
-  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); `LoweredQuery::tasks` refuses state
+  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
   in more than one task or partition.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
@@ -185,11 +185,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
+  `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
+  `watermarks` are `EpochFacts::watermarks`.
 - `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. Tells the loop which source each task reads (`LoopConfig::task_sources`), so
   `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`). The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `RunState` (`StartChecks` and the state assignment) of a
-  query without state, `StateStart` that of one with state. Refuses continuous triggers and fall-back.
+  query without state, `StateStart` that of one with state. The watermark starts at the later of the newest record's
+  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. Refuses continuous triggers and fall-back.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
@@ -272,7 +275,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   when the epoch ends, dropped when it is abandoned, and restored from the manifest.
 - `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through
   `CoordinatorIo::epoch_facts`. The totals live in the manifest (optional fields), so a restart keeps them and a replayed
-  epoch counts once.
+  epoch counts once. `watermarks` is the global watermark (µs) under the id of every watermark of the query, not each
+  one's own value: a restart gives back the global value only, as Spark does (`tests/spark-golden/streaming/watermark/`,
+  rule 12), and with the `min` policy the largest own value would be ahead of it.
 - `coordinator/data_time.rs` (+ `data_time/tests.rs`; FEB-2): every source change visible at the data time is in the
   committed output. The clock is read before the source is asked for its head; the time moves when a commit reaches that
   head, never back. A source whose `head` is `None` leaves it empty.

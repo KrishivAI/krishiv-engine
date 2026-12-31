@@ -104,6 +104,7 @@ impl Graph {
             input,
             output,
             stages: vec![Stage::Stateless(stage)],
+            guards: Vec::new(),
             contexts: Box::new(move |_, stage| {
                 Ok(Arc::new(context(u32::try_from(stage).unwrap())))
             }),

@@ -16,8 +16,8 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, WorkerContext,
-    stream_aggregate_rules, stream_operators, stream_operators_over,
+    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, StreamWatermarkPlan,
+    WorkerContext, stream_aggregate_rules, stream_operators_over,
 };
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
@@ -26,7 +26,7 @@ use krishiv_exec::{
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{QueryId, TaskId};
+use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
@@ -36,6 +36,8 @@ use crate::aggregate::{
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::definition::Definition;
+use crate::future_rows::EventTimeGuard;
+use crate::late::EventTimeColumn;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind};
@@ -114,6 +116,11 @@ pub struct LoweredQuery {
     schema: SchemaRef,
     /// What the rows after the last stage are; `None` after a stage added by [`Self::then`].
     definition: Option<Definition>,
+    /// The watermarks, each with the stage whose input its event times are read from; at most one
+    /// per stage.
+    guards: Vec<(usize, EventTimeGuard)>,
+    /// Each watermark's delay in milliseconds.
+    delays_ms: BTreeMap<WatermarkId, i64>,
 }
 
 impl fmt::Debug for LoweredQuery {
@@ -122,6 +129,7 @@ impl fmt::Debug for LoweredQuery {
         f.debug_struct("LoweredQuery")
             .field("source", &self.source)
             .field("stages", &names)
+            .field("watermarks", &self.guards)
             .finish_non_exhaustive()
     }
 }
@@ -154,24 +162,49 @@ impl fmt::Debug for TaskRun {
     }
 }
 
-/// Lowers `plan`: filters and projections over one streaming source, with at most one streaming
-/// aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's leaf.
+/// Lowers `plan`: filters, projections and watermarks over one streaming source, with at most one
+/// streaming aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's
+/// leaf.
 ///
 /// # Errors
 /// Those of `bind`; `UNSUPPORTED_FEATURE` for any other node, naming it, for an aggregate in
-/// append mode, which needs a watermark, and for an expression a stream cannot evaluate (see
-/// [`stream_operators`]); `INTERNAL_ERROR` when a bound column is not in the source's schema.
+/// append mode, and for an expression a stream cannot evaluate (see [`stream_operators_over`]);
+/// `INTERNAL_ERROR` when a bound column is not in the source's schema.
 pub fn lower(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
     mode: OutputMode,
     bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
 ) -> Result<LoweredQuery, KrishivError> {
+    let mut lowered = lower_chain(plan, plan.root(), worker, Some(mode), bind)?;
+    // Event times are read from a stage's input, so a watermark on the query's result needs one.
+    if lowered
+        .guards
+        .iter()
+        .any(|(at, _)| *at == lowered.stages.len())
+    {
+        lowered.pass_through()?;
+    }
+    Ok(lowered)
+}
+
+/// The stages from `node` down to the source. `mode` is the output mode of an aggregate among them,
+/// `None` below one, where a second aggregate is refused.
+fn lower_chain<B>(
+    plan: &PhysicalPlan,
+    node: &PhysNode,
+    worker: &WorkerContext,
+    mode: Option<OutputMode>,
+    bind: B,
+) -> Result<LoweredQuery, KrishivError>
+where
+    B: FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
+{
     let mut below = None;
-    let chain = stream_operators(plan, worker, |node| {
-        let lowered = match node {
-            PhysNode::StreamIncAggregate(aggregate) => {
-                let input = lower_chain(plan, &aggregate.input, worker, bind)?;
+    let chain = stream_operators_over(node, plan.env(), worker, |node| {
+        let lowered = match (node, mode) {
+            (PhysNode::StreamIncAggregate(aggregate), Some(mode)) => {
+                let input = lower_chain(plan, &aggregate.input, worker, None, bind)?;
                 let (stage, schema, definition) =
                     aggregate_stage(plan, aggregate, worker, mode, &input)?;
                 LoweredQuery {
@@ -179,25 +212,11 @@ pub fn lower(
                     ..input.then(stage, schema)
                 }
             }
-            node => lower_source(node, bind)?,
+            (PhysNode::StreamWatermark(watermark), _) => {
+                lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
+            }
+            (node, _) => lower_source(node, bind)?,
         };
-        let schema = Arc::clone(&lowered.schema);
-        below = Some(lowered);
-        Ok(schema)
-    })?;
-    above(below, plan.root(), chain.operators)
-}
-
-/// The filters and projections from `node` down to the source.
-fn lower_chain(
-    plan: &PhysicalPlan,
-    node: &PhysNode,
-    worker: &WorkerContext,
-    bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
-) -> Result<LoweredQuery, KrishivError> {
-    let mut below = None;
-    let chain = stream_operators_over(node, plan.env(), worker, |node| {
-        let lowered = lower_source(node, bind)?;
         let schema = Arc::clone(&lowered.schema);
         below = Some(lowered);
         Ok(schema)
@@ -249,6 +268,8 @@ fn lower_source(
         stages: vec![StagePlan::Stateless(Arc::new(select))],
         schema,
         definition: Some(definition),
+        guards: Vec::new(),
+        delays_ms: BTreeMap::new(),
     })
 }
 
@@ -323,6 +344,48 @@ fn unsupported(feature: String) -> KrishivError {
 }
 
 impl LoweredQuery {
+    /// The delay of every watermark of the query, in milliseconds.
+    #[must_use]
+    pub fn delays_ms(&self) -> &BTreeMap<WatermarkId, i64> {
+        &self.delays_ms
+    }
+
+    /// The query with the watermark `node` on its rows: the next stage reads the event times.
+    fn watermark(mut self, node: &StreamWatermarkPlan) -> Result<Self, KrishivError> {
+        if self.guards.iter().any(|(at, _)| *at == self.stages.len()) {
+            self.pass_through()?;
+        }
+        let field = self.schema.fields().get(node.column).ok_or_else(|| {
+            KrishivError::from(InternalError {
+                message: format!("a watermark on column {} its rows do not have", node.column),
+            })
+        })?;
+        let column = match field.data_type() {
+            arrow_schema::DataType::Struct(_) => EventTimeColumn::WindowEnd(node.column),
+            _ => EventTimeColumn::Timestamp(node.column),
+        };
+        let guard = EventTimeGuard {
+            watermark: node.id,
+            column,
+            policy: None,
+        };
+        self.guards.push((self.stages.len(), guard));
+        if (self.delays_ms.insert(node.id, node.delay_us / 1000)).is_some() {
+            return Err(InternalError {
+                message: format!("two watermarks with the id {}", node.id.0),
+            }
+            .into());
+        }
+        Ok(self)
+    }
+
+    /// Adds a stage that hands every row on as it is.
+    fn pass_through(&mut self) -> Result<(), KrishivError> {
+        let all = Select::new(&self.schema, (0..self.schema.fields().len()).collect())?;
+        self.stages.push(StagePlan::Stateless(Arc::new(all)));
+        Ok(())
+    }
+
     /// The source every task reads.
     #[must_use]
     pub fn source(&self) -> &Arc<dyn StreamSource> {
@@ -403,6 +466,7 @@ impl LoweredQuery {
                 input: LocalInput::Source(self.source.id()),
                 output: LocalOutput::Sink,
                 stages: stages.clone(),
+                guards: self.guards.clone(),
                 contexts: stage_contexts(
                     self.stages.iter().map(StagePlan::name).collect(),
                     run.clone(),

@@ -523,6 +523,11 @@ impl<'a> EpochBatchedLoop<'a> {
                 durable.0
             )));
         }
+        // A split the durable record read is known, also when the record that resolved its start is
+        // not loaded: its start is not asked for again, and no epoch runs for it alone (R2, R9).
+        for (split, end) in previous_end.iter().flatten() {
+            resolved.entry(split.clone()).or_insert_with(|| end.clone());
+        }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
         }
@@ -963,7 +968,8 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        self.core.push_manifest(epoch)?;
+        self.core
+            .push_manifest(epoch, self.watermarks.manifest_values())?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };

@@ -14,7 +14,7 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::{StateOperatorId, StateSnapshot};
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
+use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit, WatermarkId};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -419,7 +419,12 @@ async fn run_generation(
             &io,
             &io,
             config,
-            watermarks(&settings, stored.newest())?,
+            watermarks(
+                &settings,
+                run.lowered.delays_ms(),
+                stored.newest(),
+                restored,
+            )?,
             NoDataRule::new(
                 no_data_batches(&settings),
                 profile == Profile::Triggered(TriggeredKind::Once),
@@ -707,10 +712,13 @@ fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {
         .collect()
 }
 
-/// The tracker of a query without watermark operators, at the newest record's watermark.
+/// The tracker of a query whose watermarks have these delays, at the later of the newest record's
+/// watermark and the restored manifest's: the record was written before its epoch's rows were seen.
 pub(crate) fn watermarks(
     settings: &BTreeMap<String, String>,
+    delays_ms: &BTreeMap<WatermarkId, i64>,
     newest: Option<&EpochRecord>,
+    restored: Option<&Manifest>,
 ) -> Result<WatermarkTracker, KrishivError> {
     let name = settings
         .get("spark.sql.streaming.multipleWatermarkPolicy")
@@ -718,9 +726,12 @@ pub(crate) fn watermarks(
     let policy = MultipleWatermarkPolicy::from_conf(name).ok_or_else(|| InternalError {
         message: format!("the watermark policy '{name}' passed the settings check"),
     })?;
-    let mut tracker = WatermarkTracker::epoch_batched(policy, BTreeMap::new());
+    let mut tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
     if let Some(record) = newest {
-        tracker.restore(record.context.watermark, i64::MIN);
+        let global_ms = restored
+            .and_then(|m| m.watermarks.values().max())
+            .map_or(i64::MIN, |us| us.div_euclid(1000));
+        tracker.restore(record.context.watermark, global_ms);
     }
     Ok(tracker)
 }

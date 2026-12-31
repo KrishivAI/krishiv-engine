@@ -1102,6 +1102,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamWatermark(_)
             | PhysNode::StreamSource(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
             )),

@@ -101,7 +101,7 @@ pub use stream::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -885,6 +885,8 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// A streaming query's source (`stream_source`).
     StreamSource(StreamSourcePlan),
+    /// The event time and watermark of a stream (`stream_watermark_v1`).
+    StreamWatermark(StreamWatermarkPlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).

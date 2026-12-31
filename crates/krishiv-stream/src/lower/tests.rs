@@ -5,10 +5,10 @@
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{Int64Array, RecordBatch};
-use arrow_schema::{DataType as ArrowType, Field, Schema};
+use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
 use krishiv_exec::physical::{
-    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan,
+    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan, StreamWatermarkPlan,
 };
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
@@ -16,7 +16,7 @@ use krishiv_plan::{
     ResolvedExpr, ResolvedFunction,
 };
 use krishiv_types::DataType;
-use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkId, WatermarkView};
 
 use super::*;
 use crate::coordinator::run::EpochOutcome;
@@ -322,4 +322,109 @@ fn an_aggregate_stage_says_what_it_computes() {
     assert!(all.lineage != 0 && all.detail != 0);
     assert_ne!(all.lineage, some.lineage, "the filter is part of the input");
     assert_eq!(all.detail, some.detail);
+}
+
+/// The watermark `id` on the only column of `input`, `delay_ms` behind.
+pub(crate) fn watermark(id: u32, input: PhysNode, delay_ms: i64) -> PhysNode {
+    PhysNode::StreamWatermark(StreamWatermarkPlan {
+        id: WatermarkId(id),
+        input: Box::new(input),
+        column: 0,
+        delay_us: delay_ms * 1000,
+    })
+}
+
+/// A source whose only column has this type.
+fn typed(data_type: ArrowType) -> Arc<dyn StreamSource> {
+    let schema = Schema::new(vec![Field::new("t", data_type, true)]);
+    Arc::new(MemorySource::new(SourceId(0), Arc::new(schema)))
+}
+
+fn micros() -> ArrowType {
+    ArrowType::Timestamp(TimeUnit::Microsecond, None)
+}
+
+/// `(stage, watermark, column)` of every watermark of `query`.
+fn guards(query: &LoweredQuery) -> Vec<(usize, u32, EventTimeColumn)> {
+    (query.guards.iter())
+        .map(|(stage, guard)| (*stage, guard.watermark.0, guard.column))
+        .collect()
+}
+
+/// Event times are read from a stage's input, so a watermark on the result adds a stage.
+#[test]
+fn a_watermark_on_the_result_is_read_by_a_stage_of_its_own() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    assert_eq!(query.stages.len(), 2);
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert_eq!(query.delays_ms(), &BTreeMap::from([(WatermarkId(0), 5)]));
+}
+
+#[test]
+fn a_watermark_on_a_window_reads_its_end() {
+    let window = ArrowType::Struct(
+        vec![
+            Field::new("start", micros(), true),
+            Field::new("end", micros(), true),
+        ]
+        .into(),
+    );
+    let query = lowered(watermark(0, leaf(), 5), typed(window), vec![0]).unwrap();
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::WindowEnd(0))]);
+}
+
+/// A stage reads one watermark's event times, so the outer one gets the next stage.
+#[test]
+fn two_watermarks_on_the_same_rows_are_read_by_two_stages() {
+    let both = watermark(0, watermark(1, leaf(), 7), 5);
+    let query = lowered(both, typed(micros()), vec![0]).unwrap();
+    let column = EventTimeColumn::Timestamp(0);
+    assert_eq!(guards(&query), [(1, 1, column), (2, 0, column)]);
+    assert_eq!(query.stages.len(), 3);
+    let delays = BTreeMap::from([(WatermarkId(0), 5), (WatermarkId(1), 7)]);
+    assert_eq!(query.delays_ms(), &delays);
+
+    let twice = watermark(0, watermark(0, leaf(), 7), 5);
+    let error = lowered(twice, typed(micros()), vec![0]).unwrap_err();
+    assert!(error.to_string().contains("two watermarks with the id 0"));
+}
+
+/// An aggregate reads the event times of its input itself. The delay may change between two runs of
+/// a query, so it is not part of what the state was made by.
+#[test]
+fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definition() {
+    let count = |input: PhysNode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+        .unwrap()
+    };
+    let (short, long) = (
+        count(watermark(0, leaf(), 5)),
+        count(watermark(0, leaf(), 9)),
+    );
+    assert_eq!(guards(&short), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert!(matches!(short.stages[1], StagePlan::Stateful(_)));
+    let hashes = |query: &LoweredQuery| {
+        let stage = query.stateful().remove(0);
+        (stage.lineage, stage.detail)
+    };
+    assert_eq!(hashes(&short), hashes(&long));
 }

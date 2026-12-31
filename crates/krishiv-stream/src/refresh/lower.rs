@@ -339,6 +339,7 @@ impl Fragment {
             input: self.input.clone(),
             output: self.output.clone(),
             stages: self.stages.iter().map(|(_, stage)| stage.clone()).collect(),
+            guards: Vec::new(),
             contexts: stage_contexts(
                 self.stages.iter().map(|(name, _)| *name).collect(),
                 run.clone(),

@@ -80,6 +80,7 @@ variants!(
     StreamSymmetricJoin,
     StreamDedup,
     StreamLimit,
+    StreamWatermark,
     StreamTopN,
     StreamWindow,
     StreamIncAggregate,
@@ -136,6 +137,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamDedup(_) => Variant::StreamDedup,
         PhysNode::StreamLimit(_) => Variant::StreamLimit,
+        PhysNode::StreamWatermark(_) => Variant::StreamWatermark,
         PhysNode::StreamTopN(_) => Variant::StreamTopN,
         PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
@@ -869,6 +871,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("stream_join")
                 || n.starts_with("stream_dedup")
                 || n.starts_with("stream_limit")
+                || n.starts_with("stream_watermark")
                 || n.starts_with("stream_topn")
                 || n.starts_with("stream_window") =>
             {

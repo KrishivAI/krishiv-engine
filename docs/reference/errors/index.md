@@ -2068,6 +2068,7 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_FIELD_IN_RECORD`](krishiv.md#krishiv_unknown_field_in_record) | `22000` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WATERMARK_DELAY_NEGATIVE`](krishiv.md#krishiv_watermark_delay_negative) | `22023` |
 | [`KRISHIV_WRITE_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_write_commit_state_unknown) | `40003` |
 | [`KRISHIV_XPATH_FAILED`](krishiv.md#krishiv_xpath_failed) | `22018` |
 

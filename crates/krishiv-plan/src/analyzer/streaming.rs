@@ -15,8 +15,8 @@
 //!
 //! Known differences:
 //!
-//! - The plan has no watermark yet, so a streaming aggregate in append mode and an outer or semi join of two streams
-//!   are always refused, as Spark refuses them without `withWatermark`.
+//! - An outer or semi join of two streams is always refused, as Spark refuses it without `withWatermark`: the join
+//!   rules do not read the watermark yet.
 //! - `DataFrame.distinct()` and `dropDuplicates` are Spark's `Deduplicate`, which appends without a watermark. Here
 //!   they are [`PlanNode::Distinct`] or an aggregate, which follow the rules of SQL's `SELECT DISTINCT` until streaming
 //!   deduplication has its own node.
@@ -34,10 +34,11 @@ use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
 use super::AnalysisError;
 use super::bind::unsupported;
 use super::exprs::{builtin_name, pretty};
+use crate::event_time::EventTimes;
 use crate::walk::{Node, PtrMap, visit_distinct};
 use crate::{
-    BoundColumn, Expr, ExprNode, JoinKind, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    Scan, SetOperation, StreamScan, WindowSpecRef,
+    BoundColumn, Expr, ExprNode, Grouping, JoinKind, LogicalPlan, Origin, PlanNode, ReadSource,
+    ResolvedExpr, Scan, SetOperation, StreamScan, WindowSpecRef,
 };
 
 /// How a streaming query writes its result to the sink (Spark's `OutputMode`).
@@ -315,7 +316,9 @@ impl<'a> Facts<'a> {
                 )
         });
         let operation = match (mode, top) {
-            (OutputMode::Append, Some(_)) => "streaming aggregations without watermark",
+            (OutputMode::Append, Some(p)) if !appends(root, p) => {
+                "streaming aggregations without watermark"
+            }
             (OutputMode::Complete, None) => "no streaming aggregations",
             (OutputMode::Update, Some(p)) if groups_sessions(p) => {
                 "session window streaming aggregations"
@@ -459,6 +462,26 @@ fn first<'a>(
         stack[at..].reverse();
     }
     None
+}
+
+/// Whether the aggregate or `DISTINCT` `p` of `root` can append its groups: a grouping key carries a watermark, so a
+/// group is final once the watermark passes it.
+fn appends(root: &LogicalPlan, p: &LogicalPlan) -> bool {
+    let times = EventTimes::of(root);
+    match &p.node {
+        PlanNode::Aggregate {
+            input, grouping, ..
+        } => match grouping {
+            Grouping::GroupBy(keys) => keys.iter().any(|k| times.marks_expr(input, k)),
+            Grouping::Rollup(_) | Grouping::Cube(_) | Grouping::GroupingSets { .. } => false,
+        },
+        PlanNode::Distinct { input } => input
+            .resolved_output()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| times.delay_ms(input, c.id).is_some()),
+        _ => false,
+    }
 }
 
 /// Spark's rules for a join, in Spark's order: the output mode of a join of two streams, then the join type.
@@ -806,6 +829,7 @@ fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {
         | PlanNode::ColumnNames { .. }
         | PlanNode::PipeOperator { .. }
         | PlanNode::Repartition { .. }
+        | PlanNode::EventTimeWatermark { .. }
         | PlanNode::CollectMetrics { .. }
         | PlanNode::JoinHint { .. }
         | PlanNode::SecurityBarrier { .. }

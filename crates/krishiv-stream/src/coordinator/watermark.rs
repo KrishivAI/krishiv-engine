@@ -118,7 +118,7 @@ impl WatermarkTracker {
 
     /// Seeds a start from the checkpoint (R7, Spark's `populateStartOffsets`: `setWatermark` only):
     /// the global is the max of the newest record's eviction value and the newest durable manifest's
-    /// `global_watermark_ms` (`i64::MIN`: none); no per-id value is seeded. The next record's late-row
+    /// ([`manifest_values`](Self::manifest_values); `i64::MIN`: none); no per-id value is seeded. The next record's late-row
     /// value is the newest record's eviction value.
     pub fn restore(&mut self, newest_record: WatermarkView, manifest_global_ms: i64) {
         self.global_ms = us_to_ms(newest_record.for_eviction_us).max(manifest_global_ms);
@@ -227,13 +227,22 @@ impl WatermarkTracker {
         Ok(())
     }
 
-    /// The global watermark, milliseconds (a manifest's `global_watermark_ms`).
+    /// The global watermark, milliseconds.
     #[must_use]
     pub const fn global_ms(&self) -> i64 {
         self.global_ms
     }
 
-    /// The ids with a value, microseconds (a manifest's `watermarks`).
+    /// A manifest's `watermarks`: the global value, microseconds, under every id of the plan.
+    /// Never the ids' own values: a restart restores the global alone, and under the `min`
+    /// policy an id's own value may be ahead of it.
+    #[must_use]
+    pub fn manifest_values(&self) -> BTreeMap<WatermarkId, i64> {
+        let global_us = ms_to_us(self.global_ms);
+        self.per_id_ms.keys().map(|id| (*id, global_us)).collect()
+    }
+
+    /// The ids with a value, microseconds.
     #[must_use]
     pub fn per_id_us(&self) -> BTreeMap<WatermarkId, i64> {
         self.per_id_ms

@@ -549,6 +549,15 @@ fn push(
                 (out, stay)
             }
         }
+        // A filter that does not read the event time moves below, so the rows it drops do not
+        // advance the watermark; one that does read it stays, as in Spark (real runs:
+        // `tests/spark-golden/streaming/watermark/columns-4.2.0.json`, `filters`).
+        PlanNode::EventTimeWatermark { input, column, .. } => {
+            let time = references(column);
+            through(plan, input, movable, g, |p| {
+                (references(p).is_disjoint(&time) && !has_subquery(p)).then(|| Arc::clone(p))
+            })
+        }
         // Into every input of a positional union, rewritten onto that input's
         // columns (Spark's `PushPredicateThroughNonJoin` for `Union`).
         PlanNode::Union {
@@ -925,6 +934,7 @@ pub(crate) fn collect_ids(plan: &LogicalPlan, out: &mut Attrs) -> bool {
         | PlanNode::WithCte { input, .. }
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Repartition { input, .. }
+        | PlanNode::EventTimeWatermark { input, .. }
         | PlanNode::Sample { input, .. }
         | PlanNode::ReplicateRows { input, .. } => collect_ids(input, out),
         PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {

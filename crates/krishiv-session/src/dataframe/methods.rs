@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1323, UnresolvedColumnWithSuggestion};
-use krishiv_plan::{ColumnNamesOp, Expr, Literal, PlanNode};
+use krishiv_common::names::parse_attribute_name;
+use krishiv_plan::event_time::watermark_delay_ms;
+use krishiv_plan::{ColumnNamesOp, ColumnRef, Expr, ExprNode, Literal, PlanNode};
 
 use super::{DataFrame, GroupedData};
 use crate::Session;
@@ -56,6 +58,33 @@ impl DataFrame {
             return self.distinct();
         }
         self.column_names_op(ColumnNamesOp::Deduplicate { subset })
+    }
+
+    /// Marks `event_time` as the event-time column of a streaming frame, with a watermark that trails the greatest
+    /// value seen by `delay`, an interval such as `10 minutes` (PySpark's `withWatermark`). It decides which rows
+    /// are late and when state is dropped; the rows stay the same. A batch frame ignores it.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.table("t").with_watermark("ts", "10 minutes")?;
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `CANNOT_PARSE_INTERVAL` when `delay` is no interval, `KRISHIV_WATERMARK_DELAY_NEGATIVE` when it is below zero,
+    /// `INVALID_ATTRIBUTE_NAME_SYNTAX` when `event_time` is no column name. The first action or the start of the
+    /// query reports a column that is missing, nested or no event time.
+    pub fn with_watermark(&self, event_time: &str, delay: &str) -> Result<Self, KrishivError> {
+        let delay_ms = watermark_delay_ms(delay)?;
+        Ok(self.derive(PlanNode::EventTimeWatermark {
+            input: Arc::clone(&self.plan),
+            column: Arc::new(Expr::new(ExprNode::Column(ColumnRef {
+                name: parse_attribute_name(event_time)?,
+                plan_id: None,
+                by_identifier: false,
+            }))),
+            delay_ms,
+        }))
     }
 
     /// The rows with at least `min_non_nulls` values that are neither NULL nor NaN among the

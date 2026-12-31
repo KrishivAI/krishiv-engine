@@ -1263,6 +1263,16 @@ impl Encoder {
                 self.exprs(metrics, bias);
                 self.plan(input, bias);
             }
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => {
+                self.tag("EventTimeWatermark");
+                self.inum(*delay_ms);
+                self.exprs(std::slice::from_ref(column), bias);
+                self.plan(input, bias);
+            }
             PlanNode::MetricViewRead {
                 input,
                 name,
