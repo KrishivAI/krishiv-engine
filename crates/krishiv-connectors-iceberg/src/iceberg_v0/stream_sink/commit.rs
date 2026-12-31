@@ -35,7 +35,8 @@ use super::super::dynamic::staged::StagedFile;
 use super::super::filter::widen_partition;
 use super::super::maintenance::expire::Defaults;
 use super::super::manifest_avro;
-use super::super::scan::{read_capped, read_manifest_files, snapshot_refs};
+use super::super::manifest_read::read_manifest;
+use super::super::scan::{read_manifest_files, snapshot_refs};
 use super::super::sink::{random_uuid, snapshot_id};
 use super::super::storage::{Registered, from_iceberg};
 use super::super::validate::{Validation, marked, ref_history};
@@ -345,9 +346,8 @@ impl Committer {
             if f.content != ManifestContentType::Data {
                 continue;
             }
-            let declared = u64::try_from(f.manifest_length).ok().filter(|n| *n > 0);
-            let bytes =
-                read_capped(&self.file_io, "manifest", &f.manifest_path, declared, max).await?;
+            let refused = "a streaming write to an Iceberg table with encrypted manifests";
+            let bytes = read_manifest(&self.file_io, &f, refused, max).await?;
             let (entries, _) = manifest_avro::parse_avro(&bytes)
                 .map_err(from_iceberg)?
                 .into_parts();
