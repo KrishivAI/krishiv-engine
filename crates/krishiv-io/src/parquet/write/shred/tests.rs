@@ -185,6 +185,31 @@ fn a_map_is_sized_as_spark_sizes_it() {
     assert_eq!(row_bytes(&maps, 2), 16);
 }
 
+/// Iceberg's `fixed(n)` counts as the binary value it is to Spark, at the top level and in a map.
+#[test]
+fn a_fixed_size_binary_is_sized_by_its_length() {
+    use arrow_array::builder::{FixedSizeBinaryBuilder, Int32Builder, MapBuilder};
+
+    let mut b = FixedSizeBinaryBuilder::new(1001);
+    b.append_value([7; 1001]).unwrap();
+    b.append_null();
+    let values = one(Arc::new(b.finish()));
+    // bitset 8 + slot 8 + pad(1001)
+    assert_eq!(row_bytes(&values, 0), 16 + 1008);
+    assert_eq!(row_bytes(&values, 1), 16);
+
+    let mut b = MapBuilder::new(None, Int32Builder::new(), FixedSizeBinaryBuilder::new(1001));
+    b.keys().append_values(&[1, 2], &[true, true]);
+    b.values().append_value([7; 1001]).unwrap();
+    b.values().append_null();
+    b.append(true).unwrap();
+    // keys: 8 + 8 + pad(2 * 4); values: 8 + 8 + slots 16 + pad(1001)
+    assert_eq!(
+        row_bytes(&one(Arc::new(b.finish())), 0),
+        16 + 8 + 24 + 32 + 1008
+    );
+}
+
 /// Iceberg's sample is counted in rows, and ends at the byte limit too.
 #[test]
 fn an_iceberg_sample_ends_at_the_size_limit() {
