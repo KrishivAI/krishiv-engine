@@ -460,6 +460,8 @@ mod metastore;
 mod metric_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "streaming")]
+mod stream_target;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;

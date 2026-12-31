@@ -47,7 +47,7 @@ iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
-streaming = ["krishiv-session/streaming"]
+streaming = ["krishiv-session/streaming", "krishiv-catalogs?/streaming"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.
 kafka = ["streaming", "dep:krishiv-connectors-kafka", "krishiv-connectors-kafka/session"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.

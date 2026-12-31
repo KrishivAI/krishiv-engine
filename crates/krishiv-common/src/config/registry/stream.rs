@@ -374,8 +374,8 @@ pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     "The name that `krishiv.stream.writerToken` is ordered under in a lake table a streaming query \
      writes: letters, digits, `_` and `-`, at most 128. A pipeline sets its own id, so that a run \
      with a new query id (after a full refresh) still refuses the commits of the run before it. \
-     Unset, the query's id is the scope. No streaming sink that writes a lake table reads this \
-     key yet, so it has no effect.",
+     Unset, the query's id is the scope. A streaming query that writes an Iceberg table \
+     (`toTable`) reads it.",
     None,
 );
 
