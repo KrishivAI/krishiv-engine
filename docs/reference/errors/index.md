@@ -1810,6 +1810,9 @@ Krishiv raises.
 | [`KRISHIV_ADMIN_UNAUTHENTICATED`](krishiv.md#krishiv_admin_unauthenticated) | `28000` |
 | [`KRISHIV_ADMIN_UNAVAILABLE`](krishiv.md#krishiv_admin_unavailable) | `08004` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
+| [`KRISHIV_ASSISTANT_FAILED`](krishiv.md#krishiv_assistant_failed) | `58000` |
+| [`KRISHIV_ASSISTANT_SESSION_STORE`](krishiv.md#krishiv_assistant_session_store) | `58030` |
+| [`KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED`](krishiv.md#krishiv_assistant_table_not_allowed) | `42501` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
 | [`KRISHIV_BAD_RECORDS_LIMIT`](krishiv.md#krishiv_bad_records_limit) | `54000` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |
@@ -2061,6 +2064,7 @@ Krishiv raises.
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_WATERMARK`](krishiv.md#krishiv_temporal_join_unsupportedno_watermark) | `0A000` |
 | [`KRISHIV_THREAD_START_FAILED`](krishiv.md#krishiv_thread_start_failed) | `53000` |
 | [`KRISHIV_TIME_TRAVEL_NOT_FOUND`](krishiv.md#krishiv_time_travel_not_found) | `42K0E` |
+| [`KRISHIV_UDF_LANGUAGE_DISABLED`](krishiv.md#krishiv_udf_language_disabled) | `0A000` |
 | [`KRISHIV_UDF_NOT_AVAILABLE`](krishiv.md#krishiv_udf_not_available) | `39000` |
 | [`KRISHIV_UDF_SANDBOX_UNAVAILABLE`](krishiv.md#krishiv_udf_sandbox_unavailable) | `0A000` |
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
