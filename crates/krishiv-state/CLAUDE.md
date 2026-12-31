@@ -56,7 +56,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
-  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
+  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; `anchored`
+  takes krishiv-io's `BeneathStore`, which stays below one open directory, also with fsync; any other
   store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
   `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that

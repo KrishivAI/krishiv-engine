@@ -107,7 +107,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  feature; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
+  directory, for a caller that checked the path: a link put in it later is refused), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
@@ -324,7 +325,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
   full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
-  `refresh/lost.rs`: `has_checkpoint`; without one a saved state must not be run on.
+  `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
+  older copy put back) a saved state must not be run on.
   `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a
   crash left comes first and is then all it does (`RefreshEnd::finished_open`): a table commit whose marker is missing, or
   an epoch with a record and no checkpoint, at that record's versions; `RefreshRun::source_versions` names those. A scan

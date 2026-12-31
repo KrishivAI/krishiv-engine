@@ -1012,6 +1012,52 @@ fn q2_twins_after_grant_across_namespaces_and_views() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The saved state of a view holds rows of its sources: `SELECT` on the view does not open it, by any spelling of the
+/// path.
+#[test]
+fn the_saved_state_of_a_view_is_closed_to_its_readers() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    ok(&root, "GRANT SELECT ON TABLE t TO user:ana");
+    let t = w.dir.path().join("wh").join("t");
+    let part = std::fs::read_dir(&t)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
+        let folder = t.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
+    }
+    let t = t.display();
+    let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
+    assert_eq!(ok(&ana, &read("")), 1);
+    assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
+    let mut bad = Vec::new();
+    for path in [
+        "/_krishiv_state",
+        "/_krishiv_state/q",
+        "/_krishiv_state/q/rows.parquet",
+        "/_krishiv_state/q/*.parquet",
+        "/_krishiv_state/*",
+        "/_KRISHIV_STATE/q/rows.parquet",
+        "//_krishiv_state/./q/rows.parquet",
+        "/x/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q/rows.parquet",
+        "/?/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q",
+        "/*/q/rows.parquet",
+        "/*/q",
+        "/_krishiv_stat[e]/q",
+        "/{_krishiv_state,x}/q",
+    ] {
+        expect(&ana, &read(path), true, &mut bad);
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 #[test]
 fn q3_managed_dirs_do_not_reach_siblings() {
     let w = World::new();

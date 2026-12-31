@@ -4,7 +4,7 @@
 //! A checkpoint is durable only if a completed write survives a power loss. An object service
 //! promises that; `object_store`'s local file system does so only with fsync on, which is off by
 //! default and cannot be read back from the store. So the backend takes this type and not an
-//! `Arc<dyn ObjectStore>`: a directory always gets a store built here with fsync, and any other
+//! `Arc<dyn ObjectStore>`: a directory always gets a store with fsync set here, and any other
 //! store must come from the engine's store registry for a remote scheme.
 
 use std::fmt;
@@ -43,6 +43,16 @@ impl StateStore {
         Ok(Self {
             store: Arc::new(store),
         })
+    }
+
+    /// The store of a local directory held open by `store`: no name is resolved outside it, and no link followed.
+    /// Every write is fsynced before it completes.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn anchored(store: krishiv_io::BeneathStore) -> Self {
+        Self {
+            store: Arc::new(store.with_fsync(true)),
+        }
     }
 
     /// The store of a remote URL, built by `registry`. The backend's root is `url.key`.

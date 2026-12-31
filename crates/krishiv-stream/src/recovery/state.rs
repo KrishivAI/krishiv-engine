@@ -44,6 +44,14 @@ const OPEN_AT_ONCE: usize = 16;
 pub enum CheckpointLocation {
     /// A directory of this machine that exists.
     Directory(PathBuf),
+    /// A directory of this machine that the store holds open, so that a link put in its path later is not followed.
+    #[cfg(unix)]
+    Anchored {
+        /// The store that holds it open.
+        store: krishiv_io::BeneathStore,
+        /// The checkpoint root's path in the store.
+        root: object_store::path::Path,
+    },
     /// An object store location.
     Remote {
         /// Builds the store.
@@ -58,6 +66,8 @@ impl fmt::Debug for CheckpointLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            #[cfg(unix)]
+            Self::Anchored { root, .. } => f.debug_tuple("Anchored").field(root).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -115,6 +125,10 @@ impl QueryState {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            #[cfg(unix)]
+            CheckpointLocation::Anchored { store, root } => {
+                SlateDbBackend::new(StateStore::anchored(store.clone()), root.clone(), &options)
+            }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),

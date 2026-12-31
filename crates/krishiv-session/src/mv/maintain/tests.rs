@@ -294,6 +294,47 @@ fn a_view_whose_checkpoint_is_gone_is_recomputed() {
     }
 }
 
+/// A run on it would use the numbers of the epochs in between again, and the table would leave out their commits.
+#[test]
+fn an_older_copy_of_the_checkpoint_is_not_used() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let folder = std::path::PathBuf::from(&root(&w.state()).location);
+    let old = w.dir.path().join("old");
+    copy(&folder, &old);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    copy(&old, &folder);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// The view's table serves the declared key; its operators are those of the view without one.
+#[test]
+fn a_view_with_a_primary_key_follows_its_source() {
+    let w = World::new();
+    w.create("PRIMARY KEY (k) INCREMENTAL ALWAYS", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21), (3, 30)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
 /// A scan with options is not followed; the view is recomputed each time instead of failing.
 #[test]
 fn a_source_read_with_options_is_recomputed() {
