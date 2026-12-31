@@ -148,7 +148,7 @@ fn expected(rows: std::ops::Range<i64>) -> Vec<(i64, String)> {
     rows.map(|i| (i, format!("row {i}"))).collect()
 }
 
-async fn with_grants() -> (Harness, tempfile::TempDir) {
+pub(super) async fn with_grants() -> (Harness, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let setup = Setup {
         factory: Some(grant_sessions(dir.path())),
