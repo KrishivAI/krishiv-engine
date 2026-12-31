@@ -1028,6 +1028,22 @@ SQLSTATE `55000`.
 The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
 ~~~
 
+## KRISHIV_PIPELINE_CATALOG_REPLACED
+
+SQLSTATE `55000`.
+
+~~~text
+Another server has taken over the pipeline catalog of this one, so this server neither changes nor runs pipelines any more. Send the request to the other server. If both servers should run, give each its own krishiv.pipeline.catalogLocation and restart this one.
+~~~
+
+## KRISHIV_PIPELINE_CATALOG_UNAVAILABLE
+
+SQLSTATE `58030`.
+
+~~~text
+The store of the pipeline catalog does not answer as it should: <reason>. Try again; if it goes on, check the location in krishiv.pipeline.catalogLocation and the server's log.
+~~~
+
 ## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
 
 SQLSTATE `40001`.

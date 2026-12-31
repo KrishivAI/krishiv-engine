@@ -15,6 +15,11 @@ use super::diff::Progress;
 use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used once the server opens a durable catalog")
+)]
+pub(crate) mod image;
 pub(crate) mod runs;
 
 /// How many versions stay only because a member was last refreshed with them or before them: the
@@ -46,7 +51,7 @@ pub(crate) struct CarriedDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineRow {
     pub(crate) current_version: u64,
-    /// When the first version was deployed, in milliseconds since the Unix epoch.
+    /// When the first version was deployed, in microseconds since the Unix epoch.
     pub(crate) created_at: i64,
     pub(crate) owner: OwnerIdentity,
     pub(crate) state: PipelineState,

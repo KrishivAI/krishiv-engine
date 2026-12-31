@@ -35,6 +35,11 @@ pub use writer::RunWriter;
 
 mod analysis;
 mod assemble;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used once the server opens a durable catalog")
+)]
+mod catalog_file;
 mod conf;
 mod deploy;
 mod diff;
