@@ -110,6 +110,7 @@ fn profile(
         scans: vec![],
         hints: vec![],
         planning_ns: None,
+        memory_estimate: None,
     }
 }
 
@@ -622,6 +623,8 @@ fn guards() -> Vec<Case> {
     secret.identity = Some(ProfileIdentity {
         principal: "principal-of-the-run".to_owned(),
         tags: [("team".to_owned(), "tag-of-the-run".to_owned())].into(),
+        resource_group: Some("group-of-the-run".to_owned()),
+        queued_ns: None,
     });
     vec![
         Case {
@@ -695,7 +698,12 @@ fn guards() -> Vec<Case> {
         },
         Case {
             causes: vec![wait_cause()],
-            secrets: &[KEY, "principal-of-the-run", "tag-of-the-run"],
+            secrets: &[
+                KEY,
+                "principal-of-the-run",
+                "tag-of-the-run",
+                "group-of-the-run",
+            ],
             ..case("ops-secret-1", secret, wait_report())
         },
     ]
