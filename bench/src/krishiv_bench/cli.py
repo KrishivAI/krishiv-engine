@@ -242,12 +242,16 @@ def main(argv=None) -> None:
     ed.add_argument("--suite", default="tpcds", choices=["tpch", "tpcds", "clickbench"])
     ed.add_argument("--sf", type=float, default=10)
     ed.add_argument("--dataset", default=None, help="dataset dir under $KRISHIV_DATA (default per suite)")
-    ed.add_argument("--queries", required=True, help="comma list, e.g. q22,q39")
+    ed.add_argument("--queries", help="comma list, e.g. q22,q39 (default with --base-runner: all)")
     ed.add_argument("--threads", type=int, default=8, help="threads for both engines")
     ed.add_argument("--memory-limit", default="12g", help="memory limit for both engines")
     ed.add_argument("--out", default=None, help="report directory (default $KRISHIV_DATA/results/explain-diff)")
     ed.add_argument("--timeout", type=float, default=600, help="per-query Krishiv timeout seconds (0 = none)")
     ed.add_argument("--runner", help=RUNNER_HELP)
+    ed.add_argument(
+        "--base-runner",
+        help="compare the EXPLAIN plans of this build and --runner (clickbench only; no DuckDB, nothing runs)",
+    )
     gd = sub.add_parser(
         "gapdiff",
         help="operator CPU by kind beside DuckDB, pipelines dominated by one driver, optional perf folded stacks",
@@ -588,9 +592,29 @@ def main(argv=None) -> None:
             refresh_reference=a.refresh_reference,
             cold=a.cold,
         )
+    elif a.cmd == "explain-diff" and a.base_runner is not None:
+        from .explain_diff import compare_builds
+
+        # An unset variable in a script must not select the other mode, which runs the queries and writes plans.
+        if not a.base_runner or a.runner == "":
+            ap.error("--base-runner and --runner take a binary path, not an empty value")
+        if a.suite != "clickbench":
+            ap.error("--base-runner needs --suite clickbench")
+        compare_builds(
+            a.dataset,
+            a.queries.split(",") if a.queries else None,
+            a.base_runner,
+            a.runner,
+            a.threads,
+            a.memory_limit,
+            Path(a.out) if a.out else None,
+            a.timeout,
+        )
     elif a.cmd == "explain-diff":
         from .explain_diff import run_explain_diff
 
+        if not a.queries:
+            ap.error("--queries is required without --base-runner")
         run_explain_diff(
             a.suite,
             a.sf,

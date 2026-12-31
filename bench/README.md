@@ -319,6 +319,17 @@ lists flags, a join table, a scan table, the operators with the most time and bo
 Operator seconds are summed over threads in both engines; the Krishiv run has detailed metrics on, so use `abba` for
 timings. DuckDB's estimated cardinalities appear in its tree; Krishiv's profile has no per-operator estimates yet.
 
+### Two builds: which ClickBench plans changed
+
+```bash
+uv run krishiv-bench explain-diff --suite clickbench --base-runner <main runner> --runner <dev/0.5 runner>
+```
+
+Runs `EXPLAIN` (not the query) for the 43 queries on both runners and writes
+`$KRISHIV_DATA/results/explain-diff/<ts>_clickbench_plans.md`: per query `changed`, `unchanged` or `not compared`,
+with expression and plan ids ignored. Report only. It holds no query or plan text, so it can be uploaded. Both
+runners must be at the shipped build level; give both the same `--threads` and `--memory-limit`.
+
 ## Time by operator kind against DuckDB (`gapdiff`)
 
 ```bash
