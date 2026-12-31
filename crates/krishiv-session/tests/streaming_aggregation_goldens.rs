@@ -433,8 +433,8 @@ fn a_refused_query_is_refused_as_in_spark() {
 #[test]
 fn a_windowed_aggregate_over_another_is_refused() {
     let sql = "SELECT sum(c) AS total FROM \
-               (SELECT window, count(*) AS c FROM s GROUP BY window(ts, '10 seconds')) \
-               GROUP BY window(window_time(window), '20 seconds')";
+               (SELECT window AS win, count(*) AS c FROM s GROUP BY window(ts, '10 seconds')) \
+               GROUP BY window(window_time(win), '20 seconds')";
     let run = Run::new(&Value::Null);
     run.steps.add(&[]);
     let query = (Some("5 seconds"), sql.to_owned());
