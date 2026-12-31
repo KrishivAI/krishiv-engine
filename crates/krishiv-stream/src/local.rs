@@ -9,6 +9,8 @@
 //! ([`crate::marked`]) acks its marks, which the manifest keeps. Staged output is kept inline, and
 //! only of a sink that refuses an older run's commit ([`commits_staged`]): a start deletes what the
 //! runs before staged before this run has a manifest.
+//! A batch-scoped sink may stage too: it gets its transactions at the barrier step, before the
+//! manifest, which names none of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -877,10 +879,16 @@ impl LocalWriter {
 /// `foreachBatch` (R14): a function that fails leaves no manifest, so a restart replays the
 /// epoch's record and calls it again with the same batch id and rows.
 impl BatchSinkHook for LocalWriter {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        mut txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
+            // `check_ack` refuses what another sink staged.
+            txns.retain(|t| t.sink_id == self.sink_id);
             let committed_through = lock(&self.state).committed_through;
-            self.commit_sink(epoch, committed_through, Vec::new())
+            self.commit_sink(epoch, committed_through, txns)
                 .await
                 .map(drop)
         })
@@ -893,13 +901,19 @@ impl BatchSinkHook for LocalWriter {
 }
 
 /// Refuses what a manifest made here would lose; `inline` when it keeps the sink's inline payloads:
-/// the marks of its tasks, or staged output ([`commits_staged`]).
-fn check_ack(ack: &BarrierAck, inline: bool) -> Result<(), KrishivError> {
+/// the marks of its tasks, or staged output ([`commits_staged`]). The transactions of `committed`, the
+/// batch-scoped sink, are committed by then ([`BatchSinkHook::call`]).
+fn check_ack(
+    ack: &BarrierAck,
+    inline: bool,
+    committed: Option<&SinkId>,
+) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
     } else if ack.prepared.iter().any(|t| match t.payload {
+        _ if committed == Some(&t.sink_id) => false,
         TxnPayload::None => false,
         TxnPayload::Inline(_) => !inline,
         TxnPayload::Staged(_) => true,
@@ -922,14 +936,17 @@ impl CheckpointWriter for LocalWriter {
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         let staged = commits_staged(self.sink.as_ref());
+        let inline = staged || self.sink.marks().is_some();
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack, staged || self.sink.marks().is_some())?;
+            check_ack(ack, inline, committed)?;
         }
         // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
+        // Those of a batch-scoped sink are committed already, so a restart must not find them open.
         let txns: Vec<PreparedTxn> = acks
             .iter()
             .flat_map(|a| a.prepared.iter())
-            .filter(|t| t.epoch == epoch)
+            .filter(|t| t.epoch == epoch && committed != Some(&t.sink_id))
             .cloned()
             .collect();
         let mut state = lock(&self.state);

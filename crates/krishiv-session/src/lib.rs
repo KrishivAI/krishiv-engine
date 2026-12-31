@@ -201,6 +201,8 @@ pub use sessions::Transport;
 pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_format, register_surface};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 
@@ -235,7 +237,9 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
-pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+pub use partitioned_source::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

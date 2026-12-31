@@ -19,6 +19,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
     &STREAM_LATE_ROWS,
+    &SUBSCRIBE_RETENTION,
     &STREAM_FUTURE_ROWS_MAX_AHEAD,
     &STREAM_FUTURE_ROWS_ACTION,
     &STREAM_DELIVERY,
@@ -563,6 +564,22 @@ pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.subscribe.retention` (design 0.4-S19): the oldest position a subscription resumes.
+pub static SUBSCRIBE_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.subscribe.retention",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(24 * 60 * 60))),
+    doc: "How old the first change after a resumed position may be for a changelog \
+          subscription to resume there. An older position is refused with \
+          `KRISHIV_SUBSCRIPTION_EXPIRED`. A subscription may ask for its own value. Read when \
+          the subscription opens.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

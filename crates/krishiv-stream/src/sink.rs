@@ -72,7 +72,8 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
     /// Commits lake-commit group `key.c` as one table commit, merged by output mode. Idempotent by
     /// the stored mark of (query id, sink id): a no-op when it is `>= c`, otherwise only the txns
     /// prepared above it. Called in strictly increasing `c`, after the manifest holding `txns` is
-    /// durable.
+    /// durable; an [`Delivery::AtLeastOnceBatch`] sink is instead committed at the barrier step,
+    /// before the manifest, so a stop between the two replays the epoch (S0 §6.2).
     fn commit(
         &self,
         key: StreamCommit,

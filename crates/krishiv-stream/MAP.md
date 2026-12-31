@@ -177,6 +177,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   Inline staged transactions are kept only of a sink that fences older writers (`commits_staged`: exactly-once, no marks,
   `enforces_writer_token`), because a start cleans up before its first manifest. A manifest names every one of them
   that is not committed, so a group of several epochs survives a restart; `LocalStart::open` gives them back.
+  A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
+  (`BatchSinkHook::call`), so its ack may hold a staged one and the
+  manifest names none of them.
 - `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
