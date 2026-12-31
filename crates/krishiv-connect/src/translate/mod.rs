@@ -374,7 +374,7 @@ pub fn translate_relation(relation: &pb::Relation, conf: &TranslateConf) -> Resu
 }
 
 /// [`translate_relation`] with the Python UDFs of the plan, inline calls and relations (`MapPartitions`,
-/// `GroupMap`, `CoGroupMap`), sent to `udfs` (a server's session), which names the function each call
+/// `GroupMap`, `CoGroupMap`, `ApplyInPandasWithState`), sent to `udfs` (a server's session), which names the function each call
 /// resolves to and the reference each relation runs.
 ///
 /// # Errors

@@ -7,11 +7,14 @@
 //!   [`PlanNode::MapPartitions`]. `is_barrier = true` and `profile_id` (stage-level scheduling) are
 //!   refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 //! - `GroupMap` (31): `applyInPandas` (201, iterator form 216) and `applyInArrow` (209, 215) into
-//!   [`PlanNode::GroupMap`] over the grouping expressions. The `transformWithState` eval types (211-214) and
-//!   every field of the Scala and stateful APIs (`sorting_expressions`, `initial_input`,
-//!   `initial_grouping_expressions`, `is_map_groups_with_state`, `output_mode`, `timeout_conf`,
-//!   `state_schema`, `transform_with_state_info`) are refused with `KRISHIV_UNSUPPORTED_FEATURE` (streaming
-//!   state is P4); Spark ignores the Scala-only ones for a Python UDF, a stock PySpark client never sets them.
+//!   [`PlanNode::GroupMap`] over the grouping expressions, and `transformWithStateInPandas` (211, with an initial
+//!   state 212) and `transformWithState` (213, 214) into [`PlanNode::StatefulMap`]; the eval type decides, as in
+//!   Spark. A field of another form is refused with `KRISHIV_UNSUPPORTED_FEATURE`: the fields of the Scala API
+//!   (`sorting_expressions`, `is_map_groups_with_state`, `timeout_conf`, `state_schema`) in both, the stateful ones
+//!   in a grouped map, and an `event_time_column_name` in `transformWithState`. Spark ignores the Scala-only ones
+//!   for a Python UDF; a stock PySpark client never sets them.
+//! - `ApplyInPandasWithState` (34): `applyInPandasWithState` (208) into [`PlanNode::StatefulMap`]. Its two schemas
+//!   are texts, DDL or JSON.
 //! - `CoGroupMap` (32): `cogroup().applyInPandas` (206) and `applyInArrow` (210) into
 //!   [`PlanNode::CoGroupMap`]; `input_sorting_expressions` / `other_sorting_expressions` (Scala) are refused,
 //!   and so are sides with different key counts.
@@ -34,17 +37,24 @@
 use std::sync::Arc;
 
 use krishiv_common::error::ConnectInvalidPlanFunctionEvalTypeNotSupported;
-use krishiv_plan::{AttrId, BoundColumn, LogicalPlan, PlanNode, PythonEvalType, PythonUdfRef};
+use krishiv_plan::analyzer::OutputMode;
+use krishiv_plan::{
+    AttrId, BoundColumn, GroupStateTimeout, InitialState, LogicalPlan, PlanNode, PythonEvalType,
+    PythonUdfRef, StatefulKind, StatefulMap, TimeMode,
+};
 use krishiv_types::DataType;
 
 use super::errors::{assertion, not_set, unsupported, unsupported_field, unsupported_variant};
+use super::schema::parse_table_schema;
 use super::types::data_type;
+use super::udtf::transform_data_type;
 use super::{PythonUdf, Result, Translator};
 use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::common_inline_user_defined_function::Function;
 
-/// The `transformWithState` eval types (`SQL_TRANSFORM_WITH_STATE_*`, 211-214), which a `GroupMap` may carry.
-const TRANSFORM_WITH_STATE: [i32; 4] = [211, 212, 213, 214];
+/// The `transformWithState` eval types (`SQL_TRANSFORM_WITH_STATE_*`) of a `GroupMap`: without an initial state, and
+/// with one.
+const TRANSFORM_WITH_STATE: [[i32; 2]; 2] = [[211, 213], [212, 214]];
 
 /// What a relation's UDF translates to: the plan's reference and the declared columns.
 struct Translated {
@@ -71,7 +81,7 @@ impl Translator<'_> {
             ));
         }
         let fun = required_udf("MapPartitions", m.func.as_ref())?;
-        let t = self.relation_udf(fun, true, false, |code| {
+        let t = self.relation_udf(fun, true, None, |code| {
             matches!(code, 205 | 207)
                 .then(|| PythonEvalType::from_code(code))
                 .flatten()
@@ -86,6 +96,11 @@ impl Translator<'_> {
 
     /// `GroupMap` with a Python function.
     pub(super) fn group_map(&mut self, g: &pb::GroupMap) -> Result<PlanNode> {
+        if let Some(Function::PythonUdf(udf)) = g.func.as_ref().and_then(|f| f.function.as_ref())
+            && TRANSFORM_WITH_STATE.as_flattened().contains(&udf.eval_type)
+        {
+            return self.transform_with_state(g);
+        }
         for (set, field, what) in [
             (
                 !g.sorting_expressions.is_empty(),
@@ -135,7 +150,7 @@ impl Translator<'_> {
         let fun = required_udf("GroupMap", g.func.as_ref())?;
         let input = self.udf_input("GroupMap", g.input.as_deref())?;
         let keys = self.udf_keys(&g.grouping_expressions)?;
-        let t = self.relation_udf(fun, true, true, |code| {
+        let t = self.relation_udf(fun, true, None, |code| {
             matches!(code, 201 | 209 | 215 | 216)
                 .then(|| PythonEvalType::from_code(code))
                 .flatten()
@@ -146,6 +161,121 @@ impl Translator<'_> {
             udf: t.udf,
             output: t.output,
         })
+    }
+
+    /// `GroupMap` with the function of a stateful processor.
+    fn transform_with_state(&mut self, g: &pb::GroupMap) -> Result<PlanNode> {
+        for (set, field) in [
+            (!g.sorting_expressions.is_empty(), "sorting_expressions"),
+            (
+                g.is_map_groups_with_state.is_some(),
+                "is_map_groups_with_state",
+            ),
+            (g.timeout_conf.is_some(), "timeout_conf"),
+            (g.state_schema.is_some(), "state_schema"),
+        ] {
+            if set {
+                return Err(unsupported_field(
+                    "GroupMap",
+                    field,
+                    "fields of the Scala API in transformWithState",
+                ));
+            }
+        }
+        let fun = required_udf("GroupMap", g.func.as_ref())?;
+        let info = g
+            .transform_with_state_info
+            .as_ref()
+            .ok_or_else(|| assertion("transformWithState needs transform_with_state_info"))?;
+        // PySpark sends the default, an empty name.
+        if !info.event_time_column_name().is_empty() {
+            return Err(unsupported_field(
+                "TransformWithStateInfo",
+                "event_time_column_name",
+                "event-time columns of a transformWithState result",
+            ));
+        }
+        let output_mode = OutputMode::parse(g.output_mode())?;
+        let time_mode = TimeMode::parse(&info.time_mode)?;
+        let declared = match &info.output_schema {
+            Some(t) => Some(transform_data_type(t, &self.conf.parser)?),
+            None => None,
+        };
+        let input = self.udf_input("GroupMap", g.input.as_deref())?;
+        let keys = self.udf_keys(&g.grouping_expressions)?;
+        let initial_state = match g.initial_input.as_deref() {
+            Some(rel) => Some(InitialState {
+                input: self.relation(rel)?,
+                keys: self.udf_keys(&g.initial_grouping_expressions)?,
+            }),
+            None => None,
+        };
+        let initial_keys = initial_state.as_ref().map_or(0, |s| s.keys.len());
+        if initial_state.is_some() && initial_keys != keys.len() {
+            return Err(unsupported(
+                "an initial state whose number of grouping keys is not that of the rows \
+                 (spark.connect.GroupMap.initial_grouping_expressions)",
+            ));
+        }
+        let [alone, with_initial] = TRANSFORM_WITH_STATE;
+        let accepted = if initial_state.is_some() {
+            with_initial
+        } else {
+            alone
+        };
+        let t = self.relation_udf(fun, true, declared, |code| {
+            accepted
+                .contains(&code)
+                .then(|| PythonEvalType::from_code(code))
+                .flatten()
+        })?;
+        Ok(PlanNode::StatefulMap(Box::new(StatefulMap {
+            input,
+            keys,
+            initial_state,
+            udf: t.udf,
+            output: t.output,
+            output_mode,
+            kind: StatefulKind::TransformWithState(time_mode),
+        })))
+    }
+
+    /// `ApplyInPandasWithState`.
+    pub(super) fn apply_in_pandas_with_state(
+        &mut self,
+        a: &pb::ApplyInPandasWithState,
+    ) -> Result<PlanNode> {
+        const MESSAGE: &str = "ApplyInPandasWithState";
+        let fun = required_udf(MESSAGE, a.func.as_ref())?;
+        let output = parse_table_schema(&a.output_schema, &self.conf.parser)?;
+        let state = parse_table_schema(&a.state_schema, &self.conf.parser)?;
+        let output_mode = OutputMode::parse(&a.output_mode)?;
+        // Spark's `GroupStateTimeout` fails with an `IllegalStateException` of this text; PySpark checks first.
+        let timeout = GroupStateTimeout::from_name(&a.timeout_conf).ok_or_else(|| {
+            assertion(format!(
+                "Invalid string for GroupStateTimeout: {}",
+                a.timeout_conf
+            ))
+        })?;
+        let input = self.udf_input(MESSAGE, a.input.as_deref())?;
+        let keys = self.udf_keys(&a.grouping_expressions)?;
+        let t = self.relation_udf(fun, true, Some(DataType::Struct(output)), |code| {
+            (code == 208)
+                .then(|| PythonEvalType::from_code(code))
+                .flatten()
+        })?;
+        Ok(PlanNode::StatefulMap(Box::new(StatefulMap {
+            input,
+            keys,
+            initial_state: None,
+            udf: t.udf,
+            output: t.output,
+            output_mode,
+            kind: StatefulKind::GroupState {
+                state: DataType::Struct(state),
+                timeout,
+            },
+        })))
     }
 
     /// `CoGroupMap` with a Python function.
@@ -180,7 +310,7 @@ impl Translator<'_> {
         let left = self.udf_input("CoGroupMap", g.input.as_deref())?;
         let right = self.udf_input("CoGroupMap", g.other.as_deref())?;
         // Spark builds the cogroup's UDF over both sides' columns, not its `arguments`.
-        let t = self.relation_udf(fun, false, false, |code| {
+        let t = self.relation_udf(fun, false, None, |code| {
             matches!(code, 206 | 210)
                 .then(|| PythonEvalType::from_code(code))
                 .flatten()
@@ -211,16 +341,16 @@ impl Translator<'_> {
     }
 
     /// The Python UDF `fun` holds, with an eval type `accept` maps to the plan's, sent to the host; its
-    /// `arguments` are translated (and dropped) when `read_args`; `stateful` (a `GroupMap`) refuses the
-    /// `transformWithState` eval types as unsupported, not as invalid.
+    /// `arguments` are translated (and dropped) when `read_args`; `declared` is the result type of a message that
+    /// carries one beside the function's.
     fn relation_udf(
         &mut self,
         fun: &pb::CommonInlineUserDefinedFunction,
         read_args: bool,
-        stateful: bool,
+        declared: Option<DataType>,
         accept: impl Fn(i32) -> Option<PythonEvalType>,
     ) -> Result<Translated> {
-        let udf = relation_udf(fun, stateful, accept)?;
+        let udf = relation_udf(fun, declared, accept)?;
         if read_args {
             for a in &fun.arguments {
                 self.expression(a)?;
@@ -264,12 +394,12 @@ fn required_udf<'a>(
 ///
 /// # Errors
 /// `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` for a Scala or Java function, `INVALID_ONE_OF_FIELD_NOT_SET` for none,
-/// `KRISHIV_UNSUPPORTED_FEATURE` for `additional_includes` and the `transformWithState` eval types,
+/// `KRISHIV_UNSUPPORTED_FEATURE` for `additional_includes`,
 /// `CONNECT_INVALID_PLAN.FUNCTION_EVAL_TYPE_NOT_SUPPORTED` for an eval type `accept` refuses, and the errors of
 /// the return type's translation.
 fn relation_udf(
     fun: &pb::CommonInlineUserDefinedFunction,
-    stateful: bool,
+    declared: Option<DataType>,
     accept: impl Fn(i32) -> Option<PythonEvalType>,
 ) -> Result<PythonUdf> {
     const PARENT: &str = "spark.connect.CommonInlineUserDefinedFunction";
@@ -289,17 +419,15 @@ fn relation_udf(
     }
     let code = udf.eval_type;
     let Some(plan_eval_type) = accept(code) else {
-        if stateful && TRANSFORM_WITH_STATE.contains(&code) {
-            return Err(unsupported(format!(
-                "transformWithState (Python eval type {code}, spark.connect.PythonUDF.eval_type)"
-            )));
-        }
         return Err(ConnectInvalidPlanFunctionEvalTypeNotSupported {
             eval_type: code.to_string(),
         }
         .into());
     };
-    let return_type = data_type(udf.output_type.as_ref().unwrap_or(&pb::DataType::default()))?;
+    let return_type = match declared {
+        Some(t) => t,
+        None => data_type(udf.output_type.as_ref().unwrap_or(&pb::DataType::default()))?,
+    };
     Ok(PythonUdf {
         name: fun.function_name.clone(),
         deterministic: fun.deterministic,

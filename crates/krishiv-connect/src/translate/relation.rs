@@ -124,6 +124,7 @@ impl Translator<'_> {
             RelType::MapPartitions(m) => self.map_partitions(m)?,
             RelType::GroupMap(g) => self.group_map(g)?,
             RelType::CoGroupMap(g) => self.cogroup_map(g)?,
+            RelType::ApplyInPandasWithState(a) => self.apply_in_pandas_with_state(a)?,
             RelType::CommonInlineUserDefinedTableFunction(f) => self.inline_udtf(f)?,
             RelType::LocalRelation(l) => {
                 let opts = self.conf.parser;

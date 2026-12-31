@@ -9,7 +9,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 26 done, 22 partial, 10 missing, 4 out of scope.
+62 arms: 26 done, 23 partial, 10 missing, 3 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -42,10 +42,10 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 28 | map_partitions | partial | is_barrier = true, profile_id, Scala/Java functions (56K00), eval types other than 205/207 (FUNCTION_EVAL_TYPE_NOT_SUPPORTED), additional_includes | MapPartitions (mapInPandas 205, mapInArrow 207) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); runs on the session's Python workers | P3-T014 | 6 |
 | 29 | collect_metrics | done |  | CollectMetrics (observe); the server returns ObservedMetrics after the action | P3-T084 | 6 |
 | 30 | parse | missing |  | lowering: Project of from_json / from_csv over a string relation | P3-T012 | 4 |
-| 31 | group_map | partial | sorting_expressions, initial_input and the other stateful fields, transformWithState eval types 211-214, Scala/Java functions (56K00), additional_includes | GroupMap (applyInPandas 201/216, applyInArrow 209/215) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
+| 31 | group_map | partial | sorting_expressions and the other fields of the Scala API, TransformWithStateInfo.event_time_column_name, a streaming input, Scala/Java functions (56K00), additional_includes | GroupMap (applyInPandas 201/216, applyInArrow 209/215) and StatefulMap (transformWithState 211-214) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
 | 32 | co_group_map | partial | input_sorting_expressions, other_sorting_expressions, unequal key counts, Scala/Java functions (56K00), additional_includes | CoGroupMap (cogroup applyInPandas 206, applyInArrow 210) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
 | 33 | with_watermark | out of scope |  | P4 |  | 0 |
-| 34 | apply_in_pandas_with_state | out of scope |  | P4 |  | 0 |
+| 34 | apply_in_pandas_with_state | partial | a streaming input, additional_includes | StatefulMap (eval type 208) over the PythonUdfRef the server's UdfHost names; the schemas are DDL or JSON texts; a batch input is Spark's _LEGACY_ERROR_TEMP_3176 | P4-T033 | 6 |
 | 35 | html_string | missing |  | the translator refuses it; the server answers a ROOT html_string itself, as show_string (an HTML table with the escaping of Dataset.htmlString) | P3-T012 | 4 |
 | 36 | cached_local_relation | done |  | Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation | P3-T012 | 7 |
 | 37 | cached_remote_relation | done |  | a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs | P3-T083 | 7 |
