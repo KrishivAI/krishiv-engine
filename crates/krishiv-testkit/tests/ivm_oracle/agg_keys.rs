@@ -166,7 +166,7 @@ fn step(
             rows.iter().map(|(v, w)| (v.as_slice(), *w)).collect();
         groups
             .entry(norm.to_vec())
-            .or_insert_with(|| GroupState::new(specs.len()))
+            .or_insert_with(|| GroupState::new(specs))
             .apply_delta(&rows)
             .unwrap_or_else(|err| panic!("{ctx}: group Δ {err:?}"));
     }

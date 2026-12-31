@@ -257,19 +257,29 @@ fn the_delta_of_a_grouped_map_recomputes_its_groups() {
     assert_eq!(inc.output_key(), None);
 }
 
+/// An array has a routing hash, so it may be the key.
+#[test]
+fn a_grouped_map_over_an_array_key_recomputes_its_groups() {
+    let arrays = crate::as_of::resolve("SELECT a, array(a, a) AS arr FROM t");
+    assert_eq!(
+        class_of(&grouped_map(&arrays, 1, true), "a grouped map"),
+        "incremental [recompute_touched_groups(grouped_map)]"
+    );
+}
+
 /// Owner rule for functions in views: one that is not deterministic refreshes in full. So does a
 /// grouped map whose key has no routing hash.
 #[test]
 fn a_grouped_map_refreshes_in_full_without_a_deterministic_function_or_a_routable_key() {
     let nation = resolve("SELECT * FROM nation", &ctx());
-    let arrays = crate::as_of::resolve("SELECT a, array(a, a) AS arr FROM t");
+    let variants = crate::as_of::resolve("SELECT a, parse_json('1') AS var FROM t");
     for (plan, class) in [
         (
             grouped_map(&nation, 0, false),
             "full: non_incremental_operator(python_udtf)",
         ),
         (
-            grouped_map(&arrays, 1, true),
+            grouped_map(&variants, 1, true),
             "full: non_incremental_operator(unroutable_key_type)",
         ),
     ] {

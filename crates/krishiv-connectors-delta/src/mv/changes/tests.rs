@@ -322,3 +322,93 @@ fn a_dropped_read_loses_no_rows() {
     });
     assert_eq!(rows, whole);
 }
+
+fn counts(env: &Env, from: u64, to: u64) -> Option<ChangeCounts> {
+    let changes = changes(env, &["id"]);
+    env.block_on(changes.change_counts(version(from), version(to)))
+        .unwrap()
+}
+
+/// The counts of each commit, told from the log, are the insertions and retractions a reader gets, and the
+/// range's are their sum.
+#[test]
+fn the_counts_of_a_commit_are_the_rows_it_changed() {
+    for (name, last) in [("basic", 6), ("dv", 4)] {
+        let env = fixture(name);
+        let changes = changes(&env, &["id", "name", "v"]);
+        let (mut added, mut removed) = (0, 0);
+        for v in 1..=last {
+            // An unchanged image cancels in `read`, so each batch's weights are added up as they come.
+            let (mut plus, mut minus) = (0, 0);
+            env.block_on(async {
+                for unit in changes
+                    .units(Some(version(v - 1)), version(v))
+                    .await
+                    .unwrap()
+                {
+                    let mut reader = changes.reader(unit).await.unwrap();
+                    while let Some(batch) = reader.next().await.unwrap() {
+                        for r in 0..batch.num_rows() {
+                            match batch.weights() {
+                                Weights::Column(w) if w.value(r) < 0 => minus += 1,
+                                _ => plus += 1,
+                            }
+                        }
+                    }
+                }
+            });
+            let rows_after = scanned(&env, &["id", "name", "v"], v).values().sum::<i64>();
+            let expected = ChangeCounts {
+                added: plus,
+                removed: minus,
+                rows_after: u64::try_from(rows_after).unwrap(),
+            };
+            assert_eq!(counts(&env, v - 1, v), Some(expected), "{name} version {v}");
+            added += plus;
+            removed += minus;
+        }
+        let whole = counts(&env, 0, last).unwrap();
+        assert_eq!((whole.added, whole.removed), (added, removed), "{name}");
+    }
+}
+
+/// A compaction counts nothing; the append in the same commit counts its rows.
+#[test]
+fn a_compaction_counts_no_rows() {
+    let env = compacted();
+    let changes = changes(&env, &["id"]);
+    let appended = read(&env, &changes, Some(2), 3).values().sum::<i64>();
+    let counts = counts(&env, 2, 3).unwrap();
+    assert_eq!(
+        (counts.added, counts.removed),
+        (u64::try_from(appended).unwrap(), 0)
+    );
+}
+
+/// A file without a record count makes the count unknown, not zero.
+#[test]
+fn a_missing_record_count_is_unknown() {
+    let env = compacted();
+    let mut commit = actions(&env, 3);
+    for action in &mut commit {
+        if let Some(add) = action.get_mut("add").and_then(Value::as_object_mut) {
+            add.remove("stats");
+        }
+    }
+    write_commit(&env, 3, &commit);
+    assert_eq!(counts(&env, 2, 3), None);
+}
+
+/// Without operation metrics, a command that rewrote files does not say how many of their rows changed.
+#[test]
+fn a_rewrite_without_metrics_is_unknown() {
+    let env = compacted();
+    let (first, second) = (added(&env, 1), added(&env, 2));
+    let commit = [
+        json!({"commitInfo": {"operation": "UPDATE", "operationParameters": {}}}),
+        removed(&first, true),
+        copied(&env, &second, "rewritten.parquet", true),
+    ];
+    write_commit(&env, 3, &commit);
+    assert_eq!(counts(&env, 2, 3), None);
+}

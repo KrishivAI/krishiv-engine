@@ -112,8 +112,9 @@ impl MvRefresher {
         let started_us = now_us();
         let start = Instant::now();
         let mut reasons = RefreshReasons::new(asked(&stored.entry, request.mode));
+        let mut cost = None;
         let refreshed = session
-            .refresh_once(stored, request.mode, &mut reasons)
+            .refresh_once(stored, request.mode, &mut reasons, &mut cost)
             .await;
         let (outcome, source_versions, data_time_after_us) = match &refreshed {
             Ok(Refreshed::Committed {
@@ -157,6 +158,7 @@ impl MvRefresher {
             outcome: outcome.clone(),
             data_time_before_us,
             data_time_after_us,
+            cost,
         };
         let recorded = store.record(mv, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.

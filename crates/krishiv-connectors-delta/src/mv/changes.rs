@@ -14,8 +14,12 @@
 //! change, read from the feed. The file is found through the table at the last version when no later commit of
 //! the range names it, and through the table at its own commit otherwise.
 //!
+//! How many rows a range changed is told from the log alone ([`ChangeSource::change_counts`], `counts.rs`).
+//!
 //! Whether a range can be applied at all (another table, a changed schema, a missing commit) is the
 //! refresh's to decide before it reads; here each is an error.
+
+mod counts;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +29,7 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::{DeltaLogFileNotFound, InternalError, KrishivError};
 use krishiv_exec::ScanPushdowns;
-use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
+use krishiv_exec::change_source::{ChangeCounts, ChangeReader, ChangeSource, ChangeUnit};
 use krishiv_io::{ColumnPath, project_batch};
 use krishiv_memory::{ConsumerHandle, MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_plan::TableVersion;
@@ -227,6 +231,14 @@ impl ChangeSource for DeltaChanges {
             let units = self.plan(from, unsigned(to)?).await?;
             units.iter().map(encode).collect()
         })
+    }
+
+    fn change_counts(
+        &self,
+        from: TableVersion,
+        to: TableVersion,
+    ) -> BoxFuture<'_, krishiv_exec::Result<Option<ChangeCounts>>> {
+        Box::pin(async move { self.counts(unsigned(from)?, unsigned(to)?).await })
     }
 
     fn reader(

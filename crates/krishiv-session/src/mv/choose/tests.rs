@@ -34,6 +34,7 @@ fn refreshed(incremental: &str) -> MvEntry {
                 location: "file:///state".to_owned(),
                 query_id: "q".to_owned(),
                 epoch: 1,
+                source_rows: std::collections::BTreeMap::new(),
             }),
             ..MvState::default()
         },

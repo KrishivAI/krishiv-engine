@@ -33,8 +33,31 @@ pub trait ChangeSource: Send + Sync + fmt::Debug {
         to: TableVersion,
     ) -> BoxFuture<'_, Result<Vec<ChangeUnit>>>;
 
+    /// How many rows changed after `from` up to and including `to`, from metadata only: no data is read.
+    /// `None` when the source cannot tell. It is an estimate for a cost rule: a row changed twice counts
+    /// twice, and no answer may depend on it.
+    fn change_counts(
+        &self,
+        from: TableVersion,
+        to: TableVersion,
+    ) -> BoxFuture<'_, Result<Option<ChangeCounts>>> {
+        let _ = (from, to);
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Opens one unit of [`Self::units`].
     fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>>;
+}
+
+/// The size of a range of changes ([`ChangeSource::change_counts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChangeCounts {
+    /// The rows inserted. An update counts here and in `removed`.
+    pub added: u64,
+    /// The rows retracted.
+    pub removed: u64,
+    /// The table's rows at the range's last version.
+    pub rows_after: u64,
 }
 
 /// A part of a range of changes that one task reads. Its bytes are the source's own.

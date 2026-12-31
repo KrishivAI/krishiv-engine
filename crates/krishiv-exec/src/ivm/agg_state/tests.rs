@@ -6,13 +6,17 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Decimal128Type, Float64Type};
-use arrow_array::{ArrayRef, Decimal128Array, Int32Array, Int64Array, IntervalYearMonthArray};
+use arrow_array::{
+    ArrayRef, Decimal128Array, Float32Array, Float64Array, Int32Array, Int64Array,
+    IntervalYearMonthArray,
+};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use krishiv_common::error::ErrorClass;
 use serde_json::Value;
 
 use super::{
-    AGG_STATE_V1, AGG_STATE_V2, AggState, AggStateError, GroupState, IvmAggSpec, emit_array,
+    AGG_STATE_V1, AGG_STATE_V2, AGG_STATE_V3, AggState, AggStateError, GroupState, IvmAggSpec,
+    emit_array,
 };
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, plain};
 
@@ -29,6 +33,11 @@ const DEC38: DataType = DataType::Decimal128(38, 0);
 #[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
 fn spec(function: F, arg: DataType, ansi: bool) -> IvmAggSpec {
     IvmAggSpec::new(&AggregateExpr::new(function, 0, arg, "a"), ansi).expect("an incremental call")
+}
+
+/// `n` calls whose state is integers only.
+fn integers(n: usize) -> Vec<IvmAggSpec> {
+    vec![spec(F::Sum, DataType::Int64, true); n]
 }
 
 #[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
@@ -325,7 +334,7 @@ fn range_guard_counts_only_order_dependent_groups() {
 fn retracting_the_only_value_is_null_again() {
     let sum = spec(F::Sum, DataType::Int64, true);
     let count = spec(F::Count, DataType::Int64, true);
-    let mut g = GroupState::new(2);
+    let mut g = GroupState::new(&integers(2));
     g.apply(&[Some(1), Some(0)], 1).unwrap();
     g.apply(&[None, None], 1).unwrap();
     g.apply(&[Some(1), Some(0)], -1).unwrap();
@@ -420,9 +429,8 @@ fn interval_sums_check_ansi_on_or_off() {
 #[test]
 fn only_invertible_calls_have_a_spec() {
     for (f, t) in [
-        (F::Avg, DataType::Float64),
-        (F::TryAvg, DataType::Float32),
-        (F::Sum, DataType::Float64),
+        (F::StddevSamp, DataType::Float64),
+        (F::Max, DataType::Float32),
         (F::Min, DataType::Int64),
     ] {
         let e =
@@ -466,7 +474,7 @@ fn an_integral_mean_is_exact_and_guarded_from_2_53() {
 #[test]
 fn an_integral_mean_takes_rows_out() {
     let s = spec(F::Avg, DataType::Int32, true);
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(7)], 1).unwrap();
     g.apply(&[Some(-2)], 2).unwrap();
     g.apply(&[None], 1).unwrap();
@@ -507,6 +515,123 @@ fn value_at_reads_each_argument_family() {
     assert!(!c.keeps_sum());
 }
 
+/// The bits of `x`, as a floating-point call takes them.
+fn of(x: f64) -> Option<i128> {
+    Some(x.to_bits().into())
+}
+
+fn float_specs() -> Vec<IvmAggSpec> {
+    vec![
+        spec(F::Sum, DataType::Float64, true),
+        spec(F::Avg, DataType::Float64, true),
+        spec(F::Count, DataType::Float64, true),
+    ]
+}
+
+/// What the calls of [`float_specs`] give for `g`.
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn floats(g: &GroupState) -> Vec<Option<f64>> {
+    let specs = float_specs();
+    let calls = g.calls().iter().zip(&specs).take(2);
+    calls
+        .map(|(call, spec)| call.emit(spec).expect("a double").map(bits))
+        .collect()
+}
+
+#[test]
+fn a_float_sum_takes_rows_out_exactly() {
+    let mut g = GroupState::new(&float_specs());
+    let mut change = |x: Option<i128>, w| {
+        g.apply(&[x, x, x], w).unwrap();
+        floats(&g)
+    };
+    assert_eq!(change(None, 1), [None, None]);
+    assert_eq!(change(of(0.5), 1), [Some(0.5), Some(0.5)]);
+    // A sum in doubles would lose the 0.5 here.
+    assert_eq!(change(of(1e300), 1), [Some(1e300), Some(5e299)]);
+    assert_eq!(change(of(1e300), -1), [Some(0.5), Some(0.5)]);
+    assert_eq!(change(of(f64::INFINITY), 1), [Some(f64::INFINITY); 2]);
+    assert!(change(of(f64::NEG_INFINITY), 1)[0].unwrap().is_nan());
+    assert_eq!(change(of(f64::INFINITY), -1), [Some(f64::NEG_INFINITY); 2]);
+    assert_eq!(change(of(f64::NEG_INFINITY), -1), [Some(0.5), Some(0.5)]);
+    assert!(change(of(f64::NAN), 1)[1].unwrap().is_nan());
+    assert_eq!(change(of(f64::NAN), -1), [Some(0.5), Some(0.5)]);
+    assert_eq!(change(of(0.5), -1), [None, None]);
+}
+
+#[test]
+fn equal_float_groups_are_equal_whatever_their_history() {
+    let mut a = GroupState::new(&float_specs());
+    let mut b = a.clone();
+    for x in [0.1, 0.2, 1e200] {
+        a.apply(&[of(x); 3], 1).unwrap();
+    }
+    a.apply(&[of(1e200); 3], -1).unwrap();
+    for x in [0.2, 0.1] {
+        b.apply(&[of(x); 3], 1).unwrap();
+    }
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_float_group_round_trips_in_its_own_format() {
+    let specs = float_specs();
+    let mut g = GroupState::new(&specs);
+    for x in [0.1, -3.5, 1e300, f64::INFINITY] {
+        // A `count` reads no value: `value_at` gives it 0.
+        g.apply(&[of(x), of(x), Some(0)], 2).unwrap();
+    }
+    g.set_rep(vec![0xa1]);
+    let mut bytes = Vec::new();
+    g.encode(&specs, &mut bytes).unwrap();
+    assert_eq!(bytes[0], AGG_STATE_V3);
+    assert_eq!(GroupState::decode(&specs, &bytes).unwrap(), g);
+    let mut v2 = bytes;
+    v2[0] = AGG_STATE_V2;
+    assert!(matches!(
+        GroupState::decode(&specs, &v2),
+        Err(AggStateError::Corrupt(_))
+    ));
+}
+
+/// The encoded form of a floating-point call is pinned: a change is a new format byte, not an edit.
+#[test]
+fn the_encoded_state_v3_is_pinned() {
+    let specs = float_specs();
+    let mut g = GroupState::new(&specs);
+    g.apply(&[of(-2.5); 3], 1).unwrap();
+    g.apply(&[of(f64::NAN); 3], 1).unwrap();
+    g.set_rep(vec![0xa1]);
+    let mut bytes = Vec::new();
+    g.encode(&specs, &mut bytes).unwrap();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    insta::assert_snapshot!(hex);
+}
+
+#[test]
+fn a_float_that_was_never_there_is_a_late_retraction() {
+    let specs = float_specs();
+    let mut g = GroupState::new(&specs);
+    g.apply(&[of(1.5); 3], 1).unwrap();
+    let before = g.clone();
+    // The rows are gone and a sum is left; an infinite row taken out that never came in.
+    assert!(g.apply(&[of(2.5); 3], -1).is_err());
+    assert!(g.apply(&[of(f64::INFINITY); 3], -1).is_err());
+    assert_eq!(g, before);
+}
+
+#[test]
+fn value_at_widens_a_float() {
+    let f = spec(F::Sum, DataType::Float32, true);
+    assert_eq!(f.result_type(), &DataType::Float64);
+    let column: ArrayRef = Arc::new(Float32Array::from(vec![Some(0.1), None]));
+    assert_eq!(f.value_at(&column, 0).unwrap(), of(f64::from(0.1_f32)));
+    assert_eq!(f.value_at(&column, 1).unwrap(), None);
+    let d = spec(F::Avg, DataType::Float64, true);
+    let column: ArrayRef = Arc::new(Float64Array::from(vec![-0.5]));
+    assert_eq!(d.value_at(&column, 0).unwrap(), of(-0.5));
+}
+
 #[test]
 fn emit_array_builds_the_result_type() {
     let d = spec(F::Sum, DataType::Decimal128(10, 2), true);
@@ -541,7 +666,7 @@ fn emit_array_builds_the_result_type() {
 
 #[test]
 fn a_failed_update_leaves_the_group_unchanged() {
-    let mut g = GroupState::new(2);
+    let mut g = GroupState::new(&integers(2));
     g.apply(&[Some(1), Some(1)], i64::MAX).unwrap();
     let before = g.clone();
     assert_eq!(
@@ -553,7 +678,7 @@ fn a_failed_update_leaves_the_group_unchanged() {
     // the row count is refused).
     let mut one = AggState::default();
     one.apply(Some(1), i64::MAX).unwrap();
-    let before = one;
+    let before = one.clone();
     assert_eq!(one.apply(Some(1), 1), Err(AggStateError::Overflow("count")));
     assert_eq!(one, before);
     assert!(matches!(
@@ -573,7 +698,7 @@ fn specs() -> Vec<IvmAggSpec> {
 
 #[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
 fn sample() -> GroupState {
-    let mut g = GroupState::new(4);
+    let mut g = GroupState::new(&specs());
     g.apply(&[Some(0), Some(M), Some(D), Some(-5)], 2)
         .expect("in range");
     g.apply(&[None, Some(-3), Some(-D), None], 1)
@@ -611,10 +736,12 @@ fn the_encoded_state_round_trips() {
     assert_eq!(back.rep(), [0xa1, 0xb2, 0xc3]);
     assert_eq!(back, g);
     let mut empty = Vec::new();
-    GroupState::new(4).encode(&specs(), &mut empty).unwrap();
+    GroupState::new(&specs())
+        .encode(&specs(), &mut empty)
+        .unwrap();
     assert_eq!(
         GroupState::decode(&specs(), &empty).unwrap(),
-        GroupState::new(4)
+        GroupState::new(&specs())
     );
 }
 
@@ -654,10 +781,10 @@ fn an_unreadable_state_is_state_corrupt() {
     let mut bytes = Vec::new();
     sample_with_rep().encode(&specs(), &mut bytes).unwrap();
     let mut v3 = bytes.clone();
-    v3[0] = 3;
+    v3[0] = 4;
     assert_eq!(
         GroupState::decode(&specs(), &v3),
-        Err(AggStateError::UnknownVersion(3))
+        Err(AggStateError::UnknownVersion(4))
     );
     // A representative length past the end.
     let mut short_rep = bytes.clone();
@@ -699,7 +826,7 @@ fn an_unreadable_state_is_state_corrupt() {
 fn apply_refuses_invalid_results_and_keeps_the_state() {
     // pos below zero: retract 5 from a group holding 3.
     let mut st = state(&[3]);
-    let before = st;
+    let before = st.clone();
     assert_eq!(
         st.apply(Some(5), -1),
         Err(AggStateError::Invalid("a sum part has the wrong sign"))
@@ -722,14 +849,14 @@ fn apply_refuses_invalid_results_and_keeps_the_state() {
 
     let specs = [spec(F::Sum, DataType::Int64, true)];
     // rows below zero (a NULL retracted from an empty group).
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     assert_eq!(
         g.apply(&[None], -1),
         Err(AggStateError::Invalid("the row count is negative"))
     );
-    assert_eq!(g, GroupState::new(1));
+    assert_eq!(g, GroupState::new(&integers(1)));
     // a non-NULL count above the row count: insert 3, retract a NULL row.
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(3)], 1).expect("insert");
     let before = g.clone();
     assert_eq!(
@@ -740,7 +867,7 @@ fn apply_refuses_invalid_results_and_keeps_the_state() {
     );
     assert_eq!(g, before);
     // The reviewer's probe: +3 then -5 is refused, so encode never writes what decode refuses.
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(3)], 1).expect("insert");
     assert!(g.apply(&[Some(5)], -1).is_err());
     let mut out = Vec::new();
@@ -752,7 +879,7 @@ fn apply_refuses_invalid_results_and_keeps_the_state() {
 /// state: `+3` then `-5` (only the sign of `pos` breaks) is `KRISHIV_IVM_LATE_RETRACTION`.
 #[test]
 fn an_invalid_update_is_a_late_retraction() {
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(3)], 1).expect("insert");
     let e = g
         .apply(&[Some(5)], -1)
@@ -771,7 +898,7 @@ fn an_invalid_update_is_a_late_retraction() {
 /// values is fine.
 #[test]
 fn a_sum_without_a_row_is_a_late_retraction() {
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(5)], 1).expect("insert");
     let before = g.clone();
     assert_eq!(
@@ -782,7 +909,7 @@ fn a_sum_without_a_row_is_a_late_retraction() {
     g.apply(&[Some(3)], 1).expect("insert");
     g.apply(&[Some(5)], -1).expect("retract");
     g.apply(&[Some(3)], -1).expect("retract");
-    assert_eq!(g, GroupState::new(1));
+    assert_eq!(g, GroupState::new(&integers(1)));
     // decode refuses the same value.
     let specs = [spec(F::Sum, DataType::Int64, true)];
     let mut v = vec![0x01];
@@ -802,7 +929,7 @@ fn a_sum_without_a_row_is_a_late_retraction() {
 /// the group is then unchanged.
 #[test]
 fn apply_delta_applies_insertions_first_all_or_nothing() {
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     let three: &[Option<i128>] = &[Some(3)];
     let five: &[Option<i128>] = &[Some(5)];
     assert!(
@@ -811,7 +938,7 @@ fn apply_delta_applies_insertions_first_all_or_nothing() {
     );
     g.apply_delta(&[(three, -1), (three, 1)])
         .expect("nets to zero");
-    assert_eq!(g, GroupState::new(1));
+    assert_eq!(g, GroupState::new(&integers(1)));
     g.apply_delta(&[(five, 1)]).expect("insert");
     let before = g.clone();
     assert_eq!(
@@ -855,7 +982,7 @@ fn decode_refuses_bad_counts() {
 /// Review of #1799, finding 16: only the group a Δ leaves has to fit, not a prefix of the Δ.
 #[test]
 fn a_delta_is_netted_before_the_range_check() {
-    let mut g = GroupState::new(1);
+    let mut g = GroupState::new(&integers(1));
     g.apply(&[Some(1)], i64::MAX).expect("insert");
     let (one, two): ([Option<i128>; 1], [Option<i128>; 1]) = ([Some(1)], [Some(2)]);
     g.apply_delta(&[(&two, 5), (&one, -5)]).expect("nets out");

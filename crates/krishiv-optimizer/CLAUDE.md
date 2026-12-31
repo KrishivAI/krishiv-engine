@@ -45,6 +45,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/ordered.rs`: `total_order`, and which top-N shapes and as-of joins refresh incrementally
 - `src/ivm/arrangements.rs`: `arrangements(&IvmPlan)`, each arrangement of a ΔQ with an identity that is equal when two can be one
 - `src/ivm/join_order.rs`: `order_joins(&Plan, &dyn Statistics)`, the inner-join order that keeps the least state, chosen once per view
+- `src/ivm/cost.rs`: `refresh_cost`, the part of a view the changes reach against the threshold from which a recompute is cheaper
 - `src/ivm/scalar.rs`: `scalar_joins`, an uncorrelated scalar subquery that always gives one row as a cross join
 - `src/partition_advice.rs` the partition advisor core
 - `tests/it/plan_stats.rs` one test per propagation rule

@@ -77,7 +77,7 @@ fn count() -> AggregateExpr {
     AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "count")
 }
 
-/// `sum(v), avg(dec), count(v), count(*), count(v) FILTER (WHERE big)`.
+/// `sum(v), avg(dec), count(v), count(*), count(v) FILTER (WHERE big), sum(half), avg(half)`.
 fn every_aggregate() -> Vec<AggregateExpr> {
     let mut filtered = count();
     filtered.mask = Some(3);
@@ -87,6 +87,8 @@ fn every_aggregate() -> Vec<AggregateExpr> {
         count(),
         AggregateExpr::count_star("c"),
         filtered,
+        AggregateExpr::new(AggregateFunction::Sum, 2, ArrowType::Float64, "halves"),
+        AggregateExpr::new(AggregateFunction::Avg, 2, ArrowType::Float64, "half"),
     ]
 }
 
@@ -286,6 +288,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("1"),
         Some("1"),
         Some("0"),
+        Some("2.0"),
+        Some("2.0"),
     ];
     let a = [
         A,
@@ -294,6 +298,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("3"),
         Some("4"),
         Some("1"),
+        Some("13.0"),
+        Some("4.333333333333333"),
     ];
     assert_eq!(run.sink, sink(&[&a, &b]));
     let emitted = run.step(&[&[(A, Some(1), -1)], &[(A, Some(20), -1)]]).await;
@@ -308,6 +314,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("1"),
         Some("2"),
         Some("0"),
+        Some("2.5"),
+        Some("2.5"),
     ];
     assert_eq!(run.sink, sink(&[&a, &b]));
 }
@@ -348,7 +356,7 @@ async fn an_emptied_group_is_retracted_and_may_come_back() {
 async fn a_global_aggregate_always_has_one_row() {
     let backend = Arc::new(MemoryBackend::default());
     let all = || spec(&backend, false, every_aggregate());
-    let empty = sink(&[&[None, None, Some("0"), Some("0"), Some("0")]]);
+    let empty = sink(&[&[None, None, Some("0"), Some("0"), Some("0"), None, None]]);
     let mut run = Run::new(all()).await;
     assert_eq!(run.step(&[]).await, 1);
     assert_eq!(run.sink, empty, "before any input");
@@ -356,7 +364,15 @@ async fn a_global_aggregate_always_has_one_row() {
     run.step(&[&[(A, Some(12), 1), (B, Some(2), 1)]]).await;
     assert_eq!(
         run.sink,
-        sink(&[&[Some("14"), Some("3.50000"), Some("2"), Some("2"), Some("1")]])
+        sink(&[&[
+            Some("14"),
+            Some("3.50000"),
+            Some("2"),
+            Some("2"),
+            Some("1"),
+            Some("7.0"),
+            Some("3.5")
+        ]])
     );
     let snapshots = run
         .checkpoint(&[&[(A, Some(12), -1), (B, Some(2), -1)]])
@@ -656,11 +672,7 @@ fn a_spec_that_does_not_fit_together_is_refused() {
         "a filter that is not there",
     );
     let half = |function| AggregateExpr::new(function, 2, ArrowType::Float64, "half");
-    for function in [
-        AggregateFunction::Min,
-        AggregateFunction::Max,
-        AggregateFunction::Sum,
-    ] {
+    for function in [AggregateFunction::Min, AggregateFunction::Max] {
         refused(
             &|s| s.aggregate.aggregates = vec![half(function.clone())],
             "an aggregate that cannot take a row out",
@@ -759,6 +771,11 @@ fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
             Some(present.to_string()),
             Some(rows.len().to_string()),
             Some(values.iter().filter(|&&v| v > 10).count().to_string()),
+            (present > 0).then(|| format!("{:?}", half(sum))),
+            (present > 0).then(|| {
+                let count = f64::from(i32::try_from(present).expect("a small count"));
+                format!("{:?}", half(sum) / count)
+            }),
         ]);
         (row, 1)
     };

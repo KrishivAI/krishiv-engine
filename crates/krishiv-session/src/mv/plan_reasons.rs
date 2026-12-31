@@ -17,9 +17,38 @@ use crate::session::Session;
 pub(super) struct PlanReasons {
     /// Empty when a refresh can run the query incrementally.
     pub(super) reasons: Vec<RefreshReason>,
-    /// The delta plan of the query; `None` when there are reasons.
+    /// How the query is refreshed from the changes; `None` when there are reasons.
     #[cfg(feature = "streaming-state")]
-    pub(super) delta: Option<krishiv_optimizer::ivm::IncrementalPlan>,
+    pub(super) delta: Option<DeltaPlan>,
+}
+
+/// A query that can be refreshed from its sources' changes.
+#[cfg(feature = "streaming-state")]
+pub(super) struct DeltaPlan {
+    /// The optimized query, with its joins as written.
+    pub(super) plan: Plan,
+    options: IvmOptions,
+    delta: krishiv_optimizer::ivm::IncrementalPlan,
+}
+
+#[cfg(feature = "streaming-state")]
+impl DeltaPlan {
+    /// The delta plan with the joins in the order that keeps the least state, for the row counts of `stats`.
+    /// Equal counts give an equal plan.
+    ///
+    /// # Errors
+    /// An optimizer rule's error.
+    pub(super) fn ordered(
+        &self,
+        stats: &dyn krishiv_optimizer::Statistics,
+    ) -> Result<krishiv_optimizer::ivm::IncrementalPlan, KrishivError> {
+        let plan = krishiv_optimizer::ivm::order_joins(&self.plan, stats)?;
+        Ok(match incrementalize(&plan, &self.options)? {
+            Rewrite::Incremental(delta) => delta,
+            // The reasons were given for the order as written, which is known to work.
+            Rewrite::Full(_) => self.delta.clone(),
+        })
+    }
 }
 
 impl Session {
@@ -53,7 +82,11 @@ impl Session {
         Ok(PlanReasons {
             #[cfg(feature = "streaming-state")]
             delta: match rewrite {
-                Rewrite::Incremental(delta) if reasons.is_empty() => Some(delta),
+                Rewrite::Incremental(delta) if reasons.is_empty() => Some(DeltaPlan {
+                    plan,
+                    options,
+                    delta,
+                }),
                 _ => None,
             },
             reasons,

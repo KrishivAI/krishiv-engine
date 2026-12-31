@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+//! When a refresh recomputes because so much changed, and the join order that a view's state keeps.
+
+use std::collections::BTreeMap;
+
+use crate::mv::maintain::tests::{FEED, GROUPED, World, root};
+use crate::mv::store::RefreshCost;
+
+const CHAIN: &str =
+    "SELECT s.v, d.name, e.zone FROM s JOIN d ON s.k = d.k JOIN e ON d.name = e.name";
+
+#[test]
+fn cost_numbers_in_history() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    assert_eq!(
+        w.last().cost,
+        None,
+        "a first refresh has nothing to compare"
+    );
+    // One of the at most 4 + 4 rows that a change of every row removes and adds.
+    w.ok("INSERT INTO s VALUES (1, 12)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    let numbers = |changed, estimate| {
+        Some(RefreshCost {
+            changed_rows: Some(changed),
+            estimate_permille: Some(estimate),
+            threshold_permille: Some(300),
+        })
+    };
+    assert_eq!(w.last().cost, numbers(1, 125));
+    let before = w.state();
+
+    // Three of 4 + 4.
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), ["cost_model_full"]);
+    assert_eq!(w.last().cost, numbers(3, 375));
+    let after = w.state();
+    assert_ne!(root(&after).query_id, root(&before).query_id);
+
+    // The recompute's state is the next one to go on from.
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(root(&w.state()).query_id, root(&after).query_id);
+}
+
+#[test]
+fn cost_never_consulted_outside_auto() {
+    let w = World::new();
+    w.create("INCREMENTAL ALWAYS", GROUPED);
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(w.last().cost, None);
+
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("DELETE FROM s WHERE k = 1");
+    w.ok("REFRESH MATERIALIZED VIEW v FULL");
+    w.assert_holds(GROUPED);
+    assert_eq!(w.last().reasons, ["full_requested"]);
+    assert_eq!(w.last().cost, None);
+}
+
+#[test]
+fn the_threshold_is_a_setting() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 10");
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), ["cost_model_full"]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(100));
+}
+
+/// A commit without file statistics does not say how many rows it added: the refresh stays incremental.
+#[test]
+fn an_unknown_number_of_changed_rows_is_no_reason_to_recompute() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("INSERT INTO s VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)");
+    let log = w.dir.path().join("wh/s/_delta_log");
+    let commits = std::fs::read_dir(&log).unwrap().map(|f| f.unwrap().path());
+    let newest = commits
+        .filter(|f| f.extension().is_some_and(|e| e == "json"))
+        .max()
+        .unwrap();
+    let mut lines = String::new();
+    for line in std::fs::read_to_string(&newest).unwrap().lines() {
+        let mut action: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(add) = action.get_mut("add") {
+            assert!(add.as_object_mut().unwrap().remove("stats").is_some());
+        }
+        lines += &format!("{action}\n");
+    }
+    std::fs::write(&newest, lines).unwrap();
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(w.last().cost, Some(RefreshCost::default()));
+}
+
+/// The state keeps the row counts its joins were ordered by, however the tables grow, until it is made again.
+#[test]
+fn the_join_order_stays_with_the_state() {
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    w.ok(&format!(
+        "CREATE TABLE e (name STRING, zone INT) USING delta {FEED}"
+    ));
+    w.ok("INSERT INTO e VALUES ('one', 1)");
+    w.create("INCREMENTAL AUTO", CHAIN);
+    w.assert_holds(CHAIN);
+    let first = w.state();
+    let rows = |of: &BTreeMap<String, u64>| {
+        let mut rows: Vec<u64> = of.values().copied().collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(rows(&root(&first).source_rows), [1, 2, 3]);
+
+    w.ok("INSERT INTO e VALUES ('two', 2), ('three', 3), ('four', 4), ('five', 5), ('six', 6)");
+    assert_eq!(w.refresh(CHAIN), [""; 0]);
+    w.ok("INSERT INTO d VALUES (3, 'three')");
+    w.ok("INSERT INTO s VALUES (3, 30)");
+    assert_eq!(w.refresh(CHAIN), [""; 0]);
+    assert_eq!(root(&w.state()).source_rows, root(&first).source_rows);
+
+    w.ok("REFRESH MATERIALIZED VIEW v FULL");
+    w.assert_holds(CHAIN);
+    assert_eq!(rows(&root(&w.state()).source_rows), [3, 4, 6]);
+    w.ok("INSERT INTO s VALUES (1, 12)");
+    assert_eq!(w.refresh(CHAIN), [""; 0]);
+}
+
+/// State from before the counts were kept was made by the joins as written.
+#[test]
+fn state_without_row_counts_goes_on_in_the_written_order() {
+    let query = "SELECT s.v, d.name FROM s JOIN d ON s.k = d.k";
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", query);
+    w.edit(|entry| entry.state.root.as_mut().unwrap().source_rows.clear());
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    assert!(root(&w.state()).source_rows.is_empty());
+}

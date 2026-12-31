@@ -9,7 +9,7 @@ use krishiv_common::config::Config;
 use krishiv_optimizer::ivm::{
     Arrangement, ArrangementIdentity, IvmOptions, Rewrite, arrangements, incrementalize,
 };
-use krishiv_optimizer::{Options, optimize_with_udfs_options};
+use krishiv_optimizer::{NoStatistics, Options, Statistics, optimize_with_udfs_options};
 use krishiv_plan::Plan;
 use krishiv_udf_sdk::UdfLibrary;
 
@@ -17,10 +17,10 @@ use crate::ivm_classify::Rows;
 use crate::support;
 
 /// The arrangements of `plan`'s ΔQ, or `None` when it refreshes in full.
-fn listed(plan: &Plan, name: &str) -> Option<Vec<Arrangement>> {
+fn listed(plan: &Plan, name: &str, stats: &dyn Statistics) -> Option<Vec<Arrangement>> {
     let plan = optimize_with_udfs_options(
         plan,
-        &Rows,
+        stats,
         &UdfLibrary::new(),
         &Config::new(),
         &Options::for_incremental(),
@@ -37,7 +37,8 @@ fn listed(plan: &Plan, name: &str) -> Option<Vec<Arrangement>> {
 
 /// How many arrangements of `sql` there are and how many different ones.
 fn counts(sql: &str) -> (usize, usize) {
-    let all = listed(&crate::as_of::resolve(sql), sql).unwrap_or_else(|| panic!("{sql}: full"));
+    let all =
+        listed(&crate::as_of::resolve(sql), sql, &Rows).unwrap_or_else(|| panic!("{sql}: full"));
     let different: std::collections::HashSet<_> = all.iter().map(|a| &a.identity).collect();
     (all.len(), different.len())
 }
@@ -65,12 +66,14 @@ fn arrangements_are_equal_only_with_the_same_rows_and_keys() {
             "SELECT x.a, y.a FROM t x JOIN t y ON x.b = y.b WHERE x.c > 3 AND x.a < 9 AND y.a < 9 AND y.c > 3",
             (2, 1),
         ),
-        // `=` stores no NULL key, `<=>` does: two joins over the same tables and keys.
         ("SELECT * FROM t x LEFT JOIN t y ON x.b <=> y.b", (2, 1)),
+        // `=` reads no NULL key of the right side, but keeps every row of the left one.
+        ("SELECT * FROM t x LEFT JOIN t y ON x.b = y.b", (2, 2)),
+        // The left sides hold the same rows, but `<=>` finds the ones with a NULL key and `=` does not.
         (
             "SELECT * FROM (SELECT x.b FROM t x LEFT JOIN t y ON x.b = y.b) p \
              UNION ALL SELECT * FROM (SELECT x.b FROM t x LEFT JOIN t y ON x.b <=> y.b) q",
-            (4, 2),
+            (4, 3),
         ),
     ] {
         assert_eq!(counts(sql), want, "{sql}");
@@ -83,7 +86,7 @@ fn report(suite: &str, plans: impl Iterator<Item = (usize, Option<Plan>)>) -> St
     let (mut views, mut total, mut within, mut across) = (0, 0, 0, 0);
     let mut lines = String::new();
     for (q, plan) in plans {
-        let Some(all) = plan.and_then(|p| listed(&p, &format!("{suite} q{q}"))) else {
+        let Some(all) = plan.and_then(|p| listed(&p, &format!("{suite} q{q}"), &Rows)) else {
             continue;
         };
         views += 1;
@@ -117,17 +120,23 @@ fn report(suite: &str, plans: impl Iterator<Item = (usize, Option<Plan>)>) -> St
 
 #[test]
 fn a_null_safe_key_of_a_join_below_is_not_one_of_the_join_above() {
-    let sql = "SELECT x.a, y.a, u.a FROM t x JOIN t y ON x.b <=> y.b JOIN u ON x.b = u.d";
-    let all = listed(&crate::as_of::resolve(sql), sql).unwrap();
-    let mut by_join: std::collections::BTreeMap<u32, Vec<bool>> = std::collections::BTreeMap::new();
-    for a in &all {
-        by_join
-            .entry(a.join)
-            .or_default()
-            .extend(&a.identity.null_safe);
-    }
-    let flags: Vec<_> = by_join.into_values().collect();
-    assert_eq!(flags, [vec![false, false], vec![true, true]], "{all:?}");
+    let sql = "SELECT x.c, y.c, u.a FROM t x JOIN t y ON x.a = y.a AND x.b <=> y.b LEFT JOIN u ON x.b = u.d";
+    // The outer join stays above the one with `<=>`.
+    let all = listed(&crate::as_of::resolve(sql), sql, &NoStatistics).unwrap();
+    let mut flags: Vec<_> = all
+        .iter()
+        .map(|a| (a.join, a.identity.null_safe.clone()))
+        .collect();
+    flags.sort();
+    let (top, below) = (flags[0].0, flags[3].0);
+    let want = [
+        (top, vec![false]),
+        (top, vec![false]),
+        (below, vec![false, true]),
+        (below, vec![false, true]),
+    ];
+    assert_eq!(flags, want, "{all:?}");
+    assert_ne!(top, below);
 }
 
 #[test]

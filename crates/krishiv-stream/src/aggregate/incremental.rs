@@ -447,7 +447,7 @@ impl StreamIncAggregate {
         for (((norm_key, group), key), before) in touched.iter().zip(keys).zip(states) {
             let mut after = before
                 .clone()
-                .unwrap_or_else(|| GroupState::new(self.calls.len()));
+                .unwrap_or_else(|| GroupState::new(&self.calls));
             let changes: Vec<(&[Option<i128>], i64)> = group
                 .changes
                 .iter()
@@ -580,12 +580,18 @@ impl StreamIncAggregate {
         }
         let mut keys = Vec::with_capacity(touched.len());
         let mut own = Vec::with_capacity(touched.len());
+        // A group is held twice while it is folded: as it was and as it becomes.
+        let call_bytes: usize = self
+            .calls
+            .iter()
+            .map(|call| CALL_BYTES + 2 * call.heap_bytes())
+            .sum();
         let mut loaded = 0;
         for (norm_key, group) in &touched {
             let key_group = own_group(group.raw_group, &task.groups)?;
             let key = encode_key(key_group, norm_key);
             check_state_key_len(key.len(), self.spec.operator.0, &self.agg_name())?;
-            loaded += GROUP_BYTES + 2 * key.len() + self.calls.len() * CALL_BYTES;
+            loaded += GROUP_BYTES + 2 * key.len() + call_bytes;
             keys.push(key);
             own.push(key_group);
         }

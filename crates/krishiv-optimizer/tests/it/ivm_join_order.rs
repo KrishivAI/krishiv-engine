@@ -59,7 +59,8 @@ fn joined(plan: &Plan) -> Vec<String> {
 
 #[test]
 fn a_chain_with_the_fact_table_first_is_ordered_from_the_dimensions() {
-    let plan = optimized(CHAIN, &Rows);
+    // Without statistics the optimizer keeps the order as written.
+    let plan = optimized(CHAIN, &NoStatistics);
     assert_eq!(
         joined(&plan),
         [

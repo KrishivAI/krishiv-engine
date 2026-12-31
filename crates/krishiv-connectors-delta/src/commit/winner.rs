@@ -38,6 +38,36 @@ pub struct FileAction {
     pub data_change: bool,
 }
 
+/// The rows of an add or remove action's file, as far as the log says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FileRows {
+    /// The rows in the file (`numRecords` of its statistics), deleted ones included.
+    pub(crate) records: Option<u64>,
+    /// The rows its deletion vector removes.
+    pub(crate) deleted: u64,
+}
+
+impl FileRows {
+    fn of(body: &Value) -> Self {
+        let records = body
+            .get("stats")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| s.get("numRecords").and_then(Value::as_u64));
+        let deleted = body
+            .get("deletionVector")
+            .and_then(|d| d.get("cardinality"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Self { records, deleted }
+    }
+
+    /// The rows a reader sees.
+    pub(crate) fn live(self) -> Option<u64> {
+        Some(self.records?.saturating_sub(self.deleted))
+    }
+}
+
 /// A protocol action.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProtocolAction {
@@ -73,6 +103,10 @@ pub struct WinningCommit {
     pub adds: Vec<FileAction>,
     /// Its remove actions.
     pub removes: Vec<FileAction>,
+    /// The rows of each file of `adds`.
+    pub(crate) add_rows: Vec<FileRows>,
+    /// The rows of each file of `removes`.
+    pub(crate) remove_rows: Vec<FileRows>,
     /// Its protocol action.
     pub protocol: Option<ProtocolAction>,
     /// Whether it has a `metaData` action.
@@ -408,10 +442,12 @@ pub fn parse(
                 "add" => {
                     commit.data_change |= changes_data(&body);
                     commit.adds.push(file_action(&body, source)?);
+                    commit.add_rows.push(FileRows::of(&body));
                 }
                 "remove" => {
                     commit.data_change |= changes_data(&body);
                     commit.removes.push(file_action(&body, source)?);
+                    commit.remove_rows.push(FileRows::of(&body));
                 }
                 "cdc" => commit.data_change = true,
                 "protocol" => {

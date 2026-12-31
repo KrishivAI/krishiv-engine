@@ -11,6 +11,7 @@ fn pending(query_id: &str) -> PendingRoot {
         deployment_version: None,
         reasons: vec!["full_requested".to_owned()],
         overwrite: false,
+        source_rows: BTreeMap::new(),
     }
 }
 
@@ -26,6 +27,7 @@ fn crashed() -> MvState {
             location: "file:///old".to_owned(),
             query_id: "old".to_owned(),
             epoch: 3,
+            source_rows: BTreeMap::new(),
         }),
         pending_root: Some(pending("new")),
         ..MvState::default()

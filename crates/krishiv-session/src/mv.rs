@@ -4,6 +4,8 @@
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
 mod choose;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+mod cost;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]

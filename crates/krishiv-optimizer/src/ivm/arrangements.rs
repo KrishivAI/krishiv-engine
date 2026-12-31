@@ -141,6 +141,21 @@ fn rows_hash(leaf: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> (u128, bool) {
                 replace(&mut filters, &map);
                 base = input;
             }
+            // The second copy of a self-join: the same relation under other attribute ids.
+            PlanNode::Shift { input, .. } => {
+                let (Some(outer), Some(inner)) = (base.resolved_output(), input.resolved_output())
+                else {
+                    break;
+                };
+                let map: AttrMap<Arc<Expr>> = outer
+                    .iter()
+                    .zip(inner.iter())
+                    .map(|(o, i)| (o.id, expr::column(i)))
+                    .collect();
+                replace(&mut keys, &map);
+                replace(&mut filters, &map);
+                base = input;
+            }
             _ => break,
         }
     }

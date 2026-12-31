@@ -790,14 +790,9 @@ enum Rule {
 /// them in the state's canonical order, so equal states give equal values. Anything not named
 /// (sketch buffers, UDAFs, ...) is non-linear.
 fn aggregate_rule(f: &ResolvedFunction) -> Rule {
-    // An argument of unknown type counts as a float: recomputing is always exact.
-    let float_arg = || {
-        f.args
-            .first()
-            .and_then(|a| expr::data_type(a))
-            .is_none_or(|t| matches!(t, DataType::Float | DataType::Double))
-    };
-    let exact_mean_arg = || {
+    // A sum of an argument of unknown type is recomputed, which is always right.
+    let known_arg = || f.args.first().and_then(|a| expr::data_type(a)).is_some();
+    let mean_arg = || {
         f.args
             .first()
             .and_then(|a| expr::data_type(a))
@@ -808,6 +803,8 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                         | DataType::Short
                         | DataType::Integer
                         | DataType::Long
+                        | DataType::Float
+                        | DataType::Double
                         | DataType::Decimal(_)
                 )
             })
@@ -819,12 +816,14 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 // Integral and decimal sums are exact. Spark 4.2.0's value depends on the input
                 // order and partitioning only when a partial sum leaves the result type's range;
                 // `IncAggregateOp`'s range guard then emits the exact sum, a value Spark gives for
-                // some order (design §2, r6), and counts the group.
+                // some order (design §2, r6), and counts the group. A floating-point sum is kept exactly
+                // and rounded once when it is read (ADR 0017, update 2026-10-17 item 1); Spark rounds at
+                // every addition, so its last digits depend on the input order.
                 "sum" | "try_sum" => {
-                    if float_arg() {
-                        Rule::Recompute(RecomputeCause::FloatAggregate)
-                    } else {
+                    if known_arg() {
                         Rule::Linear
+                    } else {
+                        Rule::Recompute(RecomputeCause::FloatAggregate)
                     }
                 }
                 // The mean of integers or decimals is their exact sum divided by the count. Spark sums
@@ -832,7 +831,7 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 // input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and [1, 1, 2^53] differ in
                 // the last digit): there the range guard counts the group.
                 "avg" | "mean" | "try_avg" => {
-                    if exact_mean_arg() {
+                    if mean_arg() {
                         Rule::Linear
                     } else {
                         Rule::Recompute(RecomputeCause::FloatAggregate)
