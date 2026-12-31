@@ -144,7 +144,7 @@ fn descriptor() -> OperatorDescriptor {
 
 /// What outlives one run: the state backend and what a start reserves from.
 pub(super) struct Process {
-    state: QueryState,
+    pub(super) state: QueryState,
     pub(super) budget: Arc<InstanceBudget>,
     pub(super) pool: Arc<dyn MemoryPool>,
     pub(super) facts: FallBackFacts,

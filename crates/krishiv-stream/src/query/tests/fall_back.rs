@@ -26,7 +26,7 @@ enum Crash {
     After(u64),
 }
 
-/// An in-memory store that can answer reads with a 5xx, or hold a manifest's write for ever.
+/// An in-memory store that can answer reads with an error, or hold a manifest's write for ever.
 #[derive(Default)]
 struct Faulty {
     inner: InMemory,
@@ -93,6 +93,12 @@ impl ObjectStore for Faulty {
     ) -> object_store::Result<GetResult> {
         let unreadable = self.unreadable.lock().unwrap().clone();
         if unreadable.is_some_and(|part| location.as_ref().contains(&part)) {
+            // SlateDB waits for ever on a store that is down, and hands on an error like this one.
+            if location.as_ref().starts_with("q/state") {
+                return Err(object_store::Error::NotSupported {
+                    source: "refused by the store".into(),
+                });
+            }
             return Err(object_store::Error::Generic {
                 store: "Faulty",
                 source: "503 after retries".into(),
@@ -359,9 +365,10 @@ async fn the_fail_setting_refuses_a_damaged_checkpoint() {
     let fail = OnCorruptCheckpoint::Fail;
     let error = run_stateless(&query, calls.sink(), FallBackFacts::default(), fail)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains(&entry_path(slot)), "{error}");
+        .unwrap_err();
+    // The class is Spark's; the cause names the file.
+    let cause = std::error::Error::source(&error).unwrap().to_string();
+    assert!(cause.contains(&entry_path(slot)), "{error}: {cause}");
     assert_eq!(calls.seen().len(), before);
 
     // The failed start does not count as a run that could have removed input, nor as one that did not.
