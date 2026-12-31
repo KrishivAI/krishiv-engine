@@ -229,6 +229,7 @@ pub const FLIGHT_SQL_COMMAND_LABEL: LabelDef = LabelDef {
         "session_options",
         "session_close",
         "list_actions",
+        "subscribe",
         "unsupported",
     ],
 };
