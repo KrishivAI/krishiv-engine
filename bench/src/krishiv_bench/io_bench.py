@@ -47,6 +47,8 @@ class Driver:
     def __init__(self, name: str):
         self.name = name
         self.engine: Any = make_engine(name)
+        if name == "spark-connect":  # the port the compose file publishes the container's server on
+            self.engine.remote = f"sc://127.0.0.1:{os.environ.get('SPARK_CONNECT_PORT') or 15002}"
 
     def setup(self, root: Path) -> None:
         # Before the engine starts, so that a failure here leaves no server behind.
@@ -191,6 +193,7 @@ class DuckDBDriver(Driver):
         "parquet": "read_parquet({p})",
         "csv": "read_csv({p}, header=true, columns={cols})",
         "json": "read_json({p}, columns={cols})",
+        "avro": "read_avro({p})",
         "vortex": "read_vortex({p})",
     }
     _COLUMNS = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
@@ -198,9 +201,9 @@ class DuckDBDriver(Driver):
     def load(self, fmt: str) -> None:
         if fmt not in self._READ:
             raise Unsupported
-        if fmt == "vortex":
-            self.engine.con.execute("INSTALL vortex")
-            self.engine.con.execute("LOAD vortex")
+        if fmt in ("avro", "vortex"):
+            self.engine.con.execute(f"INSTALL {fmt}")
+            self.engine.con.execute(f"LOAD {fmt}")
 
     def scan(self, fmt: str, path: str) -> list:
         src = self._READ[fmt].format(p=_quoted(path), cols=self._COLUMNS)
@@ -223,6 +226,8 @@ class DuckDBDriver(Driver):
         return io_data.normalise(con.execute(f"SELECT {select} FROM {src}").fetchone())
 
     def write(self, fmt: str, source: str, target: str) -> None:
+        if fmt == "avro":  # DuckDB's reader is what checks Avro output
+            raise Unsupported
         options = "FORMAT csv, HEADER true" if fmt == "csv" else f"FORMAT {fmt}"
         self.engine.con.execute(f"COPY (FROM read_parquet({_quoted(source)})) TO {_quoted(target)} ({options})")
 
@@ -520,6 +525,9 @@ def run_clickbench_cases(
         loaded = None
         try:
             _, sample = _timed(driver, lambda s=spark, d=driver, n=namespace: io_clickbench.load(s, d.source(path), n))
+            found = spark.sql("SELECT count(*) FROM hits").collect()[0][0]  # after the clock
+            if found != rows:
+                raise ValueError(f"the table holds {found} rows, not {rows}")
             sample |= {"status": "ok", "bytes": path.stat().st_size, "answer": None}
         except Exception as e:  # an engine's error is a result of the case
             sample = loaded = _failed(e)
@@ -591,6 +599,8 @@ def _list(text: str, allowed: tuple[str, ...]) -> list[str]:
     names = [n for n in text.split(",") if n]
     if unknown := [n for n in names if n not in allowed]:
         raise argparse.ArgumentTypeError(f"unknown {', '.join(unknown)}; choose from {', '.join(allowed)}")
+    if len(set(names)) != len(names):  # results are kept by name
+        raise argparse.ArgumentTypeError(f"a name is given twice: {text}")
     return names
 
 
@@ -614,6 +624,8 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     if a.rows < 1 or a.iterations < 1 or a.warmup < 0 or a.object_files < 0 or a.clickbench_rows < 0:
         ap.error("--rows and --iterations must be at least 1, the other numbers at least 0")
+    if a.clickbench_rows and not set(a.engines) & set(SPARK_ENGINES):
+        ap.error(f"--clickbench-rows runs on {' and '.join(SPARK_ENGINES)} only: add one to --engines")
     hits = a.clickbench or io_clickbench.default_source()
     if a.clickbench_rows and not hits.exists():
         ap.error(f"--clickbench-rows needs ClickBench's hits.parquet: {hits} is not there")

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as papq
 import pytest
@@ -25,6 +26,11 @@ def test_table_is_deterministic_and_typed():
 # Vortex's neutral writer is a DuckDB extension that is downloaded, so it is not tested offline.
 @pytest.mark.parametrize("fmt", [f for f in io_data.FORMATS if f != "vortex"])
 def test_every_neutral_input_reads_back_as_the_source(fmt):
+    if fmt == "avro":  # read with a DuckDB extension that is downloaded on first use
+        try:
+            duckdb.execute("INSTALL avro")
+        except duckdb.Error as e:
+            pytest.skip(f"DuckDB's avro extension is not available: {e}")
     io_data.generate(200, [fmt])
     expected = io_data.source_summary(200, fmt)
     assert io_data.neutral_summary(fmt, io_data.input_path(200, fmt)) == expected
@@ -250,3 +256,17 @@ def test_a_cached_input_with_other_rows_is_refused():
     papq.write_table(io_data.make_table(3), io_data.input_path(30, "parquet"))
     with pytest.raises(ValueError, match="holds 3 rows, not 30"):
         io_data.generate(30, ["parquet"])
+
+
+@pytest.mark.parametrize(("text", "rows"), [("a\nb\n", 2), ("a\nb", 2), ("a\nb\nc", 3), ("a\n\n", 2), ("", 0)])
+def test_every_line_of_a_text_output_counts(tmp_path, text, rows):
+    path = tmp_path / "out.txt"
+    path.write_text(text)
+    assert io_data.neutral_summary("text", path)[0] == rows
+
+
+@pytest.mark.parametrize("args", [["--engines", "duckdb,duckdb"], ["--engines", "duckdb", "--clickbench-rows", "5"]])
+def test_a_run_that_cannot_be_reported_is_an_argument_error(args):
+    with pytest.raises(SystemExit) as e:
+        io_bench.main(args)
+    assert e.value.code == 2

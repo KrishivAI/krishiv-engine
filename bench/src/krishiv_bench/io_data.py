@@ -189,7 +189,8 @@ def _read_one(fmt: str, path: Path) -> pa.Table:
         with vortex_connection() as con:
             return con.sql("SELECT * FROM read_vortex('{}')".format(str(path).replace("'", "''"))).to_arrow_table()
     if fmt == "text":
-        return pa.table({"value": path.read_text(encoding="utf-8").split("\n")[:-1]})
+        lines = path.read_text(encoding="utf-8").split("\n")
+        return pa.table({"value": pa.array(lines[:-1] if lines[-1] == "" else lines, pa.string())})
     if fmt in ("json", "xml"):
         if fmt == "json":  # not DuckDB, which is under test
             with path.open(encoding="utf-8") as f:

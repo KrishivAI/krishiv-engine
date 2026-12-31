@@ -34,7 +34,7 @@ def prepare(source: Path, rows: int) -> Path:
     stat = source.stat()
     key = hashlib.sha256(f"{source.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}".encode()).hexdigest()[:12]
     out = data_root() / "io-bench" / io_data.VERSION / f"clickbench-{rows}-{key}" / "hits.parquet"
-    if out.exists():
+    if out.exists() and papq.ParquetFile(out).metadata.num_rows == rows:
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp, duckdb.connect() as con:

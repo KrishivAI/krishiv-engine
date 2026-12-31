@@ -1003,7 +1003,8 @@ docker compose -f baselines/docker-compose.yml stop spark
   writes the format.
 - **Correctness:** every run is compared with the source's summary. A written output is read back by a library outside
   the engine under test; Spark in its container writes inside the container, so Spark reads its own output back and no
-  size is recorded. Vortex output is read back with DuckDB's extension, also when DuckDB wrote it. A case with a wrong
+  size is recorded. Vortex output is read back with DuckDB's extension, also when DuckDB wrote it. Avro output is read back with
+  DuckDB's `avro` extension, so DuckDB's own Avro write is not run. A case with a wrong
   answer is `wrong` and has no time. The command exits non-zero when a case is `wrong` or `failed`.
 - **Status:** `unsupported` (the harness has no API of the engine for the format) or `failed` with the engine's error.
   The plain `apache/spark:4.2.0` image has no Avro, protobuf, Vortex or S3 module; add
