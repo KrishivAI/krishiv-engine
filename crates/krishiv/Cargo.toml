@@ -32,6 +32,7 @@ krishiv-session = { path = "../krishiv-session", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 
 [features]
@@ -45,6 +46,10 @@ iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs
 # Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta", "krishiv-flight-sql?/delta"]
+# `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM`; not in `full`, because it links wasmtime (ADR 0066).
+extensions-wasm = ["krishiv-session/extensions-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
+extensions-js = ["krishiv-session/extensions-js"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
 streaming = ["krishiv-session/streaming"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.

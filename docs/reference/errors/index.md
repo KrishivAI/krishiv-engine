@@ -1830,6 +1830,7 @@ Krishiv raises.
 | [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
 | [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
 | [`KRISHIV_CONNECTOR_UNAVAILABLE`](krishiv.md#krishiv_connector_unavailable) | `0A000` |
+| [`KRISHIV_COORDINATOR_START_REFUSED`](krishiv.md#krishiv_coordinator_start_refused) | `55000` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
 | [`KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_delta_commit_state_unknown) | `40003` |
 | [`KRISHIV_DELTA_VACUUM_PATH_UNREADABLE`](krishiv.md#krishiv_delta_vacuum_path_unreadable) | `22000` |
@@ -1898,9 +1899,12 @@ Krishiv raises.
 | [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
 | [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
+| [`KRISHIV_LOOKUP_FAILED`](krishiv.md#krishiv_lookup_failed) | `58030` |
+| [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT`](krishiv.md#krishiv_lookup_join_unsupportedcheckpoint_timeout) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
+| [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.OUTPUT_MODE`](krishiv.md#krishiv_lookup_join_unsupportedoutput_mode) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
 | [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |
@@ -2021,6 +2025,9 @@ Krishiv raises.
 | [`KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`](krishiv.md#krishiv_stream_columns_not_addable) | `55000` |
 | [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
+| [`KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID`](krishiv.md#krishiv_stream_dynamic_payload_invalid) | `22023` |
+| [`KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT`](krishiv.md#krishiv_stream_dynamic_schema_conflict) | `42K09` |
+| [`KRISHIV_STREAM_DYNAMIC_TABLE_FAILED`](krishiv.md#krishiv_stream_dynamic_table_failed) | `58030` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
@@ -2034,6 +2041,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
+| [`KRISHIV_STREAM_STAGED_FILE_MISSING`](krishiv.md#krishiv_stream_staged_file_missing) | `58030` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |
 | [`KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE`](krishiv.md#krishiv_stream_timeout_not_positive) | `22023` |
@@ -2053,6 +2061,7 @@ Krishiv raises.
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_WATERMARK`](krishiv.md#krishiv_temporal_join_unsupportedno_watermark) | `0A000` |
 | [`KRISHIV_THREAD_START_FAILED`](krishiv.md#krishiv_thread_start_failed) | `53000` |
 | [`KRISHIV_TIME_TRAVEL_NOT_FOUND`](krishiv.md#krishiv_time_travel_not_found) | `42K0E` |
+| [`KRISHIV_UDF_LANGUAGE_DISABLED`](krishiv.md#krishiv_udf_language_disabled) | `0A000` |
 | [`KRISHIV_UDF_NOT_AVAILABLE`](krishiv.md#krishiv_udf_not_available) | `39000` |
 | [`KRISHIV_UDF_SANDBOX_UNAVAILABLE`](krishiv.md#krishiv_udf_sandbox_unavailable) | `0A000` |
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |

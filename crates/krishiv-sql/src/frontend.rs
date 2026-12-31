@@ -51,6 +51,7 @@ impl SqlFrontend for Frontend {
             o.timestamp_nanos_types,
             o.time_travel_at_syntax,
             o.cross_join,
+            o.adjacent_quoted_literals,
             o.operator_pipe_syntax,
             o.named_function_arguments,
         ]
