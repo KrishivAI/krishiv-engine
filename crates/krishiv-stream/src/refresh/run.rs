@@ -47,7 +47,7 @@ use crate::recovery::{
 };
 use crate::released::ReleasedThrough;
 use crate::sink::StagedCleanup;
-use crate::sinks::mv::{MvCommitReport, MvSinkSpec, MvStreamSink};
+use crate::sinks::mv::{MvCommitReport, MvSinkSpec, MvStreamSink, MvWrite};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, TriggeredKind};
 use krishiv_exec::change_source::ChangeSource;
@@ -353,6 +353,13 @@ async fn run_generation(
     if run.hold && work == Work::FinishCommit {
         return Err(unsupported(
             "a refresh that leaves the table alone while the commit of the one before it is not finished",
+        ));
+    }
+    // An epoch after the first holds only changes, which must never replace the whole table.
+    let first_commit = work == Work::FinishCommit && durable == Some(EpochId::FIRST);
+    if matches!(run.sink.write, MvWrite::Overwrite) && restored.is_some() && !first_commit {
+        return Err(unsupported(
+            "a refresh that replaces the table from a checkpoint that already has its first refresh",
         ));
     }
     let sources: Vec<(SourceId, RefreshSource)> = (started.sources.iter().map(|s| s.id))

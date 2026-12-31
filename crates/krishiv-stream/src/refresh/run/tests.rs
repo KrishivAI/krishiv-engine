@@ -524,6 +524,20 @@ async fn a_first_refresh_that_failed_runs_again() {
     assert_eq!(mv.commits(), [commit(EpochId::FIRST.0, "t0@0")]);
 }
 
+/// The changes of a later epoch are not the view: they must not replace its rows.
+#[tokio::test]
+async fn a_later_refresh_never_replaces_the_table() {
+    let mv = Mv::new(distinct_values, 1);
+    mv.refresh(Ask::Overwrite, 0).await;
+    for to in [0, 1] {
+        let error = mv.try_refresh(Ask::Overwrite, to).await.unwrap_err();
+        assert!(error.to_string().contains("replaces the table"), "{error}");
+    }
+    assert_eq!(mv.view.rows(), values(&[1, 2, 3]));
+    mv.refresh(Ask::Delta, 1).await;
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+}
+
 #[tokio::test]
 async fn held_changes_reach_the_table_in_one_commit_with_the_next_ones() {
     let mv = Mv::new(distinct_values, 1);
