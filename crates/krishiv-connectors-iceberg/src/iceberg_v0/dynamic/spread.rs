@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::{Int32Array, RecordBatch};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 
 use super::payload::arrow;
@@ -24,6 +24,13 @@ use super::task::{column, text};
 
 /// The name of the salt column. Nothing looks it up: it is the last column of the exchange's input.
 const SALT: &str = "__krishiv_salt";
+
+/// `schema` with the salt as its last column.
+pub(crate) fn salted(schema: &Schema) -> SchemaRef {
+    let mut fields = schema.fields().to_vec();
+    fields.push(Arc::new(Field::new(SALT, DataType::Int32, false)));
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
+}
 
 /// What a table wrote in the last epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +79,9 @@ struct Turn {
 
 /// Gives each row of one producer its salt.
 #[derive(Debug)]
-pub(crate) struct Salter<'a> {
-    router: &'a Router,
-    spread: &'a Spread,
+pub(crate) struct Salter {
+    router: Arc<Router>,
+    spread: Arc<Spread>,
     /// The first salt dealt for a table, so that producers with few rows do not all start at 0.
     offset: u32,
     /// The spread table each name stands for, `None` when it gets salt 0.
@@ -83,9 +90,9 @@ pub(crate) struct Salter<'a> {
     turns: HashMap<Target, Turn>,
 }
 
-impl<'a> Salter<'a> {
+impl Salter {
     /// A salter for the producer with this partition index.
-    pub(crate) fn new(router: &'a Router, spread: &'a Spread, producer: u32) -> Self {
+    pub(crate) fn new(router: Arc<Router>, spread: Arc<Spread>, producer: u32) -> Self {
         Self {
             router,
             spread,
@@ -107,13 +114,9 @@ impl<'a> Salter<'a> {
     ) -> Result<RecordBatch, KrishivError> {
         let names = text(column(batch, name)?)?;
         let salts = self.salts(names.as_string::<i32>());
-        let old = batch.schema();
-        let mut fields = old.fields().to_vec();
-        fields.push(Arc::new(Field::new(SALT, DataType::Int32, false)));
-        let schema = Schema::new_with_metadata(fields, old.metadata().clone());
         let mut columns = batch.columns().to_vec();
         columns.push(Arc::new(Int32Array::from(salts)));
-        RecordBatch::try_new(Arc::new(schema), columns).map_err(arrow)
+        RecordBatch::try_new(salted(&batch.schema()), columns).map_err(arrow)
     }
 
     /// The salts of the rows with these table names, in order.

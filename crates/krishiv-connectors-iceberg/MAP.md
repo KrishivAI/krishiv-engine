@@ -260,11 +260,14 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
   its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
+  `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
+  `exchange.rs`: `plan`, the stream exchange on (table name, salt), and `Salted`, the output of a source task that adds the
+  salt before the exchange. The salts change only at `EpochStart`, to the `Spread` last put in `Spreads`. `Spreads` is
+  shared inside one process; producers in other processes keep salt 0 until the coordinator can send it to them.
   `catalog.rs`: `SinkCatalog`, the catalog that `create.rs` and `resolve.rs` ask, over the public trait `SinkTables` of
   `src/sink_tables.rs` (not the `SinkTables` of `dynamic/tables.rs`). `krishiv-catalogs` implements the trait, so no
   `iceberg` type is in it: a new table travels as the JSON body of `createTable`. `open` must never answer from a cache.
   A create that may have arrived is `CreateOutcome::Unknown`, never an error, and is looked up instead of sent again.
-  `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
   `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
   namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
   answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.

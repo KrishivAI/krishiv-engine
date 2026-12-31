@@ -18,6 +18,7 @@
 //! [`create`] creates the tables that are missing and changes those that the rows do not fit;
 //! [`catalog`] is the real catalog behind it and behind [`resolve`];
 //! [`partition_by`] reads the partition fields of new tables from their option.
+//! [`exchange`] sends each table's rows to one task, or to several when [`spread`] says it is large.
 //! [`task`] takes a task's batches to the tables they name and registers the files it wrote, and
 //! [`progress`] reports the deferred tables.
 
@@ -30,6 +31,7 @@ pub(crate) mod dead_letter;
 pub(crate) mod decide;
 pub(crate) mod defer;
 pub(crate) mod evolve;
+pub(crate) mod exchange;
 pub(crate) mod files;
 pub(crate) mod group;
 pub(crate) mod intent;
