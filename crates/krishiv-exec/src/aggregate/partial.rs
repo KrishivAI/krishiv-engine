@@ -148,10 +148,13 @@ impl PartialAggregate {
         };
         let (start, len) = (*next, table.len());
         let end = (start + l.batch_size).min(len);
-        *next = end;
-        let ids: Vec<u32> = (start..end)
+        let mut ids: Vec<u32> = (start..end)
             .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
             .collect();
+        // Large sketches cut the chunk by bytes: its rows are written beside the table.
+        ids.truncate(table.state_prefix(&ids));
+        let end = start + ids.len();
+        *next = end;
         let out = (start < end).then(|| table.state_batch(&ids)).transpose()?;
         if end >= len {
             l.draining = None;
@@ -275,8 +278,12 @@ impl Operator for PartialAggregate {
             return Ok(Some(b));
         }
         if !l.finished && l.table.len() > 0 {
-            // A global aggregate's group exists with no input: reserve what its state builds.
-            let need = l.table.memory_size().saturating_sub(l.reservation.size());
+            // A global aggregate's group exists with no input, and its state is written beside the table: reserve
+            // what that builds.
+            let need = l
+                .table
+                .size_with_output()
+                .saturating_sub(l.reservation.size());
             if need > 0 {
                 l.reservation.try_grow(need)?;
             }

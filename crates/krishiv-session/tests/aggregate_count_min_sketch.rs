@@ -237,3 +237,24 @@ fn a_merge_of_many_drivers_under_a_tight_limit_gives_the_one_driver_sketch() -> 
     assert_eq!(merged, whole);
     Ok(())
 }
+
+/// The result of a sketch that counted a value is written beside its counters, so a limit that holds one of the two but
+/// not both refuses it; the sketch of no value has no counters and passes (eps 1e-6 is a 16 MB sketch).
+#[test]
+fn a_counted_sketch_needs_memory_for_its_output_too() -> R {
+    let query = |rows: &str| {
+        format!("SELECT length(count_min_sketch(id, 1e-6d, 0.5d, 1)) FROM range(0, {rows}, 1, 1)")
+    };
+    let limited = |limit: &str| {
+        Session::builder()
+            .config("krishiv.memory.limit", limit)
+            .build()
+    };
+    // 20 header bytes, 1 coefficient and 2,000,000 counters of 8 bytes each.
+    let whole = vec!["16000028".to_owned()];
+    assert_eq!(run(&limited("24m")?, &query("0"))?.1, whole);
+    let error = run(&limited("24m")?, &query("1")).expect_err("two matrices past the limit");
+    assert!(error.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{error}");
+    assert_eq!(run(&limited("64m")?, &query("1"))?.1, whole);
+    Ok(())
+}

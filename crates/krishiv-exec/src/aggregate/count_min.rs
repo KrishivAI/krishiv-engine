@@ -86,24 +86,28 @@ impl CountMinAcc {
         self.shape.depth().saturating_mul(size_of::<i64>())
     }
 
-    /// Bytes to charge: those held, and the output of every group. The output is a second copy of the counters,
-    /// written while they are still held; a group that no value reaches (empty or all-NULL input) holds no counters,
-    /// but its output is as large as any other's.
+    /// Bytes to charge: those held, and every group's whole matrix. A group that no value reaches (empty or all-NULL
+    /// input) has no counters, but its output is as large as they would be: the matrix charged for it pays for that.
+    /// The output of a group that has counters comes on top, where it is built ([`output_bound`](Self::output_bound)):
+    /// charged here, every driver's table would pay for an output that only the last one writes.
     pub(crate) fn size(&self) -> usize {
-        self.charge(
-            self.totals.capacity(),
-            self.counters.capacity(),
-            self.groups,
-        )
+        let matrices = self.groups.saturating_mul(self.shape.cells());
+        self.totals
+            .capacity()
+            .saturating_add(self.counters.capacity().max(matrices))
+            .saturating_mul(size_of::<i64>())
+            .saturating_add(self.coefficient_bytes())
     }
 
-    /// The bytes of vectors of `totals` and `counters` values beside the output of `groups` groups.
-    fn charge(&self, totals: usize, counters: usize, groups: usize) -> usize {
-        totals
-            .saturating_add(counters)
-            .saturating_mul(size_of::<i64>())
-            .saturating_add(groups.saturating_mul(self.state_bound()))
-            .saturating_add(self.coefficient_bytes())
+    /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size): a second copy of its counters, or
+    /// nothing for a group without counters.
+    pub(crate) fn output_bound(&self, g: u32) -> usize {
+        let start = (g as usize).saturating_mul(self.shape.cells());
+        if start < self.counters.len() {
+            self.state_bound()
+        } else {
+            0
+        }
     }
 
     /// The size after adding `new` groups, counting the capacity `Vec::reserve` may grow to (twice the current
@@ -119,13 +123,15 @@ impl CountMinAcc {
             }
         };
         let totals = self.totals.len().saturating_add(new);
-        let groups = self.groups.saturating_add(new);
-        let counters = groups.saturating_mul(self.shape.cells());
-        self.charge(
-            grown(totals, self.totals.capacity()),
-            grown(counters, self.counters.capacity()),
-            groups,
-        )
+        let counters = self
+            .groups
+            .saturating_add(new)
+            .saturating_mul(self.shape.cells());
+        let after = grown(totals, self.totals.capacity())
+            .saturating_add(grown(counters, self.counters.capacity()))
+            .saturating_mul(size_of::<i64>())
+            .saturating_add(self.coefficient_bytes());
+        self.size().max(after)
     }
 
     /// An upper bound of the serialized partial state of one group.

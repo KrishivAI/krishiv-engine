@@ -336,14 +336,17 @@ fn an_empty_state_merges_without_counters() {
 #[test]
 fn a_counted_group_and_its_output_stay_within_the_charge() {
     let arg = column(Int32Array::from(vec![1, 2]));
-    let charge = large().projected(0);
-    assert!(charge >= 2 * 8_000_000 * 8, "{charge}");
+    let matrix = large().projected(0);
+    assert_eq!(large().output_bound(0), 0);
+    let charge = 2 * matrix + 1024;
     // Raw values, then the partial state they give.
     let state = within(charge, "update and state", || {
         let mut acc = large();
         acc.reserve(0);
         acc.update(&[0, 0], &arg, |_| true).expect("update");
-        assert!(acc.size() <= charge);
+        assert!(acc.size() <= matrix);
+        let all = acc.size() + acc.output_bound(0);
+        assert!(all >= 2 * 8_000_000 * 8 && all <= charge, "{all}");
         acc.state(&[0]).expect("state")
     });
     // That state merged, then the result.
@@ -352,7 +355,7 @@ fn a_counted_group_and_its_output_stay_within_the_charge() {
         let mut acc = large();
         acc.reserve(0);
         acc.merge(&[0], state).expect("merge");
-        assert!(acc.size() <= charge);
+        assert!(acc.size() + acc.output_bound(0) <= charge);
         acc.evaluate(&[0]).expect("result")
     });
     assert_eq!(result.as_binary_view().value(0), state.value(0));

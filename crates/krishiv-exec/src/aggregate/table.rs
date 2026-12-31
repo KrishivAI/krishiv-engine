@@ -272,6 +272,32 @@ impl AggTable {
             + self.accs.iter().map(Accumulator::size).sum::<usize>()
     }
 
+    /// [`memory_size`](Self::memory_size), and for a global aggregate what writing its one row takes beside it
+    /// ([`Accumulator::output_bound`]). Grouped output is cut by [`STATE_BATCH_BYTES`] instead.
+    ///
+    /// [`STATE_BATCH_BYTES`]: super::accumulator::STATE_BATCH_BYTES
+    pub(crate) fn size_with_output(&self) -> usize {
+        let output = if self.core.keys() == 0 {
+            self.accs
+                .iter()
+                .map(|a| a.output_bound(0))
+                .fold(0, usize::saturating_add)
+        } else {
+            0
+        };
+        self.memory_size().saturating_add(output)
+    }
+
+    /// How many of `ids`, from the front, one batch of partial states takes: at least one when `ids` is not empty.
+    pub(crate) fn state_prefix(&self, ids: &[u32]) -> usize {
+        super::accumulator::state_prefix(
+            &self.accs,
+            ids,
+            &mut 0,
+            super::accumulator::STATE_BATCH_BYTES,
+        )
+    }
+
     /// Encodes the keys of an input batch (`states`: a batch in the state
     /// layout, else the operator's input).
     pub(crate) fn prepare(&self, batch: &Batch, states: bool) -> Result<Prepared> {
@@ -649,12 +675,7 @@ impl Table {
         match self {
             Self::Keys(t) => {
                 let mut ids = self.ids(range);
-                let n = super::accumulator::state_prefix(
-                    &t.accs,
-                    &ids,
-                    &mut 0,
-                    super::accumulator::STATE_BATCH_BYTES,
-                );
+                let n = t.state_prefix(&ids);
                 ids.truncate(n);
                 ids
             }
@@ -673,6 +694,14 @@ impl Table {
                 super::accumulator::STATE_BATCH_BYTES,
             ),
             Self::Rows(t) => t.state_cut(ids),
+        }
+    }
+
+    /// The bytes held while the table's output is written: see [`AggTable::size_with_output`].
+    pub(crate) fn size_with_output(&self) -> usize {
+        match self {
+            Self::Keys(t) => t.size_with_output(),
+            Self::Rows(t) => t.memory_size(),
         }
     }
 

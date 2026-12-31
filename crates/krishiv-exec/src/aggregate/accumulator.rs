@@ -820,6 +820,15 @@ impl Accumulator {
         }
     }
 
+    /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size) where that can be as large as the
+    /// query's memory (a count-min sketch: a second copy of its counters); 0 for the other accumulators.
+    pub(crate) fn output_bound(&self, g: u32) -> usize {
+        match &self.kind {
+            Kind::CountMin(c) => c.output_bound(g),
+            _ => 0,
+        }
+    }
+
     /// The bytes the state holds now: [`size`](Self::size), except that
     /// `approx_count_distinct` counts only the registers its groups
     /// allocated (a window fold's snapshot groups never take a value).

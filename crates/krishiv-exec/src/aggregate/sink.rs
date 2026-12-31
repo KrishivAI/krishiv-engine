@@ -1210,10 +1210,11 @@ impl HashAggregate {
                     ctx.consumer().reservation(),
                 ),
             };
-            // A global aggregate's group exists with no input: no batch has reserved what its output builds.
+            // A global aggregate's group exists with no input, and its output can be as large as its state: no
+            // batch has reserved what the output builds.
             if self.core.keys() == 0
                 && let Err(need) =
-                    reserve_shortfall(&mut reservation, &inner.granted, table.memory_size())
+                    reserve_shortfall(&mut reservation, &inner.granted, table.size_with_output())
             {
                 tables.push((partition, table, reservation));
                 return Ok(Step::Grow(need));
@@ -1290,12 +1291,13 @@ impl HashAggregate {
         }
         let mut chunks = Vec::new();
         for (i, t) in pieces.iter().enumerate() {
-            let len = t.len();
-            chunks.extend(
-                (0..len)
-                    .step_by(batch)
-                    .map(|s| (i, s..(s + batch).min(len))),
-            );
+            let (mut at, len) = (0, t.len());
+            while at < len {
+                // Large sketches cut a chunk by bytes: its rows are written beside the table.
+                let rows = t.state_ids(at..(at + batch).min(len)).len().max(1);
+                chunks.push((i, at..at + rows));
+                at += rows;
+            }
         }
         self.publish_memory(g, ctx, pieces, chunks, held)
     }
@@ -1328,7 +1330,7 @@ impl HashAggregate {
         let pieces = pieces
             .into_iter()
             .map(|table| {
-                let held = take_bytes(&mut held, table.memory_size());
+                let held = take_bytes(&mut held, table.size_with_output());
                 Mutex::new(Some(Arc::new(Piece { table, held })))
             })
             .collect();

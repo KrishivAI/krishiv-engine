@@ -206,12 +206,16 @@ impl FinalizeProject {
                     // The room of those groups, so that a merge of large sketches allocates none itself.
                     acc.reserve(0);
                     // The groups before the merge fills them, then the merged accumulator, each beside the states
-                    // and the columns built so far.
+                    // and the columns built so far, and the column it writes.
                     for merge in [false, true] {
                         if merge {
                             acc.merge(&ids, &cols)?;
                         }
-                        let want = held.saturating_add(acc.size());
+                        let output = ids
+                            .iter()
+                            .map(|&g| acc.output_bound(g))
+                            .fold(0, usize::saturating_add);
+                        let want = held.saturating_add(acc.size()).saturating_add(output);
                         if want > reservation.size()
                             && reservation.try_grow(want - reservation.size()).is_err()
                         {
