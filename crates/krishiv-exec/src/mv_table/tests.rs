@@ -270,6 +270,8 @@ mod sink {
     struct Fake {
         own: Option<OwnCommit>,
         check: TableCheck,
+        /// The fence text the table stores.
+        stored: Option<String>,
         writes: Mutex<Vec<String>>,
     }
 
@@ -278,6 +280,7 @@ mod sink {
             Self {
                 own,
                 check,
+                stored: None,
                 writes: Mutex::new(Vec::new()),
             }
         }
@@ -307,6 +310,17 @@ mod sink {
     }
 
     impl MvSink for Fake {
+        fn admit_fence<'a>(
+            &'a self,
+            commit: &'a MvCommit,
+            table_id: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            let admitted = commit.fence().map_or(Ok(()), |fence| {
+                fence.admit_text(table_id, self.stored.as_deref())
+            });
+            async move { admitted }.boxed()
+        }
+
         fn append<'a>(
             &'a self,
             commit: &'a MvCommit,
@@ -453,6 +467,36 @@ mod sink {
             out.expect("append"),
             SinkCommit::Committed { version: v(9) }
         );
+    }
+
+    /// Another query of the scope wrote with a higher token after this query's newest commit,
+    /// whose tag does not show it: neither answer without a commit is given.
+    #[tokio::test]
+    async fn a_higher_token_of_another_query_refuses_a_replay_and_an_empty_group() {
+        const OTHER: &str = "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e70";
+        let fence = |query, token| {
+            SinkFence::new(mark(query, "s0"), Some("pipe"), Some(token), 1).expect("fence")
+        };
+        let ours = commit(5).with_fence(fence(Q, 8));
+        for (stored, class) in [
+            (9, Some("KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN")),
+            (8, None),
+        ] {
+            let tags = vec![(SINK_FENCE.to_owned(), fence(Q, 8).to_tag())];
+            let landed = OwnCommit::new(v(7), 5, tags);
+            for (own, n, answer) in [
+                (Some(landed), 1, SinkCommit::NoOp { version: v(7) }),
+                (None, 0, SinkCommit::SkippedEmpty),
+            ] {
+                let mut t = Fake::new(own, TableCheck::Clean { head: v(7) });
+                t.stored = Some(fence(OTHER, stored).to_text());
+                match commit_append(&t, &ours, v(7), "t", rows(n)).await {
+                    Ok(done) => assert_eq!((class, done), (None, answer)),
+                    Err(e) => assert_eq!(Some(e.error_class().name()), class),
+                }
+                assert!(t.writes().is_empty());
+            }
+        }
     }
 
     #[tokio::test]

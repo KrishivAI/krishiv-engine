@@ -19,7 +19,7 @@ use super::mv_fence_tests::{assert_fenced, fenced, stored};
 use super::mv_race_tests::{foreign_change, in_the_window, staged};
 use super::mv_sink_tests::{Fixture, commit, foreign, own, snapshot_of, summary};
 use super::provider_tests::ixn_schema;
-use super::sink_tests::{expected, range, read_back};
+use super::sink_tests::{expected, local_path, range, read_back};
 
 fn restore(
     f: &Fixture,
@@ -349,4 +349,36 @@ fn a_restore_that_would_lose_or_double_rows_is_refused() {
     let refresh = fenced(foreign(), 1, Some(6), 1);
     committed(restore(&f, &sink, &refresh, &v[1]).unwrap());
     assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+}
+
+/// Damaged metadata: the walk over the ancestors ends.
+#[test]
+fn a_restore_to_a_snapshot_whose_ancestors_form_a_cycle_is_refused() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v: Vec<_> = (1..=2)
+        .map(|e| {
+            let c = fenced(foreign(), e, Some(5), 1);
+            f.append(&sink, &c, vec![range(0, 2)]).unwrap()
+        })
+        .collect();
+    let (m, location) = f.catalog.state();
+    let mut json = serde_json::to_value(&m).unwrap();
+    for s in json["snapshots"].as_array_mut().unwrap() {
+        if s["snapshot-id"] == snapshot_of(&v[0]) {
+            s["parent-snapshot-id"] = snapshot_of(&v[1]).into();
+        }
+    }
+    let damaged = serde_json::to_vec(&json).unwrap();
+    std::fs::write(local_path(&location), &damaged).unwrap();
+    f.catalog
+        .restore((serde_json::from_slice(&damaged).unwrap(), location));
+
+    let err = restore(&f, &sink, &fenced(own(), 1, Some(6), 1), &v[1]).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{err}"
+    );
+    assert!(err.to_string().contains("form a cycle"), "{err}");
 }

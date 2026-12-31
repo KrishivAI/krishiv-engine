@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
-    MvCommit, SINK_FENCE, SinkCommit, SinkFence, SinkMark, commit_overwrite,
+    MvCommit, SINK_FENCE, SinkCommit, SinkFence, SinkMark, commit_append, commit_overwrite,
 };
 
 use super::mv_race_tests::{in_the_window, staged};
@@ -129,4 +129,25 @@ fn a_higher_token_landing_in_the_window_refuses_the_retry() {
     assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
     assert_eq!(files_settled_at(&f, files), files);
     assert_eq!(f.pool.reserved(), 0);
+}
+
+/// The old query's newest snapshot is its own epoch, with its own token: the tag alone would
+/// answer `NoOp`. The property of the scope names the higher token of the other query.
+#[test]
+fn a_replay_and_an_empty_group_are_refused_after_another_query_of_the_scope() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    f.append(&sink, &fenced(own(), 1, Some(5), 1), vec![range(0, 4)])
+        .unwrap();
+    let head = f
+        .append(&sink, &fenced(foreign(), 1, Some(6), 1), vec![range(4, 8)])
+        .unwrap();
+    let uuid = f.uuid();
+    for (epoch, rows) in [(1, vec![range(0, 4)]), (2, vec![])] {
+        let mine = fenced(own(), epoch, Some(5), 1);
+        let done = commit_append(&sink, &mine, head.clone(), &uuid, rows);
+        let err = f.env.rt.block_on(done).unwrap_err();
+        assert_fenced(&err, ErrorClass::KrishivSinkWriterFencedLowerToken);
+    }
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..8));
 }

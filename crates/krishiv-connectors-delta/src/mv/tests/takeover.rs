@@ -109,3 +109,23 @@ fn a_replaced_run_cannot_write_and_each_epoch_is_there_once() {
         t.assert_old_run_is_out(7);
     }
 }
+
+/// The old run's newest commit is its own epoch, with its own token: the tag alone would answer
+/// `NoOp`. The table's record of the scope names the higher token of the other query.
+#[test]
+fn a_replay_and_an_empty_group_are_refused_after_another_query_of_the_scope() {
+    let t = Runs::new(false);
+    committed(&t.append(&by(OLD, 1), &[0, 1]).unwrap());
+    let next = MvCommit::new(other(), 1, std::collections::BTreeMap::new())
+        .with_fence(SinkFence::new(other(), Some("pipe"), Some(NEW), 1).unwrap());
+    committed(&t.append(&next, &[2, 3]).unwrap());
+
+    t.assert_old_run_is_out(1);
+    for r in [t.append(&by(OLD, 2), &[]), t.delta(&by(OLD, 2), &[])] {
+        assert_eq!(
+            r.unwrap_err().error_class(),
+            ErrorClass::KrishivSinkWriterFencedLowerToken
+        );
+    }
+    assert_eq!(t.env.kv(), rows(0..4));
+}
