@@ -31,6 +31,7 @@ pub(crate) mod lineage;
 pub(crate) mod maintenance;
 mod manifest_avro;
 pub(crate) mod manifest_cache;
+mod manifest_read;
 pub(crate) mod merge;
 mod merge_schema;
 pub(crate) mod metadata_answer;

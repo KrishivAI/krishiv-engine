@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wide-key layout (S8 design D1): `(kg)(key)0x00` -> header, `(kg)(key)0x01(sort)(seq)` -> row.
+//! The wide-key layout (S8 design D1): `(kg)(slot)(key)0x00` -> header,
+//! `(kg)(slot)(key)0x01(sort)(seq)` -> row.
 //! `key` and byte-string `sort` values are escaped and terminated, so they are prefix-free and keep
 //! their byte order; a `sort` is cut at [`SORT_CUT_BYTES`] encoded bytes. Sort encoders for Spark's
 //! ordering of numbers (NaN largest, -0.0 equal to 0.0) are here too.
 
 use bytes::Bytes;
 
-use crate::key::ordered_i64;
+use crate::key::{KEY_HEAD_BYTES, StateSlot, ordered_i64, push_head};
 use crate::snapshot::KeyGroup;
 
 /// The longest `sort` kept in a row key, in encoded bytes (design D1 ⚗); a longer one is cut and the
 /// full value kept in the row.
 pub const SORT_CUT_BYTES: usize = 256;
 
-/// The tag after `(kg)(key)` of the header entry.
+/// The tag after `(kg)(slot)(key)` of the header entry.
 pub const HEADER_TAG: u8 = 0x00;
-/// The tag after `(kg)(key)` of every row entry.
+/// The tag after `(kg)(slot)(key)` of every row entry.
 pub const ROW_TAG: u8 = 0x01;
 /// The byte after a row key that makes its matched marker (join sides only; design D1).
 pub const MARKER_TAG: u8 = 0x01;
@@ -91,19 +92,19 @@ pub fn sort_f64(v: f64) -> Vec<u8> {
     ordered.to_be_bytes().to_vec()
 }
 
-/// The encoded `(kg)(key)` prefix of a key's entries.
+/// The encoded `(kg)(slot)(key)` prefix of a key's entries.
 #[must_use]
-pub fn key_prefix(group: KeyGroup, key: &[u8]) -> Vec<u8> {
-    let mut k = Vec::with_capacity(2 + key.len() + 3 + 1);
-    k.extend_from_slice(&group.get().to_be_bytes());
+pub fn key_prefix(group: KeyGroup, slot: StateSlot, key: &[u8]) -> Vec<u8> {
+    let mut k = Vec::with_capacity(KEY_HEAD_BYTES + key.len() + 3 + 1);
+    push_head(&mut k, group, slot);
     push_escaped(&mut k, key);
     k
 }
 
-/// The header entry's key, `(kg)(key)0x00`.
+/// The header entry's key, `(kg)(slot)(key)0x00`.
 #[must_use]
-pub fn header_key(group: KeyGroup, key: &[u8]) -> Bytes {
-    let mut k = key_prefix(group, key);
+pub fn header_key(group: KeyGroup, slot: StateSlot, key: &[u8]) -> Bytes {
+    let mut k = key_prefix(group, slot, key);
     k.push(HEADER_TAG);
     Bytes::from(k)
 }
@@ -117,7 +118,7 @@ pub fn cut_sort(sort: &[u8]) -> (&[u8], bool) {
     }
 }
 
-/// The row entry's key, `(kg)(key)0x01(sort, cut)(seq u64 BE)`.
+/// The row entry's key, `(kg)(slot)(key)0x01(sort, cut)(seq u64 BE)`.
 #[must_use]
 pub fn row_key(prefix: &[u8], sort: &[u8], seq: u64) -> Bytes {
     let (sort, _) = cut_sort(sort);
@@ -178,20 +179,22 @@ mod tests {
 
     use super::*;
 
+    const S: StateSlot = StateSlot(5);
+
     fn g(n: u32) -> KeyGroup {
         KeyGroup::new(n).unwrap_or_else(|| unreachable!("valid key group"))
     }
 
     #[test]
     fn keys_are_prefix_free() {
-        let a = key_prefix(g(3), b"a");
-        let ab = key_prefix(g(3), b"ab");
+        let a = key_prefix(g(3), S, b"a");
+        let ab = key_prefix(g(3), S, b"ab");
         assert!(!ab.starts_with(&a));
         assert!(
             rows_end(&a) <= ab,
             "every entry of \"a\" sorts before \"ab\""
         );
-        let h = header_key(g(3), b"a");
+        let h = header_key(g(3), S, b"a");
         let r = row_key(&a, &sort_i64(5), 1);
         assert!(h < r && r.as_ref() < rows_end(&a).as_slice());
     }
@@ -227,7 +230,7 @@ mod tests {
             cut_sort(&long[..SORT_CUT_BYTES]),
             (&long[..SORT_CUT_BYTES], false)
         );
-        let p = key_prefix(g(1), b"k");
+        let p = key_prefix(g(1), S, b"k");
         let k = row_key(&p, &long, 9);
         assert_eq!(row_seq(&k), Some(9));
         assert_eq!(row_sort(&p, &k), Some(&long[..SORT_CUT_BYTES]));
