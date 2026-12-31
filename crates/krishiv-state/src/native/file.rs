@@ -15,9 +15,12 @@
 //! The last 18 bytes keep their place and meaning in every version.
 
 mod block;
+mod cuts;
 mod filter;
 mod index;
+pub(crate) mod reader;
 mod wire;
+pub(crate) mod writer;
 
 use wire::{Input, check_crc, put_crc};
 
@@ -49,7 +52,14 @@ pub(crate) enum FormatError {
         why: String,
     },
     /// The file was written by a build with a version or a required feature this one does not know.
-    Version(String),
+    Version {
+        /// Its format version.
+        version: u16,
+        /// Its required features.
+        features: u32,
+    },
+    /// Rows that break the order the caller promised.
+    Unsorted(&'static str),
     /// Rows that do not fit the format.
     TooLarge(String),
 }
@@ -67,7 +77,11 @@ impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Damaged { part, why } => write!(f, "{part} is damaged: {why}"),
-            Self::Version(what) => write!(f, "written by a newer build: {what}"),
+            Self::Version { version, features } => write!(
+                f,
+                "written by a newer build: version {version}, required features {features:#x}"
+            ),
+            Self::Unsorted(what) => write!(f, "rows for a data file have {what}"),
             Self::TooLarge(what) => write!(f, "too large for a data file: {what}"),
         }
     }
@@ -158,13 +172,8 @@ impl Footer {
             .and_then(|at| end.get(at..end.len() - 4))
             .ok_or_else(|| damaged("its length does not fit"))?;
         check_crc(framed, WHAT)?;
-        if !(MIN_VERSION..=CURRENT_VERSION).contains(&version) {
-            return Err(FormatError::Version(format!("data file version {version}")));
-        }
-        if features & !KNOWN_FEATURES != 0 {
-            return Err(FormatError::Version(format!(
-                "data file with the required features {features:#x}"
-            )));
+        if !(MIN_VERSION..=CURRENT_VERSION).contains(&version) || features & !KNOWN_FEATURES != 0 {
+            return Err(FormatError::Version { version, features });
         }
         let mut input = Input::new(framed.get(..framed.len() - 14).unwrap_or_default(), WHAT);
         let footer = Self {
@@ -207,7 +216,7 @@ mod tests {
     }
 
     fn read(bytes: &[u8]) -> Result<(Footer, u32), FormatError> {
-        Footer::read(bytes, 120 + u64::try_from(bytes.len()).unwrap())
+        Footer::read(bytes, 120 + bytes.len() as u64)
     }
 
     #[test]
@@ -241,7 +250,7 @@ mod tests {
         ] {
             let mut bytes = Vec::new();
             newer.put(&mut bytes);
-            assert!(matches!(read(&bytes), Err(FormatError::Version(_))));
+            assert!(matches!(read(&bytes), Err(FormatError::Version { .. })));
         }
     }
 

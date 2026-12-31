@@ -292,3 +292,168 @@ fn slot_bounds(bounds: &BTreeMap<StateSlot, ([u8; 8], [u8; 8])>) -> Arc<[SlotBou
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key::encode_key;
+    use crate::native::file::block::Block;
+    use crate::native::file::{HEADER_BYTES, check_header};
+    use crate::native::types::{CutStamp, LAST_PART};
+    use crate::snapshot::KeyGroup;
+    use krishiv_types::stream::EpochId;
+
+    fn key(group: u32, slot: u16, user: &[u8]) -> Bytes {
+        encode_key(KeyGroup::new(group).unwrap(), StateSlot(slot), user)
+    }
+
+    fn at() -> Stamp {
+        Stamp {
+            epoch: EpochId(5),
+            part: LAST_PART,
+        }
+    }
+
+    fn whole(built: &BuiltFile) -> Bytes {
+        Bytes::from(built.chunks.concat())
+    }
+
+    fn part(file: &Bytes, at: &std::ops::Range<u64>) -> Bytes {
+        file.slice(usize::try_from(at.start).unwrap()..usize::try_from(at.end).unwrap())
+    }
+
+    /// The footer and index of a finished file.
+    fn parts(file: &Bytes) -> (Footer, u32, Index) {
+        let size = file.len() as u64;
+        let (footer, crc) = Footer::read(file, size).unwrap();
+        check_header(&file[..HEADER_BYTES], &footer).unwrap();
+        let (from, len) = footer.index;
+        let index = Index::decode(&part(file, &(from..from + u64::from(len))), from).unwrap();
+        (footer, crc, index)
+    }
+
+    #[test]
+    fn a_file_holds_its_rows_filters_cuts_and_bounds() {
+        let mut writer = FileWriter::new();
+        assert!(writer.is_empty());
+        let mut rows = Vec::new();
+        for group in 0..4u32 {
+            for slot in 1..3u16 {
+                for i in 0..2_000u32 {
+                    let mut user = i.to_be_bytes().to_vec();
+                    user.extend_from_slice(b"-the-rest-of-the-key");
+                    let value = (i % 9 != 0).then(|| Bytes::from(vec![7u8; i as usize % 60]));
+                    rows.push((key(group, slot, &user), value));
+                }
+            }
+        }
+        // One row far above the size of a block.
+        rows.push((key(5, 1, b"big"), Some(Bytes::from(vec![9u8; 3 << 20]))));
+        for (k, v) in &rows {
+            writer.add_row(k, v.as_deref()).unwrap();
+        }
+        let cut = Cut {
+            slot: StateSlot(2),
+            groups: 1..3,
+            from: Bytes::new(),
+            to: None,
+            at: CutStamp::OfFile { part: 4 },
+        };
+        writer.add_cut(&cut);
+        let built = writer.finish().unwrap();
+        let file = whole(&built);
+        let entry = built.entry(Arc::from("a"), at(), 0);
+        let (footer, crc, index) = parts(&file);
+        assert_eq!((entry.size, entry.footer_crc), (file.len() as u64, crc));
+        assert_eq!((entry.rows, entry.cuts), (rows.len() as u64, 1));
+
+        let mut back = Vec::new();
+        for (n, at) in index.blocks.iter().enumerate() {
+            let block = Block::open(&part(&file, &at.at), footer.largest_block).unwrap();
+            let filter = &index.filters[index.filter_of(n).unwrap()];
+            let bits = part(&file, &filter.at);
+            let bits = filter::open(&bits).unwrap();
+            let mut cursor = block.cursor();
+            let mut first = true;
+            while let Some((k, v)) = cursor.advance().unwrap() {
+                assert!(!std::mem::take(&mut first) || k == at.first_key);
+                assert!(filter::may_contain(bits, filter::key_hash(k)));
+                assert_eq!(index.block_of(k), Some(n));
+                assert!(entry.may_hold(k));
+                back.push((Bytes::copy_from_slice(k), v));
+            }
+        }
+        assert!(back == rows, "the rows differ");
+        assert_eq!(
+            footer.deletes,
+            rows.iter().filter(|r| r.1.is_none()).count() as u64
+        );
+        assert_eq!(index.last_key, rows.last().unwrap().0);
+        assert_eq!(index.cuts.len(), 1);
+        assert_eq!(
+            super::super::cuts::decode(&part(&file, &index.cuts[0].at)).unwrap(),
+            [cut]
+        );
+        assert_eq!(entry.slots.len(), 2);
+        assert_eq!(entry.slots[0].max, *b"big\xff\xff\xff\xff\xff");
+        assert_eq!(entry.slots[1].min, *b"\0\0\0\0-the");
+    }
+
+    #[test]
+    fn a_file_with_only_cuts_and_long_keys_have_bounds() {
+        let mut writer = FileWriter::new();
+        writer.add_cut(&Cut {
+            slot: StateSlot(1),
+            groups: 0..9,
+            from: Bytes::new(),
+            to: None,
+            at: CutStamp::OfFile { part: 0 },
+        });
+        assert!(!writer.is_empty());
+        let built = writer.finish().unwrap();
+        let entry = built.entry(Arc::from("cuts"), at(), 0);
+        assert_eq!((entry.rows, entry.cuts), (0, 1));
+        assert!(entry.first.is_empty() && entry.last.bytes.is_empty() && !entry.last.open);
+        assert!(parts(&whole(&built)).2.blocks.is_empty());
+
+        let mut writer = FileWriter::new();
+        let long = key(3, 1, &[5; 900]);
+        writer.add_row(&long, None).unwrap();
+        let entry = writer.finish().unwrap().entry(Arc::from("l"), at(), 0);
+        assert!(entry.first.len() == MAX_BOUND_BYTES && entry.last.open);
+        assert!(entry.may_hold(&long) && !entry.may_hold(&key(3, 1, &[6])));
+    }
+
+    #[test]
+    fn rows_out_of_order_or_without_a_head_are_refused() {
+        let mut writer = FileWriter::new();
+        assert!(writer.add_row(b"abc", None).is_err());
+        writer.add_row(&key(1, 1, b"b"), None).unwrap();
+        for bad in [key(1, 1, b"b"), key(1, 1, b"a"), key(0, 9, b"z")] {
+            assert!(matches!(
+                writer.add_row(&bad, None),
+                Err(FormatError::Unsorted(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn more_than_64_slots_share_bounds() {
+        let mut writer = FileWriter::new();
+        for slot in 0..200u16 {
+            writer
+                .add_row(&key(0, slot, &slot.to_be_bytes()), None)
+                .unwrap();
+        }
+        let entry = writer.finish().unwrap().entry(Arc::from("s"), at(), 0);
+        assert!(entry.slots.len() <= MAX_SLOT_BOUNDS);
+        for slot in 0..200u16 {
+            let b = entry
+                .slots
+                .iter()
+                .find(|b| (b.from.0..=b.to.0).contains(&slot))
+                .unwrap();
+            assert!(b.min[..2] <= slot.to_be_bytes()[..] && slot.to_be_bytes()[..] <= b.max[..2]);
+        }
+    }
+}

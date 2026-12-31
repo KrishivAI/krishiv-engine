@@ -135,3 +135,60 @@ pub(super) fn decode(stored: &[u8]) -> Result<Vec<Cut>, FormatError> {
     }
     Ok(cuts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cut(n: u32) -> Cut {
+        Cut {
+            slot: StateSlot(u16::try_from(n % 7).unwrap()),
+            groups: n..n + 3,
+            from: Bytes::from(n.to_be_bytes().to_vec()),
+            to: (!n.is_multiple_of(3))
+                .then(|| Bytes::from(vec![0xFF; usize::try_from(n % 5).unwrap()])),
+            at: if n.is_multiple_of(2) {
+                CutStamp::OfFile { part: u32::MAX - n }
+            } else {
+                CutStamp::Fixed(Stamp {
+                    epoch: EpochId(u64::from(n)),
+                    part: n,
+                })
+            },
+        }
+    }
+
+    #[test]
+    fn cuts_come_back_and_pieces_say_what_they_cover() {
+        let cuts: Vec<Cut> = (0..3_000).map(cut).collect();
+        let mut builder = CutsBuilder::default();
+        cuts.iter().for_each(|c| builder.add(c));
+        assert_eq!(builder.cuts(), 3_000);
+        let pieces = builder.finish();
+        assert!(pieces.len() > 1);
+        let mut back = Vec::new();
+        for piece in &pieces {
+            let part = decode(&piece.stored).unwrap();
+            for c in &part {
+                assert!((piece.slots.0..=piece.slots.1).contains(&c.slot));
+                assert!(piece.groups.start <= c.groups.start && c.groups.end <= piece.groups.end);
+            }
+            back.extend(part);
+        }
+        assert_eq!(back, cuts);
+        assert!(CutsBuilder::default().finish().is_empty());
+    }
+
+    #[test]
+    fn a_changed_or_missing_byte_is_damage() {
+        let mut builder = CutsBuilder::default();
+        (0..9).for_each(|n| builder.add(&cut(n)));
+        let stored = builder.finish().remove(0).stored;
+        for i in 0..stored.len() {
+            let mut bad = stored.clone();
+            bad[i] ^= 0x20;
+            assert!(matches!(decode(&bad), Err(FormatError::Damaged { .. })));
+            assert!(decode(&stored[..i]).is_err());
+        }
+    }
+}
