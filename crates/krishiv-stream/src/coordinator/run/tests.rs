@@ -266,7 +266,11 @@ impl FakeHook {
 }
 
 impl BatchSinkHook for FakeHook {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
             self.note(format!("call {}", epoch.0));
             let during = self.during.lock().ok().and_then(|mut d| d.take());
