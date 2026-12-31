@@ -11,7 +11,7 @@ plan_data!(struct DecidedScan { id, pushed });
 plan_data!(tuple SubqueryId(id));
 plan_data!(tuple ExchangeId(id));
 plan_data!(tuple SharedId(id));
-plan_data!(struct SharedPlan { id, plan, explain, deterministic, ordered });
+plan_data!(struct SharedPlan { id, plan, explain, deterministic, ordered, schema });
 plan_data!(struct TransferStep { plan, filters, explain });
 plan_data!(struct TransferFilter { id, column, options });
 plan_data!(
@@ -38,7 +38,7 @@ plan_data!(enum Partitioning {
     Broadcast,
     RoundRobin,
     Range { keys },
-    Kept,
+    Kept { ordered },
 });
 plan_data!(struct ExchangePlan { id, input, partitioning, filters, schema });
 plan_data!(struct StreamExchangePlan { edge, input, keys, schema });

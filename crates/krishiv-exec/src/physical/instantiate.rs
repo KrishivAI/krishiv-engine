@@ -52,8 +52,8 @@ use krishiv_udf_sdk::UdfLibrary;
 
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
-    Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, StreamExchangePlan,
-    SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    Residual, ScanId, ScanNode, ScanSplits, SharedId, SharedPlan, SortMergeJoinPlan,
+    StreamExchangePlan, SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -489,6 +489,10 @@ pub struct PlanSchemas {
     /// over a broadcast exchange, by that exchange: what a split of the
     /// join pads its build rows with (design P2-T052b, 2026-11-06).
     pub nested_loop_probes: BTreeMap<ExchangeId, SchemaRef>,
+    /// The columns of each shared plan, which a fragmenter runs as a stage
+    /// ([`PhysicalPlan::with_shared_schemas`]). One that reads a recursive
+    /// CTE's table is left out: it runs inside the CTE's rounds.
+    pub shared: BTreeMap<SharedId, SchemaRef>,
 }
 
 /// [`exchange_schemas`], with the probe columns of the nested-loop joins
@@ -599,6 +603,11 @@ fn instantiate_with_schemas(
             PlanSchemas {
                 exchanges: cx.schemas,
                 nested_loop_probes: cx.probes,
+                shared: cx
+                    .shared
+                    .iter()
+                    .map(|(id, producer)| (*id, Arc::clone(&producer.schema)))
+                    .collect(),
             },
         ))
     };

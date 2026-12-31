@@ -141,13 +141,17 @@ fn walk(
 }
 
 /// What a fragmenter needs of `plan`'s columns, from the plan alone: the
-/// planner's schema of every exchange and the probe columns of every join
-/// [`split_nested_loops`] may split (T176 unit 1 review m4). `None` when
+/// planner's schema of every exchange and shared plan and the probe columns of
+/// every join [`split_nested_loops`] may split (T176 unit 1 review m4). `None` when
 /// some are missing (a plan written without them): instantiate it instead
 /// ([`krishiv_exec::physical::plan_schemas`]).
 #[must_use]
 pub fn plan_data_schemas(plan: &PhysicalPlan) -> Option<PlanSchemas> {
     let mut out = PlanSchemas::default();
+    for s in plan.shared() {
+        out.shared
+            .insert(s.id, SchemaRef::clone(s.schema.as_ref()?));
+    }
     let mut stack: Vec<&PhysNode> = plan.roots().collect();
     while let Some(n) = stack.pop() {
         match n {
@@ -171,7 +175,7 @@ pub fn plan_data_schemas(plan: &PhysicalPlan) -> Option<PlanSchemas> {
 }
 
 /// One past the largest exchange id `plan` uses.
-fn next_exchange(plan: &PhysicalPlan) -> u64 {
+pub(crate) fn next_exchange(plan: &PhysicalPlan) -> u64 {
     let mut next = 0_u64;
     let mut stack: Vec<&PhysNode> = plan.roots().collect();
     while let Some(n) = stack.pop() {

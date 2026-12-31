@@ -504,7 +504,7 @@ fn describe(
             "RoundRobinPartitioning".to_owned(),
             Placement::Unknown,
         ),
-        Partitioning::Kept => (
+        Partitioning::Kept { .. } => (
             "Exchange",
             "KeptPartitioning".to_owned(),
             Placement::Unknown,
@@ -726,7 +726,7 @@ mod tests {
             )
         );
         assert_eq!(
-            d(&Partitioning::Kept),
+            d(&Partitioning::Kept { ordered: false }),
             (
                 "Exchange",
                 "KeptPartitioning".to_owned(),

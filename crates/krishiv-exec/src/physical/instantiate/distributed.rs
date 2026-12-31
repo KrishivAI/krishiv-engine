@@ -76,8 +76,8 @@ impl Instantiation<'_> {
     }
 
     /// The rows this task reads from the exchange `id` of another stage
-    /// (its [`TaskSpec::exchanges`] entry). A gather is read by one driver
-    /// in map order; a broadcast is published as this producer's partial,
+    /// (its [`TaskSpec::exchanges`] entry). A gather, or a kept exchange of
+    /// ordered rows, is read by one driver in map order; a broadcast is published as this producer's partial,
     /// as on one worker.
     pub(super) fn exchange_source(
         &mut self,
@@ -92,7 +92,10 @@ impl Instantiation<'_> {
                 id.0
             ))
         })?;
-        let ordered = *partitioning == Partitioning::Single;
+        let ordered = matches!(
+            partitioning,
+            Partitioning::Single | Partitioning::Kept { ordered: true }
+        );
         let source = Arc::new(ExchangeRead::new(
             exchange,
             id,

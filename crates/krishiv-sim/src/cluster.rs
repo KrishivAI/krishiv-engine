@@ -246,6 +246,7 @@ impl Inner {
             Some(s) => s,
             None => plan_schemas(&plan, &worker)?,
         };
+        let plan = plan.with_shared_schemas(&schemas.shared);
         // One task per stage: nothing to split.
         let plan = if self.partitions > 1 {
             split_nested_loops(&plan, &mut schemas)?

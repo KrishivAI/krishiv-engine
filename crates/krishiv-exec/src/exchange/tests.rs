@@ -164,14 +164,38 @@ fn a_kept_exchange_sends_each_map_task_to_its_own_partition() {
     let b = batch(50);
     for map in 0..3 {
         let mut out = vec![9];
-        route(&Partitioning::Kept, &b, map, 3, &mut out).unwrap();
+        route(&Partitioning::Kept { ordered: false }, &b, map, 3, &mut out).unwrap();
         assert_eq!(out, vec![map; 50]);
     }
-    assert!(route(&Partitioning::Kept, &b, 3, 3, &mut Vec::new()).is_err());
+    assert!(
+        route(
+            &Partitioning::Kept { ordered: false },
+            &b,
+            3,
+            3,
+            &mut Vec::new()
+        )
+        .is_err()
+    );
     // Not even one partition takes another map task's rows.
-    assert!(route(&Partitioning::Kept, &b, 1, 1, &mut Vec::new()).is_err());
-    assert_eq!(reduce_partitions(&Partitioning::Kept, 3, 8), 3);
-    assert_eq!(reduce_partitions(&Partitioning::Kept, 0, 8), 1);
+    assert!(
+        route(
+            &Partitioning::Kept { ordered: false },
+            &b,
+            1,
+            1,
+            &mut Vec::new()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        reduce_partitions(&Partitioning::Kept { ordered: false }, 3, 8),
+        3
+    );
+    assert_eq!(
+        reduce_partitions(&Partitioning::Kept { ordered: false }, 0, 8),
+        1
+    );
 }
 
 #[test]
@@ -361,7 +385,7 @@ fn a_kept_sink_writes_only_its_map_partition() {
                 map,
                 attempt: 0,
             },
-            Partitioning::Kept,
+            Partitioning::Kept { ordered: false },
             partitions,
             b.schema(),
         )

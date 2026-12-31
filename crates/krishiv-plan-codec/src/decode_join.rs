@@ -57,7 +57,7 @@ pub(crate) fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
         Kind::Range(r) => Partitioning::Range {
             keys: sort_keys(&r.keys)?,
         },
-        Kind::Kept(_) => Partitioning::Kept,
+        Kind::Kept(k) => Partitioning::Kept { ordered: k.ordered },
     })
 }
 

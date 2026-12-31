@@ -279,16 +279,20 @@ fn a_second_reader_of_an_exchange_is_refused_unless_it_reads_all() {
         );
     }
     twice(Partitioning::Broadcast).unwrap();
-    twice(Partitioning::Kept).unwrap();
+    twice(Partitioning::Kept { ordered: false }).unwrap();
 }
 
-/// A kept exchange has one partition per task that writes it, and its reader
-/// reads them all, whatever number of tasks a hash exchange would get.
+/// A kept exchange has one partition per task that writes it, dealt to the
+/// tasks a hash exchange gives its reader.
 #[test]
 fn a_kept_exchange_takes_its_partitions_from_its_writers() {
     // Hash exchange 1 -> 4 tasks writing kept exchange 2 -> a stage that also
     // reads hash exchange 3 and writes 4.
-    let kept = exchange(2, exchange(1, range(), hash()), Partitioning::Kept);
+    let kept = exchange(
+        2,
+        exchange(1, range(), hash()),
+        Partitioning::Kept { ordered: false },
+    );
     let reader = PhysNode::Union {
         inputs: vec![kept, exchange(3, range(), hash())],
     };
@@ -300,10 +304,12 @@ fn a_kept_exchange_takes_its_partitions_from_its_writers() {
     };
     assert_eq!(of(2).len(), 4);
     assert!(of(2).iter().all(|t| t.output == Some(4)));
-    assert_eq!(of(4).len(), 1);
-    let read = &of(4)[0].exchanges[&ExchangeId(2)];
-    assert_eq!((read.maps, &read.reduce), (4, &vec![0, 1, 2, 3]));
-    assert_eq!(of(4)[0].exchanges[&ExchangeId(3)].reduce, vec![0]);
+    assert_eq!(of(4).len(), 4);
+    for (t, task) in (0..).zip(of(4)) {
+        let read = &task.exchanges[&ExchangeId(2)];
+        assert_eq!((read.maps, &read.reduce), (4, &vec![t]));
+        assert_eq!(task.exchanges[&ExchangeId(3)].reduce, vec![t]);
+    }
 }
 
 fn shared(id: u64, deterministic: bool) -> SharedPlan {
@@ -313,6 +319,7 @@ fn shared(id: u64, deterministic: bool) -> SharedPlan {
         explain: ExplainNode::leaf("Shared", ""),
         deterministic,
         ordered: false,
+        schema: schemas(&[5]).remove(&ExchangeId(5)),
     }
 }
 
@@ -323,40 +330,104 @@ fn read(id: u64) -> PhysNode {
     }
 }
 
+/// The body of a shared plan is one stage, whatever number of stages read it
+/// and whether or not a second run would give the same rows.
 #[test]
-fn shared_plans_go_whole_with_each_stage_that_reads_them() {
-    // A shared plan read on both sides of an exchange.
-    let root = PhysNode::Union {
-        inputs: vec![read(4), exchange(1, read(4), hash())],
-    };
-    let p = plan(root).with_shared(vec![shared(4, true)]).unwrap();
-    let stages = fragment(&p, &schemas(&[1, 5])).unwrap();
-    assert_eq!(stages.len(), 2);
-    for s in &stages {
-        assert_eq!(s.plan.shared().len(), 1);
-        // The body's exchange stays: it is lowered where it runs.
-        assert_eq!(ids(&s.plan.shared()[0].plan).0, vec![5]);
-        assert!(s.single);
+fn a_shared_plan_is_one_stage_that_its_readers_share() {
+    for deterministic in [true, false] {
+        // Read on both sides of an exchange.
+        let root = PhysNode::Union {
+            inputs: vec![read(4), exchange(1, read(4), hash())],
+        };
+        let p = plan(root)
+            .with_shared(vec![shared(4, deterministic)])
+            .unwrap();
+        let stages = fragment(&p, &schemas(&[1, 5])).unwrap();
+        // The body's own exchange, the body, exchange 1 and the root.
+        assert_eq!(stages.len(), 4);
+        assert!(stages.iter().all(|s| s.plan.shared().is_empty()));
+        assert_eq!(output(&stages[0]), Some(5));
+        let (kept, partitioning) = stages[1].output.clone().unwrap();
+        assert_eq!(partitioning, Partitioning::Kept { ordered: false });
+        assert!(![1, 5].contains(&kept.0), "{kept:?} is taken");
+        for reader in &stages[2..] {
+            let input = reader.inputs.iter().find(|i| i.exchange == kept).unwrap();
+            assert_eq!((input.stage, input.dealt), (1, true));
+        }
+        // Each partition of the body goes to one task of the reading stage.
+        let tasks = crate::stage_tasks(&stages, 4, None).unwrap();
+        assert_eq!(tasks[1].len(), 4);
+        let read: Vec<_> = tasks[2]
+            .iter()
+            .map(|t| t.exchanges[&kept].reduce.clone())
+            .collect();
+        assert_eq!(read, vec![vec![0], vec![1], vec![2], vec![3]]);
+        assert_eq!(tasks[3][0].exchanges[&kept].reduce, vec![0, 1, 2, 3]);
     }
-    // Two stages would compute a nondeterministic body twice.
-    let p = plan(PhysNode::Union {
-        inputs: vec![read(4), exchange(1, read(4), hash())],
-    })
-    .with_shared(vec![shared(4, false)])
-    .unwrap();
-    let e = fragment(&p, &schemas(&[1, 5])).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    // Read by one stage only, it is fine.
-    let p = plan(exchange(1, read(4), hash()))
-        .with_shared(vec![shared(4, false)])
+}
+
+/// Rows kept in order are read by one task, in the order of the partitions.
+#[test]
+fn an_ordered_shared_plan_is_read_by_one_task() {
+    let body = SharedPlan {
+        ordered: true,
+        ..shared(4, true)
+    };
+    let reader = PhysNode::Union {
+        inputs: vec![read(4), exchange(3, range(), hash())],
+    };
+    let p = plan(exchange(1, reader, hash()))
+        .with_shared(vec![body])
         .unwrap();
-    let stages = fragment(&p, &schemas(&[1, 5])).unwrap();
-    assert!(stages[1].plan.shared().is_empty());
-    assert_eq!(stages[0].plan.shared().len(), 1);
+    let stages = fragment(&p, &schemas(&[1, 3, 5])).unwrap();
+    let at = stages.iter().position(|s| output(s) == Some(1)).unwrap();
+    let kept = stages[at].inputs[0].exchange;
+    let tasks = crate::stage_tasks(&stages, 4, None).unwrap();
+    let read: Vec<_> = tasks[at]
+        .iter()
+        .map(|t| t.exchanges[&kept].reduce.clone())
+        .collect();
+    assert_eq!(read, vec![vec![0, 1, 2, 3], vec![], vec![], vec![]]);
+}
+
+/// A shared plan without columns cannot be cut.
+#[test]
+fn a_shared_plan_without_a_schema_is_refused() {
+    let body = SharedPlan {
+        schema: None,
+        ..shared(4, true)
+    };
+    let p = plan(exchange(1, read(4), hash()))
+        .with_shared(vec![body])
+        .unwrap();
+    let e = fragment(&p, &schemas(&[1, 5])).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    assert!(e.to_string().contains("no schema"), "{e}");
+}
+
+/// Partitions are dealt in runs of about the same bytes, each once, in order.
+#[test]
+fn partitions_are_dealt_by_their_bytes() {
+    let deal = crate::stages::deal_partitions;
+    assert_eq!(deal(&[1, 1, 1, 1], 2), vec![vec![0, 1], vec![2, 3]]);
+    assert_eq!(deal(&[6, 1, 1, 4], 2), vec![vec![0], vec![1, 2, 3]]);
+    assert_eq!(deal(&[0, 0, 0], 3), vec![vec![0], vec![1], vec![2]]);
+    assert_eq!(deal(&[5], 3), vec![vec![], vec![0], vec![]]);
+    assert_eq!(deal(&[], 2), vec![Vec::<u32>::new(), vec![]]);
+    let max = u64::MAX;
+    assert_eq!(deal(&[max, max, 0], 2), vec![vec![0], vec![1, 2]]);
+    for tasks in 1..7 {
+        for seed in 0..50_u64 {
+            let sizes: Vec<u64> = (0..seed % 11)
+                .map(|i| (seed * 37 + i * i * 13) % 17)
+                .collect();
+            let dealt = deal(&sizes, tasks);
+            assert_eq!(dealt.len(), tasks as usize);
+            let all: Vec<u32> = dealt.into_iter().flatten().collect();
+            let want: Vec<u32> = (0..u32::try_from(sizes.len()).unwrap()).collect();
+            assert_eq!(all, want, "{sizes:?} to {tasks}");
+        }
+    }
 }
 
 #[test]

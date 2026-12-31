@@ -171,7 +171,7 @@ pub fn route(
     let columns: Vec<&dyn arrow_array::Array> = match partitioning {
         // Before the shortcut for one partition: a second map task's rows
         // must not land in the first one's.
-        Partitioning::Kept => {
+        Partitioning::Kept { .. } => {
             if map >= partitions {
                 return Err(internal(format!(
                     "map partition {map} of a kept exchange of {partitions} partitions"
@@ -235,7 +235,7 @@ pub fn route(
 pub fn reduce_partitions(partitioning: &Partitioning, maps: u32, readers: u32) -> u32 {
     match partitioning {
         Partitioning::Hash { .. } | Partitioning::RoundRobin => readers.max(1),
-        Partitioning::Kept => maps.max(1),
+        Partitioning::Kept { .. } => maps.max(1),
         Partitioning::Single | Partitioning::Broadcast | Partitioning::Range { .. } => 1,
     }
 }
@@ -316,7 +316,8 @@ impl ExchangeSink {
         partitions: u32,
         schema: SchemaRef,
     ) -> Result<Self> {
-        let kept_out = partitioning == Partitioning::Kept && output.map >= partitions;
+        let kept_out =
+            matches!(partitioning, Partitioning::Kept { .. }) && output.map >= partitions;
         if partitions == 0
             || kept_out
             || (partitions > 1 && reduce_partitions(&partitioning, 2, 2) == 1)

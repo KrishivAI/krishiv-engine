@@ -238,6 +238,7 @@ fn a_profile_numbers_the_shared_plans_first() {
         explain: ExplainNode::leaf("OneRowRelation", ""),
         deterministic: true,
         ordered: false,
+        schema: None,
     }])
     .unwrap();
     let node = ProfileNode::of(&plan);

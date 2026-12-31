@@ -2825,7 +2825,17 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 schema: None,
                 id: ExchangeId(20),
                 input: boxed(scan()),
-                partitioning: Partitioning::Kept,
+                partitioning: Partitioning::Kept { ordered: false },
+                filters: Vec::new(),
+            }),
+        ),
+        (
+            "exchange_kept_ordered",
+            PhysNode::Exchange(ExchangePlan {
+                schema: None,
+                id: ExchangeId(21),
+                input: boxed(scan()),
+                partitioning: Partitioning::Kept { ordered: true },
                 filters: Vec::new(),
             }),
         ),
@@ -4043,6 +4053,7 @@ pub(crate) fn shared_subplan() -> PhysicalPlan {
             explain: ExplainNode::leaf("Scan", "t"),
             deterministic: true,
             ordered: false,
+            schema: None,
         },
         SharedPlan {
             id: SharedId(5),
@@ -4054,6 +4065,7 @@ pub(crate) fn shared_subplan() -> PhysicalPlan {
             explain: ExplainNode::new("Limit", "3", vec![ExplainNode::leaf("SharedRead", "#2")]),
             deterministic: false,
             ordered: true,
+            schema: None,
         },
     ])
     .unwrap()

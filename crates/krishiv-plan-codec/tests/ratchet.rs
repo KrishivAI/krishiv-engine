@@ -12,7 +12,7 @@
 mod suites;
 
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, WorkerContext, exchange_schemas, instantiate,
+    PhysNode, PhysicalPlan, WorkerContext, exchange_schemas, instantiate, plan_schemas,
 };
 use krishiv_plan_codec::{decode, encode};
 
@@ -58,6 +58,19 @@ fn assert_planned_schemas(name: &str, plan: &PhysicalPlan, worker: &WorkerContex
         stack.extend(n.children());
     }
     assert_eq!(exchanges, built.len(), "{name}");
+    let built = plan_schemas(plan, worker).unwrap().shared;
+    for shared in plan.shared() {
+        let planned = shared
+            .schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: shared plan {} without a schema", shared.id.0));
+        assert_eq!(
+            planned.fields(),
+            built[&shared.id].fields(),
+            "{name}: shared plan {}",
+            shared.id.0
+        );
+    }
 }
 
 #[test]

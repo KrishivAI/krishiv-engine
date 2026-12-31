@@ -7,12 +7,22 @@
 //! fragments are plan data: they travel as `krishiv.plan.v1` bytes like any
 //! plan, and the same bytes run as every task of their stage.
 //!
-//! Not cut, and run whole by one task of their stage, as on one worker:
-//! the bodies of shared plans (copied into each fragment that reads them)
-//! and of recursive CTEs. A stage that holds one, a `range` source, a gather
-//! read by its rows (not by a subquery) or a join that emits build rows
-//! from a broadcast build runs as one task ([`Stage::single`]): several
-//! tasks would each emit those rows. A nested-loop join split by
+//! The body of a shared plan is a stage of its own, run once whatever
+//! number of stages read it: it writes a kept exchange
+//! ([`Partitioning::Kept`]), one partition per task, and each
+//! [`PhysNode::SharedRead`] becomes the source of that exchange. A stage
+//! whose every read of it is in the streaming pipeline deals the partitions
+//! to its tasks ([`StageInput::dealt`]); a build side or a subquery reads
+//! all of them in every task; a stage that reads it both ways runs as one
+//! task.
+//!
+//! Not cut, and run whole by one task of its stage, as on one worker: a
+//! recursive CTE, with the shared plans that read its table. Its rounds
+//! read every other shared plan from that plan's exchange. A stage that
+//! holds a recursive CTE, a `range` source, a gather read by its rows (not
+//! by a subquery) or a join that emits build rows from a broadcast build
+//! runs as one task ([`Stage::single`]): several tasks would each emit
+//! those rows. A nested-loop join split by
 //! [`split_nested_loops`](crate::split_nested_loops) is not single: its
 //! [`PhysNode::UnmatchedBuild`] half reads the join's broadcast exchange
 //! (cut once, for the join) in a one-task stage of its own.
@@ -27,6 +37,8 @@ use krishiv_exec::physical::{
 };
 use krishiv_io::FilterId;
 
+use crate::split::next_exchange;
+
 /// A stage's read of an exchange another stage writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageInput {
@@ -39,6 +51,10 @@ pub struct StageInput {
     /// It is read by a subquery's plan, whose value each task computes
     /// over the whole exchange.
     pub subquery: bool,
+    /// It is a kept exchange whose partitions are dealt to the stage's
+    /// tasks, each read by one of them (all by the first when their order
+    /// counts). Every task reads all of a kept exchange that is not dealt.
+    pub dealt: bool,
 }
 
 /// One stage of a fragmented plan.
@@ -71,9 +87,20 @@ pub struct Stage {
 /// probe rows with part of the build and lose rows.
 #[must_use]
 pub fn streaming_scans(n: &PhysNode) -> Vec<&ScanNode> {
-    fn walk<'a>(n: &'a PhysNode, out: &mut Vec<&'a ScanNode>) {
+    streaming_leaves(n)
+        .into_iter()
+        .filter_map(|leaf| match leaf {
+            PhysNode::Scan(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The leaves of the streaming pipeline of the tree at `n`
+/// ([`streaming_scans`]), in plan order.
+fn streaming_leaves(n: &PhysNode) -> Vec<&PhysNode> {
+    fn walk<'a>(n: &'a PhysNode, out: &mut Vec<&'a PhysNode>) {
         match n {
-            PhysNode::Scan(s) => out.push(s),
             PhysNode::HashJoin(j) => walk(&j.probe, out),
             PhysNode::SortMergeJoin(j) => walk(&j.probe, out),
             PhysNode::NestedLoopJoin(j) => walk(&j.probe, out),
@@ -84,12 +111,83 @@ pub fn streaming_scans(n: &PhysNode) -> Vec<&ScanNode> {
             | PhysNode::ReplicateRows { input, .. }
             | PhysNode::Generate { input, .. }
             | PhysNode::Expand { input, .. } => walk(input, out),
-            other => other.children().into_iter().for_each(|c| walk(c, out)),
+            other => {
+                let children = other.children();
+                if children.is_empty() {
+                    out.push(other);
+                }
+                children.into_iter().for_each(|c| walk(c, out));
+            }
         }
     }
     let mut out = Vec::new();
     walk(n, &mut out);
     out
+}
+
+/// The kept exchange `n` reads, when it is the source of one.
+fn kept_source(n: &PhysNode) -> Option<ExchangeId> {
+    match n {
+        PhysNode::ExchangeSource {
+            id,
+            partitioning: Partitioning::Kept { .. },
+            ..
+        } => Some(*id),
+        _ => None,
+    }
+}
+
+/// How often each kept exchange is read in `fragment`: by its streaming
+/// pipeline, and in all.
+fn kept_reads(fragment: &PhysicalPlan) -> BTreeMap<ExchangeId, (usize, usize)> {
+    let mut reads: BTreeMap<ExchangeId, (usize, usize)> = BTreeMap::new();
+    for id in streaming_leaves(fragment.root())
+        .into_iter()
+        .filter_map(kept_source)
+    {
+        reads.entry(id).or_default().0 += 1;
+    }
+    let mut stack: Vec<&PhysNode> = fragment.roots().collect();
+    while let Some(n) = stack.pop() {
+        if let Some(id) = kept_source(n) {
+            reads.entry(id).or_default().1 += 1;
+        }
+        stack.extend(n.children());
+    }
+    reads
+}
+
+/// The shared plans that read the table of a recursive CTE outside
+/// themselves, directly or through one another: they exist only within its
+/// rounds.
+fn round_local(shared: &[SharedPlan]) -> BTreeSet<SharedId> {
+    // The loops each of them still waits for.
+    let mut waiting: BTreeMap<SharedId, BTreeSet<u32>> = BTreeMap::new();
+    for sp in shared {
+        let mut bound = BTreeSet::new();
+        let mut refs = BTreeSet::new();
+        let mut stack = vec![&sp.plan];
+        while let Some(n) = stack.pop() {
+            match n {
+                PhysNode::UnionLoop { id, .. } => {
+                    bound.insert(*id);
+                }
+                PhysNode::LoopRef { id, .. } => {
+                    refs.insert(*id);
+                }
+                PhysNode::SharedRead { id, .. } => {
+                    refs.extend(waiting.get(id).into_iter().flatten().copied());
+                }
+                _ => {}
+            }
+            stack.extend(n.children());
+        }
+        refs.retain(|id| !bound.contains(id));
+        if !refs.is_empty() {
+            waiting.insert(sp.id, refs);
+        }
+    }
+    waiting.into_keys().collect()
 }
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -100,10 +198,10 @@ type Result<T> = std::result::Result<T, KrishivError>;
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a hash exchange without a routing
-/// function (a plan written before it was named, design P2-T171 I4), or a
-/// nondeterministic shared plan read by several stages (each would compute
-/// it again); `INTERNAL_ERROR` for an exchange without a schema, or a plan
-/// that already reads an exchange source (a fragment).
+/// function (a plan written before it was named, design P2-T171 I4);
+/// `INTERNAL_ERROR` for an exchange or a shared plan without a schema
+/// ([`PhysicalPlan::with_shared_schemas`]), or a plan that already reads an
+/// exchange source (a fragment).
 pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
@@ -123,23 +221,13 @@ pub fn fragment(
             plan,
             schemas,
             stages: Vec::new(),
-            readers: BTreeMap::new(),
             crossing,
             writers: BTreeMap::new(),
+            next_exchange: next_exchange(plan),
+            round_local: round_local(plan.shared()),
+            bodies: BTreeMap::new(),
         };
         cx.stage(&root, None)?;
-        for (id, readers) in &cx.readers {
-            let deterministic = plan
-                .shared()
-                .iter()
-                .find(|s| s.id == *id)
-                .is_none_or(|s| s.deterministic);
-            if readers.len() > 1 && !deterministic {
-                return Err(unsupported(
-                    "a nondeterministic shared plan read by several stages",
-                ));
-            }
-        }
         Ok(cx.stages)
     };
     krishiv_common::stack::on_big_stack(run).ok_or_else(|| {
@@ -153,13 +241,45 @@ struct Cutter<'a> {
     plan: &'a PhysicalPlan,
     schemas: &'a BTreeMap<ExchangeId, SchemaRef>,
     stages: Vec<Stage>,
-    /// The stages reading each shared plan.
-    readers: BTreeMap<SharedId, BTreeSet<usize>>,
     /// The filters an exchange collects for scans of other stages
     /// ([`cross_stage_filters`]): their scans keep them.
     crossing: BTreeSet<FilterId>,
     /// The stage writing each exchange cut so far.
     writers: BTreeMap<ExchangeId, usize>,
+    /// The number of the next exchange a shared plan's stage writes.
+    next_exchange: u64,
+    /// The shared plans that run inside a recursive CTE's rounds.
+    round_local: BTreeSet<SharedId>,
+    /// The shared plans cut so far.
+    bodies: BTreeMap<SharedId, Body>,
+}
+
+/// A shared plan that runs as a stage.
+#[derive(Clone)]
+struct Body {
+    /// The kept exchange it writes.
+    exchange: ExchangeId,
+    stage: usize,
+    /// Its readers need its rows in order.
+    ordered: bool,
+    schema: SchemaRef,
+}
+
+impl Body {
+    fn partitioning(&self) -> Partitioning {
+        Partitioning::Kept {
+            ordered: self.ordered,
+        }
+    }
+
+    /// What reads it in another stage.
+    fn source(&self) -> PhysNode {
+        PhysNode::ExchangeSource {
+            id: self.exchange,
+            partitioning: self.partitioning(),
+            schema: SchemaRef::clone(&self.schema),
+        }
+    }
 }
 
 /// What a fragment holds, gathered while it is cut.
@@ -168,7 +288,26 @@ struct Holds {
     inputs: Vec<StageInput>,
     single: bool,
     scans: bool,
-    shared: BTreeSet<SharedId>,
+    /// The shared plans a recursive CTE of the fragment reads:
+    /// those of its rounds, and the sources of the others.
+    shared: BTreeMap<SharedId, PhysNode>,
+}
+
+impl Holds {
+    /// Records a read of `body`; the stage has one input for all of them.
+    fn read(&mut self, body: &Body, subquery: bool) {
+        if let Some(input) = self.inputs.iter_mut().find(|i| i.exchange == body.exchange) {
+            input.subquery &= subquery;
+            return;
+        }
+        self.inputs.push(StageInput {
+            exchange: body.exchange,
+            stage: body.stage,
+            partitioning: body.partitioning(),
+            subquery,
+            dealt: false,
+        });
+    }
 }
 
 impl Cutter<'_> {
@@ -197,29 +336,14 @@ impl Cutter<'_> {
                 SchemaRef::clone(self.plan.schema()),
             ),
         };
-        // The shared plans the fragment reads, and those they read, in
-        // the plan's order (a shared plan reads only earlier ones).
-        let mut wanted = holds.shared.clone();
-        for sp in self.plan.shared().iter().rev() {
-            if wanted.contains(&sp.id) {
-                let mut stack = vec![&sp.plan];
-                while let Some(n) = stack.pop() {
-                    if let PhysNode::SharedRead { id, .. } = n {
-                        wanted.insert(*id);
-                    }
-                    if let PhysNode::Scan(_) = n {
-                        holds.scans = true;
-                    }
-                    stack.extend(n.children());
-                }
-            }
-        }
         let mut shared: Vec<SharedPlan> = self
             .plan
             .shared()
             .iter()
-            .filter(|sp| wanted.contains(&sp.id))
-            .cloned()
+            .filter_map(|sp| {
+                let plan = holds.shared.remove(&sp.id)?;
+                Some(SharedPlan { plan, ..sp.clone() })
+            })
             .collect();
         let mut cut = cut;
         {
@@ -238,8 +362,13 @@ impl Cutter<'_> {
         if let Some(e) = output {
             self.writers.insert(e.id, id);
         }
-        for s in &wanted {
-            self.readers.entry(*s).or_default().insert(id);
+        let reads = kept_reads(&fragment);
+        for input in &mut holds.inputs {
+            if let Some(&(streaming, all)) = reads.get(&input.exchange) {
+                input.dealt = streaming == all;
+                // One read needs a part of it and another all of it.
+                holds.single |= streaming > 0 && streaming < all;
+            }
         }
         self.stages.push(Stage {
             id,
@@ -249,11 +378,100 @@ impl Cutter<'_> {
                 .iter()
                 .map(|s| s.id)
                 .collect(),
-            single: holds.single || !wanted.is_empty(),
+            single: holds.single,
             scans: holds.scans,
             plan: fragment,
         });
         Ok(id)
+    }
+
+    /// The stage of the shared plan `id`, cut when first read.
+    fn body(&mut self, id: SharedId) -> Result<Body> {
+        if let Some(body) = self.bodies.get(&id) {
+            return Ok(body.clone());
+        }
+        let failed = |why: &str| {
+            KrishivError::from(InternalError {
+                message: format!("shared plan {} {why}", id.0),
+            })
+        };
+        if self.round_local.contains(&id) {
+            return Err(failed("reads a recursive CTE's table outside its rounds"));
+        }
+        let sp = self
+            .plan
+            .shared()
+            .iter()
+            .find(|sp| sp.id == id)
+            .ok_or_else(|| failed("is read but not in the plan"))?;
+        let schema = sp.schema.clone().ok_or_else(|| failed("has no schema"))?;
+        let mut input = sp.plan.clone();
+        self.crossing.extend(cross_stage_filters(&mut input));
+        let exchange = ExchangeId(self.next_exchange);
+        self.next_exchange = self
+            .next_exchange
+            .checked_add(1)
+            .ok_or_else(|| failed("has no free exchange id"))?;
+        let mut body = Body {
+            exchange,
+            stage: 0,
+            ordered: sp.ordered,
+            schema,
+        };
+        let root = PhysNode::Exchange(ExchangePlan {
+            id: exchange,
+            input: Box::new(input),
+            partitioning: body.partitioning(),
+            filters: Vec::new(),
+            schema: Some(SchemaRef::clone(&body.schema)),
+        });
+        if let PhysNode::Exchange(e) = &root {
+            body.stage = self.stage(&root, Some(e))?;
+        }
+        self.bodies.insert(id, body.clone());
+        Ok(body)
+    }
+
+    /// Records the shared plans the recursive CTE at `n` reads, and those
+    /// they read: one of its rounds stays a shared plan of the fragment,
+    /// any other becomes the source of its exchange (still a shared plan,
+    /// so the rounds read the exchange once).
+    fn loop_reads(&mut self, n: &PhysNode, holds: &mut Holds, subquery: bool) -> Result<()> {
+        let mut reads = Vec::new();
+        let mut stack = vec![n];
+        while let Some(m) = stack.pop() {
+            match m {
+                PhysNode::SharedRead { id, .. } => reads.push(*id),
+                PhysNode::Scan(_) | PhysNode::LateFetch { .. } => holds.scans = true,
+                _ => {}
+            }
+            stack.extend(m.children());
+        }
+        for id in reads {
+            if holds.shared.contains_key(&id) {
+                continue;
+            }
+            if self.round_local.contains(&id) {
+                let plan = self
+                    .plan
+                    .shared()
+                    .iter()
+                    .find(|sp| sp.id == id)
+                    .map(|sp| sp.plan.clone())
+                    .ok_or_else(|| {
+                        KrishivError::from(InternalError {
+                            message: format!("shared plan {} is not in the plan", id.0),
+                        })
+                    })?;
+                self.loop_reads(&plan, holds, subquery)?;
+                holds.shared.insert(id, plan);
+            } else {
+                let body = self.body(id)?;
+                holds.read(&body, subquery);
+                holds.shared.insert(id, body.source());
+            }
+        }
+        Ok(())
     }
 
     /// The columns of `e`'s input: the plan's, else the caller's.
@@ -289,6 +507,7 @@ impl Cutter<'_> {
                     stage,
                     partitioning: e.partitioning.clone(),
                     subquery,
+                    dealt: false,
                 });
                 return Ok(PhysNode::ExchangeSource {
                     id: e.id,
@@ -299,21 +518,13 @@ impl Cutter<'_> {
             PhysNode::UnionLoop { .. } => {
                 // Run whole, as on one worker: its exchanges are lowered.
                 holds.single = true;
-                let mut stack = vec![n];
-                while let Some(m) = stack.pop() {
-                    match m {
-                        PhysNode::SharedRead { id, .. } => {
-                            holds.shared.insert(*id);
-                        }
-                        PhysNode::Scan(_) => holds.scans = true,
-                        _ => {}
-                    }
-                    stack.extend(m.children());
-                }
+                self.loop_reads(n, holds, subquery)?;
                 return Ok(n.clone());
             }
             PhysNode::SharedRead { id, .. } => {
-                holds.shared.insert(*id);
+                let body = self.body(*id)?;
+                holds.read(&body, subquery);
+                return Ok(body.source());
             }
             PhysNode::ExchangeSource { id, .. } => {
                 return Err(InternalError {
@@ -348,6 +559,7 @@ impl Cutter<'_> {
                     stage,
                     partitioning: Partitioning::Broadcast,
                     subquery,
+                    dealt: false,
                 });
                 return Ok(n.clone());
             }

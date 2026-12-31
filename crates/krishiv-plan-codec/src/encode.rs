@@ -90,6 +90,10 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
             explain_root,
             deterministic: s.deterministic,
             ordered: s.ordered,
+            schema: s
+                .schema
+                .as_deref()
+                .map(|schema| flagged_schema_bytes(schema, &e.nested)),
         });
     }
     if plan
@@ -1220,7 +1224,9 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
             Partitioning::Range { keys } => Kind::Range(pb::RangePartitioning {
                 keys: keys.iter().map(sort_key).collect(),
             }),
-            Partitioning::Kept => Kind::Kept(pb::Empty {}),
+            Partitioning::Kept { ordered } => {
+                Kind::Kept(pb::KeptPartitioning { ordered: *ordered })
+            }
         }),
     }
 }

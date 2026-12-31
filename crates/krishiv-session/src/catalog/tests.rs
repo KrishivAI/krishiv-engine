@@ -759,6 +759,7 @@ fn task_specs_splits_only_the_streaming_pipeline() {
             explain: krishiv_exec::planner::ExplainNode::leaf("OneRowRelation", ""),
             deterministic: true,
             ordered: false,
+            schema: None,
         }])
         .unwrap();
     let e = analysis.env.catalog.task_specs(&shared, 2, 2).unwrap_err();

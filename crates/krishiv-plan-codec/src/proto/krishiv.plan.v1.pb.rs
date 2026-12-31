@@ -67,6 +67,10 @@ pub struct SharedPlan {
     /// Whether readers must see its rows in the order it produces them.
     #[prost(bool, tag = "6")]
     pub ordered: bool,
+    /// ignorable: the planner's columns of its rows (Arrow IPC `Schema`
+    /// flatbuffer); a reader without it learns them by instantiating.
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub schema: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 /// The header fields of a `PhysicalPlan`, read without decoding its tables.
 /// ignorable: a reader-side view of `PhysicalPlan`, never written as such.
@@ -2053,7 +2057,7 @@ pub struct ExchangeFilter {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Partitioning {
-    #[prost(oneof = "partitioning::Kind", tags = "1, 2, 3, 4, 5")]
+    #[prost(oneof = "partitioning::Kind", tags = "1, 2, 3, 4, 5, 6")]
     pub kind: ::core::option::Option<partitioning::Kind>,
 }
 /// Nested message and enum types in `Partitioning`.
@@ -2070,7 +2074,18 @@ pub mod partitioning {
         RoundRobin(super::Empty),
         #[prost(message, tag = "5")]
         Range(super::RangePartitioning),
+        /// feature: exchange_kept
+        /// Map task `m`'s rows are partition `m`.
+        #[prost(message, tag = "6")]
+        Kept(super::KeptPartitioning),
     }
+}
+/// feature: exchange_kept
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeptPartitioning {
+    /// Whether readers must see the rows in the order they were written.
+    #[prost(bool, tag = "1")]
+    pub ordered: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct HashPartitioning {

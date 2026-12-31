@@ -887,6 +887,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "exchange_hash_key_group_v2"
             | "exchange_filters"
             | "exchange_kept"
+            | "exchange_kept_ordered"
             | "nested_loop_split"
             | "unmatched_build"
             | "window_frames"

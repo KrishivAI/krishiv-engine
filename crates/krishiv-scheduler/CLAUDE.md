@@ -10,12 +10,14 @@ Distributed scheduler: plans cut into stages, stages run as tasks, later across 
 ## Key files
 Paths are relative to this crate.
 - `src/fragment.rs` `fragment()`: cuts a `PhysicalPlan` at every exchange into `Stage`s (dependency order, root
-  last); `PhysNode::ExchangeSource` in each exchange's place. Shared-plan and recursive-CTE bodies are not cut and run
-  whole; a stage holding one, a `range`, a gather read by its rows, or a build-emitting join over a broadcast is
+  last); `PhysNode::ExchangeSource` in each exchange's place. The body of a shared plan is a stage of its
+  own, run once: it writes a kept exchange and each `SharedRead` becomes its source (`StageInput::dealt`: every read is in
+  the streaming pipeline, so the stage's tasks share the partitions). A recursive CTE is not cut and runs whole, with the
+  shared plans that read its table; a stage holding one, a kept exchange read both ways, a `range`, a gather read by its rows, or a build-emitting join over a broadcast is
   `single`. A runtime filter whose producer and scan are in different fragments is dropped on both sides until
   P2-T177 unit 2 carries values across stages. Refuses unpinned hash exchanges, a hash exchange on a key the routing hash cannot hash
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
-  the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages. `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
+  the plan is cut, so no map task fails on it). `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
   `stage_tasks` refuses splits dealt for any other scan, and a task without an entry for one of these.
 - `src/split.rs` `split_nested_loops` (design P2-T052b, 2026-11-06): before fragmenting, a nested-loop join returning
   build rows over a broadcast becomes `Union[Exchange(RoundRobin)(NLJ{marks}), Exchange(RoundRobin)(UnmatchedBuild)]`;
@@ -36,8 +38,10 @@ Paths are relative to this crate.
   counts those). A map task's metrics end with it, so the runner sums its spill bytes (`task_spill_bytes`) and its
   operators' named counters (`task_counter`, e.g. `broadcast_shared` / `broadcast_fallback`, `spilled_partitions`).
   An exchange has one reader (`one_reader_each`; a second is an internal error), except a broadcast and a kept exchange
-  (`Partitioning::Kept`, codec feature `exchange_kept`: one partition per writing task). A stage reading a kept exchange
-  runs one task, which reads all of it. No plan has a kept exchange yet.
+  (`Partitioning::Kept`, codec feature `exchange_kept`: one partition per writing task). A stage that
+  deals one runs as many tasks as it has partitions (at most `partitions`) when nothing else splits the stage; the runner
+  deals by committed bytes (`deal_partitions`), `stage_tasks` by number; `Kept { ordered: true }` goes whole to task 0. Any
+  other read takes all of it. A plan whose `SharedPlan::schema` is missing takes it from `with_shared_schemas`.
 - `src/workload/` `SlotShares`: divides the slots of a cluster between resource groups. Pure: number of slots, demand and
   clock in, the group for the next free slot out (`next_grant`). `mod.rs` counters and API; `entitle.rs` the slots each
   group should hold now; `pick.rs` which slots are open to a group and who is next; `amount.rs` slots in units of 10^-12,
@@ -45,6 +49,7 @@ Paths are relative to this crate.
   rules written out a second time. Nothing calls it yet.
 - `tests/tpch_stages.rs` TPC-H SF0.01 on stages (4 partitions, whole and dealt scans; 8 partitions under a 16 MiB
   pool) equals one worker.
+- `tests/shared_bodies.rs` shared plans read by several stages: one run, the same rows, each partition read once.
 - `tests/split_dealing.rs` every dealable source at several tasks: each row read once, a retried task reads the same
   rows, and the tasks in order give the one-task order.
 

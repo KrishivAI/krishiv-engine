@@ -46,6 +46,7 @@ fn shared(id: u64, plan: PhysNode) -> SharedPlan {
         explain: ExplainNode::leaf("Body", format!("{id}")),
         deterministic: true,
         ordered: false,
+        schema: None,
     }
 }
 

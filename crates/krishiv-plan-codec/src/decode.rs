@@ -299,6 +299,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
             explain: explain(&s.explain, s.explain_root, limits.max_depth)?,
             deterministic: s.deterministic,
             ordered: s.ordered,
+            schema: s.schema.as_deref().map(schema_from).transpose()?,
         });
     }
     let root = d.take(m.root, d.slots.len())?;

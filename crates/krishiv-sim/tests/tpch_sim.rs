@@ -1027,6 +1027,7 @@ fn a_split_full_outer_nested_loop_on_two_workers_equals_one_worker() {
                 Some(s) => s,
                 None => krishiv_exec::physical::plan_schemas(&plan, &worker)?,
             };
+            let plan = plan.with_shared_schemas(&schemas.shared);
             let split = krishiv_scheduler::split_nested_loops(&plan, &mut schemas)?;
             let stages = krishiv_scheduler::fragment(&split, &schemas.exchanges)?;
             let tasks = krishiv_scheduler::stage_tasks(&stages, config.partitions, None)?;

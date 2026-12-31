@@ -165,6 +165,9 @@ pub struct SharedPlan {
     pub deterministic: bool,
     /// Whether readers must see its rows in the order it produces them.
     pub ordered: bool,
+    /// The columns it produces, which a fragmenter that runs it as a stage
+    /// needs; `None` in a plan written without them.
+    pub schema: Option<SchemaRef>,
 }
 
 /// A value computed while a plan runs and read by other operators of the
@@ -245,7 +248,11 @@ pub enum Partitioning {
     /// `m`, in the order the task produced them. The producers decide how
     /// many partitions there are, so several stages may read one such
     /// exchange, each with its own number of tasks.
-    Kept,
+    Kept {
+        /// Whether readers must see the rows in the order of the partitions
+        /// and of the rows in each: one driver of one task reads them all.
+        ordered: bool,
+    },
 }
 
 /// The function a [`Partitioning::Hash`] exchange routes rows by. It is
@@ -1616,6 +1623,18 @@ impl PhysicalPlan {
         check_shared_reads(&self.root, &known)?;
         self.shared = shared;
         Ok(self)
+    }
+
+    /// The same plan with `schemas` as the columns of its shared plans that
+    /// have none ([`SharedPlan::schema`]).
+    #[must_use]
+    pub fn with_shared_schemas(mut self, schemas: &BTreeMap<SharedId, SchemaRef>) -> Self {
+        for s in &mut self.shared {
+            if s.schema.is_none() {
+                s.schema = schemas.get(&s.id).cloned();
+            }
+        }
+        self
     }
 
     /// The schema of the result batches: the logical plan's output names.

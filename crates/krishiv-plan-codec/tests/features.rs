@@ -2231,7 +2231,7 @@ fn a_reader_without_exchange_kept_refuses_a_kept_exchange() {
         }
         let bytes = encode(&plan).unwrap();
         let read = decode_with(&bytes, &Limits::default(), &older);
-        if name == "exchange_kept" {
+        if name.starts_with("exchange_kept") {
             assert_eq!(
                 read.unwrap_err(),
                 CodecError::UnsupportedFeatures {
@@ -2630,6 +2630,7 @@ fn a_partial_aggregate_is_a_feature_only_below_a_join() {
             explain: krishiv_exec::planner::ExplainNode::leaf("HashJoin", ""),
             deterministic: true,
             ordered: false,
+            schema: None,
         }])
         .unwrap();
     assert!(plan_features(&shared).contains(&Feature::PartialAggregate));
@@ -2654,6 +2655,7 @@ fn a_shared_plans_constructs_are_in_the_header() {
             explain: ExplainNode::leaf("Window", ""),
             deterministic: true,
             ordered: false,
+            schema: None,
         }])
         .unwrap();
     let features = plan_features(&plan);

@@ -711,7 +711,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | Partitioning::Broadcast
             | Partitioning::RoundRobin
             | Partitioning::Range { .. } => None,
-            Partitioning::Kept => Some(Feature::ExchangeKept),
+            Partitioning::Kept { .. } => Some(Feature::ExchangeKept),
         },
         // Every window function came with the `Window` node.
         Construct::Window(w) => match w {
