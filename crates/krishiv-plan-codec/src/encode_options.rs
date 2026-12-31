@@ -34,7 +34,6 @@ pub(crate) fn identity_url(key: &str, url: &SecretUrl) -> Result<pb::OptionValue
         match part {
             // The parameters follow; a hidden value there holds no location.
             UrlPart::Text(text) if text.contains(['?', '#']) => break,
-            UrlPart::Text(_) => {}
             UrlPart::Secret(secret) if secret.expose_secret().contains('/') => {
                 return Err(CodecError::Unsupported(format!(
                     "the location in the option `{key}` cannot be told from its credentials: write \
@@ -42,7 +41,7 @@ pub(crate) fn identity_url(key: &str, url: &SecretUrl) -> Result<pb::OptionValue
                      credentials in their own options"
                 )));
             }
-            UrlPart::Secret(_) => {}
+            UrlPart::Text(_) | UrlPart::Secret(_) => {}
         }
     }
     option(key, &OptionValue::Plain(url.to_string()))
