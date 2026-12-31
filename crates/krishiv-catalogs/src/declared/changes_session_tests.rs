@@ -640,7 +640,7 @@ fn answer_where_spark_fails(case: &str, spark: &str) -> Option<Value> {
         "changes_projection" => {
             // Of `id`, `name`, `_change_type`, `_change_ordinal` and the snapshot.
             let all = golden("changes");
-            let rows = all["rows"].as_array().unwrap().iter();
+            let rows = all["rows"].as_array().into_iter().flatten();
             let rows = rows.filter(|r| r[0] == 2 && r[3].as_i64().unwrap() > 0);
             let rows: Vec<Value> = rows.map(|r| json!([r[2], r[0]])).collect();
             assert_eq!(rows.len(), 6);
