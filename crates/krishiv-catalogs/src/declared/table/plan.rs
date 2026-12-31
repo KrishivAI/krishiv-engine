@@ -244,3 +244,7 @@ impl RestPlanTransport for Planner {
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan_interop_tests.rs"]
+mod interop_tests;

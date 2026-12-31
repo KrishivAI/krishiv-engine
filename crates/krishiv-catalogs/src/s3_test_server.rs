@@ -82,6 +82,12 @@ impl S3Server {
     pub fn objects(&self) -> Vec<String> {
         self.state.lock().unwrap().objects.keys().cloned().collect()
     }
+
+    /// The bytes held at `object` (`bucket/key`), without a request.
+    #[must_use]
+    pub fn size(&self, object: &str) -> Option<usize> {
+        self.state.lock().unwrap().objects.get(object).map(Vec::len)
+    }
 }
 
 struct Request {

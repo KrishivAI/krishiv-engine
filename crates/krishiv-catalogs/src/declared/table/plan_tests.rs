@@ -12,7 +12,9 @@ use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use serde_json::{Value, json};
 
 use super::super::super::read_tests::{rows, session};
+use super::super::super::vended_read_tests::{self, WRITER, ids, s3_table, signed_with, vended};
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
+use crate::s3_test_server::{S3Server, serve_s3};
 
 const TABLE: &str = "/v1/namespaces/db/tables/t";
 const OFFERED: [&str; 5] = [
@@ -213,4 +215,111 @@ fn a_write_to_a_planned_table_is_refused_before_a_request_for_a_plan() {
     let sql = "INSERT INTO lake.db.t VALUES (4, 'd')";
     block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
     assert!(calls(&server).is_empty());
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// `db.t` on `s3` and the plan tasks of its two data files.
+fn s3_planned(s3: &S3Server) -> (WrittenTable, Vec<Value>) {
+    let table = s3_table(s3);
+    let files: Vec<String> = s3
+        .objects()
+        .into_iter()
+        .filter(|o| o.ends_with(".parquet"))
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let tasks = files
+        .iter()
+        .zip([2, 1])
+        .map(|(object, rows)| {
+            json!({"data-file": {
+                "spec-id": 0, "partition": [], "content": "data", "file-format": "parquet",
+                "file-path": format!("s3://{object}"),
+                "file-size-in-bytes": s3.size(object).unwrap(),
+                "record-count": rows,
+            }})
+        })
+        .collect();
+    (table, tasks)
+}
+
+/// A catalog that vends `AKIATABLEKEY` for the table, answers a plan with `plan`, and `credentials` with
+/// `AKIARENEWEDKEY` for the plan `p1` and `AKIAOTHERKEY` for anything else.
+fn vending_catalog(table: &WrittenTable, plan: Value) -> Server {
+    let credential = |key: &str| -> Value {
+        serde_json::from_str(&vended("s3://bucket/wh", key, HOUR)).unwrap()
+    };
+    let load = json!({
+        "metadata-location": table.metadata_location,
+        "metadata": table.metadata,
+        "config": {"scan-planning-mode": "server"},
+        "storage-credentials": [credential("AKIATABLEKEY")],
+    });
+    let renewed = json!({"storage-credentials": [credential("AKIARENEWEDKEY")]});
+    let other = json!({"storage-credentials": [credential("AKIAOTHERKEY")]});
+    let mut offered = OFFERED.to_vec();
+    offered.push("GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials");
+    let config = json!({"defaults": {}, "overrides": {}, "endpoints": offered});
+    serve(move |r| {
+        let (at, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
+        match at.strip_prefix(TABLE) {
+            Some("") => ok(&load),
+            Some("/plan") => ok(&plan),
+            Some("/credentials") if query.contains("planId=p1") => ok(&renewed),
+            Some("/credentials") => ok(&other),
+            _ if at == "/v1/config" => ok(&config),
+            _ => Reply::Json(404, "{}".into()),
+        }
+    })
+}
+
+/// The keys that signed the storage requests of one read of a table whose plan brought `credentials`, and the
+/// catalog that planned it.
+fn keys_of_a_read(credentials: &[String]) -> (std::collections::BTreeSet<Option<String>>, Server) {
+    let s3 = serve_s3();
+    let (table, tasks) = s3_planned(&s3);
+    let mut plan = json!({"status": "completed", "plan-id": "p1", "file-scan-tasks": tasks});
+    if !credentials.is_empty() {
+        let list: Vec<Value> = credentials
+            .iter()
+            .map(|c| serde_json::from_str(c).unwrap())
+            .collect();
+        plan["storage-credentials"] = Value::Array(list);
+    }
+    let server = vending_catalog(&table, plan);
+    let s = vended_read_tests::session(&server, &s3);
+    s3.deny(WRITER);
+    s3.clear_seen();
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    (s3.key_ids(), server)
+}
+
+/// The credentials of a plan open its files; the table's own are not used beside them.
+#[test]
+fn a_plans_credentials_sign_its_reads() {
+    let (keys, _) = keys_of_a_read(&[vended("s3://bucket/wh", "AKIAPLANKEY", HOUR)]);
+    assert_eq!(keys, signed_with(&["AKIAPLANKEY"]));
+}
+
+#[test]
+fn a_plan_without_credentials_is_read_with_the_tables() {
+    let (keys, server) = keys_of_a_read(&[]);
+    assert_eq!(keys, signed_with(&["AKIATABLEKEY"]));
+    assert_eq!(calls(&server), ["POST plan"]);
+}
+
+/// Credentials that are used up when the plan arrives are renewed for that plan, never by the table's.
+#[test]
+fn a_plans_expired_credentials_are_renewed_for_the_plan() {
+    let (keys, server) = keys_of_a_read(&[vended("s3://bucket/wh", "AKIAPLANKEY", Duration::ZERO)]);
+    assert_eq!(keys, signed_with(&["AKIARENEWEDKEY"]));
+    let renewals: Vec<String> = calls(&server)
+        .into_iter()
+        .filter(|c| c.contains("credentials"))
+        .collect();
+    assert!(!renewals.is_empty());
+    assert!(
+        renewals.iter().all(|c| c.contains("planId=p1")),
+        "{renewals:?}"
+    );
 }
