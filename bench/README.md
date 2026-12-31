@@ -1077,15 +1077,15 @@ docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/doc
   --profile kafka stop spark kafka postgres
 ```
 
-- `jdbc write`: a new table, read back with `psql`. Not measured on `krishiv-connect`: a `format("jdbc")` write
-  sent to the Connect server returns `Expected exactly one path to be specified`, and the server by default denies
-  a PostgreSQL server on a loopback address.
+- `jdbc write`: a new table, read back with `psql`. The `krishiv-connect` server runs on the host: it writes to the
+  port the compose file publishes (`$POSTGRES_PORT`, 19432), with `krishiv.io.egress.allowedCidrs=127.0.0.0/8`, and
+  the harness calls `save("")`, as the Connect server asks every `save()` for a path.
 - `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
   send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
   and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
   appear twice after the kill, so only the distinct rows are compared there.
-- Not measured, with the reason in the report: JDBC and Kafka (no streaming over Spark Connect) on
-  `krishiv-connect`, and the other connectors no Spark Connect session reaches.
+- Not measured, with the reason in the report: Kafka on `krishiv-connect` (no streaming over Spark Connect), and the
+  other connectors no Spark Connect session reaches.
 - The run holds `$KRISHIV_DATA/.bench.lock`: `recovery` kills the shared Spark container. `krishiv-bench run` and
   `nested-check` with `--engine spark-connect` take it too, as do `minimize --reference spark-connect` and the other
   benchmarks that use it. The lock is in one data root: runs that share the Spark container must share `$KRISHIV_DATA`.

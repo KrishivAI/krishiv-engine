@@ -11,7 +11,8 @@ reads while rows arrive at a fixed rate and takes, per row, the time from its se
 the modification of the file that holds it; ``recovery`` kills the server during such a stream, restarts the query
 from its checkpoint and takes the time from the kill to the first new file. The files of a stream are compared with
 what the topic holds, whose rows must be what their ids give and which must hold every row of the producer's
-completed batches: ``delay`` wants each row once, ``recovery`` allows a row twice and none lost or changed.
+completed batches: ``delay`` wants each row once, ``recovery`` allows a row twice and none lost or changed. Both
+streams must keep moving rows over the window, ``recovery`` over one after its restart.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -37,8 +39,6 @@ from .paths import data_root, results_dir
 ENGINES = ("krishiv-connect", "spark-connect")
 OPS = {"jdbc": ("write",), "kafka": ("drain", "delay", "recovery")}
 NOT_MEASURED = {
-    ("krishiv-connect", "jdbc"): 'a format("jdbc") write sent to the Connect server is refused (`Expected exactly \
-one path to be specified`), and the server by default denies a PostgreSQL server on a loopback address',
     ("krishiv-connect", "kafka"): "no streaming over Spark Connect (#1782); Kafka is read from Rust only (#1777)",
 }
 UNMERGED = "Kinesis, Pulsar, NATS and Redis Streams (no session reaches them), Fluss (#1764), change data capture \
@@ -51,6 +51,8 @@ PG_LOGIN = {"user": "krishiv", "password": "krishiv-bench-secret"}  # the compos
 # As the Spark container reaches the servers, on the compose network.
 SPARK_PG = "jdbc:postgresql://postgres:5432/bench"
 SPARK_KAFKA = "kafka:29092"
+# The Krishiv server runs on the host, and by default reaches no loopback address.
+KRISHIV_CONF = [("krishiv.io.egress.allowedCidrs", "127.0.0.0/8")]
 SINK = "/tmp/spark/connect-bench"  # in the compose volume, so it survives a kill of the container
 
 
@@ -70,12 +72,19 @@ def psql(sql: str) -> str:
 
 def jdbc_write(driver: SparkDriver, rows: int, table: str) -> dict[str, Any]:
     writer = frame(driver.engine.spark, rows).write.format("jdbc").mode("error")
+    url = SPARK_PG
+    if driver.name == "krishiv-connect":
+        port = os.environ.get("POSTGRES_PORT") or "19432"  # as the compose file publishes it
+        check_owns(POSTGRES, f"tcp://127.0.0.1:{port}", 5432)  # psql reads the container, the server writes here
+        url = f"jdbc:postgresql://127.0.0.1:{port}/bench"
     # a driver jar loaded with --packages is not found without its class name
-    options = {"url": SPARK_PG, "dbtable": table, "driver": "org.postgresql.Driver", **PG_LOGIN}
+    options = {"url": url, "dbtable": table, "driver": "org.postgresql.Driver", **PG_LOGIN}
     for key, value in options.items():
         writer = writer.option(key, value)
+    # The Connect server asks every `save()` for a path, which the JDBC writer ignores.
+    save = (lambda: writer.save("")) if driver.name == "krishiv-connect" else writer.save
     try:
-        _, sample = _timed(driver, writer.save)
+        _, sample = _timed(driver, save)
         changed = "name IS DISTINCT FROM 'name-' || id OR amount IS DISTINCT FROM id % 1000"
         query = "SELECT count(*), count(DISTINCT id), sum(id), sum(amount), count(DISTINCT name), "
         query += f'count(*) FILTER (WHERE {changed}), count(*) FILTER (WHERE id < 0 OR id >= {rows}) FROM "{table}"'
@@ -207,9 +216,31 @@ def delays(spark: Any, sink: str) -> dict[str, float]:
 
 
 def wait_for(done, seconds: float, what: str, pause: float = 0.2) -> None:
+    """Asks ``done`` until it holds. A call of it that does not return counts against ``seconds`` too: a hung
+    query of the session would hold the bench lock for ever. Its thread is left behind."""
     end = time.monotonic() + seconds
-    while not done():
-        if time.monotonic() > end:
+
+    def ask() -> bool:
+        found: list[tuple[bool, BaseException | None]] = []
+
+        def call() -> None:
+            try:
+                found.append((done(), None))
+            except BaseException as e:  # raised again below, in the caller's thread
+                found.append((False, e))
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        thread.join(max(end - time.monotonic(), 0.1))
+        if not found:
+            return False
+        held, error = found[0]
+        if error is not None:
+            raise error
+        return held
+
+    while not ask():
+        if time.monotonic() >= end:
             raise TimeoutError(f"{what} after {seconds:.0f} s")
         time.sleep(pause)
 
@@ -308,23 +339,26 @@ def stream_case(
     time.sleep(seconds)
     check_running(queries)
     late = committed(driver.engine.spark, sink)  # before the drain, which writes what a stalled consumer left
-    resumed, acked = True, 0
+    resumed = True
     if op == "recovery":
-        acked = produced(queries[0], rate)  # a checkpoint that lost offsets must not hide the rows it had sent
+        acked = produced(queries[0], rate)
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
         start()
         resumed = [query.id for query in queries] == ids
 
-        def new_file() -> bool:
-            if at := written_after(driver.engine.spark, sink, killed):
+        def recovered() -> bool:
+            if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed)):
                 extra["recovery_s"] = at - killed
-            return "recovery_s" in extra
+            # past the batch that is only sent again: the producer has new rows of its own
+            return "recovery_s" in extra and produced(queries[0], rate) > acked
 
-        wait_for(new_file, 600, "no new output")
+        wait_for(recovered, 600, "no new output")
+        first, early = produced(queries[0], rate), committed(driver.engine.spark, sink)
         time.sleep(seconds)
         check_running(queries)
+        late = committed(driver.engine.spark, sink)
     queries[0].stop()  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
     queries[1].stop()
@@ -339,11 +373,10 @@ def stream_case(
     once = op == "recovery" or answer[0] == want[0] == answer[1]
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
-    # A query that stalls stays active: the delay is of a stream only when both moved rows for half the window at least.
+    # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
     least = max(1, int(seconds) // 2) * rate
-    ok = ok and (op != "delay" or min(completed - first, late - early) >= least)
-    ids = max(acked, completed)
-    ok = ok and completed > 0 and sent.where(f"id < {ids}").select("id").distinct().count() == ids
+    ok = ok and min(completed - first, late - early) >= least
+    ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
         extra |= delays(spark, sink)
@@ -452,6 +485,8 @@ def main(argv: list[str] | None = None) -> None:
                 try:
                     driver = make_driver(name)
                     assert isinstance(driver, SparkDriver)
+                    if name == "krishiv-connect":  # read when setup starts the server
+                        driver.engine.conf += KRISHIV_CONF
                     driver.setup(root)
                     drivers.append(driver)
                     versions[name] = {"version": driver.engine.version(), "config": driver.engine.config()}

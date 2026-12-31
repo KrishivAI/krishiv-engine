@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -370,19 +371,18 @@ def test_the_spark_driver_reads_and_writes(monkeypatch, fmt):
     driver = spark_driver(monkeypatch, FakeEngine(spark))
     assert driver.scan(fmt, "in") == io_data.normalise((1,) * 9)
     assert driver.scan_objects("s3a://x") == io_data.normalise((1,) * 9)
-    if fmt == "excel":
-        with pytest.raises(io_bench.Unsupported):
-            driver.write(fmt, "in", "out")
-    else:
-        driver.write(fmt, "in", "out")
+    driver.write(fmt, "in", "out")
     driver.teardown()
     assert not driver.own.exists()
 
 
 def test_apache_spark_has_no_excel(monkeypatch):
+    """It neither reads nor writes it; Krishiv writes it, and ORC."""
     driver = spark_driver(monkeypatch, FakeEngine(FakeSpark()), "spark-connect")
     with pytest.raises(io_bench.Unsupported):
         driver.scan("excel", "in")
+    with pytest.raises(io_bench.Unsupported):
+        driver.write("excel", "in", "out")
     driver.teardown()
 
 
@@ -424,13 +424,6 @@ def test_a_port_that_the_container_does_not_publish_is_refused_before_the_start(
     engine = FakeEngine(container="spark")
     with pytest.raises(RuntimeError, match=r"does not serve sc://127\.0\.0\.1:15999"):
         spark_driver(monkeypatch, engine, "spark-connect")
-
-
-def test_krishiv_writes_no_orc(monkeypatch):
-    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark()))
-    with pytest.raises(io_bench.Unsupported):
-        driver.write("orc", "in", "out")
-    driver.teardown()
 
 
 def test_the_peak_of_the_timed_samples_is_their_maximum():
@@ -955,3 +948,17 @@ def test_a_setup_failure_ends_the_engine_s_session(monkeypatch, tmp_path):
     with pytest.raises(OSError, match="no docker"):
         io_bench.Driver("krishiv-connect").setup(tmp_path)
     assert ended == [True]
+
+
+def test_the_date_and_shared_string_cells_of_an_engines_workbook_are_read(tmp_path):
+    path = tmp_path / "a.xlsx"
+    sheet = '<worksheet xmlns="{}"><sheetData>{}</sheetData></worksheet>'
+    rows = (
+        '<row><c r="A1" t="s"><v>0</v></c></row><row><c r="A2" s="1"><v>44265</v></c><c r="B2" t="s"><v>1</v></c></row>'
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet.format(io_formats._NS, rows))
+        strings = "<si><t>day</t></si><si><t>seen</t></si>"
+        z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{io_formats._NS}">{strings}</sst>')
+    found = io_formats.read_xlsx(path, pa.schema([("day", pa.date32()), ("note", pa.string())]))
+    assert found.to_pylist() == [{"day": datetime.date(2021, 3, 10), "note": "seen"}]

@@ -7,6 +7,7 @@ binary column ``value``, each value a message ``io.Row`` serialized by the proto
 
 from __future__ import annotations
 
+import datetime
 import datetime as dt
 import xml.etree.ElementTree as ET
 import zipfile
@@ -64,15 +65,35 @@ def write_xlsx(table: pa.Table, path: Path) -> None:
             sheet.write(b"</sheetData></worksheet>")
 
 
+def _date_text(value: str | None) -> str | None:
+    if value is None or not value.isdigit():
+        return value
+    # day 0 of the 1900 date system, for the dates after its false 29 February 1900
+    return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(value))).isoformat()
+
+
 def read_xlsx(path: Path, schema: pa.Schema) -> pa.Table:
-    """A workbook of ``write_xlsx`` back as ``schema``."""
+    """A workbook of ``write_xlsx``, or one an engine wrote, back as ``schema``. A date cell of an engine holds Excel's
+    day number."""
     with zipfile.ZipFile(path) as z:
         root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        shared = []  # the strings an engine keeps once, which its cells name by their number
+        if "xl/sharedStrings.xml" in z.namelist():
+            items = ET.fromstring(z.read("xl/sharedStrings.xml")).iter(f"{{{_NS}}}si")
+            shared = ["".join(item.itertext()) for item in items]
     rows = []
     for row in root.iter(f"{{{_NS}}}row"):
-        cells = {c.get("r", "").rstrip("0123456789"): "".join(c.itertext()) for c in row}
+        cells = {}
+        for c in row:
+            text = "".join(c.itertext())
+            cells[c.get("r", "").rstrip("0123456789")] = shared[int(text)] if c.get("t") == "s" else text
         rows.append([cells.get(column) for column in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(schema.names)]])
-    columns = [pa.array([r[i] for r in rows[1:]], pa.string()) for i in range(len(schema.names))]
+    columns = []
+    for i, field in enumerate(schema):
+        values = [r[i] for r in rows[1:]]
+        if pa.types.is_date(field.type):
+            values = [_date_text(v) for v in values]
+        columns.append(pa.array(values, pa.string()))
     return pa.table(columns, names=schema.names).cast(schema)
 
 

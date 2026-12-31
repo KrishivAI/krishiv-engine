@@ -41,9 +41,9 @@ ENGINES = (*SPARK_ENGINES, "duckdb", "polars")
 NOT_MEASURED = "Hudi (its connector is not merged), Paimon and Lance (no connector)"
 
 
-def check_owns(container: str, remote: str) -> None:
-    """A ``RuntimeError`` unless ``container`` is on this host and serves the port of ``remote``, which the probes and
-    the kill act on."""
+def check_owns(container: str, remote: str, inside: int = 15002) -> None:
+    """A ``RuntimeError`` unless ``container`` is on this host and publishes its port ``inside`` at the address of
+    ``remote``: the probes and the kill act on the container, the run on the address."""
     daemon = None if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST")  # the context overrides
     if not daemon:
         inspect = ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
@@ -51,7 +51,7 @@ def check_owns(container: str, remote: str) -> None:
     # A port of another host's daemon says nothing about what listens here.
     if not daemon.startswith(("unix://", "npipe://")):
         raise RuntimeError(f"the Docker daemon at {daemon} is not known to be on this host")
-    command = ["docker", "port", container, "15002/tcp"]
+    command = ["docker", "port", container, f"{inside}/tcp"]
     published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
     server = urlsplit(remote)
     host = "127.0.0.1" if server.hostname == "localhost" else server.hostname
@@ -186,9 +186,7 @@ class SparkDriver(Driver):
         return io_data.normalise(tuple(row))
 
     def write(self, fmt: str, source: str, target: str) -> None:
-        # Excel is read only, on the one engine that reads it; Krishiv has no ORC writer.
-        if fmt == "excel" or (fmt == "orc" and self.name == "krishiv-connect"):
-            raise Unsupported
+        self._check_has(fmt)
         frame = self.engine.spark.read.parquet(source)
         if fmt == "text":
             frame = frame.selectExpr("note AS value")

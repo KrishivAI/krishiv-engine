@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -50,7 +51,7 @@ class Chain:
     @property
     def lastProgress(self):
         # A batch that ends while the producer stops is in the progress only afterwards.
-        return {"sources": [{"endOffset": "2" if self.spark.ended else "1"}]}
+        return {"sources": [{"endOffset": str(self.spark.killed + self.spark.ended)}]}
 
     def exceptAll(self, other):
         return SimpleNamespace(count=lambda: self.spark.changed)
@@ -121,7 +122,7 @@ class FakeSpark(Chain):
         self.missing, self.bound = missing, 0
         self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
-        self.ended, self.stuck = False, False
+        self.ended, self.stuck, self.killed = False, False, False
         super().__init__(self)
 
     def answer(self, sql, source, unique):
@@ -151,6 +152,7 @@ def driver(name="spark-connect", spark=None, container="c"):
     engine = SimpleNamespace(
         spark=spark or FakeSpark(),
         container=container,
+        conf=[],
         begin_measure=lambda: None,
         end_measure=lambda: Measure(1, 1),
     )
@@ -174,14 +176,20 @@ def servers(monkeypatch):
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
     monkeypatch.setattr(connect_bench, "drop_topic", lambda t: statements.append(f"drop {t}"))
     monkeypatch.setattr(connect_bench, "remove", lambda c, path: statements.append(f"remove {path}"))
-    monkeypatch.setattr(connect_bench, "kill_and_restart", lambda d: time.time())
+
+    def restart(driver):
+        driver.engine.spark.killed = True
+        return time.time()
+
+    monkeypatch.setattr(connect_bench, "kill_and_restart", restart)
     return statements
 
 
-def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
+def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers, monkeypatch):
+    monkeypatch.setattr(connect_bench, "check_owns", lambda *_: None)
     cases = connect_bench.run_cases([driver("krishiv-connect"), driver()], args())
     status = {(c["connector"], c["op"], c["engine"]): c["status"] for c in cases}
-    assert status["jdbc", "write", "krishiv-connect"] == "not measured"
+    assert status["jdbc", "write", "krishiv-connect"] == "ok"
     assert status["jdbc", "write", "spark-connect"] == "ok"
     assert status["kafka", "drain", "krishiv-connect"] == "not measured"
     assert [status["kafka", op, "spark-connect"] for op in connect_bench.OPS["kafka"]] == ["ok"] * 3
@@ -220,13 +228,13 @@ def test_a_consumer_that_stalls_after_its_first_batch_is_not_a_delay(servers, mo
     assert connect_bench.kafka_case(driver(spark=fake), "delay", 20, 10, 0.01, "s")["status"] == "wrong"
 
 
-@pytest.mark.parametrize(("rows", "status"), [(20, "wrong"), (30, "ok")])
-def test_rows_sent_before_the_kill_are_looked_for_after_offsets_fall_back(servers, monkeypatch, rows, status):
-    read = iter((1, 3, 2))  # at the first output, before the kill, after the restart
+@pytest.mark.parametrize(("end", "status"), [(4, "wrong"), (6, "ok")])
+def test_a_restart_that_only_replays_and_stalls_is_not_a_recovery(servers, monkeypatch, end, status):
+    read = iter((1, 3, 4, 4, end))  # first output, before the kill, recovered, after that, at the stop
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
-    fake = driver(spark=FakeSpark(rows=rows))
-    assert connect_bench.kafka_case(fake, "recovery", rows, 10, 0.01, "s")["status"] == status
+    fake = driver(spark=FakeSpark(rows=60))
+    assert connect_bench.kafka_case(fake, "recovery", 60, 10, 0.01, "s")["status"] == status
 
 
 @pytest.mark.parametrize(
@@ -461,3 +469,31 @@ def test_recovery_wants_the_queries_to_resume_from_their_checkpoints(servers, ke
     target = driver(spark=FakeSpark(checkpoint=kept))
     sample = connect_bench.kafka_case(target, "recovery", 20, 10, 0.01, "tag")
     assert sample["status"] == status
+
+
+def test_waiting_does_not_outlast_a_call_that_hangs():
+    release = threading.Event()
+    with pytest.raises(TimeoutError, match="no output"):
+        connect_bench.wait_for(release.wait, 0.05, "no output")
+    release.set()
+
+
+def test_waiting_passes_on_the_errors_of_the_call():
+    def broken():
+        raise KeyError("answer")
+
+    with pytest.raises(KeyError, match="answer"):
+        connect_bench.wait_for(broken, 5, "no output")
+
+
+def test_the_krishiv_jdbc_write_goes_to_the_published_port_with_an_empty_path(servers, monkeypatch):
+    checked = []
+    monkeypatch.setattr(connect_bench, "check_owns", lambda *a: checked.append(a))
+    monkeypatch.setenv("POSTGRES_PORT", "19999")
+    spark = FakeSpark()
+    saved = []
+    monkeypatch.setattr(Chain, "save", lambda self, *a: saved.append(a), raising=False)
+    connect_bench.jdbc_write(driver("krishiv-connect", spark=spark), 20, "t")
+    assert spark.options["url"] == "jdbc:postgresql://127.0.0.1:19999/bench"
+    assert checked == [(connect_bench.POSTGRES, "tcp://127.0.0.1:19999", 5432)]
+    assert saved == [("",)]
