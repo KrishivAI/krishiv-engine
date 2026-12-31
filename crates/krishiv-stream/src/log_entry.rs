@@ -184,6 +184,13 @@ impl EntryHeader {
         }
     }
 
+    /// Whether no checkpoint of the epoch `limit` or a later one is below this entry: the epochs of
+    /// the checkpoints rise with their slots.
+    pub(crate) fn is_last_from(&self, limit: u64) -> bool {
+        self.epoch.is_some_and(|e| e <= limit)
+            || (self.max_epoch.max(self.rebuilt_epoch)).is_none_or(|e| e < limit)
+    }
+
     /// Whether the fields fit `kind` and each other.
     fn check(&self, kind: EntryKind) -> Result<(), &'static str> {
         let run = matches!(kind, EntryKind::Start | EntryKind::Checkpoint);

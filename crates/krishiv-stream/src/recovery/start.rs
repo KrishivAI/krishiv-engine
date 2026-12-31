@@ -462,11 +462,13 @@ async fn look<C: StartChecks + Sync>(
         .into());
     }
 
-    // The newest manifest that reads: the runs after its generation saved nothing.
-    let newest = loop {
-        let newest = view.candidates().find_map(|c| c.manifest.ok().cloned());
-        if newest.is_some() || !log.read_next(&mut view).await? {
-            break newest;
+    // The newest manifest that reads: the runs after its generation saved nothing. Below one with a
+    // damaged snapshot the next one is read too, which the start may fall back to.
+    let (newest, written_in) = loop {
+        let (newest, written_in, intact) = newest_manifest(&view, &config.state_backends);
+        let newest = newest.cloned();
+        if intact || !log.read_next(&mut view).await? {
+            break (newest, written_in);
         }
     };
     let after = newest.as_ref().map(|m| m.generation);
@@ -485,13 +487,7 @@ async fn look<C: StartChecks + Sync>(
                     .state_format_in(&config.state_backends)
             })
             // That run's record can be lost: the checkpoint itself says what it was written in.
-            .chain(
-                newest
-                    .iter()
-                    .flat_map(|m| m.state.values().flatten())
-                    .filter(|s| (config.state_backends.iter()).any(|b| **b == *s.backend))
-                    .map(|s| s.format_version),
-            )
+            .chain(written_in)
             .max(),
         level_build: CHECKPOINT_LEVEL,
         // A start that died before it wrote its generation record says it in its log entry.
@@ -538,6 +534,31 @@ struct Bad {
     file: String,
     cause: String,
     state: bool,
+}
+
+/// The newest manifest that reads among the entries `view` has read, the highest state format of
+/// `backends` in it and in those below it down to the first one whose snapshots all pass their
+/// checksums, and whether there is such a one. A snapshot that fails its checksum says nothing.
+fn newest_manifest<'a>(
+    view: &'a LogView,
+    backends: &[String],
+) -> (Option<&'a Manifest>, Option<u16>, bool) {
+    let (mut newest, mut written_in) = (None, None);
+    for manifest in view.candidates().filter_map(|c| c.manifest.ok()) {
+        newest.get_or_insert(manifest);
+        let mut intact = true;
+        for snapshot in manifest.state.values().flatten() {
+            if !snapshot.checksum_ok() {
+                intact = false;
+            } else if backends.iter().any(|b| **b == *snapshot.backend) {
+                written_in = written_in.max(Some(snapshot.format_version));
+            }
+        }
+        if intact {
+            return (newest, written_in, true);
+        }
+    }
+    (newest, written_in, false)
 }
 
 /// Checks one manifest, and its state files when `verify` is given. A refusal no fall-back can

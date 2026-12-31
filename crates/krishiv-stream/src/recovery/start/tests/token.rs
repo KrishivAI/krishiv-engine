@@ -242,6 +242,29 @@ async fn the_formats_of_a_run_whose_generation_record_is_lost_count() {
     }
 }
 
+/// A snapshot whose version flipped says nothing about the format: the generation record does, or
+/// when that is lost, the checkpoint the start falls back to.
+#[tokio::test]
+async fn the_format_in_a_damaged_snapshot_does_not_count() {
+    for lost in [false, true] {
+        let mut flipped = manifest(2, 0);
+        for snapshot in flipped.state.values_mut().flatten() {
+            snapshot.format_version = 7;
+            assert!(!snapshot.checksum_ok());
+        }
+        let (store, log) = ran_with(vec![manifest(1, 0), flipped]).await;
+        if lost {
+            let path = Path::from(format!("q/{}", GenerationStart::path(0)));
+            store.delete(&path).await.unwrap();
+        }
+        let mut c = with_token(5);
+        c.state_format_version = 2;
+        let r = start(&log, &c, &Fake::default()).await;
+        refused_as(r, "state format from version 1 to 2");
+        assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2]);
+    }
+}
+
 #[tokio::test]
 async fn a_start_without_a_token_raises_the_state_format_unless_refused() {
     let (_, log) = ran(&[1]).await;

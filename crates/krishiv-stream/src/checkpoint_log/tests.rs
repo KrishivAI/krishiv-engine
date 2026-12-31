@@ -373,6 +373,40 @@ async fn the_retention_of_a_start_looks_below_a_lost_checkpoint() {
     assert_eq!(kept, [4, 6]);
 }
 
+/// A fence is lost, which took no epoch: the checkpoint below it is still asked for. So is one below
+/// more lost entries than are asked for at once.
+#[tokio::test]
+async fn the_retention_of_a_start_looks_below_a_lost_fence() {
+    for lost in [1, 200] {
+        let store = Arc::new(ListMisses(InMemory::new(), vec![entry_path(1)]));
+        let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+        let log = CheckpointLog::new(root, W);
+        let mut last = filled(&log, &[1]).await.pop().unwrap();
+        for token in 1..=lost {
+            last = EntryHeader::operator(Some(&last), token);
+        }
+        let start = EntryHeader::start(Some(&last), Some(lost), 1);
+        let body = EntryBody::Start(StartBody {
+            update_id: None,
+            expected_checkpoint: None,
+            checkpoint_level: CHECKPOINT_LEVEL,
+        });
+        let slot = lost + 2;
+        assert!(log.create_entry(slot, &start, &body).await.unwrap());
+        let header = EntryHeader::checkpoint(&start, Some(lost), 1, EpochId(2));
+        let mut manifest = manifest_at(2);
+        manifest.generation = 1;
+        manifest.kept_from = Some(EpochId(1));
+        let body = EntryBody::Checkpoint(Box::new(manifest));
+        assert!(log.create_entry(slot + 1, &header, &body).await.unwrap());
+        assert_eq!(log.slots(None).await.unwrap(), [0, slot, slot + 1]);
+        let retention = Retention::read(&log, 100, slot + 1).await.unwrap();
+        assert_eq!(retention.oldest_held_slot(), Some(1));
+        let kept: Vec<u64> = retention.retained().map(|e| e.0).collect();
+        assert_eq!(kept, [1, 2]);
+    }
+}
+
 /// The listing misses the run's own start, and then the checkpoint below it too.
 #[tokio::test]
 async fn the_retention_of_a_start_has_what_the_listing_missed_at_the_head() {

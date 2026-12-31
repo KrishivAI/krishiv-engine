@@ -32,6 +32,9 @@ use crate::recovery::{ReplayFiles, StoredRecord};
 /// The directory of the hints: empty files, named by the slot of a durable checkpoint.
 pub(crate) const HINT_DIR: &str = "log-hints";
 
+/// How many slots [`CheckpointLog::whole`] asks for at once.
+const ASKED_AT_ONCE: usize = 64;
+
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
 }
@@ -192,11 +195,11 @@ impl CheckpointLog {
     /// The whole log, every entry read, for a run whose own start is in slot `start`: the listing may
     /// miss any entry, also that one and the checkpoint before it.
     ///
-    /// The slots the listing does not show are asked for by name, from the newest down for as long as
-    /// a checkpoint from the release limit on may be in one. An empty slot does not end that: a
-    /// checkpoint may be lost where the ones below it are not. But each entry says the highest epoch up
-    /// to it, a start entry is never removed, and no epoch has two checkpoints between two starts. So
-    /// every empty slot lowers the epoch the next one can hold by one.
+    /// The slots the listing does not show are asked for by name, from the newest down until an entry
+    /// says that no checkpoint from the release limit on is below it. An empty slot says nothing: a
+    /// checkpoint, a start or a fence may be lost where a checkpoint below it is not. The limit is the
+    /// epoch of a checkpoint that is kept, so the walk ends there, above everything that was removed.
+    /// Only when that checkpoint is lost does it go on to an older start.
     ///
     /// # Errors
     /// As [`read_next`](Self::read_next).
@@ -205,26 +208,41 @@ impl CheckpointLog {
         slots.push(start);
         let mut view = LogView::new(slots, None);
         while self.read_next(&mut view).await? {}
-        // The highest epoch the next slot can hold, and that of the newest entry above it that reads.
-        let (mut highest, mut known) = (u64::MAX, u64::MAX);
-        for slot in (0..=view.head_slot().unwrap_or(start)).rev() {
-            if !view.lists(slot) {
-                if highest < Inherited::of(&view).kept_from.0 {
-                    break;
+        let mut kept_from = Inherited::of(&view).kept_from.0;
+        let mut below = (0..=view.head_slot().unwrap_or(start)).rev();
+        loop {
+            let mut asked = Vec::new();
+            let mut more = false;
+            for slot in below.by_ref() {
+                if view.lists(slot) {
+                    if (view.header(slot)).is_some_and(|h| h.is_last_from(kept_from)) {
+                        break;
+                    }
+                } else {
+                    asked.push(slot);
+                    if asked.len() == ASKED_AT_ONCE {
+                        more = true;
+                        break;
+                    }
                 }
-                let Some(bytes) = self.root.get(&entry_path(slot)).await? else {
-                    highest = highest.saturating_sub(1);
-                    continue;
-                };
+            }
+            let entries = asked.iter().map(|slot| {
+                let path = entry_path(*slot);
+                async move { self.root.get(&path).await }
+            });
+            let entries = futures::future::try_join_all(entries).await?;
+            for (slot, bytes) in asked.into_iter().zip(entries) {
+                let Some(bytes) = bytes else { continue };
                 view.push_unlisted(slot, &bytes);
+                kept_from = Inherited::of(&view).kept_from.0;
+                if (view.header(slot)).is_some_and(|h| h.is_last_from(kept_from)) {
+                    return Ok(view);
+                }
             }
-            // An entry that does not read can be a start, below which the epochs begin again.
-            if let Some(h) = view.header(slot) {
-                known = h.max_epoch.max(h.rebuilt_epoch).unwrap_or(0);
+            if !more {
+                return Ok(view);
             }
-            highest = known;
         }
-        Ok(view)
     }
 
     /// Whether an entry is in `slot`, asked by its name: a listing can miss one.
