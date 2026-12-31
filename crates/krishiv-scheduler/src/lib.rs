@@ -13,6 +13,7 @@ mod fragment;
 pub mod metadata;
 mod split;
 mod stages;
+pub mod workload;
 
 pub use deal::{ScanDealer, TableDealer};
 pub use fragment::{Stage, StageInput, fragment, streaming_scans};

@@ -50,6 +50,11 @@ Paths are relative to this crate.
   - `testing/` (feature `testing`) for the tests of every store: `suite.rs` `check_store` (random steps with faults from a
     seed), `memory.rs` a store in memory with `Defect`s that the suite has to find, `faulty.rs` lost and late answers,
     `events.rs` random records. Tests: `src/metadata/tests/`.
+- `src/workload/` `SlotShares`: divides the slots of a cluster between resource groups. Pure: number of slots, demand and
+  clock in, the group for the next free slot out (`next_grant`). `mod.rs` counters and API; `entitle.rs` the slots each
+  group should hold now; `pick.rs` which slots are open to a group and who is next; `amount.rs` slots in units of 10^-12,
+  never floating point. `tests.rs` simulates tasks on its own clock and checks every grant on random trees against the
+  rules written out a second time. Nothing calls it yet.
 - `tests/tpch_stages.rs` TPC-H SF0.01 on stages (4 partitions, whole and dealt scans; 8 partitions under a 16 MiB
   pool) equals one worker.
 - `tests/split_dealing.rs` every dealable source at several tasks: each row read once, a retried task reads the same
