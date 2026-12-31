@@ -13,6 +13,10 @@
 )]
 
 #[path = "faults/store.rs"]
+#[expect(
+    dead_code,
+    reason = "shared with restarts.rs, which alone kills the process"
+)]
 mod store;
 
 use std::collections::BTreeMap;

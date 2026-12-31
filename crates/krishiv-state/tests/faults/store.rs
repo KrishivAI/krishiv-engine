@@ -17,6 +17,7 @@ use object_store::{
     CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
     ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart,
 };
+use tokio::sync::Notify;
 
 /// SplitMix64.
 pub(crate) fn mix(x: u64) -> u64 {
@@ -43,12 +44,21 @@ pub(crate) enum Mode {
         each: Duration,
         long_every: u64,
     },
+    /// The process dies at the nth request, which took effect if `applied`; no request is answered from there on.
+    DiesAt {
+        nth: u64,
+        applied: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fault {
     Before(&'static str),
     After,
+    /// Never answers.
+    Dead {
+        applied: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -79,6 +89,7 @@ pub(crate) struct Seen {
 pub(crate) struct Faulty {
     data: Arc<InMemory>,
     inner: Arc<Mutex<Inner>>,
+    died: Arc<Notify>,
 }
 
 impl fmt::Display for Faulty {
@@ -113,6 +124,7 @@ impl Faulty {
                 seed,
                 seen: Seen::default(),
             })),
+            died: Arc::new(Notify::new()),
         }
     }
 
@@ -125,6 +137,16 @@ impl Faulty {
         inner.mode = mode;
         inner.requests = 0;
         inner.writes = 0;
+    }
+
+    /// Forgets the death of the process before.
+    pub(crate) fn revive(&mut self) {
+        self.died = Arc::new(Notify::new());
+    }
+
+    /// Waits for the request of [`Mode::DiesAt`].
+    pub(crate) async fn died(&self) {
+        self.died.notified().await;
     }
 
     pub(crate) fn seen(&self) -> Seen {
@@ -163,6 +185,9 @@ impl Faulty {
             }
             Mode::LostAnswer(at) => (dir.is_some() && w == at).then_some(Fault::After),
             Mode::FullFrom(at) => (dir.is_some() && w >= at).then_some(Fault::Before("full")),
+            Mode::DiesAt { nth, applied } => (n >= nth).then_some(Fault::Dead {
+                applied: applied && n == nth,
+            }),
             Mode::Slow { each, long_every } => {
                 delay = if n.is_multiple_of(long_every) {
                     Duration::from_secs(60)
@@ -197,6 +222,13 @@ impl Faulty {
             Some(Fault::After) => {
                 request.await?;
                 Err(failed("the answer was lost"))
+            }
+            Some(Fault::Dead { applied }) => {
+                if applied {
+                    let _ = request.await;
+                }
+                self.died.notify_one();
+                std::future::pending().await
             }
         }
     }
