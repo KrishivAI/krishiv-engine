@@ -142,6 +142,12 @@ async fn limits_hold_and_starve_no_lane() {
     for limit in [ReadLimit::MaxRows(4), ReadLimit::MaxFiles(3), both] {
         assert_eq!(cut_at(&source, &from, &limit).await, second, "{limit:?}");
     }
+    // `All` wins over every other limit beside it.
+    let over = ReadLimit::Composite(vec![ReadLimit::MaxRows(1), ReadLimit::All]);
+    assert_eq!(
+        cut_at(&source, &from, &over).await,
+        offsets(&[(0, 4), (1, 2)])
+    );
 }
 
 #[tokio::test]

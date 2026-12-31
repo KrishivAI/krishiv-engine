@@ -92,7 +92,9 @@ Set `stream` or `superStream`. Each stream, and each partition of a super stream
 - **Stream:** each message is read once, in the order of its stream. If the retention deleted messages that were not read, the query
   fails with `KRISHIV_STREAM_SOURCE_DATA_LOSS`, or goes on at the earliest one left with `failOnDataLoss = false`.
 - A stream that was deleted and made again is noticed only while it is shorter than the position of the query. With
-  `failOnDataLoss = false` the query then goes on at the new end and skips the messages already there.
+  `failOnDataLoss = false` the query then goes on at the new end and skips the messages already there. With
+  `advertisedAddresses = false` a replica that is behind looks the same, so the query first waits up to
+  `reconnectTimeoutMs` for the stream to reach its position.
 
 ### Speed
 

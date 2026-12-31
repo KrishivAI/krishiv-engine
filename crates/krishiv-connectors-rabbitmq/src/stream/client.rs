@@ -315,13 +315,21 @@ pub(crate) async fn at_time(
     stream: &str,
     time: i64,
 ) -> Result<u64, RabbitError> {
-    // Read first: without a message at `time` then, one written later is not at or before it.
-    let end = bounds(broker, advertised, stream).await?.1;
-    match peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
-        Some(chunk) if chunk.time >= time => Ok(chunk.first),
-        Some(chunk) => Ok(chunk.next),
-        None => Ok(end),
+    let offset = |chunk: Chunk| {
+        if chunk.time >= time {
+            chunk.first
+        } else {
+            chunk.next
+        }
+    };
+    if let Some(chunk) = peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
+        return Ok(offset(chunk));
     }
+    // Messages can be written between two requests. So the end is read and the time looked up again: a message
+    // from `time` on is then found, and without one, every message before the end is older.
+    let end = bounds(broker, advertised, stream).await?.1;
+    let found = peek(broker, advertised, stream, Begin::Time(time)).await?.0;
+    Ok(found.map_or(end, offset))
 }
 
 async fn peek(
@@ -391,6 +399,12 @@ struct Grace {
     limit: Duration,
 }
 
+impl Grace {
+    fn runs(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() < self.limit)
+    }
+}
+
 impl Subscription {
     pub(crate) fn new(broker: Arc<Broker>, advertised: bool, stream: String, from: u64) -> Self {
         let grace = (!advertised).then(|| Grace {
@@ -420,6 +434,12 @@ impl Subscription {
                 Err(e) if !e.is_transient() => return Err(e),
                 Err(e) => {
                     self.link = None;
+                    // A replica that is behind has its own time, after which the loss is reported. That time does not
+                    // count against the one to reconnect, which is as long and would end first.
+                    let behind = self.grace.as_ref().is_some_and(Grace::runs);
+                    if behind {
+                        self.failing = None;
+                    }
                     let since = *self.failing.get_or_insert_with(Instant::now);
                     let wait = pause(self.attempt);
                     if since.elapsed() + wait >= self.broker.settings.reconnect {

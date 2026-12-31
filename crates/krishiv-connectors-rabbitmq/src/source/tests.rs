@@ -300,13 +300,29 @@ async fn a_stream_that_was_created_again_is_lost_data() {
         ("reconnectTimeoutMs", "200"),
     ];
     let waiting = source(&fake, &replica);
-    assert_eq!(of(&cut(&waiting, &at(7)).await, "orders"), 7);
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let asked = std::time::Instant::now();
     let error = waiting.latest_offset(&at(7), &ReadLimit::All).await;
     assert_eq!(
         error.unwrap_err().error_class(),
         ErrorClass::KrishivStreamSourceDataLoss
     );
+    // Not before: a success would say that nothing is new.
+    assert!(asked.elapsed() >= std::time::Duration::from_millis(200));
+}
+
+#[tokio::test]
+async fn a_replica_that_catches_up_is_not_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a"]);
+    let replica = [ORDERS, ("advertisedAddresses", "false")];
+    let waiting = source(&fake, &replica);
+    let start = at(3);
+    let (end, ()) = tokio::join!(cut(&waiting, &start), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        add(&fake, "orders", 2, &["b", "c", "d"]);
+    });
+    assert_eq!(of(&end, "orders"), 4);
+    assert!(!waiting.data_lost());
 }
 
 #[tokio::test]

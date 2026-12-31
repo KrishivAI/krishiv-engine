@@ -17,9 +17,10 @@ use krishiv_store::egress::EgressScope;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 
 use crate::broker::Broker;
+use crate::connect::pause;
 use crate::offset::{Position, unit};
 use crate::options::{
     FORMAT, Start, Starting, StreamOptions, Streams, client_error, internal, invalid,
@@ -165,17 +166,25 @@ impl Shared {
 
     /// The end of the stream `split`, of which the query has read up to `from`.
     async fn end(&self, split: &str, from: Position) -> Result<u64> {
-        let end = self.bounds(split).await?.1;
-        // Without the advertised addresses a replica that is behind can answer, so it gets time.
+        let mut end = self.bounds(split).await?.1;
+        // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
+        // success before the replica has the offset would say that nothing is new, and `Trigger.Once` would end.
         if !self.options.advertised {
-            let mut behind = lock(&self.behind);
-            if end >= from.0 {
-                behind.remove(split);
-            } else {
-                let since = behind.entry(split.to_owned()).or_insert_with(Instant::now);
-                if since.elapsed() < self.broker.settings.reconnect {
-                    return Ok(from.0);
+            let mut attempt = 0;
+            while end < from.0 {
+                // Kept over calls, so that a caller that gives up and asks again does not wait anew.
+                let since = *lock(&self.behind)
+                    .entry(split.to_owned())
+                    .or_insert_with(Instant::now);
+                if since.elapsed() >= self.broker.settings.reconnect {
+                    break;
                 }
+                sleep(pause(attempt).min(self.broker.settings.reconnect)).await;
+                attempt = attempt.saturating_add(1);
+                end = self.bounds(split).await?.1;
+            }
+            if end >= from.0 {
+                lock(&self.behind).remove(split);
             }
         }
         if end < from.0 {

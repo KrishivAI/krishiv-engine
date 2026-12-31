@@ -365,17 +365,20 @@ impl Task {
                         Some(_) => {}
                     }
                 }
-                self.subscribed();
                 // After the new form, so that no message falls between the two. Asked again on each
-                // connection until the broker answers.
-                if self.subscription.qos != Qos::AtMostOnce {
-                    let stale = &self.subscription.stale;
-                    if !stale.is_empty() && link.server.shared_available != Some(false) {
-                        link.writer.put(&Packet::Unsubscribe {
-                            id: UNSUBSCRIBE,
-                            filters: stale.clone(),
-                        })?;
-                    }
+                // connection until the broker answers. The connection counts as made only then, so that
+                // a broker that keeps refusing uses up the time to reconnect.
+                let stale = &self.subscription.stale;
+                if self.subscription.qos != Qos::AtMostOnce
+                    && !stale.is_empty()
+                    && link.server.shared_available != Some(false)
+                {
+                    link.writer.put(&Packet::Unsubscribe {
+                        id: UNSUBSCRIBE,
+                        filters: stale.clone(),
+                    })?;
+                } else {
+                    self.subscribed();
                 }
                 Ok(())
             }
@@ -384,6 +387,7 @@ impl Task {
                     return Err(MqttError::service(*code, ""));
                 }
                 self.subscription.stale.clear();
+                self.subscribed();
                 Ok(())
             }
             Packet::PingResp => Ok(()),

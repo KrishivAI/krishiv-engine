@@ -28,6 +28,7 @@ pub(crate) enum Kind {
     PubRec,
     PubRel,
     Subscribe,
+    Unsubscribe,
     Other,
 }
 
@@ -408,6 +409,7 @@ impl State {
             Packet::PubRec { .. } => Kind::PubRec,
             Packet::PubRel { .. } => Kind::PubRel,
             Packet::Subscribe { .. } => Kind::Subscribe,
+            Packet::Unsubscribe { .. } => Kind::Unsubscribe,
             _ => Kind::Other,
         };
         let fault = self.fault_at(kind);
@@ -481,9 +483,11 @@ impl State {
                 None
             }
             Packet::Unsubscribe { id, filters } => {
-                let codes = vec![0; filters.len()];
-                for filter in filters {
-                    session.subscriptions.remove(&filter);
+                let codes = vec![refused.unwrap_or(0); filters.len()];
+                if refused.is_none() {
+                    for filter in filters {
+                        session.subscriptions.remove(&filter);
+                    }
                 }
                 Some(Packet::UnsubAck { id, codes })
             }

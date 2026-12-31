@@ -308,7 +308,10 @@ async fn a_stream_is_read_once_in_order_over_restarts() {
 
     delete("events");
     declare("events", "stream");
-    let third = open();
+    // A replica gets the reconnect time to catch up before the loss is reported.
+    let short = [("stream", "events"), ("reconnectTimeoutMs", "3000")];
+    let third =
+        RabbitmqStreamSource::try_new(SourceId(1), &stream_options(&short), scope()).unwrap();
     let error = third.latest_offset(&position, &ReadLimit::All).await;
     let class = error.unwrap_err().error_class();
     assert_eq!(class, ErrorClass::KrishivStreamSourceDataLoss);

@@ -360,6 +360,9 @@ struct Used {
 
 impl Used {
     fn within(&self, limit: &ReadLimit) -> bool {
+        if limit.reads_all() {
+            return true;
+        }
         match limit {
             ReadLimit::SourceDefault | ReadLimit::All => true,
             ReadLimit::MaxRows(n) => self.rows <= *n,
@@ -371,6 +374,9 @@ impl Used {
 }
 
 fn counts_rows(limit: &ReadLimit) -> bool {
+    if limit.reads_all() {
+        return false;
+    }
     match limit {
         ReadLimit::MaxRows(_) => true,
         ReadLimit::Composite(limits) => limits.iter().any(counts_rows),

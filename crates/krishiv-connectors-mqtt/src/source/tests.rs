@@ -397,6 +397,21 @@ async fn more_receivers_replace_the_plain_subscription() {
 }
 
 #[tokio::test]
+async fn a_broker_that_keeps_refusing_to_unsubscribe_ends_the_query() {
+    let rig = Rig::start().await;
+    drop(rig.ready(&[]).await);
+    for _ in 0..200 {
+        rig.fake.fault(Kind::Unsubscribe, Fault::Code(0x80));
+    }
+    let run = rig
+        .run(&[("receivers", "2"), ("reconnectTimeoutMs", "500")])
+        .await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), run.failure()).await;
+    let error = ended.expect("the time to reconnect is over");
+    assert_eq!(error.error_class(), ErrorClass::KrishivMqttClientError);
+}
+
+#[tokio::test]
 async fn fewer_receivers_leave_no_message_behind() {
     let rig = Rig::start().await;
     let run = rig.ready(&[("receivers", "2")]).await;
