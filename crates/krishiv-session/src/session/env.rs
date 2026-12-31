@@ -439,14 +439,18 @@ impl Session {
     }
 
     /// What a streaming query's operators are instantiated with. It holds no reference to the
-    /// session, whose last handle going away must stop the query, so there is no spill scope here:
-    /// the operators a streaming plan is lowered to (projections and filters) never spill.
+    /// session, whose last handle going away must stop the query: its spill scope, for the batch
+    /// read of an initial state, looks the session up when that read starts.
     #[cfg(feature = "streaming")]
     pub(crate) fn stream_worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         )
         .with_udfs(Arc::clone(&self.state.udfs))
+        .with_spill_scopes(Arc::new(StreamSpill {
+            state: Arc::downgrade(&self.state),
+            failure: Arc::clone(&env.spill_failure),
+        }))
         .with_io(env.io.clone())
         .with_formats(Arc::clone(&self.state.runtime.formats))
         .with_config(Arc::clone(&env.config));

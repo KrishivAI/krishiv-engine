@@ -156,6 +156,11 @@ Paths are relative to this crate.
 - `tests/relations.rs` each relation kind through the pool with real workers (same interpreter rule as below)
 - `tests/stateful.rs` a `StatefulOperator` over the pool with real workers: state, timers and timeouts over epochs, a
   user error, no free worker (same interpreter rule as below; `transformWithState` needs a client of Spark 4.1+)
+- `tests/stateful_goldens.rs` (feature `streaming`; `streaming-state` adds the cases that reuse a checkpoint) the 40
+  cases of `tests/spark-golden/streaming/stateful-python` run through a session and a real worker, compared with what
+  Spark gave: rows per batch, error class, end of the query. `tests/stateful_cases.py` records each case's calls and
+  input files with the generator's own code; `stateful_goldens/recorded.rs` reads one file per batch, as the
+  generator did. `KRISHIV_TEST_CASE=<id>` runs one case
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the
   `UDTF_*` errors, `analyze` and its result reaching `__init__`, large and oversize `analyze` data, constants of
   each type; `python/krishiv/_udf/udtf.py` is the Python side (a port of pyspark 4.2.0's `read_udtf` and

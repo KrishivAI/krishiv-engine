@@ -16,6 +16,8 @@ workspace = true
 [features]
 # `PythonStreamSource` and `PythonStreamSink`: a Python data source as a source or sink of the streaming runtime.
 streaming = []
+# The goldens that go on from a checkpoint; the session keeps the state.
+streaming-state = ["streaming", "krishiv-session/streaming-state"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -52,5 +54,5 @@ arrow-ipc = { workspace = true, features = ["lz4"] }
 flate2.workspace = true
 futures = { workspace = true, features = ["executor"] }
 # The window and iterator golden replay runs SQL on a session over the pool.
-krishiv-session = { path = "../krishiv-session" }
+krishiv-session = { path = "../krishiv-session", features = ["streaming"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

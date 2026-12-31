@@ -42,6 +42,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `python/krishiv/_udf/stateful.py` the stateful kinds' runners over PySpark's own state client
 - `tests/relations.rs` each relation kind through the pool with real workers
 - `tests/stateful.rs` a stateful operator over the pool with real workers; `tests/stateful_batch.rs` a batch query's, against Spark's recorded run
+- `tests/stateful_goldens.rs` (feature `streaming`; restarts need `streaming-state`) the streaming cases of Spark's recorded run through a session; `tests/stateful_cases.py` pickles their user code
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the `UDTF_*` errors
 - `tests/window_iter_goldens.rs` PySpark 4.2.0's goldens for window aggregates and scalar iterators replayed as SQL on a `krishiv_session::Session`
 - `tests/udtf_goldens.rs` PySpark 4.2.0's UDTF goldens replayed as SQL on a `krishiv_session::Session` over the pool

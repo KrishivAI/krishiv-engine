@@ -250,6 +250,12 @@ impl Translator<'_> {
         let output = parse_table_schema(&a.output_schema, &self.conf.parser)?;
         let state = parse_table_schema(&a.state_schema, &self.conf.parser)?;
         let output_mode = OutputMode::parse(&a.output_mode)?;
+        // Spark's `IllegalArgumentException`, without a class.
+        if output_mode == OutputMode::Complete {
+            return Err(assertion(
+                "The output mode of function should be append or update",
+            ));
+        }
         // Spark's `GroupStateTimeout` fails with an `IllegalStateException` of this text; PySpark checks first.
         let timeout = GroupStateTimeout::from_name(&a.timeout_conf).ok_or_else(|| {
             assertion(format!(

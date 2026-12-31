@@ -213,10 +213,16 @@ fn a_streaming_querys_initial_state_is_a_plan_of_its_own() {
     let node = stateful(stream(700), Some(initial), PROCESSOR);
     let (plan, text) = planned(&env, node).unwrap();
     assert!(matches!(*plan.input, PhysNode::StreamSource(_)));
-    let Some(PythonInitialState::Apart { input, keys }) = &plan.initial_state else {
+    let Some(PythonInitialState::Apart {
+        input,
+        keys,
+        schema,
+    }) = &plan.initial_state
+    else {
         panic!("{:?}", plan.initial_state);
     };
     assert_eq!(keys, &[0]);
+    assert_eq!(schema.field(0).name(), "k");
     assert!(!matches!(**input, PhysNode::StreamSource(_)), "{input:?}");
     // The initial state's frames come first, as in a batch query.
     assert_eq!(plan.udf.sides.len(), 2);
@@ -235,4 +241,36 @@ fn a_streaming_plan_does_not_run_as_a_batch() {
     let node = stateful(stream(700), Some(initial), PROCESSOR);
     let err = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
+}
+
+#[test]
+fn the_event_time_is_the_column_with_the_watermark() {
+    let env = env();
+    let kind = StatefulKind::TransformWithState(TimeMode::EventTime);
+    let output = vec![
+        bound(700, "a", DataType::Integer),
+        bound(701, "b", DataType::Long),
+        bound(702, "at", DataType::Timestamp),
+    ];
+    let scan = Arc::new(LogicalPlan::new(PlanNode::StreamScan(StreamScan {
+        source: ReadSource::files("parquet", Vec::new(), BTreeMap::new()),
+        output: output.clone(),
+    })));
+    let marked = Arc::new(LogicalPlan::new(PlanNode::EventTimeWatermark {
+        input: Arc::clone(&scan),
+        column: col(&output[2]),
+        delay_ms: 5_000,
+    }));
+    let of = |input| {
+        let node = stateful((input, output.clone()), None, kind.clone());
+        planned(&env, node).unwrap().0
+    };
+    let plan = of(marked);
+    assert!(
+        matches!(*plan.input, PhysNode::StreamWatermark(_)),
+        "{:?}",
+        plan.input
+    );
+    assert_eq!(plan.event_time, Some(2));
+    assert_eq!(of(scan).event_time, None);
 }

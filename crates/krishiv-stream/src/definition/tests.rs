@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
-use krishiv_exec::physical::{StreamDedupKey, StreamDedupTime};
+use krishiv_exec::physical::{
+    PythonFrameSide, PythonOutputColumn, PythonRelationPlan, StreamDedupKey, StreamDedupTime,
+};
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_plan::{
-    BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr,
-    ResolvedFunction,
+    BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, GroupStateTimeout, Literal,
+    PythonEvalType, PythonUdfRef, ResolvedExpr, ResolvedFunction, StatefulKind, TimeMode,
 };
 
 use krishiv_types::ArrayType;
@@ -370,4 +373,101 @@ fn a_deduplication_of_a_column_that_is_not_there_is_an_error() {
     let rows = source(&["a"], true);
     let plan = dedup(&[(1, None)], None, StreamDedupKind::Keys);
     rows.dedup(&plan).unwrap_err();
+}
+
+fn stateful(keys: &[usize], kind: StatefulKind, output: &[DataType]) -> PythonStatefulPlan {
+    let group_state = matches!(kind, StatefulKind::GroupState { .. });
+    PythonStatefulPlan {
+        input: Box::new(leaf()),
+        keys: keys.to_vec(),
+        initial_state: None,
+        udf: PythonRelationPlan {
+            udf: PythonUdfRef {
+                name: "f".to_owned(),
+                version: 1,
+                eval_type: if group_state {
+                    PythonEvalType::GroupedMapPandasWithState
+                } else {
+                    PythonEvalType::TransformWithStatePandas
+                },
+                thread_safe: false,
+                deterministic: true,
+            },
+            sides: vec![PythonFrameSide {
+                columns: vec![0, 1],
+                names: vec!["a".to_owned(), "b".to_owned()],
+                types: vec![DataType::Long; 2],
+            }],
+            output: (output.iter())
+                .map(|data_type| PythonOutputColumn {
+                    name: "o".to_owned(),
+                    data_type: data_type.clone(),
+                    nullable: true,
+                })
+                .collect(),
+        },
+        output_mode: OutputMode::Update,
+        kind,
+        event_time: None,
+    }
+}
+
+fn group_state(timeout: GroupStateTimeout) -> StatefulKind {
+    StatefulKind::GroupState {
+        state: DataType::Long,
+        timeout,
+    }
+}
+
+#[test]
+fn a_stateful_operator_keeps_its_hashes_when_only_the_users_code_changes() {
+    let rows = source(&["a", "b"], false);
+    let of = |plan: &PythonStatefulPlan| {
+        let hashes = rows.stateful(plan).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    let kind = StatefulKind::TransformWithState(TimeMode::None);
+    let plan = stateful(&[0], kind.clone(), &[DataType::Long]);
+    let one = of(&plan);
+
+    let mut code = plan.clone();
+    code.udf.udf.name = "g".to_owned();
+    code.udf.udf.version = 2;
+    assert_eq!(one, of(&code), "the code");
+    let result = stateful(&[0], kind.clone(), &[DataType::Double, DataType::Long]);
+    assert_eq!(one, of(&result), "the result");
+
+    let keys = of(&stateful(&[1], kind, &[DataType::Long]));
+    assert_ne!(one.0, keys.0, "the key");
+    assert_eq!(one.1, keys.1, "the key");
+    for kind in [
+        StatefulKind::TransformWithState(TimeMode::EventTime),
+        group_state(GroupStateTimeout::None),
+    ] {
+        let other = of(&stateful(&[0], kind.clone(), &[DataType::Long]));
+        assert_eq!(one.0, other.0, "{kind:?}");
+        assert_ne!(one.1, other.1, "{kind:?}");
+    }
+}
+
+/// Checkpoints hold these values too, one pair for each API.
+#[test]
+fn the_stored_values_of_a_stateful_operator_never_change() {
+    let rows = source(&["a", "b"], false);
+    let stored = [
+        StatefulKind::TransformWithState(TimeMode::ProcessingTime),
+        group_state(GroupStateTimeout::EventTime),
+    ]
+    .map(|kind| {
+        let plan = stateful(&[0], kind, &[DataType::Long]);
+        let hashes = rows.stateful(&plan).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    });
+    assert_eq!(
+        stored,
+        [
+            (14_541_146_361_078_083_474, 1_320_552_323_252_982_055),
+            (14_541_146_361_078_083_474, 18_364_960_820_145_883_794),
+        ]
+    );
 }

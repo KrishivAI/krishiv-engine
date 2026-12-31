@@ -227,7 +227,7 @@ where
             }
             (PhysNode::PythonStateful(stateful), _) => {
                 let input = lower_chain(plan, &stateful.input, worker, mode, bind)?;
-                stateful_stages(stateful, input, worker)?
+                stateful_stages(plan, stateful, input, worker)?
             }
             (PhysNode::StreamWatermark(watermark), _) => {
                 lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?

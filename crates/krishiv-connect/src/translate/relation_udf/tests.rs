@@ -416,6 +416,9 @@ fn apply_in_pandas_with_state_becomes_a_stateful_map() {
     a.output_mode = "every".to_owned();
     assert_eq!(class(a), ErrorClass::StreamingOutputModeInvalid);
     let mut a = with_state("x bigint", "n bigint");
+    a.output_mode = "complete".to_owned();
+    assert_eq!(class(a), ErrorClass::ConnectInvalidPlanAssertionFailure);
+    let mut a = with_state("x bigint", "n bigint");
     a.func = Some(func(201, schema()));
     assert_eq!(
         class(a),

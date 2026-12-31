@@ -203,7 +203,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
   `timers.rs` timers and what is due, `group_state.rs` one state per group and its timeout, `overlay.rs` the writes since
-  the last commit over the state handle, `layout.rs` the key and value bytes (the table is in its module doc).
+  the last commit over the state handle, `layout.rs` the key and value bytes (the table is in its module doc),
+  `definitions.rs` what a restart is checked against, by Spark's rules: the stored variable definitions (tag 0x09; the
+  first one stays when a later start changes it in an accepted way) and the modes of `transformWithState` (0x0b),
+  `initial.rs` the initial
+  state of a stream: a batch plan of its own, read whole by every task when a new query opens its state (each keeps the
+  rows of its key groups), never by one that restores; `lower.rs` the stages of `PhysNode::PythonStateful` and the
+  frames the user's code gets. A key with a collation is refused.
 - `coordinator/drive.rs` (+ `drive/tests.rs`, S4 §2, §3, §7): `drive` runs an epoch-batched or triggered profile on an
   `EpochRunner` (`EpochBatchedLoop`) and a `DriverEnv` (clock, R8 view, `Progress` facts, Spark's WARN/INFO lines):
   the `next_batch_time` grid (one clock reading per epoch) and `falling_behind` WARN, `pollingDelay`, the idle-progress throttle, `Once`

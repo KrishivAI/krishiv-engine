@@ -5,9 +5,10 @@ use krishiv_exec::physical::{PythonInitialState, PythonStatefulPlan};
 use krishiv_plan::analyzer::OutputMode;
 use krishiv_plan::{GroupStateTimeout, StatefulKind, TimeMode};
 
+use crate::arrow::schema_from;
 use crate::decode::{self, Decoder, enum_map, required, usize_of, usizes};
 use crate::decode_python::python_relation;
-use crate::encode::{Encoder, indexes, spark_type};
+use crate::encode::{Encoder, flagged_schema_bytes, indexes, spark_type};
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
 use crate::proto::python_initial_state::Place;
@@ -25,12 +26,15 @@ impl Encoder {
                             CodecError::Unsupported("a side column out of range".to_owned())
                         })?)
                     }
-                    PythonInitialState::Apart { input, keys } => {
-                        Place::Apart(pb::PythonInitialStateInput {
-                            input: self.node_index(input)?,
-                            keys: indexes(keys),
-                        })
-                    }
+                    PythonInitialState::Apart {
+                        input,
+                        keys,
+                        schema,
+                    } => Place::Apart(pb::PythonInitialStateInput {
+                        input: self.node_index(input)?,
+                        keys: indexes(keys),
+                        schema: flagged_schema_bytes(schema, &self.nested),
+                    }),
                 };
                 Ok::<_, CodecError>(pb::PythonInitialState { place: Some(place) })
             })
@@ -96,6 +100,7 @@ impl Decoder {
                     Place::Apart(a) => PythonInitialState::Apart {
                         input: self.boxed(a.input)?,
                         keys: usizes(&a.keys)?,
+                        schema: schema_from(&a.schema)?,
                     },
                 },
             ),

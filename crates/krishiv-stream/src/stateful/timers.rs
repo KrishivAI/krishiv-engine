@@ -118,7 +118,7 @@ impl KeyedStateServer {
         let Some(TimeIndex::Timers(domain)) = self.time_index() else {
             return Err(StatefulProcessorCannotPerformOperationWithInvalidTimeMode {
                 operation_type: operation.to_owned(),
-                time_mode: "None".to_owned(),
+                time_mode: TimeMode::None.spark_name().to_owned(),
             }
             .into());
         };

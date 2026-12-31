@@ -400,6 +400,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         operator: StateOperatorId(3),
         processor: ProcessorSpec {
             kind,
+            output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),
             output_schema: output_schema(),

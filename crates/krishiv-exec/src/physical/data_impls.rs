@@ -174,7 +174,7 @@ plan_data!(struct PythonStatefulPlan { input, keys, initial_state, udf, output_m
 plan_data!(
     enum PythonInitialState {
         Merged { side },
-        Apart { input, keys },
+        Apart { input, keys, schema },
     }
 );
 plan_data!(struct PythonFrameSide { columns, names, types });

@@ -3,6 +3,8 @@
 //! (the worker context a query's plans run with is `session/env.rs`).
 
 use std::fmt;
+#[cfg(feature = "streaming")]
+use std::sync::Weak;
 
 use super::*;
 
@@ -233,6 +235,29 @@ impl Session {
             Some(f) => f.with_cause(error),
             None => error,
         }
+    }
+}
+
+/// [`QuerySpill`] of a streaming query, which must not keep its session alive.
+#[cfg(feature = "streaming")]
+#[derive(Debug)]
+pub(super) struct StreamSpill {
+    pub(super) state: Weak<SessionState>,
+    pub(super) failure: Arc<Mutex<Option<KrishivError>>>,
+}
+
+#[cfg(feature = "streaming")]
+impl SpillScopes for StreamSpill {
+    fn scope(&self) -> krishiv_exec::Result<SpillScope> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| internal("the session of a streaming query is gone".to_owned()))?;
+        QuerySpill {
+            state,
+            failure: Arc::clone(&self.failure),
+        }
+        .scope()
     }
 }
 

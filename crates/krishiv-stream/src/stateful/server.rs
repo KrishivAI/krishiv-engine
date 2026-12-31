@@ -5,23 +5,24 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use arrow_schema::{Schema, SchemaRef};
+use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use krishiv_common::error::{
-    IllegalStateStoreValueEmptyListValue, StateStoreValueSchemaNotCompatible,
+    IllegalStateStoreValueEmptyListValue,
     StatefulProcessorCannotPerformOperationWithInvalidHandleState,
     StatefulProcessorDuplicateStateVariableDefined,
 };
 use krishiv_exec::Result;
 use krishiv_state::KeyGroup;
 
+use super::definitions::{Modes, check_restart};
 use super::layout::{
     Layout, TAG_LIST, TAG_LIST_LEN, TAG_MAP, TAG_VALUE, decode_u64, decode_value, encode_value,
     internal, prefix_end, timer_ms,
 };
 use super::overlay::{PAGE_ROWS, Store};
 use super::timers::Due;
-use super::{ProcessorKind, StateKey};
+use super::{ProcessorKind, StateKey, TimeMode};
 
 /// What a state variable holds per key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,28 +46,6 @@ pub struct VariableDefinition {
     pub key_schema: Option<SchemaRef>,
     /// The schema of a value.
     pub value_schema: SchemaRef,
-}
-
-impl VariableDefinition {
-    /// The definition as text, for an error.
-    fn describe(&self) -> String {
-        let fields = |schema: &Schema| {
-            let fields: Vec<String> = schema
-                .fields()
-                .iter()
-                .map(|field| {
-                    let null = if field.is_nullable() { "" } else { " NOT NULL" };
-                    format!("{}: {}{null}", field.name(), field.data_type())
-                })
-                .collect();
-            fields.join(", ")
-        };
-        let value = fields(&self.value_schema);
-        match &self.key_schema {
-            Some(key) => format!("{:?}<{}; {value}>", self.kind, fields(key)),
-            None => format!("{:?}<{value}>", self.kind),
-        }
-    }
 }
 
 /// A state variable, as [`KeyedStateServer::define`] numbers it.
@@ -147,6 +126,8 @@ pub struct KeyedStateServer {
     pub(super) watermark_ms: i64,
     /// The definitions the state was written with that `init` did not repeat.
     pub(super) restored: Vec<VariableDefinition>,
+    /// The modes the state was written with.
+    pub(super) restored_modes: Option<Modes>,
     /// The variables by id; `None` once deleted.
     variables: Vec<Option<VariableDefinition>>,
     keys: Vec<StateKey>,
@@ -187,6 +168,7 @@ impl KeyedStateServer {
             batch_ms: 0,
             watermark_ms: 0,
             restored: Vec::new(),
+            restored_modes: None,
             variables: Vec::new(),
             keys: Vec::new(),
             current: None,
@@ -200,6 +182,15 @@ impl KeyedStateServer {
     pub(super) fn set_keys(&mut self, keys: Vec<StateKey>) {
         self.keys = keys;
         self.clear_key();
+    }
+
+    /// The time mode of `transformWithState`; `None` for the other API.
+    #[must_use]
+    pub fn time_mode(&self) -> Option<TimeMode> {
+        match self.kind {
+            ProcessorKind::TransformWithState(mode) => Some(mode),
+            ProcessorKind::GroupState(_) => None,
+        }
     }
 
     /// The state of the processor's handle.
@@ -259,7 +250,7 @@ impl KeyedStateServer {
     /// # Errors
     /// `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` outside `init`,
     /// `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` for a name defined before, and
-    /// `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` when the restored state holds another kind or schema.
+    /// the `STATE_STORE_*` error of [`check_restart`] when the restored state holds something else.
     pub fn define(&mut self, definition: VariableDefinition) -> Result<VariableId> {
         let operation = match definition.kind {
             VariableKind::Value => "get_value_state",
@@ -287,18 +278,13 @@ impl KeyedStateServer {
             .iter()
             .position(|stored| stored.name == definition.name)
         {
-            if self.restored[at] != definition {
-                return Err(StateStoreValueSchemaNotCompatible {
-                    stored_value_schema: self.restored[at].describe(),
-                    new_value_schema: definition.describe(),
-                }
-                .into());
-            }
-            self.restored.remove(at);
+            check_restart(&self.restored[at], &definition)?;
+            // The definition the state was first written with stays the one later starts are checked against.
+            self.variables.push(Some(self.restored.remove(at)));
         } else {
             self.store_definition(&definition.name, Some(&definition))?;
+            self.variables.push(Some(definition));
         }
-        self.variables.push(Some(definition));
         Ok(VariableId(self.variables.len() - 1))
     }
 

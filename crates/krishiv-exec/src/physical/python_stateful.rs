@@ -48,6 +48,9 @@ pub enum PythonInitialState {
         input: Box<PhysNode>,
         /// Its key columns.
         keys: Vec<usize>,
+        /// Its columns, which [`PhysicalPlan::initial_state`](super::PhysicalPlan::initial_state) checks a run
+        /// against.
+        schema: arrow_schema::SchemaRef,
     },
 }
 

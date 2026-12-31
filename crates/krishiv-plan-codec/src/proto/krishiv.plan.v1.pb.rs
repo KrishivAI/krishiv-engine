@@ -1077,6 +1077,9 @@ pub struct PythonInitialStateInput {
     pub input: u32,
     #[prost(uint64, repeated, tag = "2")]
     pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// The Arrow IPC schema of its rows.
+    #[prost(bytes = "vec", tag = "3")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
 }
 /// feature: stateful_python
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

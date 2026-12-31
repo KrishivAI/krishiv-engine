@@ -3418,6 +3418,7 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
                 Some(PythonInitialState::Apart {
                     input: boxed(scan()),
                     keys: vec![1],
+                    schema: schema(),
                 }),
                 StatefulKind::TransformWithState(TimeMode::ProcessingTime),
             ),

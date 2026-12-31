@@ -27,6 +27,7 @@ use krishiv_exec::LocalState;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::python_relation::RunnerConf;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -209,6 +210,7 @@ impl Task {
             operator: StateOperatorId(3),
             processor: ProcessorSpec {
                 kind,
+                output_mode: OutputMode::Update,
                 key_fields: vec![Field::new("k", ArrowType::Utf8View, true)].into(),
                 input_schema: schema("v"),
                 output_schema: schema("n"),

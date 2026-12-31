@@ -9,16 +9,20 @@
 //! | `0x02` list item | `[name][user key][index, u64 BE]` | flag, value |
 //! | `0x03` list length | `[name][user key]` | length, u64 BE |
 //! | `0x04` map entry | `[name][user key][map key]` | flag, value |
-//! | `0x05` timer by key | `[user key][kind][ordered ms]` | `0x00` |
+//! | `0x05` timer by key | `[user key][kind][ms, i64 LE]` | `0x00` |
 //! | `0x06` timer by time | `[kind][ordered ms][user key]` | the encoded key row |
 //! | `0x07` group state | `[user key]` | see [`GroupStateValue`] |
 //! | `0x08` group timeout | `[ordered ms][user key]` | the encoded key row |
 //! | `0x09` definition | the name of a state variable | see [`super::definitions`] |
+//! | `0x0b` modes | nothing | see [`super::definitions`] |
 //!
 //! `[name]` is `[length, u16 BE][bytes]` of the state variable. A name and not an assigned number, because two
 //! tasks may define their variables in another order and a rescale puts their state together; and in front of the
 //! user key, so that all of a variable's entries of a key group are one range. The user key is the
 //! order-preserving key encoding, which is prefix-free for one list of key types.
+//!
+//! A timer by key has its time in little-endian bytes because only `listTimers` reads this index, and Spark lists
+//! timers in that order: the byte order of the `UnsafeRow` its state store has as the key.
 
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
@@ -41,6 +45,8 @@ const TAG_TIMER_BY_TIME: u8 = 0x06;
 const TAG_GROUP_STATE: u8 = 0x07;
 const TAG_GROUP_TIMEOUT: u8 = 0x08;
 const TAG_DEFINITION: u8 = 0x09;
+// 0x0a is reserved for the index of expiry times.
+const TAG_MODES: u8 = 0x0b;
 
 /// The first byte of a value without a time to live. `0x01` is reserved for one with an expiry time.
 const FLAG_PLAIN: u8 = 0x00;
@@ -130,6 +136,11 @@ impl Layout {
         key(self.operator, group, TAG_DEFINITION, &[name.as_bytes()])
     }
 
+    /// The key of the modes the state was written with, in `group`.
+    pub(super) fn modes(self, group: KeyGroup) -> Result<Bytes> {
+        key(self.operator, group, TAG_MODES, &[])
+    }
+
     /// The prefix of a key's timers.
     pub(super) fn timers_of_key(self, key_of: &StateKey, kind: u8) -> Result<Bytes> {
         key(
@@ -146,7 +157,7 @@ impl Layout {
             self.operator,
             key_of.group,
             TAG_TIMER_BY_KEY,
-            &[&key_of.user, &[kind], &ordered_i64(ms)],
+            &[&key_of.user, &[kind], &ms.to_le_bytes()],
         )
     }
 
@@ -226,7 +237,7 @@ pub(super) fn timer_ms(key: &[u8]) -> Result<i64> {
         .len()
         .checked_sub(8)
         .ok_or_else(|| corrupt("a timer's state key is too short"))?;
-    fixed::<8>(key, start).map(decode_ordered_i64)
+    fixed::<8>(key, start).map(i64::from_le_bytes)
 }
 
 /// A stored value of a variable: the flag byte, then the value.

@@ -9,6 +9,7 @@ use arrow_schema::{DataType as ArrowType, Field, TimeUnit};
 use krishiv_exec::LocalState;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -264,6 +265,17 @@ impl ProcessorCaller for Scripted {
                 refused.contains("a time to live for the state variable t"),
                 "{refused}"
             );
+            let ttl = wire::StateCallCommand {
+                ttl: Some(wire::TtlConfig { duration_ms: -5 }),
+                ..command("t")
+            };
+            let refused = client
+                .refused(processor(Processor::GetValueState(ttl)))
+                .await;
+            assert!(
+                refused.contains("STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE"),
+                "{refused}"
+            );
             let bad = wire::StateCallCommand {
                 schema: "\"long\"".to_owned(),
                 ..command("t")
@@ -360,6 +372,7 @@ impl Run {
             operator: StateOperatorId(3),
             processor: ProcessorSpec {
                 kind: ProcessorKind::TransformWithState(TimeMode::ProcessingTime),
+                output_mode: OutputMode::Update,
                 key_fields: vec![long("k")].into(),
                 input_schema: Arc::new(Schema::new(vec![long("k"), time])),
                 output_schema: Arc::new(Schema::new(vec![long("n")])),

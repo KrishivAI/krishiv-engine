@@ -158,7 +158,7 @@
      {
       "batchId": 0,
       "log": [
-       "data (None,) [2] wm=-1",
+       "data (nan,) [2] wm=-1",
        "get=None",
        "data ('a',) [1] wm=-1",
        "get=None",
@@ -169,7 +169,7 @@
      {
       "batchId": 1,
       "log": [
-       "data (None,) [5] wm=-1",
+       "data (nan,) [5] wm=-1",
        "get=(2,)",
        "data ('a',) [6] wm=-1",
        "get=(1,)",
@@ -257,6 +257,414 @@
       ]
      }
     ]
+   }
+  },
+  {
+   "id": "tws-restart-changes-a-variable",
+   "what": "A second run whose init defines the variable of the first differently, and one with another mode.",
+   "observed": {
+    "value to list": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE] Cannot change s to ListState between query restarts. Please set s to ValueState, or restart with a new checkpoint directory. SQLSTATE: 42K06 SQLSTATE: XXKST",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "value to map": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "map to value": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=[]"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "value type": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "value field added": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "value renamed": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [
+        {
+         "batchId": 2,
+         "log": [
+          "data ('a',) [2] wm=-1",
+          "get=(1,)"
+         ]
+        },
+        {
+         "batchId": 3,
+         "log": []
+        }
+       ]
+      }
+     ]
+    },
+    "value to not null": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [
+        {
+         "batchId": 2,
+         "log": [
+          "data ('a',) [2] wm=-1",
+          "get=(1,)"
+         ]
+        },
+        {
+         "batchId": 3,
+         "log": []
+        }
+       ]
+      }
+     ]
+    },
+    "value to nullable": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "map key type": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=[]"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "map key renamed": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=[]"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [
+        {
+         "batchId": 2,
+         "log": [
+          "data ('a',) [2] wm=-1",
+          "get=[((1,), (1,))]"
+         ]
+        },
+        {
+         "batchId": 3,
+         "log": []
+        }
+       ]
+      }
+     ]
+    },
+    "map value type": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=[]"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "time mode": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_INVALID_CONFIG_AFTER_RESTART] Cannot change timeMode from NoTime to EventTime between restarts. Please set timeMode to NoTime, or restart with a new checkpoint directory. SQLSTATE: 42K06 SQLSTATE: XXKST",
+        "raised": []
+       }
+      }
+     ]
+    },
+    "output mode": {
+     "runs": [
+      {
+       "calls": [
+        {
+         "batchId": 0,
+         "log": [
+          "data ('a',) [1] wm=-1",
+          "get=None"
+         ]
+        },
+        {
+         "batchId": 1,
+         "log": []
+        }
+       ]
+      },
+      {
+       "calls": [],
+       "error": {
+        "kind": "error",
+        "python_type": "StreamingQueryException",
+        "condition": "STREAM_FAILED",
+        "sqlstate": "XXKST",
+        "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_INVALID_CONFIG_AFTER_RESTART] Cannot change outputMode from Update to Append between restarts. Please set outputMode to Update, or restart with a new checkpoint directory. SQLSTATE: 42K06 SQLSTATE: XXKST",
+        "raised": []
+       }
+      }
+     ]
+    }
    }
   },
   {
@@ -1016,7 +1424,7 @@
      {
       "batchId": 0,
       "log": [
-       "data (None,) [3] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
+       "data (nan,) [3] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
        "update=None exists=True option=(3,) timed out=False",
        "data ('a',) [1] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
        "update=None exists=True option=(1,) timed out=False",
@@ -1028,7 +1436,7 @@
      {
       "batchId": 1,
       "log": [
-       "data (None,) [6] exists=True option=(3,) timed out=False get=(3,)",
+       "data (nan,) [6] exists=True option=(3,) timed out=False get=(3,)",
        "update=None exists=True option=(6,) timed out=False",
        "data ('a',) [4] exists=True option=(1,) timed out=False get=(1,)",
        "update=None exists=True option=(4,) timed out=False",

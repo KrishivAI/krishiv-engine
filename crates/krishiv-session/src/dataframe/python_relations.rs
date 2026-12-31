@@ -233,8 +233,8 @@ impl GroupedData {
     ///
     /// # Errors
     /// `STREAMING_OUTPUT_MODE.INVALID` for an unknown output mode, `KRISHIV_UNSUPPORTED_FEATURE` for `rollup` and
-    /// `cube`, and `KRISHIV_INVALID_PYTHON_RELATION` for an unknown timeout, a UDF of another kind than 208, or a
-    /// return or state type that is not a struct.
+    /// `cube`, and `KRISHIV_INVALID_PYTHON_RELATION` for complete mode, an unknown timeout, a UDF of another kind than
+    /// 208, or a return or state type that is not a struct.
     pub fn apply_in_pandas_with_state(
         &self,
         def: &PythonUdfDef,
@@ -245,6 +245,12 @@ impl GroupedData {
     ) -> Result<DataFrame, KrishivError> {
         self.check_plain("applyInPandasWithState")?;
         let output_mode = OutputMode::parse(output_mode)?;
+        if output_mode == OutputMode::Complete {
+            return Err(KrishivInvalidPythonRelation {
+                reason: "The output mode of function should be append or update".to_owned(),
+            }
+            .into());
+        }
         let Some(timeout) = GroupStateTimeout::from_name(timeout) else {
             return Err(KrishivInvalidPythonRelation {
                 reason: format!("invalid string for GroupStateTimeout: {timeout}"),

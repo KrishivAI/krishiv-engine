@@ -31,6 +31,7 @@ use krishiv_exec::python_relation::{
 use krishiv_exec::{LocalState, OperatorOutput, TaskContext};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_plan::StatefulKind;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -146,6 +147,8 @@ pub(crate) fn prepare(
         slots,
         processor: ProcessorSpec {
             kind: ProcessorKind::TransformWithState(mode),
+            // A batch query keeps no state, so nothing compares it.
+            output_mode: OutputMode::Append,
             key_fields: keys(spec)
                 .map(|(name, t)| Field::new(name, t.to_arrow(), true))
                 .collect(),

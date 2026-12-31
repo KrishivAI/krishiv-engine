@@ -252,5 +252,9 @@ fn apply_in_pandas_with_state_needs_a_struct_state_and_a_known_timeout() -> R {
             ErrorClass::KrishivInvalidPythonRelation
         ));
     }
+    assert!(is_class(
+        rows.apply_in_pandas_with_state(&def, 1, &structure(), "complete", "NoTimeout"),
+        ErrorClass::KrishivInvalidPythonRelation
+    ));
     Ok(())
 }

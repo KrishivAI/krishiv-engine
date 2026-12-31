@@ -18,10 +18,13 @@ use std::sync::Arc;
 use arrow_array::ArrayRef;
 use arrow_schema::Schema;
 use bytes::Bytes;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature,
+    StatefulProcessorIncorrectTimeModeToAssignTtl, StatefulProcessorTtlDurationMustBePositive,
+};
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_stream::stateful::{
-    IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId, VariableKind,
+    IteratorId, KeyedStateServer, StatePage, TimeMode, VariableDefinition, VariableId, VariableKind,
 };
 use krishiv_types::{DataType, StructType};
 use prost::Message;
@@ -522,7 +525,24 @@ impl StateProtocol {
         if call.state_name.len() > MAX_VARIABLE_NAME {
             return Err(misuse("the name of a state variable is too long"));
         }
-        if call.ttl.is_some_and(|ttl| ttl.duration_ms > 0) {
+        // A length of zero is no time to live.
+        if let Some(ttl) = call.ttl.filter(|ttl| ttl.duration_ms != 0) {
+            let state_name = call.state_name.clone();
+            if let Some(mode) = (state.time_mode()).filter(|m| *m != TimeMode::ProcessingTime) {
+                let time_mode = mode.spark_name().to_owned();
+                return Err(StatefulProcessorIncorrectTimeModeToAssignTtl {
+                    state_name,
+                    time_mode,
+                }
+                .into());
+            }
+            if ttl.duration_ms < 0 {
+                return Err(StatefulProcessorTtlDurationMustBePositive {
+                    operation_type: "update".to_owned(),
+                    state_name,
+                }
+                .into());
+            }
             let feature = format!("a time to live for the state variable {}", call.state_name);
             return Err(KrishivUnsupportedFeature { feature }.into());
         }

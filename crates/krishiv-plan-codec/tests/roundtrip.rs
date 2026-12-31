@@ -797,6 +797,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "stateful_python_row"
             | "stateful_python_merged"
             | "stateful_python_apart"
+            | "stateful_python_event_time"
             | "stateful_python_group_state"
             | "python_eval_types"
             | "table_write"

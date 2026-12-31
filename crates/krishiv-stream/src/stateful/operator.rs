@@ -13,6 +13,7 @@ use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
 use bytes::Bytes;
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
@@ -24,6 +25,7 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch};
 
+use super::initial::{InitialRows, of_groups};
 use super::layout::{Layout, STATE_NAME, internal};
 use super::overlay::Store;
 use super::server::{HandleState, KeyedStateServer, VariableDefinition};
@@ -66,9 +68,17 @@ pub struct StatefulOperatorSpec {
 }
 
 /// The operator of `transformWithState` and `applyInPandasWithState`.
-#[derive(Debug)]
 pub struct StatefulOperator {
     spec: StatefulOperatorSpec,
+    initial_rows: Option<Arc<dyn InitialRows>>,
+}
+
+impl fmt::Debug for StatefulOperator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatefulOperator")
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for StatefulOperatorSpec {
@@ -114,7 +124,46 @@ impl StatefulOperator {
         if spec.max_rows_per_call == 0 {
             return Err(internal("a call of a stateful operator needs rows"));
         }
-        Ok(Self { spec })
+        Ok(Self {
+            spec,
+            initial_rows: None,
+        })
+    }
+
+    /// The operator reading its initial state from `rows` when a new query opens its state, not from its input 1.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the processor takes no initial state.
+    pub fn with_initial_rows(mut self, rows: Arc<dyn InitialRows>) -> Result<Self> {
+        if self.spec.processor.initial_state_schema.is_none() {
+            return Err(internal("initial rows without an initial state"));
+        }
+        self.initial_rows = Some(rows);
+        Ok(self)
+    }
+
+    /// The rows of the initial state that belong to the task.
+    async fn read_initial(
+        &self,
+        rows: &dyn InitialRows,
+        ctx: &StreamTaskContext,
+        encoder: &NormKeyEncoder,
+        server: &mut KeyedStateServer,
+    ) -> Result<Buffer> {
+        let mut buffer = Buffer::default();
+        let mut batches = rows.read(ctx).await?;
+        while let Some(data) = batches.next().await {
+            let data = data?;
+            let columns = key_columns(&data, &self.spec.initial_state_key_ordinals);
+            let data = of_groups(data, &columns, encoder, &ctx.key_groups)?;
+            if data.num_rows() > 0 {
+                let bytes = data.get_array_memory_size();
+                server.store.memory().try_grow(bytes)?;
+                buffer.charged += bytes;
+                buffer.batches.push(data);
+            }
+        }
+        Ok(buffer)
     }
 
     async fn open(&self, ctx: &StreamTaskContext) -> Result<Task> {
@@ -160,15 +209,25 @@ impl StatefulOperator {
         }
         let mut caller = spec.callers.caller()?;
         caller.open(&spec.processor, &mut server).await?;
+        // After `init`: Spark names a changed variable before a changed mode.
+        server.check_modes(spec.processor.output_mode)?;
         server.handle_state = HandleState::Initialized;
         server.set_keys(Vec::new());
+        let takes_initial = from.is_empty() && spec.processor.initial_state_schema.is_some();
+        let initial = match &self.initial_rows {
+            Some(rows) if takes_initial => {
+                self.read_initial(rows.as_ref(), ctx, &encoder, &mut server)
+                    .await?
+            }
+            _ => Buffer::default(),
+        };
         Ok(Task {
             server,
             caller,
             encoder,
             input: Buffer::default(),
-            initial: Buffer::default(),
-            takes_initial: from.is_empty() && spec.processor.initial_state_schema.is_some(),
+            initial,
+            takes_initial,
             epoch: None,
             phase: Phase::InitialState,
             sorted: None,
@@ -323,7 +382,7 @@ struct Entry {
     row: usize,
 }
 
-/// A buffer sorted by key group and key. The rows of a key keep their order.
+/// A buffer sorted by key, over all key groups, as Spark sorts a partition. The rows of a key keep their order.
 struct Sorted {
     batches: Vec<RecordBatch>,
     entries: Vec<Entry>,
@@ -362,7 +421,7 @@ impl Sorted {
                 row,
             }));
         }
-        entries.sort_by(|a, b| (a.group, &a.user).cmp(&(b.group, &b.user)));
+        entries.sort_by(|a, b| a.user.cmp(&b.user));
         let mut held = HashSet::new();
         for batch in &buffer.batches {
             new_buffer_bytes(batch, &mut held);
@@ -393,7 +452,7 @@ impl Sorted {
             let from = self.next;
             let same = self.entries[from..]
                 .iter()
-                .take_while(|entry| entry.group == first.group && entry.user == first.user);
+                .take_while(|entry| entry.user == first.user);
             self.next += same.count();
             let columns = key_columns(&self.batches[first.batch], key_ordinals);
             let mut row = Vec::new();

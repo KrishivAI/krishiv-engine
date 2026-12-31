@@ -1658,6 +1658,22 @@ impl PhysicalPlan {
         &self.warnings
     }
 
+    /// The batch plan of the initial state of `node`, a streaming stateful Python node of this plan; `None`
+    /// without one.
+    #[must_use]
+    pub fn initial_state(&self, node: &PythonStatefulPlan) -> Option<Self> {
+        let Some(PythonInitialState::Apart { input, schema, .. }) = &node.initial_state else {
+            return None;
+        };
+        Some(Self {
+            root: Arc::new(input.as_ref().clone()),
+            schema: Arc::clone(schema),
+            explain: ExplainNode::new("InitialState", String::new(), Vec::new()),
+            warnings: Vec::new(),
+            ..self.clone()
+        })
+    }
+
     /// The plan with its rows gathered into one partition (`Exchange(Single)`): a write
     /// over it runs its writer in one task with one driver, so it writes one file (Spark's
     /// `coalesce(1)`). On one worker the exchange itself moves no rows.

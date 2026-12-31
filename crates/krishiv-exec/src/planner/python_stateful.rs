@@ -87,6 +87,7 @@ impl Planner<'_> {
             apart = Some(PythonInitialState::Apart {
                 input: Box::new(state.node),
                 keys,
+                schema: state.schema,
             });
         }
         Ok(Planned {
