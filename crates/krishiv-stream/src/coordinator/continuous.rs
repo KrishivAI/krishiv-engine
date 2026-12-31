@@ -354,7 +354,8 @@ impl<'a> ContinuousLoop<'a> {
 
     /// Timer ticks that started no epoch: the barrier of an earlier tick still waited, at the
     /// bound on checkpoints in flight, on barriers without all acks, or on commits (R11). The
-    /// epoch that is open then grows instead. Ticks during a replay are not counted.
+    /// epoch that is open then grows instead. Ticks during a replay are not counted,
+    /// nor those after a stop, which starts no epoch.
     #[must_use]
     pub fn held_ticks(&self) -> u64 {
         self.held_ticks
@@ -590,7 +591,7 @@ impl<'a> ContinuousLoop<'a> {
                 }
                 Turn::Tick => {
                     self.elapsed = self.elapsed.saturating_add(self.interval);
-                    if self.due && self.replay_through.is_none() {
+                    if self.due && self.replay_through.is_none() && !self.core.stopping {
                         self.held_ticks = self.held_ticks.saturating_add(1);
                     }
                     self.due = true;

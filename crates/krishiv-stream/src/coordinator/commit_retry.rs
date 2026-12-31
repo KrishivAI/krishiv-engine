@@ -5,17 +5,18 @@
 //! The group's manifest is durable before the commit starts, and a sink's commit is idempotent
 //! ([`super::io::CheckpointWriter::commit`]), so a store that is away for some seconds need not end
 //! the query. Attempts follow each other after a wait that doubles from [`FIRST_WAIT`] to
-//! [`MAX_WAIT`]; the first failure after the limit, counted from the first failure, is returned.
+//! [`MAX_WAIT`]. No attempt starts once the limit, counted from the first failure, has passed: the
+//! last failure is returned then, also in the middle of a wait. An attempt in flight at the limit
+//! is not cut short, and its success counts.
 //!
 //! Every error is repeated, also `INTERNAL_ERROR`, because a sink may wrap a store's failure in
 //! it: a failure that cannot go away ends the query only at the limit. The exception is that
-//! another writer took over the query ([`is_final`]), which is returned at once.
+//! another writer took over the query or its sink ([`is_final`]), which is returned at once.
 
 use std::future::poll_fn;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_types::stream::EpochId;
@@ -31,8 +32,8 @@ const MAX_WAIT: Duration = Duration::from_secs(10);
 enum Phase<'a> {
     /// A commit is in flight.
     Call(BoxFuture<'a, Result<(), KrishivError>>),
-    /// The wait before the next attempt.
-    Wait(BoxFuture<'a, ()>),
+    /// The wait before the next attempt, and the failure it follows.
+    Wait(BoxFuture<'a, ()>, KrishivError),
     /// The outcome was returned.
     Done,
 }
@@ -74,10 +75,10 @@ impl<'a> GroupCommit<'a> {
                         return Poll::Pending;
                     };
                     self.phase = match outcome {
-                        Err(e) if self.may_repeat(&e) => {
+                        Err(e) if self.may_repeat(&e, cx) => {
                             let wait = self.wait;
                             self.wait = wait.saturating_mul(2).min(MAX_WAIT);
-                            Phase::Wait(self.io.sleep(wait))
+                            Phase::Wait(self.io.sleep(wait), e)
                         }
                         outcome => {
                             self.phase = Phase::Done;
@@ -85,11 +86,19 @@ impl<'a> GroupCommit<'a> {
                         }
                     };
                 }
-                Phase::Wait(wait) => {
-                    if wait.as_mut().poll(cx).is_pending() {
+                Phase::Wait(wait, _) => {
+                    let waited = wait.as_mut().poll(cx).is_ready();
+                    if self.past_limit(cx) {
+                        if let Phase::Wait(_, last) =
+                            std::mem::replace(&mut self.phase, Phase::Done)
+                        {
+                            return Poll::Ready(Err(last));
+                        }
+                    } else if waited {
+                        self.phase = Phase::Call(self.io.writer().commit(self.epoch));
+                    } else {
                         return Poll::Pending;
                     }
-                    self.phase = Phase::Call(self.io.writer().commit(self.epoch));
                 }
                 Phase::Done => return Poll::Pending,
             }
@@ -109,21 +118,26 @@ impl<'a> GroupCommit<'a> {
         poll_fn(|cx| self.poll(cx)).await
     }
 
-    fn may_repeat(&mut self, error: &KrishivError) -> bool {
-        if self.limit.is_zero() || is_final(error) {
-            return false;
-        }
+    fn may_repeat(&mut self, error: &KrishivError, cx: &mut Context<'_>) -> bool {
+        !self.limit.is_zero() && !is_final(error) && !self.past_limit(cx)
+    }
+
+    /// Whether the limit has passed; the first call, at the first failure, starts it. Not called
+    /// again once it returned true.
+    fn past_limit(&mut self, cx: &mut Context<'_>) -> bool {
         let (io, limit) = (self.io, self.limit);
         let deadline = self.deadline.get_or_insert_with(|| io.sleep(limit));
-        deadline.as_mut().now_or_never().is_none()
+        deadline.as_mut().poll(cx).is_ready()
     }
 }
 
-/// Whether another writer owns the query now, so no attempt of this one may follow.
+/// Whether another writer owns the query, or its sink's table, now: no attempt of this one may
+/// follow.
 fn is_final(error: &KrishivError) -> bool {
     matches!(
         error.error_class(),
         ErrorClass::ConcurrentStreamLogUpdate
+            | ErrorClass::KrishivSinkWriterConflict
             | ErrorClass::KrishivStreamWriterFencedLowerToken
             | ErrorClass::KrishivStreamWriterFencedReplaced
             | ErrorClass::KrishivStreamWriterFencedSealed

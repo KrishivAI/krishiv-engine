@@ -47,7 +47,7 @@ use futures::future::{BoxFuture, Either, select};
 use futures::stream::{FuturesUnordered, StreamExt};
 use krishiv_common::error::{InternalError, KrishivError, KrishivLookupFailed};
 use krishiv_connector_sdk::{LookupAnswer, LookupSource};
-use krishiv_exec::exchange::stream::{StreamFrame, compact_batch};
+use krishiv_exec::exchange::stream::{AlignmentSpan, StreamFrame, compact_batch};
 use krishiv_exec::physical::StreamLookupJoinPlan;
 pub use krishiv_exec::physical::{LookupJoinType, LookupOutputMode};
 use krishiv_memory::{Clock, Reservation};
@@ -810,6 +810,16 @@ impl<I: FrameInput> FrameInput for LookupJoinInput<I> {
 
     fn barrier_cut(&mut self) -> SourceCut {
         std::mem::take(&mut self.cut)
+    }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        self.inner.set_clock(clock);
+    }
+
+    /// The wrapped input's: it is not read past a barrier until that barrier is out, so the span
+    /// is still this one's. The drain is not a part of it.
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        self.inner.take_alignment()
     }
 }
 
