@@ -32,8 +32,6 @@ const KNOWN_GAPS: &[&str] = &[
     "schema_of_xml#163",
     "schema_of_xml#168",
     "schema_of_xml#183",
-    // `from_xml` with `excludeAttribute`: the reader does not skip attributes yet (refused as unsupported).
-    "schema_of_xml#200",
 ];
 
 struct Case {
