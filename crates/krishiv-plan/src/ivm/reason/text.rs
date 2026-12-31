@@ -76,16 +76,16 @@ impl NonIncrementalOp {
                 "filter on a stored column",
             ),
             Self::OuterJoin => (
-                "LEFT, RIGHT or FULL OUTER JOIN, or a correlated scalar subquery",
-                "if unmatched rows are not needed, use an inner join",
+                "a correlated scalar subquery that is not an aggregate without GROUP BY",
+                "aggregate the subquery, for example with max(...)",
             ),
             Self::SemiJoin => (
-                "IN, EXISTS, INTERSECT or LEFT SEMI JOIN (semi join)",
-                "write an IN or EXISTS subquery as an inner join on a distinct key",
+                "an IN or EXISTS subquery that is not planned as a join, for example EXISTS with no column of the outer query",
+                "write the subquery as a LEFT SEMI JOIN",
             ),
             Self::AntiJoin => (
-                "NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join)",
-                ACCEPT,
+                "a NOT IN or NOT EXISTS subquery that is not planned as a join, for example NOT EXISTS with no column of the outer query",
+                "write the subquery as a LEFT ANTI JOIN",
             ),
             Self::NonEquiJoin => ("a join with no equality condition", "add an equality key"),
             Self::CrossJoin => (

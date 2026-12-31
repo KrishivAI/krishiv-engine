@@ -45,7 +45,8 @@ pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_ch
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
-pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use path_prefix::same_place;
+pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
