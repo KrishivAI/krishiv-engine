@@ -22,6 +22,7 @@ use super::canary::{Canary, LogCapture};
 use super::decl::{ProviderDecl, parse};
 use super::path::Layout;
 use super::provider::{DirectoryProvider, EnvProvider};
+use super::scopes::covers;
 use super::{
     SecretProvider, SecretProviderFactory, SecretReadError, SecretScopes, SessionSecrets,
     check_server_secrets, is_secret_declaration_key, is_secrets_key,
@@ -362,6 +363,80 @@ fn a_scope_over_a_server_secret_is_refused() {
         &[],
     )
     .unwrap();
+}
+
+/// Statements read by path under the allowed roots, so no scope keeps its files there.
+#[test]
+fn a_scope_in_an_allowed_root_or_around_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    for made in ["data/keys", "apart/inner", "mount"] {
+        std::fs::create_dir_all(dir.path().join(made)).unwrap();
+    }
+    let build = |provider: &str, path: &str, root: &str| {
+        let declared = pairs(&[
+            ("krishiv.secrets.prod.provider", provider),
+            ("krishiv.secrets.prod.path", path),
+        ]);
+        let (config, _) = Config::from_pairs([("krishiv.io.local.allowedRoots", root)]).unwrap();
+        let built = SecretScopes::build(&declared, &config, &[], &[]).map(|_| ());
+        // The server's own check, before it listens, says the same.
+        let dir = tempfile::tempdir().unwrap();
+        let token = crate::auth::tests::secret_file(dir.path(), "tok", &"k".repeat(40), 0o600);
+        let auth = AuthConfig::from_settings([
+            ("krishiv.auth.tokens.a.secret", token.as_str()),
+            ("krishiv.auth.tokens.a.principal", "ada"),
+            ("krishiv.auth.tokens.a.role", "operator"),
+        ])
+        .unwrap();
+        let checked = check_server_secrets(&declared, &config, &auth);
+        assert_eq!(
+            built.as_ref().map_err(ToString::to_string),
+            checked.as_ref().map_err(ToString::to_string)
+        );
+        built.map_err(|e| e.to_string())
+    };
+    let refused = |provider: &str, path: &str, root: &str| {
+        let text = build(provider, path, root).expect_err("refused");
+        assert!(text.contains("krishiv.io.local.allowedRoots"), "{text}");
+        assert!(!text.contains(path), "the text names the path: {text}");
+    };
+    refused("file", &at("data"), &at("data"));
+    refused("file", &at("data/keys"), &at("data"));
+    refused("file", &at("data/not-there-yet"), &at("data"));
+    refused("file", &at("apart"), &at("apart/inner"));
+    build("file", &at("apart"), &at("data")).unwrap();
+    // A name that only begins like the root's is another directory.
+    build("file", &at("data2"), &at("data")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.path().join("data/keys"), dir.path().join("link")).unwrap();
+        refused("file", &at("link"), &at("data"));
+        symlink(dir.path().join("gone"), dir.path().join("dangling")).unwrap();
+        refused("file", &at("dangling"), &at("data"));
+        // The files of a kubelet mount are behind `..data`.
+        build("kubernetes", &at("mount"), &at("data")).unwrap();
+        symlink(
+            dir.path().join("data/keys"),
+            dir.path().join("mount/..data"),
+        )
+        .unwrap();
+        refused("kubernetes", &at("mount"), &at("data"));
+    }
+}
+
+/// Windows reads `app_token` for `APP_TOKEN`, so the start checks compare as it does.
+#[test]
+fn a_prefix_covers_names_of_any_case_where_the_system_does() {
+    for (prefix, name) in [("APP_", "APP_TOKEN"), ("APP_", "APP_")] {
+        assert!(covers(prefix, name, false) && covers(prefix, name, true));
+    }
+    assert!(!covers("APP_", "app_token", false));
+    assert!(covers("APP_", "app_token", true));
+    for (prefix, name) in [("APP_", "APP"), ("APP_", "OTHER"), ("AB", "a\u{e9}")] {
+        assert!(!covers(prefix, name, false) && !covers(prefix, name, true));
+    }
 }
 
 #[test]

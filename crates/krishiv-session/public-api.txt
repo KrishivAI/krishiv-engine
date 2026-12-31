@@ -781,6 +781,7 @@ pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer:
 pub fn krishiv_session::auth::RolePolicy::new(core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Role, krishiv_plan::analyzer::catalog::PolicyVersion) -> Self
 pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> core::option::Option<krishiv_session::auth::Role>
 pub fn krishiv_session::auth::RolePolicy::role(&self) -> core::option::Option<krishiv_session::auth::Role>
+pub fn krishiv_session::auth::RolePolicy::with_operator_scopes(self, alloc::sync::Arc<alloc::collections::btree::set::BTreeSet<alloc::string::String>>) -> Self
 impl core::clone::Clone for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::clone(&self) -> krishiv_session::auth::RolePolicy
 impl core::cmp::Eq for krishiv_session::auth::RolePolicy
@@ -788,7 +789,6 @@ impl core::cmp::PartialEq for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::eq(&self, &krishiv_session::auth::RolePolicy) -> bool
 impl core::fmt::Debug for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for krishiv_session::auth::RolePolicy
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RolePolicy
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
@@ -3541,6 +3541,17 @@ pub fn krishiv_session::MetricViewOutlineSource::eq(&self, &krishiv_session::Met
 impl core::fmt::Debug for krishiv_session::MetricViewOutlineSource
 pub fn krishiv_session::MetricViewOutlineSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::MetricViewOutlineSource
+pub enum krishiv_session::SecretReadError
+pub krishiv_session::SecretReadError::NotFound
+pub krishiv_session::SecretReadError::Unavailable(alloc::string::String)
+impl core::clone::Clone for krishiv_session::SecretReadError
+pub fn krishiv_session::SecretReadError::clone(&self) -> krishiv_session::SecretReadError
+impl core::cmp::Eq for krishiv_session::SecretReadError
+impl core::cmp::PartialEq for krishiv_session::SecretReadError
+pub fn krishiv_session::SecretReadError::eq(&self, &krishiv_session::SecretReadError) -> bool
+impl core::fmt::Debug for krishiv_session::SecretReadError
+pub fn krishiv_session::SecretReadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::SecretReadError
 pub enum krishiv_session::SourceLoad
 pub krishiv_session::SourceLoad::Counter(u64)
 pub krishiv_session::SourceLoad::Plan(i64)
@@ -3986,6 +3997,7 @@ pub fn krishiv_session::EngineRuntime::keeps_profile_history(&self) -> bool
 pub fn krishiv_session::EngineRuntime::kill_session(&self, &str, krishiv_session::CancelReason) -> core::option::Option<usize>
 pub fn krishiv_session::EngineRuntime::memory(&self) -> alloc::sync::Arc<dyn krishiv_memory::MemoryPool>
 pub fn krishiv_session::EngineRuntime::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
+pub fn krishiv_session::EngineRuntime::operator_secret_scopes(&self) -> alloc::sync::Arc<alloc::collections::btree::set::BTreeSet<alloc::string::String>>
 pub fn krishiv_session::EngineRuntime::queued_queries(&self) -> usize
 pub fn krishiv_session::EngineRuntime::running_by_tag(&self, &str, &krishiv_common::principal::Principal, bool) -> krishiv_session::RunningStatements
 pub fn krishiv_session::EngineRuntime::running_queries(&self, krishiv_exec::executor::WorkloadClass) -> usize
@@ -4019,6 +4031,7 @@ pub fn krishiv_session::EngineRuntimeBuilder::catalogs(self, krishiv_session::ca
 pub fn krishiv_session::EngineRuntimeBuilder::config(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn krishiv_session::EngineRuntimeBuilder::event_sink(self, alloc::sync::Arc<dyn krishiv_session::events::EventSink>) -> Self
 pub fn krishiv_session::EngineRuntimeBuilder::executor(self, alloc::sync::Arc<dyn krishiv_exec::executor::Executor>) -> Self
+pub fn krishiv_session::EngineRuntimeBuilder::secret_provider(self, alloc::sync::Arc<dyn krishiv_session::SecretProviderFactory>) -> Self
 impl core::fmt::Debug for krishiv_session::EngineRuntimeBuilder
 pub fn krishiv_session::EngineRuntimeBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::Estimate
@@ -4826,11 +4839,18 @@ pub trait krishiv_session::PlannedPartitions: core::marker::Send + core::marker:
 pub fn krishiv_session::PlannedPartitions::count(&self) -> usize
 pub fn krishiv_session::PlannedPartitions::open(&self, usize) -> core::result::Result<krishiv_session::PartitionBatches, krishiv_common::error::KrishivError>
 pub fn krishiv_session::PlannedPartitions::open_stoppable(&self, usize) -> core::result::Result<(krishiv_session::PartitionBatches, core::option::Option<krishiv_session::ReadStop>), krishiv_common::error::KrishivError>
+pub trait krishiv_session::SecretProvider: core::fmt::Debug + core::marker::Send + core::marker::Sync
+pub fn krishiv_session::SecretProvider::read<'a>(&'a self, &'a str) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_common::secret::SecretString, krishiv_session::SecretReadError>>
+pub trait krishiv_session::SecretProviderFactory: core::fmt::Debug + core::marker::Send + core::marker::Sync
+pub fn krishiv_session::SecretProviderFactory::build(&self, &str, &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::result::Result<alloc::sync::Arc<dyn krishiv_session::SecretProvider>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::SecretProviderFactory::name(&self) -> &str
 pub trait krishiv_session::SourcePlanner: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::SourcePlanner::plan(&self, &[krishiv_exec::operators::scan_decide::SourceFilter]) -> core::result::Result<krishiv_session::PlannedRead, krishiv_common::error::KrishivError>
 pub fn krishiv_session::capabilities() -> alloc::vec::Vec<[alloc::string::String; 4]>
+pub fn krishiv_session::check_server_secrets(&[(alloc::string::String, alloc::string::String)], &krishiv_common::config::Config, &krishiv_session::auth::AuthConfig) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::dot_of_plan(&krishiv_exec::planner::explain::ExplainNode) -> alloc::string::String
 pub fn krishiv_session::dot_of_profile(&krishiv_exec::profile::QueryProfile) -> alloc::string::String
+pub fn krishiv_session::is_secret_declaration_key(&str) -> bool
 pub fn krishiv_session::mermaid_of_plan(&krishiv_exec::planner::explain::ExplainNode) -> alloc::string::String
 pub fn krishiv_session::mermaid_of_profile(&krishiv_exec::profile::QueryProfile) -> alloc::string::String
 pub fn krishiv_session::metric_view_outline(&str, &[(alloc::string::String, alloc::string::String)]) -> core::result::Result<krishiv_session::MetricViewOutline, krishiv_common::error::KrishivError>

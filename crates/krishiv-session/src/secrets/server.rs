@@ -6,14 +6,14 @@ use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 
 use super::decl::{parse, provider_key, refuse};
-use super::scopes::check_against;
+use super::scopes::{check_against, check_apart_from_data};
 use crate::auth::AuthConfig;
 use crate::grants::{AccessProvider, access_providers};
 
 /// Refuses a server whose secret scopes would reach the wrong caller: a scope with no
 /// authentication configured (every surface would then accept a caller without a principal), a
-/// scope that covers a token, certificate or key of the listener, and a `minRole` where an access
-/// provider other than `roles` decides. `settings` are all settings as given, the listener's
+/// scope that covers a token, certificate or key of the listener, a scope whose directory is not apart
+/// from the allowed local roots, and a `minRole` where an access provider other than `roles` decides. `settings` are all settings as given, the listener's
 /// (`krishiv.auth.*`, `krishiv.server.tls.*`) included.
 ///
 /// # Errors
@@ -47,5 +47,6 @@ pub fn check_server_secrets(
             ),
         ));
     }
-    check_against(&decls, settings)
+    check_against(&decls, settings)?;
+    check_apart_from_data(&decls, config)
 }

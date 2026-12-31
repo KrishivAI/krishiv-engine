@@ -3,8 +3,10 @@
 
 use std::collections::VecDeque;
 
+use futures::FutureExt;
 use krishiv_common::PrincipalKind;
 use krishiv_common::error::{KrishivSecretNotFound, KrishivSecretUnavailable};
+use tokio::sync::oneshot;
 
 use super::*;
 
@@ -142,4 +144,101 @@ async fn requests_failing_side_by_side_count_once() {
     for answer in [a, b, c] {
         assert_eq!(answer.unwrap(), "one");
     }
+}
+
+/// Each request waits for the answer the test gives it, in the order the requests began.
+#[derive(Debug, Default)]
+struct Controlled(Mutex<VecDeque<oneshot::Receiver<Result<&'static str>>>>);
+
+impl SecretResolver for Controlled {
+    fn resolve<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _scope: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<SecretString>> {
+        let next = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("one more request than prepared");
+        Box::pin(async move {
+            next.await
+                .expect("an answer")
+                .map(|v| SecretString::new(v.to_owned()))
+        })
+    }
+}
+
+/// Holds the value `one`, one interval old, then runs two requests side by side: the later one ends
+/// first with `later`, the older one ends last with `older`. Returns the cache, the two answers
+/// (older, later). `again` answers a request after those.
+async fn older_answer_last(
+    older: Result<&'static str>,
+    later: Result<&'static str>,
+    again: Result<&'static str>,
+) -> (CachedSecrets, Result<String>, Result<String>) {
+    let (mut senders, mut receivers) = (Vec::new(), VecDeque::new());
+    for _ in 0..4 {
+        let (tx, rx) = oneshot::channel();
+        senders.push(tx);
+        receivers.push_back(rx);
+    }
+    let refresh = SecretRefresh {
+        interval: INTERVAL,
+        max_stale: 3,
+    };
+    let inner = Arc::new(Controlled(Mutex::new(receivers)));
+    let secrets = CachedSecrets::new(inner, Some(refresh));
+    let mut senders = senders.into_iter();
+    senders.next().unwrap().send(Ok("one")).unwrap();
+    assert_eq!(ask(&secrets).await.unwrap(), "one");
+    tokio::time::advance(INTERVAL).await;
+    let (first, second) = {
+        let mut a = Box::pin(ask(&secrets));
+        assert!((&mut a).now_or_never().is_none());
+        let mut b = Box::pin(ask(&secrets));
+        assert!((&mut b).now_or_never().is_none());
+        let older_sender = senders.next().unwrap();
+        senders.next().unwrap().send(later).unwrap();
+        let second = b.await;
+        senders.next().unwrap().send(again).unwrap();
+        older_sender.send(older).unwrap();
+        (a.await, second)
+    };
+    (secrets, first, second)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_answer_does_not_replace_a_newer_value() {
+    for older in [Ok("old"), Err(not_found()), Err(unavailable())] {
+        let (secrets, first, second) = older_answer_last(older, Ok("two"), Ok("unused")).await;
+        assert_eq!(
+            (first.unwrap(), second.unwrap()),
+            ("two".into(), "two".into())
+        );
+        assert_eq!(ask(&secrets).await.unwrap(), "two");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_answer_does_not_bring_back_a_removed_value() {
+    // The older request asks again, and hears what the later one heard.
+    let (_, first, second) = older_answer_last(Ok("old"), Err(not_found()), Err(not_found())).await;
+    for answer in [first, second] {
+        let class = answer.unwrap_err().error_class();
+        assert_eq!(class, ErrorClass::KrishivSecretNotFound);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_answer_counts_when_the_later_request_heard_nothing() {
+    let (secrets, first, second) =
+        older_answer_last(Ok("two"), Err(unavailable()), Ok("unused")).await;
+    assert_eq!(
+        (first.unwrap(), second.unwrap()),
+        ("two".into(), "one".into())
+    );
+    assert_eq!(ask(&secrets).await.unwrap(), "two");
 }

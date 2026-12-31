@@ -37,14 +37,33 @@ struct Entry {
     failures: u32,
 }
 
+/// What is known of one reference.
+#[derive(Debug, Default)]
+struct Slot {
+    /// The value held, if any.
+    entry: Option<Entry>,
+    /// The number of the request whose answer decided `entry`: it gave the value, or dropped it.
+    settled: u64,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// Requests begun so far; each takes the next number.
+    begun: u64,
+    slots: HashMap<CacheKey, Slot>,
+}
+
 /// Secrets resolved once per query, or once per interval with a [`SecretRefresh`]: another request
 /// for the same reference costs no provider round trip. The plaintext stays in [`SecretString`]s
 /// (zeroed on drop) and dies with the query's context.
+///
+/// Requests for one reference may run side by side and end in any order. The one that began last
+/// decides: an older answer neither replaces its value nor brings back one it dropped.
 #[derive(Debug)]
 pub(super) struct CachedSecrets {
     inner: Arc<dyn SecretResolver>,
     refresh: Option<SecretRefresh>,
-    resolved: Mutex<HashMap<CacheKey, Entry>>,
+    state: Mutex<State>,
 }
 
 impl CachedSecrets {
@@ -52,12 +71,12 @@ impl CachedSecrets {
         Self {
             inner,
             refresh,
-            resolved: Mutex::new(HashMap::new()),
+            state: Mutex::default(),
         }
     }
 
-    fn entries(&self) -> MutexGuard<'_, HashMap<CacheKey, Entry>> {
-        self.resolved.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn is_fresh(&self, entry: &Entry) -> bool {
@@ -65,20 +84,55 @@ impl CachedSecrets {
             .is_none_or(|r| entry.checked.elapsed() < r.interval)
     }
 
-    /// What a failed refresh of `old` leaves: the old value while the provider is only unavailable
-    /// and `max_stale` allows it, else the error, with the value dropped. Requests that failed side
-    /// by side count as one failure: only the first finds the entry as it was read.
+    /// Keeps the value request `request` got, and answers it. When a request that began later has
+    /// decided, its value is the answer; `None` when it dropped the value, so the caller asks again.
+    fn after_success(
+        &self,
+        at: &CacheKey,
+        request: u64,
+        checked: Instant,
+        value: SecretString,
+    ) -> Option<SecretString> {
+        let mut state = self.state();
+        let slot = state.slots.entry(at.clone()).or_default();
+        if slot.settled > request {
+            return slot.entry.as_ref().map(|e| e.value.clone());
+        }
+        slot.settled = request;
+        slot.entry = Some(Entry {
+            value: value.clone(),
+            checked,
+            failures: 0,
+        });
+        Some(value)
+    }
+
+    /// What the failure of request `request` leaves: the value held while the provider is only
+    /// unavailable and `max_stale` allows it, else the error, with the value dropped. `seen` is when
+    /// the value held at the request's start was checked: requests that failed side by side count as
+    /// one failure, since only the first finds it unchanged.
     fn after_failure(
         &self,
         at: &CacheKey,
-        old: &Entry,
+        request: u64,
+        seen: Option<Instant>,
         error: KrishivError,
     ) -> Result<SecretString> {
-        let mut entries = self.entries();
-        if error.error_class() == ErrorClass::KrishivSecretUnavailable
-            && let Some(entry) = entries.get_mut(at)
-        {
-            if entry.checked != old.checked {
+        let mut state = self.state();
+        let slot = state.slots.entry(at.clone()).or_default();
+        let unavailable = error.error_class() == ErrorClass::KrishivSecretUnavailable;
+        let Some(entry) = &mut slot.entry else {
+            // An unavailable provider said nothing about the value, so an older answer still counts.
+            if !unavailable {
+                slot.settled = slot.settled.max(request);
+            }
+            return Err(error);
+        };
+        if slot.settled > request {
+            return Ok(entry.value.clone());
+        }
+        if unavailable {
+            if seen != Some(entry.checked) {
                 return Ok(entry.value.clone());
             }
             let failures = entry.failures.saturating_add(1);
@@ -94,7 +148,8 @@ impl CachedSecrets {
                 return Ok(entry.value.clone());
             }
         }
-        entries.remove(at);
+        slot.settled = request;
+        slot.entry = None;
         Err(error)
     }
 }
@@ -117,26 +172,29 @@ impl SecretResolver for CachedSecrets {
                 .into());
             }
             let at = (principal.id(), scope.to_owned(), key.to_owned());
-            let old = self.entries().get(&at).cloned();
-            if let Some(entry) = &old
-                && self.is_fresh(entry)
-            {
-                return Ok(entry.value.clone());
-            }
-            // The age counts from before the request, so a slow provider adds nothing to it.
-            let checked = Instant::now();
-            match (self.inner.resolve(principal, scope, key).await, old) {
-                (Ok(value), _) => {
-                    let entry = Entry {
-                        value: value.clone(),
-                        checked,
-                        failures: 0,
-                    };
-                    self.entries().insert(at, entry);
-                    Ok(value)
+            loop {
+                let (request, seen) = {
+                    let mut state = self.state();
+                    let held = state.slots.get(&at).and_then(|s| s.entry.as_ref());
+                    if let Some(entry) = held
+                        && self.is_fresh(entry)
+                    {
+                        return Ok(entry.value.clone());
+                    }
+                    let seen = held.map(|e| e.checked);
+                    state.begun += 1;
+                    (state.begun, seen)
+                };
+                // The age counts from before the request, so a slow provider adds nothing to it.
+                let checked = Instant::now();
+                match self.inner.resolve(principal, scope, key).await {
+                    Ok(value) => {
+                        if let Some(value) = self.after_success(&at, request, checked, value) {
+                            return Ok(value);
+                        }
+                    }
+                    Err(error) => return self.after_failure(&at, request, seen, error),
                 }
-                (Err(error), Some(old)) => self.after_failure(&at, &old, error),
-                (Err(error), None) => Err(error),
             }
         })
     }

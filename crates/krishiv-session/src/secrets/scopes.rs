@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::config::{
-    Config, ConfigValue, SECRETS_MAX_STALE_INTERVALS, SECRETS_REFRESH_INTERVAL,
-    SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
+    Config, ConfigValue, IO_LOCAL_ALLOWED_ROOTS, SECRETS_MAX_STALE_INTERVALS,
+    SECRETS_REFRESH_INTERVAL, SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
 };
 use krishiv_common::error::{KrishivError, KrishivSecretNotFound, KrishivSecretUnavailable};
 use krishiv_common::principal::Principal;
@@ -23,6 +23,7 @@ use super::path::{Layout, valid_key};
 use super::provider::{
     DirectoryProvider, EnvProvider, SecretProvider, SecretProviderFactory, SecretReadError,
 };
+use crate::access::{allowed_roots, overlap, resolve_links};
 
 /// The variable the Spark Connect token is read from when no setting names one.
 const CONNECT_TOKEN_VARIABLE: &str = "SPARK_CONNECT_AUTHENTICATE_TOKEN";
@@ -57,6 +58,7 @@ impl SecretScopes {
         let decls = decl::parse(declarations)?;
         check_between(&decls)?;
         check_against(&decls, others)?;
+        check_apart_from_data(&decls, config)?;
         let substitutes = config
             .get(&SERVER_SQL_SUBSTITUTE_ENVIRONMENT)
             .and_then(ConfigValue::as_bool)
@@ -236,6 +238,17 @@ fn refresh(config: &Config) -> Result<SecretRefresh, KrishivError> {
     })
 }
 
+/// Whether an `env` scope with `prefix` reads the variable `name`, or every variable of the prefix
+/// `name`. Windows takes variable names of any case as one (`any_case`).
+pub(super) fn covers(prefix: &str, name: &str, any_case: bool) -> bool {
+    name.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| match any_case {
+            true => head.eq_ignore_ascii_case(prefix.as_bytes()),
+            false => head == prefix.as_bytes(),
+        })
+}
+
 /// Two scopes that would read the same values: `USAGE` on one would be `USAGE` on the other.
 fn check_between(decls: &BTreeMap<String, ScopeDecl>) -> Result<(), KrishivError> {
     let mut seen: Vec<(&String, &ProviderDecl)> = Vec::new();
@@ -243,7 +256,7 @@ fn check_between(decls: &BTreeMap<String, ScopeDecl>) -> Result<(), KrishivError
         for (other, theirs) in &seen {
             let overlap = match (&decl.provider, *theirs) {
                 (ProviderDecl::Env { prefix: a }, ProviderDecl::Env { prefix: b }) => {
-                    a.starts_with(b.as_str()) || b.starts_with(a.as_str())
+                    covers(a, b, cfg!(windows)) || covers(b, a, cfg!(windows))
                 }
                 (
                     ProviderDecl::Directory { root: a, layout: x },
@@ -320,7 +333,7 @@ pub(super) fn check_against(
         let taken = match &decl.provider {
             ProviderDecl::Env { prefix } => variables
                 .iter()
-                .find(|(_, variable)| variable.starts_with(prefix.as_str()))
+                .find(|(_, variable)| covers(prefix, variable, cfg!(windows)))
                 .map(|(key, _)| *key),
             ProviderDecl::Directory { root, .. } => {
                 let real = resolved(root);
@@ -340,6 +353,45 @@ pub(super) fn check_against(
                 &provider_key(name),
                 &format!("the scope '{name}' would give out the secret of {key}"),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// A scope whose files a statement could read, list or replace by path: its directory and those of
+/// `krishiv.io.local.allowedRoots` must lie apart, or `USAGE` on the scope would not be needed.
+pub(super) fn check_apart_from_data(
+    decls: &BTreeMap<String, ScopeDecl>,
+    config: &Config,
+) -> Result<(), KrishivError> {
+    if !decls
+        .values()
+        .any(|d| matches!(d.provider, ProviderDecl::Directory { .. }))
+    {
+        return Ok(());
+    }
+    let roots = allowed_roots(config)?;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    for (name, decl) in decls {
+        let ProviderDecl::Directory { root, layout } = &decl.provider else {
+            continue;
+        };
+        for dir in read_from(root, *layout) {
+            // A link that leads nowhere yet could lead into a root later.
+            let apart = resolve_links(&dir)
+                .is_some_and(|dir| !roots.iter().any(|root| overlap(&dir, root)));
+            if !apart {
+                return Err(refuse(
+                    &provider_key(name),
+                    &format!(
+                        "the directory of the scope '{name}' must lie apart from every directory \
+                         of {}: a statement could read its files by path",
+                        IO_LOCAL_ALLOWED_ROOTS.key
+                    ),
+                ));
+            }
         }
     }
     Ok(())

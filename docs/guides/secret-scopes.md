@@ -114,9 +114,12 @@ The environment of a process does not change, so a value of the `env` provider n
 
 ## What is refused at startup
 
-- Two scopes that would read the same values: `env` prefixes where one starts with the other, or one directory twice.
+- Two scopes that would read the same values: `env` prefixes where one starts with the other (on Windows in any
+  case), or one directory twice.
 - A scope that would give out a secret of the server itself, such as a variable named by `env:` or a file named by
   `file:` in another setting, or the TLS certificate or key.
+- A `file` or `kubernetes` scope whose directory lies in a directory of `krishiv.io.local.allowedRoots`, or holds one
+  (links resolved): a statement could read the files by path, without `USAGE`.
 - An `env` scope together with `krishiv.server.sql.substituteEnvironment = true`: a statement could read the variables
   as plain text.
 
