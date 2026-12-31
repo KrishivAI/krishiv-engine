@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a listing under a `_krishiv_log` directory notices beside its files: the data files the log
 //! does not list, which the read leaves out, and the listed ones that are gone.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use krishiv_common::error::{
     ErrorClass, KrishivCommittedFileMissing, KrishivConcurrentCommit, KrishivError,
 };
+use krishiv_common::secret::OptionValue;
 use object_store::path::Path;
 
-use super::LocatedPath;
+use super::{FileReads, LocatedPath};
 
 /// How many of the files left out a warning names.
 const NAMED: usize = 3;
@@ -63,6 +64,22 @@ impl LeftOut {
                  directory of their own and append them with Krishiv"
             );
         }
+    }
+}
+
+impl FileReads {
+    /// The read option `ignoreMissingFiles`, or else the session conf.
+    pub(super) fn ignores_missing_files(&self, options: &BTreeMap<String, OptionValue>) -> bool {
+        let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
+        let option = options
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("ignoreMissingFiles"))
+            .map(|(_, v)| v.as_plain().is_some_and(on));
+        option.unwrap_or_else(|| {
+            self.session
+                .get_unregistered("spark.sql.files.ignoreMissingFiles")
+                .is_some_and(on)
+        })
     }
 }
 

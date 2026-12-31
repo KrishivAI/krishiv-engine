@@ -232,13 +232,25 @@ fn intervals() {
 }
 
 #[test]
+fn the_largest_id_has_no_next_one() {
+    let last = i64::MAX.unsigned_abs();
+    let name = last.to_string();
+    assert_eq!(
+        listing(&[&name], 3).next_id(),
+        Err(FileLogError::NoIdLeft(last))
+    );
+    let name = (last - 1).to_string();
+    assert_eq!(listing(&[&name], 3).next_id(), Ok(last));
+}
+
+#[test]
 fn ids_and_files() {
     let empty = listing(&["krishiv.json"], 3);
-    assert_eq!((empty.newest(), empty.next_id()), (None, 0));
+    assert_eq!((empty.newest(), empty.next_id()), (None, Ok(0)));
     assert_eq!(empty.state_files().unwrap(), Vec::<String>::new());
 
     let log = listing(&["0", "1", "2.compact", "3", "4"], 3);
-    assert_eq!(log.next_id(), 5);
+    assert_eq!(log.next_id(), Ok(5));
     assert_eq!(log.file_name(5), "5.compact");
     assert_eq!(log.state_files().unwrap(), ["2.compact", "3", "4"]);
     assert_eq!(log.compaction_inputs(5).unwrap(), ["2.compact", "3", "4"]);
