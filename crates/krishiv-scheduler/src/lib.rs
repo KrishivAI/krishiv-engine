@@ -11,6 +11,7 @@
 mod deal;
 mod fragment;
 pub mod metadata;
+pub mod recovery;
 mod split;
 mod stages;
 pub mod workload;

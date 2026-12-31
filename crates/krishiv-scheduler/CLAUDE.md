@@ -50,6 +50,12 @@ Paths are relative to this crate.
   - `testing/` (feature `testing`) for the tests of every store: `suite.rs` `check_store` (random steps with faults from a
     seed), `memory.rs` a store in memory with `Defect`s that the suite has to find, `faulty.rs` lost and late answers,
     `events.rs` random records. Tests: `src/metadata/tests/`.
+- `src/recovery/` what happens when a task attempt or its worker fails. `mod.rs` `Recovery`: one query's state machine,
+  `on_event(Event, now)` gives `Order`s; no I/O or clock, nothing calls it yet. It holds the limits: failures, deaths of
+  workers with proof, losses of workers, attempt numbers (takeover number times 1,024, plus a count), and a query in
+  which all attempts wait. `failure.rs` `Failure`: the error class decides whether a task runs again and what counts; a
+  test wants a decision for every `KRISHIV_*` class that worker code raises. `stall.rs` `StallWatch`: the worker's own
+  watch over attempts without progress. A lost output ends the query for now.
 - `src/workload/` `SlotShares`: divides the slots of a cluster between resource groups. Pure: number of slots, demand and
   clock in, the group for the next free slot out (`next_grant`). `mod.rs` counters and API; `entitle.rs` the slots each
   group should hold now; `pick.rs` which slots are open to a group and who is next; `amount.rs` slots in units of 10^-12,
