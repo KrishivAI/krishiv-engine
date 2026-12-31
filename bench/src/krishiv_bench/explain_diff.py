@@ -16,6 +16,8 @@ Both trees are normalised to :class:`PNode` (kind, base tables underneath, actua
 * **row blow-ups**: an intermediate far larger than anything DuckDB materialises (an ``Expand``, an exploding join);
 * **repeated subtrees**: the same subplan (a subquery or a CTE) computed more than once.
 
+With ``--base-runner`` it compares two Krishiv builds instead (:func:`compare_builds`, ClickBench only).
+
 Estimated rows: DuckDB's estimates are kept in the trees. Krishiv's profile carries no per-operator estimates, so
 estimate errors on our side cannot be flagged yet; the report says so instead of guessing.
 
@@ -494,6 +496,97 @@ def markdown(qid: str, k: PNode, d: PNode, res: Diff, k_seconds: float, d_second
     lines += ["", "<details><summary>Krishiv plan</summary>", "", "```", *render_tree(k), "```", "", "</details>"]
     lines += ["", "<details><summary>DuckDB plan</summary>", "", "```", *render_tree(d), "```", "", "</details>", ""]
     return "\n".join(lines)
+
+
+class PlanningFailed(Exception):
+    """``EXPLAIN`` answered with a planning error instead of a plan."""
+
+
+def plan_text(engine: Any, query: Any) -> str:
+    """The ``EXPLAIN`` text of ``query`` on ``engine``, without expression and plan ids. The query does not run."""
+    from dataclasses import replace
+
+    rows = engine.run(replace(query, sql="EXPLAIN " + query.sql.strip().rstrip(";")))
+    text = "\n".join(str(r[0]) for r in rows)
+    # A query that fails to plan answers with rows, not an error (Spark's forms: its own line, or 3.5's under
+    # the plan's header). The message may quote the query, so it is not carried.
+    if text.startswith("Error occurred during query planning") or "\norg.apache.spark.sql.AnalysisException: " in text:
+        raise PlanningFailed
+    return re.sub(r"plan_id=\d+", "plan_id=", _strip_ids(text))
+
+
+def compare_builds(
+    dataset: str | None,
+    queries: list[str] | None,
+    base_runner: str,
+    runner: str | None = None,
+    threads: int = 8,
+    memory_limit: str = "12g",
+    out_dir: Path | None = None,
+    timeout_s: float | None = 600,
+) -> Path:
+    """Which ClickBench plans differ between two Krishiv builds (``base_runner`` against ``runner``).
+
+    Report only: one line per query, ``changed``, ``unchanged`` or ``not compared``. Neither query text nor plan
+    text is printed or written (the queries are CC BY-NC-SA, and an error message may quote one), so the report
+    can be uploaded as it is.
+    """
+    from .abba import bench_lock, discover_tables
+    from .adapters.base import Dataset
+    from .adapters.krishiv import KrishivEngine
+    from .paths import data_root, results_dir
+    from .runner import load_queries
+
+    name = dataset or "clickbench"
+    root = data_root() / name
+    tables = discover_tables(root)
+    if not tables:
+        raise SystemExit(f"no dataset at {root}")
+    loaded = {q.id: q for q in load_queries("clickbench", "krishiv", queries)}
+    missing = [q for q in queries or [] if q not in loaded]
+    if missing:
+        raise SystemExit(f"unknown queries for clickbench: {', '.join(missing)}")
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    lines: list[str] = []
+    changed = failed = 0
+    with bench_lock():
+        engines = {}
+        for side, binary in (("base", base_runner), ("new", runner)):
+            engines[side] = KrishivEngine(threads=threads, memory_limit=memory_limit.lower(), binary=binary)
+            engines[side].timeout_s = timeout_s or None
+        try:
+            for engine in engines.values():
+                engine.setup(Dataset(name, 0, root, tables))
+            for qid, query in loaded.items():
+                plans: dict[str, str] = {}
+                errors: list[str] = []
+                for side, engine in engines.items():
+                    try:
+                        plans[side] = plan_text(engine, query)
+                    except Exception as e:  # the type only: the message may quote the query
+                        errors.append(f"{side}: {type(e).__name__}")
+                if errors:
+                    failed += 1
+                    lines.append(f"{qid} not compared ({', '.join(errors)})")
+                elif plans["base"] != plans["new"]:
+                    changed += 1
+                    lines.append(f"{qid} changed")
+                else:
+                    lines.append(f"{qid} unchanged")
+        finally:
+            for engine in engines.values():
+                engine.teardown()
+    total = (
+        f"{len(loaded)} queries: {changed} changed, {len(loaded) - changed - failed} unchanged, {failed} not compared"
+    )
+    text = "\n".join([f"# clickbench plans, new against base ({stamp})", "", *lines, "", total, ""])
+    out_dir = out_dir or results_dir() / "explain-diff"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = out_dir / f"{stamp}_clickbench_plans.md"
+    report.write_text(text)
+    print(text)
+    print(f"report: {report}")
+    return report
 
 
 def report_name(stamp: str, suite: str, sf: float, queries: list[str]) -> str:

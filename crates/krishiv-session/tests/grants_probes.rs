@@ -1058,7 +1058,8 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// `#` and `?` are part of a local name: a grant on `p` is not one on its neighbour `p#1`.
+/// In a local path `#` is part of a name and `?` a wildcard, and neither ends the path: a grant on `p` covers
+/// neither its neighbour `p#1` nor the pattern `p?1`.
 #[test]
 fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
     let w = World::new();
@@ -1081,8 +1082,9 @@ fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
         &format!("GRANT SELECT ON PATH '{}' TO user:ana", at("p")),
     );
     assert_eq!(ok(&ana, &read("p")), 1);
-    for name in ["p#1", "p?1"] {
-        assert_eq!(ok(&root, &read(name)), 1, "{name} is readable by its name");
+    // The pattern reads both neighbours.
+    for (name, rows) in [("p#1", 1), ("p?1", 2)] {
+        assert_eq!(ok(&root, &read(name)), rows, "{name}");
         denied(&ana, &read(name));
     }
 }

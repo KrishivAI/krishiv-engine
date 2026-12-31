@@ -909,8 +909,14 @@ mod durable {
         let refused = tokio::time::timeout(std::time::Duration::from_secs(60), restart)
             .await
             .expect("a refused directory ends the start");
-        let refused = refused.expect("the link is refused").to_string();
-        assert!(refused.contains("symbolic link"), "{refused}");
+        let refused = refused.expect("the link is refused");
+        let causes =
+            std::iter::successors(Some(&refused as &dyn std::error::Error), |e| e.source());
+        let causes: Vec<_> = causes.map(ToString::to_string).collect();
+        assert!(
+            causes.iter().any(|c| c.contains("symbolic link")),
+            "{causes:?}"
+        );
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
 }

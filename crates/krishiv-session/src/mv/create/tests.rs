@@ -291,9 +291,10 @@ fn a_dropped_schema_takes_the_records_of_its_views() {
 fn a_view_is_not_renamed() {
     let w = World::new();
     w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    // Its table is a Delta table, and no Delta table is renamed.
     assert_eq!(
         w.class("ALTER TABLE v RENAME TO other"),
-        ErrorClass::KrishivUnsupportedFeature
+        ErrorClass::UnsupportedFeatureTableOperation
     );
     assert_eq!(w.ok("SELECT * FROM v"), 2);
     w.ok("REFRESH MATERIALIZED VIEW v");

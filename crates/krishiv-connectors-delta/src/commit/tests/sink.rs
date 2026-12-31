@@ -41,9 +41,21 @@ fn compaction(removed: &str, added: &str) -> Vec<Value> {
 
 #[test]
 fn a_sink_commit_records_its_txn_and_tags_and_is_not_blind() {
+    sink_commit_records(false, None);
+}
+
+/// The own path writes the flag as delta-spark's sink does (`own-commit/OWN-COMMIT-blind.json`);
+/// the conflict checker still treats the commit as one that read the table.
+#[test]
+fn an_own_sink_commit_records_its_txn_and_tags_and_is_blind_as_sparks() {
+    sink_commit_records(true, Some(true));
+}
+
+fn sink_commit_records(own_commit: bool, blind: Option<bool>) {
     let env = Env::new();
+    let sink = sink_commit("w", "a.parquet", 3);
     let done = env
-        .commit(&env.snapshot(), sink_commit("w", "a.parquet", 3))
+        .commit_with(&env.snapshot(), sink, on_path(own_commit))
         .unwrap();
     assert!(!done.deduplicated);
     let log = env.log(done.version);
@@ -55,7 +67,8 @@ fn a_sink_commit_records_its_txn_and_tags_and_is_not_blind() {
     let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
     assert_eq!(info["tags"]["krishiv.writeId"], "w");
     assert_eq!(info["tags"]["krishiv.mv.sourceVersions"], r#"{"s":"4"}"#);
-    assert_ne!(info.get("isBlindAppend"), Some(&json!(true)), "{info}");
+    let written = info.get("isBlindAppend").and_then(Value::as_bool);
+    assert_eq!(written, blind, "{info}");
 }
 
 #[test]
@@ -204,20 +217,30 @@ fn another_runs_commit_is_refused_whatever_its_epoch() {
 fn the_lineages_commits_and_commits_without_a_writer_pass() {
     let env = Env::new();
     let s = env.snapshot();
-    let written = |commit: StagedCommit, epoch: i64| {
+    let written = |commit: StagedCommit, epoch: i64, writer: Option<SinkWriter>| {
         let done = env.commit(&s, commit).unwrap();
         assert!(!done.deduplicated, "epoch {epoch}");
         let log = env.log(done.version);
-        assert!(
+        let txn = |app: &str, version: i64| {
             log.iter()
-                .any(|a| a["txn"]["appId"] == APP && a["txn"]["version"] == epoch),
-            "{log:?}"
-        );
+                .any(|a| a["txn"]["appId"] == app && a["txn"]["version"] == version)
+        };
+        assert!(txn(APP, epoch), "{log:?}");
+        if let Some(writer) = writer {
+            assert!(
+                txn(&format!("{APP}/writer"), writer.delta_stamp()),
+                "{log:?}"
+            );
+            let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
+            assert_eq!(info["tags"][SINK_WRITER], writer.to_text());
+        }
     };
-    written(sink_commit("w0", "w0.parquet", 1), 1);
-    written(written_by("w1", 2, SinkLineage::new(run(7, 1))), 2);
+    written(sink_commit("w0", "w0.parquet", 1), 1, None);
+    let w1 = written_by("w1", 2, SinkLineage::new(run(7, 1)));
+    written(w1, 2, Some(run(7, 1)));
     // The next generation of the same run, also from the stale snapshot.
-    written(written_by("w2", 3, SinkLineage::new(run(7, 2))), 3);
+    let w2 = written_by("w2", 3, SinkLineage::new(run(7, 2)));
+    written(w2, 3, Some(run(7, 2)));
     // A run restored from it.
     let restored = SinkLineage::new(run(9, 1)).with_ancestor(run(7, 2));
     let done = env

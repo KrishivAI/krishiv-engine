@@ -131,6 +131,39 @@ fn a_grouped_view_follows_its_source() {
 }
 
 #[test]
+fn the_system_tables_tell_an_incremental_refresh_from_a_full_one() {
+    let w = World::new();
+    let count = |table: &str, filter: &str| {
+        let found = w.ok(&format!("SELECT 1 FROM system.{table} WHERE {filter}"));
+        found.iter().map(RecordBatch::num_rows).sum::<usize>()
+    };
+    let is = |mode: &str, last: &str| {
+        let filter = format!("refresh_mode = '{mode}' AND last_refresh_kind = '{last}'");
+        count("materialized_views", &filter) == 1
+    };
+    w.create("INCREMENTAL AUTO", GROUPED);
+    assert!(is("incremental", "full"));
+
+    w.ok("INSERT INTO s VALUES (3, 30)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert!(is("incremental", "incremental"));
+    assert_eq!(count("mv_refreshes", "kind = 'full'"), 1);
+    assert_eq!(count("mv_refreshes", "kind = 'incremental'"), 1);
+
+    // A refresh that finds nothing new recomputes nothing.
+    assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
+    assert!(is("incremental", "incremental"));
+
+    // Without saved state the next refresh is a full one.
+    w.edit(|entry| entry.state.root = None);
+    assert!(is("full", "incremental"));
+
+    w.ok("DROP TABLE v");
+    w.create("INCREMENTAL NEVER", GROUPED);
+    assert!(is("full", "full"));
+}
+
+#[test]
 fn other_shapes_follow_their_sources() {
     for query in [
         "SELECT k, v * 2 AS twice FROM s WHERE v > 10",
