@@ -199,7 +199,8 @@ pub struct ParserOptions {
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
     /// `joinRelation` is there whatever `asof_join` says, so `t ASOF JOIN q MATCH_CONDITION (t.a >= q.a)` is an
     /// as-of join (refused while `asof_join` is off) where Spark 4.2 reads `ASOF` as `t`'s alias, and `| ASOF`
-    /// starts a pipe operator.
+    /// starts a pipe operator. `CREATE STREAMING TABLE ... FLOW AUTO CDC` and `CREATE FLOW ... AS AUTO CDC INTO`
+    /// parse only with it.
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,

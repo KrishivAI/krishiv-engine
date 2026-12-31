@@ -20,6 +20,7 @@ use krishiv_common::names::quote_parts;
 use krishiv_sql::{ParserOptions, parse_multipart_identifier};
 use krishiv_types::StructType;
 
+mod auto_cdc;
 use crate::pipelines::{case_sensitivity, folded};
 
 mod deploy;
@@ -30,6 +31,7 @@ mod sql;
 #[cfg(test)]
 mod tests;
 
+pub use auto_cdc::{AutoCdcSpec, CdcColumns, CdcExpr, ScdType};
 pub use deploy::PipelineStart;
 pub use selection::RunSelection;
 pub use spec::{DefinitionFile, DefinitionLanguage, PipelineSpec, SPEC_FILE_NAMES, SpecError};
@@ -131,6 +133,8 @@ pub enum FlowQuery {
         /// The Spark version of the protocol it is encoded in.
         spark_version: String,
     },
+    /// An Auto CDC flow: the changes of a feed, applied to the target by key.
+    AutoCdc(Box<AutoCdcSpec>),
 }
 
 impl fmt::Debug for FlowQuery {
@@ -141,6 +145,7 @@ impl fmt::Debug for FlowQuery {
                 relation,
                 spark_version,
             } => write!(f, "Connect(<{} bytes>, {spark_version})", relation.len()),
+            Self::AutoCdc(spec) => spec.fmt(f),
         }
     }
 }
@@ -169,7 +174,7 @@ pub struct GraphTable {
     pub partition_cols: Vec<String>,
     /// The clustering columns.
     pub clustering_columns: Vec<String>,
-    /// The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one.
+    /// The columns of the `PRIMARY KEY` maintenance clause of a materialized view; empty without one.
     pub primary_key: Vec<String>,
     /// The table properties.
     pub properties: BTreeMap<String, String>,
@@ -382,11 +387,14 @@ impl PipelineGraphBuilder {
         ))
     }
 
-    /// The finished graph, checked in Spark's order: something to run, then outputs, then flows.
+    /// The finished graph, checked in Spark's order: something to run, then outputs, then flows,
+    /// and last the Auto CDC flows.
     ///
     /// # Errors
     /// `RUN_EMPTY_PIPELINE` without a table, persisted view or sink;
-    /// `PIPELINE_DUPLICATE_IDENTIFIERS` for two outputs or two flows of one name.
+    /// `PIPELINE_DUPLICATE_IDENTIFIERS` for two outputs or two flows of one name;
+    /// `INVALID_FLOW_QUERY_TYPE` or `AUTOCDC_MULTIPLE_FLOWS_TO_TARGET` for an Auto CDC flow into a temporary
+    /// view or into a target with another flow, and `KRISHIV_UNSUPPORTED_FEATURE` for every other one.
     pub fn finish(&self) -> Result<RegisteredGraph, KrishivError> {
         if self.tables.is_empty()
             && self.sinks.is_empty()
@@ -399,6 +407,7 @@ impl PipelineGraphBuilder {
         // Resolution gives an implicit flow its dataset's spelling, which may be another's name.
         let flows = self.resolved_flows();
         check_flows(&flows)?;
+        auto_cdc::check(self, &flows)?;
         Ok(RegisteredGraph {
             tables: self.tables.clone(),
             views: self.views.clone(),

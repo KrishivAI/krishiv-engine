@@ -1018,8 +1018,9 @@ jobs:
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or
-  # renumbered field, a changed path or privilege fails). Before the first release that ships it,
-  # the label `admin-api-breaking` allows a non-additive change.
+  # renumbered field, a changed path or privilege fails). The label `admin-api-breaking` allows a
+  # non-additive change of shapes that the newest release tag does not have (fetch-depth 0 brings the
+  # tags).
   admin-protos:
     needs: changes
     # CI split (tier B): only when a proto, its generator or the generated code can change (`changes.protos`).

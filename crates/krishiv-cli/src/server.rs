@@ -29,12 +29,12 @@
 //! or change one.
 
 mod admin;
+mod reload;
 mod signals;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -42,7 +42,7 @@ use krishiv_common::config::{
     IO_EGRESS_PRIVATE_ADDRESSES, MCP_HTTP_ENABLED, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS,
     SERVER_METRICS_PUBLIC, SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL,
     SERVER_READINESS_REQUIRED, SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT,
-    STATEMENT_ALLOWED_ORIGINS_FILE, STATEMENT_ENABLED, UI_ENABLED,
+    STATEMENT_ENABLED, UI_ENABLED,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
@@ -64,6 +64,7 @@ use krishiv_session::{EngineRuntime, Session};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::reload::{Hangups, reload_on_hangup, statement_origins};
 use self::signals::Signals;
 use crate::tls_watch::{SharedWatch, TlsWatch};
 use crate::{coordinator_dir, server_telemetry, stderr_report};
@@ -1245,101 +1246,6 @@ const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
 
 /// How long admin requests in flight may take once the server stops.
 const ADMIN_DRAIN: Duration = Duration::from_secs(2);
-
-/// SIGHUP, registered when installed (tokio registers a handler only when its stream is
-/// created). `None` elsewhere than Unix, or when it cannot be installed.
-struct Hangups {
-    #[cfg(unix)]
-    signal: Option<tokio::signal::unix::Signal>,
-}
-
-impl Hangups {
-    #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-    fn install() -> Self {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let signal = signal(SignalKind::hangup()).ok();
-            if signal.is_none() {
-                eprintln!(
-                    "krishiv server: cannot install the SIGHUP handler; TLS and origins reload is off"
-                );
-            }
-            Self { signal }
-        }
-        #[cfg(not(unix))]
-        {
-            Self {}
-        }
-    }
-}
-
-/// The statement API's cross-origin list (`krishiv.statement.allowedOriginsFile`, HQ-E3) and its file, when set.
-///
-/// # Errors
-/// The file cannot be read or holds a line that is not an origin.
-fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)>, String> {
-    let Some(path) = config
-        .get(&STATEMENT_ALLOWED_ORIGINS_FILE)
-        .and_then(ConfigValue::as_str)
-        .filter(|p| !p.is_empty())
-    else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(path);
-    let origins = AllowedOrigins::from_file(&path).map_err(|e| e.to_string())?;
-    Ok(Some((path, origins)))
-}
-
-/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate, key and client CA again, and the
-/// statement API's origins file. New handshakes get the new material and new requests the new list; a failed read is
-/// logged and the old material or list serves on.
-#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-async fn reload_on_hangup(
-    tls: Option<(ServerTls, SharedWatch)>,
-    origins: Option<(PathBuf, AllowedOrigins)>,
-    hangups: Hangups,
-) {
-    #[cfg(unix)]
-    {
-        let Some(mut hangups) = hangups.signal else {
-            return;
-        };
-        while hangups.recv().await.is_some() {
-            if let Some((tls, watch)) = tls.clone() {
-                let load = move || {
-                    let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
-                    watch.load_now(|| tls.reload())
-                };
-                match tokio::task::spawn_blocking(load).await {
-                    Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
-                    Ok(Err(e)) => {
-                        eprintln!(
-                            "krishiv server: TLS reload failed, the old files stay in use: {e}"
-                        );
-                    }
-                    Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
-                }
-            }
-            if let Some((path, origins)) = origins.clone() {
-                match tokio::task::spawn_blocking(move || origins.reload(&path)).await {
-                    Ok(Ok(n)) => eprintln!("krishiv server: statement origins reloaded ({n})"),
-                    Ok(Err(e)) => eprintln!(
-                        "krishiv server: statement origins reload failed, the old list serves on: {e}"
-                    ),
-                    Err(e) => {
-                        eprintln!("krishiv server: statement origins reload did not finish: {e}");
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (tls, origins, hangups);
-        std::future::pending::<()>().await;
-    }
-}
 
 /// The first SIGTERM or SIGINT starts the drain (`Drain { grace_period = shutdownTimeout,
 /// exit_when_drained = true }`, design P3-T066 §5.1a); a second exits at once.
