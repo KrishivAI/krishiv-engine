@@ -87,12 +87,30 @@ fn identity(_dir: &OwnedFd) -> Option<Identity> {
 /// A directory and the one that holds its name.
 type Name = (Identity, Identity);
 
+/// Sees each file and directory open for its sync, before the sync; an error stands for a sync that failed.
+#[cfg(feature = "test-sync")]
+type SyncHook = Box<dyn Fn(&File) -> std::io::Result<()> + Send + Sync>;
+
+/// The hook of the tests of other crates, if there is one.
+#[cfg(feature = "test-sync")]
+#[derive(Default)]
+struct Hook(OnceLock<SyncHook>);
+
+#[cfg(feature = "test-sync")]
+impl fmt::Debug for Hook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Hook({})", self.0.get().is_some())
+    }
+}
+
 /// What a store has synced, shared by its clones.
 #[derive(Debug, Default)]
 pub(super) struct Syncs {
     /// By path below the anchor: the directory found there when its parent was last synced.
     known: Mutex<HashMap<Vec<String>, Name>>,
     failed: OnceLock<SyncFailed>,
+    #[cfg(feature = "test-sync")]
+    hook: Hook,
     #[cfg(test)]
     pub(super) probe: Mutex<Probe>,
 }
@@ -125,7 +143,7 @@ impl Syncs {
         ignored: impl FnOnce(&std::io::Error) -> bool,
     ) -> StoreResult<()> {
         self.usable()?;
-        let e = match self.sync_once(file) {
+        let e = match self.hooked(file).and_then(|()| self.sync_once(file)) {
             Ok(()) => return Ok(()),
             Err(e) if ignored(&e) => return Ok(()),
             Err(e) => e,
@@ -133,6 +151,21 @@ impl Syncs {
         let failed = SyncFailed(format!("{what}: {e}"));
         let _ = self.failed.set(failed.clone());
         Err(failed.into())
+    }
+
+    #[cfg(feature = "test-sync")]
+    fn hooked(&self, file: &File) -> std::io::Result<()> {
+        self.hook.0.get().map_or(Ok(()), |hook| hook(file))
+    }
+
+    #[cfg(not(feature = "test-sync"))]
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the form with `test-sync` calls a hook"
+    )]
+    fn hooked(&self, _file: &File) -> std::io::Result<()> {
+        Ok(())
     }
 
     #[cfg(not(test))]
@@ -253,6 +286,18 @@ impl BeneathStore {
             inner: std::sync::Arc::clone(&self.inner),
             durable: true,
         }
+    }
+
+    /// This store with `hook` called before each sync, with the open file or directory; an error is
+    /// taken as a failure of that sync. The clones of the store share it, and only the first counts.
+    #[cfg(feature = "test-sync")]
+    #[must_use]
+    pub fn with_sync_hook(
+        self,
+        hook: impl Fn(&File) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        let _ = self.inner.syncs.hook.0.set(Box::new(hook));
+        self
     }
 
     /// The directories from the anchor down to `rel`, each opened below the one before it.

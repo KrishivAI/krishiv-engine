@@ -6,7 +6,9 @@
 //! so a row of an epoch that was given up can never pass for the right one. The tests through a real query are in
 //! krishiv-sim. As in `faults.rs`, [`backend`] and [`seal`] are all that names a store.
 //!
-//! The objects are in memory and time is paused, except in the tests named `s3_*` (T11): they run in real time on an
+//! Power loss and failed syncs (T10) run on the anchored local store over `faults/disk.rs`, which knows what is on disk.
+//!
+//! The objects are in memory and time is paused, except there and in the tests named `s3_*` (T11): they run in real time on an
 //! S3-compatible server, and do nothing without one (`faults/s3.rs`).
 
 #![cfg(feature = "test-store")]
@@ -15,6 +17,9 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+#[cfg(target_os = "linux")]
+#[path = "faults/disk.rs"]
+mod disk;
 #[path = "faults/s3.rs"]
 mod s3;
 #[path = "faults/store.rs"]
@@ -31,8 +36,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use futures::TryStreamExt as _;
 use futures::future::join_all;
+use futures::{FutureExt as _, TryStreamExt as _};
 use krishiv_common::error::KrishivError;
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
@@ -43,6 +48,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use self::store::{Faulty, Mode, mix};
@@ -102,9 +108,16 @@ async fn seal(
     Ok(snapshots)
 }
 
+/// Makes the client of a new process, which may fail as any start may.
+type Connect = Box<dyn Fn() -> object_store::Result<Arc<dyn ObjectStore>>>;
+
 /// Where the objects of a query are.
 struct Place {
     objects: Faulty,
+    /// `None`: all processes use the same objects in memory.
+    connect: Option<Connect>,
+    /// Told when the power of the disk fails, which ends the process.
+    power: Option<Arc<Notify>>,
     root: Path,
     /// A server in real time, not memory in paused time.
     real: bool,
@@ -117,6 +130,16 @@ impl Place {
         runtime.enable_all().start_paused(!self.real);
         runtime.build().unwrap_or_else(|e| panic!("runtime: {e}"))
     }
+}
+
+/// How a process ended.
+#[derive(Debug)]
+enum End {
+    Done,
+    Killed,
+    Failed(String),
+    /// Neither an answer nor an error in ten minutes.
+    Stuck,
 }
 
 // ---- the query ----
@@ -225,6 +248,8 @@ impl Query {
     fn new(store: &'static str, groups: u32, parts: u32, seed: u64) -> Self {
         let place = Place {
             objects: Faulty::new(seed),
+            connect: None,
+            power: None,
             root: Path::from("q"),
             real: false,
         };
@@ -371,11 +396,26 @@ impl Query {
 
     /// One process: a start and `epochs` epochs, killed at the `nth` request if there is one. Whether it was killed.
     fn process(&mut self, epochs: u64, kill: Option<(u64, bool)>) -> bool {
+        match self.start(epochs, kill) {
+            End::Done => false,
+            End::Killed => true,
+            end => panic!("{}: generation {}: {end:?}", self.store, self.generation),
+        }
+    }
+
+    /// [`Self::process`], which may also fail or wait without end.
+    fn start(&mut self, epochs: u64, kill: Option<(u64, bool)>) -> End {
         self.generation += 1;
         self.place.objects.revive();
-        if self.place.real {
+        let power = self.place.power.clone().unwrap_or_default();
+        // The end of the process before may have left a word of its own power loss.
+        let _ = power.notified().now_or_never();
+        if let Some(connect) = &self.place.connect {
             // The connections of the process before went with it.
-            self.place.objects.reconnect(server());
+            match connect() {
+                Ok(client) => self.place.objects.reconnect(client),
+                Err(e) => return End::Failed(format!("{e:?}")),
+            }
         }
         let mode = kill.map_or(Mode::Healthy, |(nth, applied)| Mode::DiesAt {
             nth,
@@ -384,21 +424,21 @@ impl Query {
         self.place.objects.set(mode);
         let objects = self.place.objects.clone();
         let runtime = self.place.runtime();
-        let killed = runtime.block_on(async {
+        let end = runtime.block_on(async {
             tokio::select! {
                 biased;
-                () = objects.died() => true,
-                done = self.run(epochs) => {
-                    if let Err(e) = done {
-                        panic!("{}: generation {}: {e:?}", self.store, self.generation);
-                    }
-                    false
-                }
+                () = objects.died() => End::Killed,
+                () = power.notified() => End::Killed,
+                done = self.run(epochs) => match done {
+                    Ok(()) => End::Done,
+                    Err(e) => End::Failed(format!("{e:?}")),
+                },
+                () = sleep(Duration::from_secs(600)) => End::Stuck,
             }
         });
         drop(runtime);
         self.place.objects.set(Mode::Healthy);
-        killed
+        end
     }
 
     /// [`Self::process`], killed at a request that `r` picks from about as many as such a run makes. Counts the kill
@@ -443,17 +483,30 @@ impl Query {
     }
 
     /// Every retained checkpoint is whole.
-    fn verify_all(&self) {
+    fn verify_all(&mut self) {
+        if let Err(e) = self.whole() {
+            panic!("{}: {e}", self.store);
+        }
+    }
+
+    /// Whether every retained checkpoint is whole, as a new process sees it.
+    fn whole(&mut self) -> Result<(), String> {
+        if let Some(connect) = &self.place.connect {
+            // After a power loss the anchor of the client before is a directory that is gone.
+            let client = connect().map_err(|e| format!("no client: {e:?}"))?;
+            self.place.objects.reconnect(client);
+        }
         self.place.runtime().block_on(async {
             let backend = backend(self.store, &self.place, self.generation, u32::MAX);
             for c in &self.checkpoints {
                 for s in c.snapshots.iter().flatten() {
                     if let Err(e) = backend.verify(s, VerifyDepth::Full).await {
-                        panic!("{}: checkpoint {} is not whole: {e:?}", self.store, c.epoch);
+                        return Err(format!("checkpoint {} is not whole: {e:?}", c.epoch));
                     }
                 }
             }
-        });
+            Ok(())
+        })
     }
 }
 
@@ -585,7 +638,143 @@ fn a_snapshot_newer_than_the_checkpoint_is_refused() {
     }
 }
 
+// ---- T10: local files, power loss and failed syncs ----
+
+/// A query on `disk`, in a checkpoint location of which three directories do not exist yet.
+#[cfg(target_os = "linux")]
+fn on_disk(disk: &Arc<disk::Disk>, store: &'static str, seed: u64) -> Query {
+    let (root, power, disk) = (disk.path("a/b/c/q"), disk.power(), Arc::clone(disk));
+    let connect = move || disk.connect("a/b/c/q");
+    let first = connect().unwrap_or_else(|e| panic!("{e}"));
+    let place = Place {
+        objects: Faulty::over(first, seed),
+        connect: Some(Box::new(connect)),
+        power: Some(power),
+        root,
+        real: false,
+    };
+    Query::at(place, store, 40, 2)
+}
+
+/// The power fails before any one sync, so in the middle of a request: every retained checkpoint is still whole and
+/// starts a query. Between two requests there is nothing to lose, because an answered request is on disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint() {
+    for store in STORES {
+        let (mut cuts, mut lost) = (BTreeMap::<u64, u32>::new(), 0);
+        for seed in 300..312 {
+            let disk = Arc::new(disk::Disk::new());
+            let mut query = on_disk(&disk, store, seed);
+            for i in 0..6 {
+                let r = mix((seed << 8) | i);
+                query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1));
+                let before = query.checkpoints.last().map_or(0, |c| c.epoch);
+                disk.cut_power(1 + (r >> 8) % 300);
+                let end = query.start(3, None);
+                let cut = disk.is_cut();
+                assert!(cut || matches!(end, End::Done), "{store}: {end:?}");
+                let gone = disk.lose_power();
+                if cut {
+                    let after = query.checkpoints.last().map_or(0, |c| c.epoch);
+                    *cuts.entry(after - before).or_default() += 1;
+                    lost += u32::from(gone > 0);
+                }
+                query.verify_all();
+            }
+            query.process(2, None);
+            disk.lose_power();
+            query.verify_all();
+            query.process(1, None);
+        }
+        println!(
+            "{store}: power losses by checkpoints made before {cuts:?}, {lost} of them took something"
+        );
+        assert!(lost >= 5, "{store}: {lost} power losses took something");
+        let recovering = cuts.get(&0).copied().unwrap_or(0);
+        let later: u32 = cuts.range(1..).map(|(_, n)| n).sum();
+        assert!(recovering >= 5 && later >= 5, "{store}: {cuts:?}");
+    }
+}
+
+/// Any one sync fails, then the power: the start ends with an error or waits, and no checkpoint it made is lost, also
+/// not after a restart, one more checkpoint and a second power loss.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_sync_never_loses_a_checkpoint() {
+    for store in STORES {
+        let mut ends: BTreeMap<&str, u32> = BTreeMap::new();
+        for nth in (1..400).step_by(7) {
+            let disk = Arc::new(disk::Disk::new());
+            let mut query = on_disk(&disk, store, nth);
+            query.process(2, None);
+            disk.fail_sync(nth);
+            let end = query.start(3, None);
+            let failed = disk.sync_failed();
+            let name = match &end {
+                End::Done => "done",
+                End::Failed(e) => {
+                    assert!(failed, "{store}: sync {nth}: {e}");
+                    "failed"
+                }
+                End::Stuck => "stuck",
+                End::Killed => panic!("{store}: nothing kills here"),
+            };
+            if failed {
+                *ends.entry(name).or_default() += 1;
+            }
+            disk.lose_power();
+            query.verify_all();
+            query.process(1, None);
+            disk.lose_power();
+            query.verify_all();
+            query.process(1, None);
+        }
+        println!("{store}: starts with a failed sync ended {ends:?}");
+        assert!(ends.values().sum::<u32>() >= 20, "{store}: {ends:?}");
+    }
+}
+
+/// The first start makes the directories of the checkpoint location and ends at one of its first syncs. The next start
+/// finds them and has to sync them: how many of its first checkpoints a power loss takes.
+#[cfg(target_os = "linux")]
+fn lost_below_unsynced_directories(store: &'static str, trust: bool) -> u32 {
+    let mut lost = 0;
+    for nth in 1..=12 {
+        let disk = Arc::new(disk::Disk::new());
+        let mut query = on_disk(&disk, store, nth);
+        if trust {
+            disk.trust_directories();
+        }
+        disk.fail_sync(nth);
+        let end = query.start(1, None);
+        assert!(disk.sync_failed(), "{store}: sync {nth} never came");
+        assert!(!matches!(end, End::Killed), "{store}: nothing kills here");
+        query.checkpoints.clear();
+        query.process(1, None);
+        disk.lose_power();
+        lost += u32::from(query.whole().is_err());
+    }
+    lost
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn directories_of_a_start_that_died_before_their_sync_are_synced_by_the_next() {
+    for store in STORES {
+        assert_eq!(lost_below_unsynced_directories(store, false), 0, "{store}");
+        // The control: without that sync the same power loss does take checkpoints.
+        let lost = lost_below_unsynced_directories(store, true);
+        assert!(lost > 0, "{store}: the disk loses nothing");
+    }
+}
+
 // ---- T11: a real S3-compatible server ----
+
+/// A new client of the server for each process.
+fn clients() -> Option<Connect> {
+    Some(Box::new(|| Ok(server())))
+}
 
 fn server() -> Arc<dyn ObjectStore> {
     s3::connect().unwrap_or_else(|| panic!("KRISHIV_TEST_S3_ENDPOINT is gone"))
@@ -674,6 +863,8 @@ fn s3_a_killed_and_rescaled_query_restores_each_retained_checkpoint() {
         for seed in 200..204 {
             let place = Place {
                 objects: Faulty::over(Arc::clone(&data), seed),
+                connect: clients(),
+                power: None,
                 root: own_root("restarts"),
                 real: true,
             };
@@ -706,6 +897,8 @@ fn s3_a_sweep_removes_every_object_of_the_starts_given_up() {
     for store in STORES {
         let place = Place {
             objects: Faulty::over(Arc::clone(&data), 1),
+            connect: clients(),
+            power: None,
             root: own_root("garbage"),
             real: true,
         };

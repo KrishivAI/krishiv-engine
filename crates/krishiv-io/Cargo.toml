@@ -100,6 +100,8 @@ loom.workspace = true
 # inside the dependency and binary-size budgets. Without it, cloud URLs fail
 # with `KRISHIV_UNSUPPORTED_FEATURE`.
 cloud = ["krishiv-store/cloud"]
+# `BeneathStore::with_sync_hook`: tests of other crates see each sync and make it fail. Never on in a product build.
+test-sync = []
 
 # The emulator round-trips need the cloud builders.
 [[test]]
