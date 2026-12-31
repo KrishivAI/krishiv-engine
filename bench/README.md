@@ -1013,7 +1013,8 @@ docker compose -f baselines/docker-compose.yml stop spark
 
 **Object storage** (`--object-files N`): each engine scans `N` Parquet files under a prefix of the compose MinIO.
 `scan-cold` is the first read of a new prefix and `scan-warm` the next read of the same prefix; each iteration uploads
-its own prefix and removes it afterwards.
+its own prefix and removes it afterwards. Spark's scan needs the S3A packages of `docker-compose.io-files.yml`, so run
+it apart from the table formats and ClickBench, whose Spark server does not have them.
 
 **ClickBench on Iceberg** (`--clickbench-rows N`, `--clickbench <hits.parquet>` if it is not under `$KRISHIV_DATA`):
 the Spark engines load the first `N` rows into an Iceberg table each and run the 43 queries. Every result is compared

@@ -8,7 +8,9 @@ answer is compared with DuckDB's over the same Parquet rows.
 from __future__ import annotations
 
 import hashlib
+import re
 import tempfile
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import clickbench_queries, compare, io_data, io_tables
@@ -81,8 +83,34 @@ def arrow_rows(table) -> list[tuple]:
     return list(zip(*columns, strict=True))
 
 
-def check(rows: list[tuple], want: list[tuple], sql: str) -> tuple[bool, str]:
-    return compare.rows_match(rows, want, compare.has_top_level_order_by(sql), sql=sql)
+def uncut_rows(path: Path, sql: str) -> Iterable[tuple]:
+    """DuckDB's answer to ``sql`` without its final ``LIMIT`` and ``OFFSET``, a batch at a time."""
+    import duckdb
+
+    whole = re.sub(r"(?i)\s+limit\s+\d+(\s+offset\s+\d+)?\s*;?\s*$", "", sql)
+    with duckdb.connect() as con:
+        con.execute("SET default_null_order='nulls_first_on_asc_last_on_desc'")
+        con.execute("CREATE VIEW hits AS SELECT * FROM read_parquet('{}')".format(str(path).replace("'", "''")))
+        cursor = con.execute(whole)
+        while batch := cursor.fetchmany(10_000):
+            yield from batch
+
+
+def check(rows: list[tuple], want: list[tuple], sql: str, uncut: Callable[[], Iterable[tuple]]) -> tuple[bool, str]:
+    """Whether ``rows`` answer ``sql`` as ``want`` does. Rows that differ in the tie group a ``LIMIT`` or ``OFFSET``
+    cut are right only if the answer without the cut (``uncut``) holds them."""
+    result = compare.compare_rows(rows, want, compare.has_top_level_order_by(sql), sql=sql)
+    if result.status != "tie-at-limit":
+        return result.ok, result.message
+    missing = list(rows)
+    for row in uncut():
+        for i, candidate in enumerate(missing):
+            if compare.row_equal(candidate, row):
+                del missing[i]
+                break
+        if not missing:
+            return True, result.message
+    return False, f"a row the whole answer does not hold: {missing[0]!r}"
 
 
 def queries(engine: str) -> dict[str, str]:

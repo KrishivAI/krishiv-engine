@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import contextlib
-import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -27,16 +27,19 @@ def split(rows: int, files: int) -> list[Path]:
         tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=out.parent))
         step, longer = divmod(rows, files)  # the first ``longer`` files hold one row more
         start = 0
-        for i in range(files):
-            length = step + (i < longer)
-            papq.write_table(table.slice(start, length), tmp / f"part-{i:05d}.parquet")
-            start += length
-        tmp.chmod(0o755)
         try:
-            tmp.rename(out)
-        except OSError:
-            if not out.is_dir():  # not another run's finished directory
-                raise
+            for i in range(files):
+                length = step + (i < longer)
+                papq.write_table(table.slice(start, length), tmp / f"part-{i:05d}.parquet")
+                start += length
+            tmp.chmod(0o755)
+            try:
+                tmp.rename(out)
+            except OSError:
+                if not out.is_dir():  # not another run's finished directory
+                    raise
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)  # already gone if it was renamed
     return sorted(out.glob("*.parquet"))
 
 
@@ -65,4 +68,4 @@ def remove(prefix: str) -> None:
 
 
 def prefix(engine: str, iteration: int) -> str:
-    return f"objects/{os.getpid()}/{engine}-{iteration}"
+    return f"objects/{io_tables.RUN}/{engine}-{iteration}"

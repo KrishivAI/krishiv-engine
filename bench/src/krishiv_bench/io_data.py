@@ -204,6 +204,14 @@ def neutral_summary(fmt: str, path: Path) -> list:
     return table_summary(fmt, table)
 
 
+def source_summary(rows: int, fmt: str) -> list:
+    """The answer of ``fmt``'s case, from the Parquet source (``text`` holds its ``note`` column)."""
+    source = input_path(rows, "parquet")
+    if fmt != "text":
+        return neutral_summary("parquet", source)
+    return table_summary("text", pa.table({"value": papq.read_table(source, columns=["note"])["note"]}))
+
+
 def table_summary(fmt: str, table: pa.Table) -> list:
     con = duckdb.connect()
     con.register("t", table)

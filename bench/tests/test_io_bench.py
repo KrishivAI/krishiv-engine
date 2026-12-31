@@ -26,8 +26,7 @@ def test_table_is_deterministic_and_typed():
 @pytest.mark.parametrize("fmt", [f for f in io_data.FORMATS if f != "vortex"])
 def test_every_neutral_input_reads_back_as_the_source(fmt):
     io_data.generate(200, [fmt])
-    source = "text" if fmt == "text" else "parquet"
-    expected = io_data.neutral_summary(source, io_data.input_path(200, source))
+    expected = io_data.source_summary(200, fmt)
     assert io_data.neutral_summary(fmt, io_data.input_path(200, fmt)) == expected
 
 
@@ -183,3 +182,64 @@ def test_arrow_rows_keep_equal_names_and_drop_the_zone():
 def test_object_storage_needs_no_catalog():
     assert not [key for key, _ in io_tables.KRISHIV_STORAGE_CONF if key.startswith("krishiv.catalog.")]
     assert set(io_tables.KRISHIV_STORAGE_CONF) <= set(io_tables.KRISHIV_ICEBERG_CONF)
+
+
+def test_a_cut_text_input_is_wrong():
+    io_data.generate(200, ["parquet"])
+    path = io_data.input_path(200, "text")
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:150]))
+    assert io_data.neutral_summary("text", path) != io_data.source_summary(200, "text")
+
+
+def test_a_row_at_the_limit_must_be_in_the_whole_answer(tmp_path):
+    hits = tmp_path / "hits.parquet"
+    papq.write_table(pa.table({"k": [1, 2, 3, 3], "v": [1, 1, 1, 2]}), hits)
+    sql = "SELECT k, v FROM hits ORDER BY k LIMIT 3;"
+    want = [(1, 1), (2, 1), (3, 1)]
+
+    def whole():
+        return io_clickbench.uncut_rows(hits, sql)
+
+    assert io_clickbench.check([(1, 1), (2, 1), (3, 2)], want, sql, whole)[0]  # the other row of the tie
+    ok, why = io_clickbench.check([(1, 1), (2, 1), (3, 9)], want, sql, whole)
+    assert not ok
+    assert "(3, 9)" in why
+
+
+def test_no_warm_scan_after_a_failed_cold_one(monkeypatch):
+    io_data.generate(20, ["parquet"])
+    monkeypatch.setattr(io_objects, "upload", lambda parts, prefix: None)
+    monkeypatch.setattr(io_objects, "remove", lambda prefix: None)
+    driver = io_bench.make_driver("duckdb")
+    calls = []
+
+    def scan(path):
+        calls.append(path)
+        raise OSError("no store")
+
+    monkeypatch.setattr(driver, "load_objects", lambda: None)
+    monkeypatch.setattr(driver, "scan_objects", scan)
+    driver.engine.begin_measure, driver.engine.end_measure = lambda: None, lambda: io_bench.Measure(0, 0)
+    cases = io_bench.run_object_cases([driver], 20, 2, 1)
+    assert [c["status"] for c in cases] == ["failed", "failed"]
+    assert len(calls) == 1
+
+
+def test_a_failed_split_leaves_no_partial_directory(monkeypatch):
+    out = io_data.generate(20, ["parquet"])
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(papq, "write_table", broken)
+    with pytest.raises(OSError, match="disk full"):
+        io_objects.split(20, 2)
+    assert not list(out.glob(".tmp-*"))
+
+
+def test_the_report_names_the_clickbench_rows():
+    case = {"format": "clickbench", "op": "q01", "engine": "e", "status": "ok"}
+    assert io_bench.markdown([case], 1_000_000, 5000).startswith("# ClickBench on Iceberg, 5000 rows")
+    both = io_bench.markdown([case, case | {"format": "csv"}], 100, 5000)
+    assert both.startswith("# File formats, 100 rows")
+    assert "ran on 5000 rows" in both

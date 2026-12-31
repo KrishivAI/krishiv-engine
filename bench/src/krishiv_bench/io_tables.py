@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ STEPS = ("write", "append", "delete", "scan", "merge", "compaction")
 
 # The Iceberg REST catalog of docker-compose.io-iceberg.yml, as this host and as the Spark container reach it. Its
 # warehouse is on the compose MinIO; the credentials are the compose file's development ones.
+# In every table, namespace and object prefix of this run: the catalog keeps them, and a process id comes again.
+RUN = uuid.uuid4().hex[:12]
 CATALOG = "lake"
 NAMESPACE = f"{CATALOG}.io_bench"
 BUCKET = "krishiv-io-bench"

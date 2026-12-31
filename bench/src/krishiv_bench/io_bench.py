@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import shutil
@@ -51,6 +52,12 @@ class Driver:
         self.engine.setup(Dataset("io-bench", 0, root, []))
         self.out = data_root() / "tmp" / f"io-bench-{os.getpid()}" / self.name
         self.out.mkdir(parents=True, exist_ok=True)
+
+    def load(self, fmt: str) -> None:
+        """What ``fmt`` needs before its scan or write, outside the measured time."""
+
+    def load_objects(self) -> None:
+        """What a scan on object storage needs, outside the measured time."""
 
     def scan(self, fmt: str, path: str) -> list:
         raise NotImplementedError
@@ -184,7 +191,7 @@ class DuckDBDriver(Driver):
     }
     _COLUMNS = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
 
-    def _load(self, fmt: str) -> None:
+    def load(self, fmt: str) -> None:
         if fmt not in self._READ:
             raise Unsupported
         if fmt == "vortex":
@@ -192,12 +199,11 @@ class DuckDBDriver(Driver):
             self.engine.con.execute("LOAD vortex")
 
     def scan(self, fmt: str, path: str) -> list:
-        self._load(fmt)
         src = self._READ[fmt].format(p=_quoted(path), cols=self._COLUMNS)
         select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs(fmt))
         return io_data.normalise(self.engine.con.execute(f"SELECT {select} FROM {src}").fetchone())
 
-    def scan_objects(self, path: str) -> list:
+    def load_objects(self) -> None:
         con = self.engine.con
         con.execute("INSTALL httpfs")
         con.execute("LOAD httpfs")
@@ -205,12 +211,14 @@ class DuckDBDriver(Driver):
             "CREATE OR REPLACE SECRET io_bench (TYPE s3, KEY_ID {}, SECRET {}, ENDPOINT {}, URL_STYLE 'path', "
             "USE_SSL false)".format(*(_quoted(io_tables.MINIO[k]) for k in ("access_key", "secret_key", "endpoint")))
         )
+
+    def scan_objects(self, path: str) -> list:
+        con = self.engine.con
         select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs("parquet"))
         src = f"read_parquet({_quoted(path + '/*.parquet')})"
         return io_data.normalise(con.execute(f"SELECT {select} FROM {src}").fetchone())
 
     def write(self, fmt: str, source: str, target: str) -> None:
-        self._load(fmt)
         options = "FORMAT csv, HEADER true" if fmt == "csv" else f"FORMAT {fmt}"
         self.engine.con.execute(f"COPY (FROM read_parquet({_quoted(source)})) TO {_quoted(target)} ({options})")
 
@@ -319,6 +327,7 @@ def run_once(driver: Driver, rows: int, fmt: str, op: str, expected: list) -> di
     else:
         path = driver.source(io_data.input_path(rows, "parquet"))
         target, host = driver.target(fmt)
+    driver.load(fmt)
     driver.engine.begin_measure()
     t0 = time.perf_counter()
     try:
@@ -379,13 +388,8 @@ def run_cases(
     drivers: list[Driver], rows: int, formats: list[str], ops: list[str], iterations: int, warmup: int = 0
 ) -> list[dict[str, Any]]:
     out = []
-    source = io_data.input_path(rows, "parquet")
     for fmt in formats:
-        expected = (
-            io_data.neutral_summary("text", io_data.input_path(rows, "text"))
-            if fmt == "text"
-            else io_data.neutral_summary("parquet", source)
-        )
+        expected = io_data.source_summary(rows, fmt)
         for op in ops:
             samples: dict[str, list[dict]] = {d.name: [] for d in drivers}
             for i in range(warmup + iterations):
@@ -425,7 +429,7 @@ def run_table_cases(
                 if table == "delta":
                     target, _ = driver.target(f"{table}-{i}")
                 else:
-                    target = f"{io_tables.NAMESPACE}.{driver.name.replace('-', '_')}_{os.getpid()}_{i}"
+                    target = f"{io_tables.NAMESPACE}.{driver.name.replace('-', '_')}_{io_tables.RUN}_{i}"
                 life = io_tables.lifecycle(driver, table, driver.source(source), target, want)
                 for step, sample in life.items():
                     samples[driver.name][step].append(sample)
@@ -465,8 +469,16 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
             prefix = io_objects.prefix(driver.name, i)
             try:
                 io_objects.upload(parts, prefix)
+                failed: dict[str, Any] | None = None
+                try:
+                    driver.load_objects()
+                except Exception as e:
+                    failed = _failed(e)
                 for step in io_objects.STEPS:
                     try:
+                        if failed:  # a warm scan needs a cold one that read the objects
+                            samples[driver.name][step].append(failed)
+                            continue
                         answer, sample = _timed(driver, lambda d=driver, p=prefix: d.scan_objects(d.object_path(p)))
                         status = "ok" if answer == want else "wrong"
                         sample |= {"status": status, "answer": answer, "bytes": size}
@@ -474,6 +486,7 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
                         sample = {"status": "unsupported"}
                     except Exception as e:  # an engine's error is a result of the case
                         sample = _failed(e)
+                        failed = {"status": "failed", "error": f"not run: {step} failed"}
                     samples[driver.name][step].append(sample)
             finally:
                 io_objects.remove(prefix)
@@ -491,14 +504,15 @@ def run_clickbench_cases(
 ) -> list[dict]:
     """The 43 queries over each Spark engine's own Iceberg table; the other engines are not run."""
     path = io_clickbench.prepare(source, rows)
-    want = io_clickbench.reference(path, io_clickbench.queries("duckdb"))
+    reference_sql = io_clickbench.queries("duckdb")
+    want = io_clickbench.reference(path, reference_sql)
     out = []
     for driver in drivers:
         if not isinstance(driver, SparkDriver):
             continue
         sql = io_clickbench.queries(driver.name)
         spark = driver.engine.spark
-        namespace = f"clickbench_{driver.name.replace('-', '_')}_{os.getpid()}"
+        namespace = f"clickbench_{driver.name.replace('-', '_')}_{io_tables.RUN}"
         loaded = None
         try:
             _, sample = _timed(driver, lambda s=spark, d=driver, n=namespace: io_clickbench.load(s, d.source(path), n))
@@ -514,7 +528,8 @@ def run_clickbench_cases(
                 frame = spark.sql(text.rstrip().rstrip(";"))
                 for i in range(warmup + iterations):
                     table, sample = _timed(driver, frame.toArrow)
-                    ok, why = io_clickbench.check(io_clickbench.arrow_rows(table), want[q], text)
+                    whole = functools.partial(io_clickbench.uncut_rows, path, reference_sql[q])
+                    ok, why = io_clickbench.check(io_clickbench.arrow_rows(table), want[q], text, whole)
                     if not ok:
                         samples = [{"status": "wrong", "answer": why}]
                         break
@@ -528,12 +543,20 @@ def run_clickbench_cases(
     return out
 
 
-def markdown(cases: list[dict[str, Any]], rows: int) -> str:
+def markdown(cases: list[dict[str, Any]], rows: int, clickbench_rows: int = 0) -> str:
     def cell(value, scale=1.0, digits=2) -> str:
         return "-" if value is None else f"{value / scale:.{digits}f}"
 
+    title = f"# File formats, {rows} rows"
+    subtitle = []
+    if any(c["format"] == "clickbench" for c in cases):
+        if all(c["format"] == "clickbench" for c in cases):
+            title = f"# ClickBench on Iceberg, {clickbench_rows} rows"
+        else:
+            subtitle = ["", f"The `clickbench` cases ran on {clickbench_rows} rows."]
     lines = [
-        f"# File formats, {rows} rows",
+        title,
+        *subtitle,
         "",
         "| format | op | engine | status | s | rows/s | MB/s | CPU s | peak MB |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -629,6 +652,7 @@ def main(argv: list[str] | None = None) -> None:
         load = f.read().strip()
     record = {
         "rows": a.rows,
+        "clickbench_rows": a.clickbench_rows,
         "iterations": a.iterations,
         "warmup": a.warmup,
         "loadavg": load,
@@ -636,7 +660,7 @@ def main(argv: list[str] | None = None) -> None:
         "cases": cases,
     }
     Path(f"{stem}.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
-    Path(f"{stem}.md").write_text(markdown(cases, a.rows))
+    Path(f"{stem}.md").write_text(markdown(cases, a.rows, a.clickbench_rows))
     print(f"report: {stem}.md")
     if any(c["status"] == "wrong" for c in cases):
         raise SystemExit("wrong results: see the report")
