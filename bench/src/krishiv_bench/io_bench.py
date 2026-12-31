@@ -42,7 +42,15 @@ NOT_MEASURED = "Hudi (its connector is not merged), Paimon and Lance (no connect
 
 
 def check_owns(container: str, remote: str) -> None:
-    """A ``RuntimeError`` unless ``container`` serves the port of ``remote``, which the probes and the kill act on."""
+    """A ``RuntimeError`` unless ``container`` is on this host and serves the port of ``remote``, which the probes and
+    the kill act on."""
+    daemon = None if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST")  # the context overrides
+    if not daemon:
+        inspect = ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+        daemon = subprocess.run(inspect, check=True, capture_output=True, text=True).stdout.strip()
+    # A port of another host's daemon says nothing about what listens here.
+    if not daemon.startswith(("unix://", "npipe://")):
+        raise RuntimeError(f"the Docker daemon at {daemon} is not known to be on this host")
     command = ["docker", "port", container, "15002/tcp"]
     published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
     server = urlsplit(remote)
@@ -313,11 +321,15 @@ class PolarsDriver(Driver):
         import polars as pl
 
         day = pl.col("day").cast(pl.String)
-        key = pl.col("id").cast(pl.Int64) % 1009 + 1
+        key = pl.col("id").cast(pl.Int64) + 1
         cents = (pl.col("amount") * 100).round().cast(pl.Int64)
         day_number = day.str.replace_all("-", "").cast(pl.Int64) % 1000000
-        note_number = pl.col("note").str.extract(r"([0-9]+)$", 1).cast(pl.Int64) % 1000003
+        note_number = pl.col("note").str.extract(r"([0-9]+)$", 1).cast(pl.Int64)
         category_number = pl.col("category").str.slice(1).cast(pl.Int64)
+
+        def placed(value):
+            return (key * (value + 1)) % io_data.PRIME
+
         row = (
             frame.select(
                 pl.len().alias("rows"),
@@ -327,10 +339,10 @@ class PolarsDriver(Driver):
                 (pl.col("id").cast(pl.Int64) * pl.col("qty").cast(pl.Int64)).sum().alias("id_qtys"),
                 # SQL's sum of no values is NULL; Polars gives 0.
                 pl.when(pl.col("amount").count() > 0).then(cents.sum()).alias("cents"),
-                pl.when(pl.col("amount").count() > 0).then((key * cents).sum()).alias("key_cents"),
-                (key * day_number).sum().alias("key_days"),
-                (key * note_number).sum().alias("key_notes"),
-                (key * category_number).sum().alias("key_categories"),
+                pl.when(pl.col("amount").count() > 0).then(placed(cents).sum()).alias("key_cents"),
+                placed(day_number).sum().alias("key_days"),
+                placed(note_number).sum().alias("key_notes"),
+                placed(category_number).sum().alias("key_categories"),
                 pl.col("category").n_unique().alias("categories"),
                 pl.col("note").str.len_chars().sum().alias("chars"),
                 *(
@@ -728,7 +740,7 @@ def main(argv: list[str] | None = None) -> None:
         if a.clickbench_rows:
             try:
                 io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
-            except ValueError as e:  # too few rows: the command is wrong
+            except io_clickbench.TooFewRows as e:  # the command is wrong
                 ap.error(str(e))
             except Exception as e:  # the ClickBench setup tries again and reports it; the other cases run
                 print(f"no ClickBench input: {_failed(e)['error']}", file=sys.stderr, flush=True)

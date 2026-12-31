@@ -50,7 +50,7 @@ class Chain:
     @property
     def lastProgress(self):
         # A batch that ends while the producer stops is in the progress only afterwards.
-        return {"sources": [{"endOffset": "2" if self.spark.stops else "1"}]}
+        return {"sources": [{"endOffset": "2" if self.spark.ended else "1"}]}
 
     def exceptAll(self, other):
         return SimpleNamespace(count=lambda: self.spark.changed)
@@ -80,11 +80,13 @@ class Chain:
             if name == "start":
                 self.spark.running += 1
                 self.spark.started += 1
+                self.spark.ended = False
             if name == "awaitTermination":
                 assert args, "a wait without a limit"
             if name in ("stop", "awaitTermination"):
                 self.spark.running = max(0, self.spark.running - 1)
                 self.spark.stops += 1
+                self.spark.ended = True
             if name == "awaitTermination":
                 return self.spark.ends
             return self
@@ -119,6 +121,7 @@ class FakeSpark(Chain):
         self.missing, self.bound = missing, 0
         self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
+        self.ended = False
         super().__init__(self)
 
     def answer(self, sql, source, unique):
@@ -133,7 +136,7 @@ class FakeSpark(Chain):
 
     def records(self, source):
         if source == "produced":
-            return self.bound - self.missing
+            return min(self.bound, self.rows) - self.missing
         if source == "altered":
             return self.altered
         if source == "topic":
@@ -202,7 +205,22 @@ def test_a_producer_that_stalls_after_its_first_batch_is_not_a_delay(servers, mo
     read = iter(offsets)
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
-    assert connect_bench.kafka_case(driver(), "delay", 20, 10, 2.0, "s")["status"] == status
+    fake = driver(spark=FakeSpark(rows=30))
+    assert connect_bench.kafka_case(fake, "delay", 30, 10, 2.0, "s")["status"] == status
+
+
+def test_a_delay_of_a_short_window_still_needs_rows(servers, monkeypatch):
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: rate)
+    assert connect_bench.kafka_case(driver(), "delay", 20, 10, 0.01, "s")["status"] == "wrong"
+
+
+@pytest.mark.parametrize(("rows", "status"), [(20, "wrong"), (30, "ok")])
+def test_rows_sent_before_the_kill_are_looked_for_after_offsets_fall_back(servers, monkeypatch, rows, status):
+    read = iter((1, 3, 2))  # at the first output, before the kill, after the restart
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    fake = driver(spark=FakeSpark(rows=rows))
+    assert connect_bench.kafka_case(fake, "recovery", rows, 10, 0.01, "s")["status"] == status
 
 
 @pytest.mark.parametrize(
@@ -310,6 +328,8 @@ def test_an_error_is_a_result_of_the_case(monkeypatch):
 
 
 def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
     calls = []
 
     def run(cmd, **_):

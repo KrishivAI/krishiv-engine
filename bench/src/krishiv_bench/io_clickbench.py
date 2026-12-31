@@ -21,16 +21,20 @@ def default_source() -> Path:
     return data_root() / "clickbench" / "hits.parquet"
 
 
+class TooFewRows(ValueError):
+    """The source holds fewer rows than were asked for. A file that cannot be read may be a ``ValueError`` too."""
+
+
 def prepare(source: Path, rows: int) -> Path:
     """The first ``rows`` rows of ``source`` with types Iceberg holds: text as strings (the file has binary) and
     ``EventDate`` (unsigned days since 1970) as ``INT``, which the queries compare with day numbers. Written once for
-    each source file and row count. A source with fewer rows is a ``ValueError``."""
+    each source file and row count. A source with fewer rows is ``TooFewRows``."""
     import duckdb
     import pyarrow.parquet as papq
 
     have = papq.ParquetFile(source).metadata.num_rows
     if have < rows:
-        raise ValueError(f"{source} has {have} rows, fewer than the {rows} asked for")
+        raise TooFewRows(f"{source} has {have} rows, fewer than the {rows} asked for")
     stat = source.stat()
     key = hashlib.sha256(
         f"{source.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}\0{stat.st_ino}\0{stat.st_ctime_ns}".encode()

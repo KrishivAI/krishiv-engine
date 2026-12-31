@@ -35,6 +35,8 @@ COLUMNS = ("id", "category", "amount", "qty", "day", "note")
 # ``note`` is one of these and the row's id.
 WORDS = ("alpha", "beta, gamma", 'say "hi"', "<tag> & more", "delta", "ünï")
 
+PRIME = 1_000_000_007
+
 # One row, computed by each engine over what it read. Integers only (money in cents), so equality is exact.
 SUMMARY_SQL = (
     "count(*)",
@@ -45,12 +47,18 @@ SUMMARY_SQL = (
     # Which row holds which quantity: the total alone is the same after an update of the wrong rows.
     "sum(cast(id AS BIGINT) * cast(qty AS BIGINT))",
     "sum(cast(round(amount * 100) AS BIGINT))",
-    # Which row holds which amount, day, note and category. Both factors are cut so that the sums stay below 2^63
-    # for some billions of rows: Spark fails and Polars wraps where DuckDB takes a wider integer.
-    "sum((cast(id AS BIGINT) % 1009 + 1) * cast(round(amount * 100) AS BIGINT))",
-    "sum((cast(id AS BIGINT) % 1009 + 1) * (cast(replace(cast(day AS STRING), '-', '') AS BIGINT) % 1000000))",
-    "sum((cast(id AS BIGINT) % 1009 + 1) * (cast(nullif(regexp_extract(note, '[0-9]+$', 0), '') AS BIGINT) % 1000003))",
-    "sum((cast(id AS BIGINT) % 1009 + 1) * cast(substr(category, 2) AS BIGINT))",
+    # Which row holds which amount, day, note and category: (id + 1) * (value + 1) modulo a prime above every id and
+    # value here. Two rows that exchange different values, or a value and a NULL, change the sum. The product stays
+    # below 2^63 for ids and values below 10^9, and so does the sum of the residues.
+    *(
+        f"sum(((cast(id AS BIGINT) + 1) * ({value} + 1)) % {PRIME})"
+        for value in (
+            "cast(round(amount * 100) AS BIGINT)",
+            "(cast(replace(cast(day AS STRING), '-', '') AS BIGINT) % 1000000)",
+            "cast(nullif(regexp_extract(note, '[0-9]+$', 0), '') AS BIGINT)",
+            "cast(substr(category, 2) AS BIGINT)",
+        )
+    ),
     "count(DISTINCT category)",
     "sum(length(note))",
     # The content of the strings, and which row holds it: counts and lengths stay when characters are replaced.
@@ -71,6 +79,11 @@ TEXT_SUMMARY_SQL = (
     "min(value)",
     "max(value)",
     *(f"count(CASE WHEN value LIKE '{w} %' THEN 1 END)" for w in WORDS),
+    # Which word each number follows: two lines that exchange their numbers keep every total above.
+    *(
+        f"sum(CASE WHEN value LIKE '{w} %' THEN cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT) END)"
+        for w in WORDS
+    ),
 )
 
 

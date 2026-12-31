@@ -400,7 +400,24 @@ def test_a_containers_spark_writes_to_a_directory_of_this_run(monkeypatch):
     assert [c[3:5] for c in commands] == [["rm", "-rf"]] * 2
 
 
+@pytest.mark.parametrize(
+    "env",
+    [{"DOCKER_HOST": "tcp://10.0.0.2:2376"}, {"DOCKER_HOST": "ssh://bench@host"}, {"DOCKER_CONTEXT": "remote"}],
+)
+def test_a_container_of_another_host_is_refused(monkeypatch, env):
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    found = SimpleNamespace(stdout="tcp://10.0.0.2:2376\n")  # what the context inspect says
+    monkeypatch.setattr(io_bench.subprocess, "run", lambda *a, **k: found)
+    with pytest.raises(RuntimeError, match="not known to be on this host"):
+        io_bench.check_owns("spark", "sc://127.0.0.1:15002")
+
+
 def test_a_port_that_the_container_does_not_publish_is_refused_before_the_start(monkeypatch):
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
     published = SimpleNamespace(stdout="0.0.0.0:15002\n")
     monkeypatch.setattr(io_bench.subprocess, "run", lambda *a, **k: published)
     monkeypatch.setenv("SPARK_CONNECT_PORT", "15999")
@@ -427,6 +444,23 @@ def test_a_lost_line_and_a_second_copy_of_another_change_the_text_summary():
     twice = ["alpha 11", "alpha 11", "alpha 11"]
     want, got = (io_data.table_summary("text", pa.table({"value": v})) for v in (lines, twice))
     assert want != got
+
+
+def test_two_lines_that_exchange_their_numbers_change_the_text_summary():
+    lines = ["alpha 10", "delta 11", "alpha 5", "delta 20"]
+    swapped = ["alpha 11", "delta 10", "alpha 5", "delta 20"]
+    want, got = (io_data.table_summary("text", pa.table({"value": v})) for v in (lines, swapped))
+    assert want != got
+
+
+def test_a_null_that_moves_to_an_id_1009_later_changes_the_summary():
+    table = io_data.make_table(1100)
+    amounts = table["amount"].to_pylist()
+    assert amounts[0] is None
+    assert amounts[1009] is not None
+    amounts[0], amounts[1009] = amounts[1009], None
+    changed = table.set_column(2, "amount", pa.array(amounts, pa.float64()))
+    assert io_data.table_summary("parquet", changed) != io_data.table_summary("parquet", table)
 
 
 def test_two_drivers_of_one_process_have_their_own_directories(monkeypatch):
@@ -811,6 +845,22 @@ def test_a_summary_sees_values_that_changed_rows(column):
     values[i], values[j] = values[j], values[i]
     changed = table.set_column(table.schema.get_field_index(column), column, pa.array(values, table[column].type))
     assert io_data.table_summary("parquet", changed) != io_data.table_summary("parquet", table)
+
+
+def test_a_clickbench_file_pyarrow_cannot_read_does_not_end_the_run(monkeypatch, tmp_path, capsys):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+    hits.write_bytes(b"PAR1 truncated")
+    driver = SimpleNamespace(
+        name="spark-connect", engine=SimpleNamespace(spark=spark, version=lambda: "4", config=dict)
+    )
+    driver.setup, driver.teardown = lambda root: None, lambda: None
+    monkeypatch.setattr(io_bench, "make_driver", lambda _: driver)
+    monkeypatch.setattr(io_bench, "SparkDriver", SimpleNamespace)
+    monkeypatch.setattr(io_tables, "make_bucket", lambda: None)
+    args = ["--engines", "spark-connect", "--formats", "", "--rows", "20", "--clickbench-rows", "2"]
+    with pytest.raises(SystemExit, match="wrong or failed cases"):
+        io_bench.main([*args, "--clickbench", str(hits)])
+    assert "no ClickBench input: " in capsys.readouterr().err
 
 
 def test_a_clickbench_conversion_error_does_not_end_the_run(monkeypatch, tmp_path, capsys):

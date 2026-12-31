@@ -307,8 +307,9 @@ def stream_case(
     first = produced(queries[0], rate)
     time.sleep(seconds)
     check_running(queries)
-    resumed = True
+    resumed, acked = True, 0
     if op == "recovery":
+        acked = produced(queries[0], rate)  # a checkpoint that lost offsets must not hide the rows it had sent
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
@@ -338,8 +339,9 @@ def stream_case(
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
     # A producer that stalls stays active: the delay is of a stream only when rows came for half the window at least.
-    ok = ok and (op != "delay" or completed - first >= int(seconds) // 2 * rate)
-    ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
+    ok = ok and (op != "delay" or completed - first >= max(1, int(seconds) // 2) * rate)
+    ids = max(acked, completed)
+    ok = ok and completed > 0 and sent.where(f"id < {ids}").select("id").distinct().count() == ids
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
         extra |= delays(spark, sink)
