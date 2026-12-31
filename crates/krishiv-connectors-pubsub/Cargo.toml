@@ -43,4 +43,5 @@ tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 tonic = { workspace = true, features = ["router", "server"] }

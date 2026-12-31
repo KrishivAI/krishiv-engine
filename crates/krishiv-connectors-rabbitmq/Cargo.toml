@@ -38,4 +38,5 @@ tracing.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 object_store.workspace = true

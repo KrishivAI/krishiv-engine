@@ -14,3 +14,6 @@ workspace = true
 [dependencies]
 aws-lc-rs.workspace = true
 krishiv-common = { path = "../krishiv-common" }
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
