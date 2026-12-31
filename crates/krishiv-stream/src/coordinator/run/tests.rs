@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
     TaskId, WatermarkId,
@@ -202,6 +203,8 @@ struct FakeIo {
     late: Mutex<Vec<(u32, u64)>>,
     /// The hot and wide keys every ack reports.
     key_load: Mutex<Vec<crate::key_load::KeyLoad>>,
+    /// The state every task but the downstream ones reports.
+    state: Mutex<Vec<StateSnapshot>>,
     /// The future rows every ack reports.
     future: Mutex<Vec<(WatermarkId, u64)>>,
     /// Every `future_rows` call: the epoch, its rows and the totals.
@@ -347,6 +350,7 @@ impl FakeIo {
             prepared: AtomicUsize::new(0),
             late: Mutex::new(Vec::new()),
             key_load: Mutex::new(Vec::new()),
+            state: Mutex::new(Vec::new()),
             future: Mutex::new(Vec::new()),
             future_calls: Mutex::new(Vec::new()),
             bad: AtomicU64::new(0),
@@ -388,6 +392,7 @@ impl CoordinatorIo for FakeIo {
                     generation: self.generation.load(Ordering::SeqCst),
                     late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
                     key_load: self.key_load.lock().map(|l| l.clone()).unwrap_or_default(),
+                    state: self.state.lock().map(|l| l.clone()).unwrap_or_default(),
                     future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
                     bad_records: self.bad.load(Ordering::SeqCst),
                     source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),

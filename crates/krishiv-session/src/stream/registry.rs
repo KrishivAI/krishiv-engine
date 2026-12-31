@@ -234,6 +234,12 @@ impl Launch {
         }
     }
 
+    /// The state takes about `bytes` of storage at the newest checkpoint.
+    pub(super) fn state_size(&self, bytes: u64) {
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.update_row(|row| row.state_size_bytes = Some(bytes));
+    }
+
     /// Marks the current thread as working for this query until the guard is dropped, so waits
     /// for the query on it are refused instead of never ending (`foreach_batch`,
     /// `foreach`).

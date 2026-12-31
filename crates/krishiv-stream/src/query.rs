@@ -24,6 +24,7 @@ use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
+use crate::coordinator::state_size::state_size_warn_bytes;
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
@@ -339,6 +340,7 @@ async fn run_generation(
         )
         .with_profile(profile.kind())
         .with_retention(retention(log, &settings).await?)
+        .with_state_size_warning(state_size_warn_bytes(&settings)?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;

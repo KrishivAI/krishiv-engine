@@ -267,6 +267,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through
   `CoordinatorIo::epoch_facts`. The totals live in the manifest (optional fields), so a restart keeps them and a replayed
   epoch counts once.
+- `coordinator/state_size.rs` (+ `state_size/tests.rs`; F15): `StateSizes`, held by `LoopCore`, adds up the
+  `StateSnapshot::stored_bytes` of each checkpoint's acks; no snapshot with a known size is no report, never 0. The
+  epoch-batched driver takes it once per epoch (`EpochRunner::take_state_size`), logs the warning of
+  `krishiv.stream.stateSize.warnBytes` and calls `DriverEnv::state_size`, before the epoch's progress; the continuous
+  profile has no driver and reports nothing. One warning per crossing: the next needs a size below half the limit
+  first, because compactions make the size go up and down. Overwritten and deleted rows count until compacted, a file
+  two instances share after a rescale counts in both, and files that only older checkpoints keep do not count.
 - `coordinator/data_time.rs` (+ `data_time/tests.rs`; FEB-2): every source change visible at the data time is in the
   committed output. The clock is read before the source is asked for its head; the time moves when a commit reaches that
   head, never back. A source whose `head` is `None` leaves it empty.

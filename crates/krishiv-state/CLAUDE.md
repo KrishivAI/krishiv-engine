@@ -14,7 +14,9 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
-  serde: the manifest's JSON form is krishiv-stream's).
+  serde: the manifest's JSON form is krishiv-stream's). `StateSnapshot::stored_bytes` is for reports only: no manifest
+  stores it, it is not under the checksum, and only SlateDB sets it (the files of its live manifest, each once, by
+  SlateDB's own estimate).
 - `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: Option<Restore>)`, the only
   restore path (`Restore` = the checkpoint's epoch and the snapshots it names; `None` for a new query);
   one handle holds every state of an operator over its key groups, told apart by their slots; `slots`

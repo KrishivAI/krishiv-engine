@@ -35,6 +35,7 @@ use krishiv_types::stream::{EpochId, SourceId};
 pub use super::cut::OperatorNoData;
 use super::io::Offsets;
 use super::run::{CutBound, EpochBatchedLoop, EpochOutcome, EpochRows};
+use super::state_size::StateSize;
 use crate::trigger::{Profile, TriggeredKind, spark_time};
 
 /// Spark's `ProcessingTimeExecutor.nextBatchTime`: the next multiple of `interval_ms` after `now_ms`
@@ -97,6 +98,10 @@ pub trait DriverEnv: Send + Sync {
 
     /// One progress fact (S4 §7).
     fn progress(&self, progress: Progress);
+
+    /// The query's state takes about `bytes` of storage at the checkpoint of the epoch that just ran.
+    /// Comes before that epoch's [`Self::progress`], and not at all when the size is not known.
+    fn state_size(&self, _bytes: u64) {}
 
     /// An epoch-batched tick starts: what the sources hold from here on, this tick sees.
     fn tick(&self) {}
@@ -242,6 +247,11 @@ pub trait EpochRunner {
     /// [`EpochBatchedLoop::last_rows`].
     fn last_rows(&self) -> EpochRows;
 
+    /// [`EpochBatchedLoop::take_state_size`].
+    fn take_state_size(&mut self) -> Option<StateSize> {
+        None
+    }
+
     /// [`EpochBatchedLoop::idle`].
     fn idle<'a>(
         &'a mut self,
@@ -295,6 +305,10 @@ impl EpochRunner for EpochBatchedLoop<'_> {
 
     fn last_rows(&self) -> EpochRows {
         EpochBatchedLoop::last_rows(self)
+    }
+
+    fn take_state_size(&mut self) -> Option<StateSize> {
+        EpochBatchedLoop::take_state_size(self)
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -413,6 +427,12 @@ async fn one_epoch(
         .run_epoch(started_ms.saturating_mul(1000), &operators)
         .await?;
     if let EpochOutcome::Ran(epoch) = outcome {
+        if let Some(size) = runner.take_state_size() {
+            if let Some(warning) = &size.warning {
+                env.warn(warning);
+            }
+            env.state_size(size.bytes);
+        }
         env.progress(Progress::Epoch {
             epoch,
             rows: runner.last_rows(),

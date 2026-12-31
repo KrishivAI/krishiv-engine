@@ -21,6 +21,7 @@ use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
 use super::retention::{Checkpoint, Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
+use super::state_size::StateSizes;
 use super::store::{CheckpointStore, CreateOutcome, PutOutcome};
 use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
@@ -154,6 +155,8 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) bad_records: RowTally<()>,
     /// The gaps of sources that go on after lost records.
     pub(crate) source_loss: LossTally,
+    /// How much storage the state takes, per checkpoint.
+    pub(crate) state_sizes: StateSizes,
     /// Through which time the sources are in the output.
     pub(crate) data_time: DataTime,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
@@ -206,6 +209,7 @@ impl<'a> LoopCore<'a> {
             future_rows: RowTally::default(),
             bad_records: RowTally::default(),
             source_loss: LossTally::default(),
+            state_sizes: StateSizes::default(),
             data_time,
             cancelled: false,
             stopping: false,
@@ -564,6 +568,7 @@ impl<'a> LoopCore<'a> {
             key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
         };
         io.epoch_facts(epoch, &facts);
+        self.state_sizes.note(acks.iter().flat_map(|a| &a.state));
         let manifest = self
             .io
             .writer()

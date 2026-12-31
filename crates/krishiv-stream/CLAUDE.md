@@ -68,7 +68,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
-  a source is told, `sweep.rs` the state sweeper
+  a source is told, `sweep.rs` the state sweeper, `state_size.rs` the size of the state and its warning
 - `watermark.rs` Spark's `WatermarkTracker`
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks

@@ -87,6 +87,10 @@ pub struct StateSnapshot {
     /// CRC32C of `epoch`, `backend`, `format_version` and `handle` ([`StateSnapshot::digest`]), so a
     /// flipped version reads as damage, never as a newer format (S6/S7 design D5).
     pub checksum: u32,
+    /// About how many bytes of storage the handle's state takes, for reports only: `None` from a backend
+    /// that does not know it and for a snapshot read back from a manifest, which does not store it. Not
+    /// under the checksum.
+    pub stored_bytes: Option<u64>,
 }
 
 impl StateSnapshot {
@@ -108,7 +112,15 @@ impl StateSnapshot {
             format_version,
             handle: Arc::from(handle),
             checksum: Self::digest(epoch, backend, format_version, handle),
+            stored_bytes: None,
         }
+    }
+
+    /// The snapshot with [`Self::stored_bytes`] set.
+    #[must_use]
+    pub fn with_stored_bytes(mut self, bytes: u64) -> Self {
+        self.stored_bytes = Some(bytes);
+        self
     }
 
     /// CRC32C of `epoch` (little-endian), `backend`, a zero byte, `format_version` (little-endian) and

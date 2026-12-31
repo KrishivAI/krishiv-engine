@@ -18,7 +18,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.query_history` | one per ended statement, kept longer than `system.queries` ([below](#systemquery_history)) |
 | `system.usage` | what each statement used: CPU time, bytes, rows, files, spill and memory ([below](#systemusage)) |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
-| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. The state size (`state_size_bytes`) is about the storage the query's state takes at its newest checkpoint; it counts overwritten and deleted rows until they are compacted away, and it is NULL for a query without state, before the first checkpoint, in the continuous profile and for state kept in memory only. Experimental, as the other tables |
 | `system.operators` | one per operator of a query, with its metrics |
 | `system.catalogs` | the catalogs the caller may see |
 | `system.memory` | the memory pool and its reservations |

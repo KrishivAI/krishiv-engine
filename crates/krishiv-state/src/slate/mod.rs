@@ -29,7 +29,7 @@ mod simulation;
 mod store;
 mod verify;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -841,6 +841,19 @@ impl SlateDbHandle {
         capped_depth(self.depth, still_read)
     }
 
+    /// About how many bytes the files of the live manifest take, each file once however many ranges of it are read.
+    /// Overwritten and deleted rows count until a compaction drops them, and a file shared with another instance (a
+    /// clone's parent) counts whole.
+    fn stored_bytes(&self) -> u64 {
+        let manifest = self.db.manifest();
+        let mut seen = HashSet::new();
+        manifest
+            .all_sst_views()
+            .filter(|view| seen.insert(view.sst.id))
+            .map(|view| view.sst.estimate_size())
+            .fold(0, u64::saturating_add)
+    }
+
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
         if let Some(k) = keys.iter().find(|k| !in_groups(k.0, &self.groups)) {
             return Err(internal(format!(
@@ -942,7 +955,8 @@ impl SlateDbHandle {
             SLATEDB_BACKEND,
             SLATEDB_FORMAT_VERSION,
             &handle,
-        );
+        )
+        .with_stored_bytes(self.stored_bytes());
         self.stored = Some(snapshot.clone());
         Ok(snapshot)
     }
