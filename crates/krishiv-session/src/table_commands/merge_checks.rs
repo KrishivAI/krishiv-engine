@@ -43,10 +43,10 @@ use krishiv_exec::planner::{RowLevelOperation, RowLevelProblem, RowLevelTable};
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
-use super::merge::{ClauseAction, ClauseKind, MergeClause, Resolved};
+use super::merge::{ClauseAction, ClauseKind, MergeClause, MergeExpr, Resolved};
 use super::row_level::{Assignment, ConflictFilter, ident};
 use crate::dataframe::{DataFrame, JoinType};
-use crate::functions::{expr, expr_with};
+use crate::functions::expr;
 
 /// delta-spark's `usageReference` of `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`.
 pub(super) const USAGE_REFERENCE: &str =
@@ -127,7 +127,7 @@ impl Checks<'_> {
 
     /// A column an `INSERT` names twice, or an `UPDATE` sets twice, as the table raises it
     /// (else Spark's `DUPLICATE_ASSIGNMENTS`, or a refusal for an `INSERT`).
-    fn duplicate(&self, insert: bool, assignments: &[Assignment]) -> KrishivError {
+    fn duplicate(&self, insert: bool, assignments: &[Assignment<MergeExpr>]) -> KrishivError {
         if insert {
             return self
                 .table
@@ -179,10 +179,11 @@ impl Checks<'_> {
     /// The deterministic and subquery checks of a condition (`what`: delta-spark's name of it).
     fn condition(
         &self,
-        text: &str,
+        e: &MergeExpr,
         analysed: &krishiv_plan::Expr,
         what: &str,
     ) -> Result<(), KrishivError> {
+        let text = e.text();
         let refuse = |problem: RowLevelProblem<'_>, feature: &str| -> KrishivError {
             self.table
                 .error(RowLevelOperation::Merge, &problem)
@@ -202,7 +203,7 @@ impl Checks<'_> {
                 "MERGE INTO with a non-deterministic condition",
             ));
         }
-        if has_subquery(&expr_with(text, self.parser)?.expr) {
+        if has_subquery(&e.column(self.parser)?.expr) {
             return Err(refuse(
                 RowLevelProblem::Subquery {
                     what,
@@ -218,7 +219,7 @@ impl Checks<'_> {
     async fn analyse(
         &self,
         frame: &DataFrame,
-        texts: &[String],
+        texts: &[MergeExpr],
     ) -> Result<(Vec<krishiv_plan::Expr>, Vec<DataType>), KrishivError> {
         if texts.is_empty() {
             return Ok((Vec::new(), Vec::new()));
@@ -243,11 +244,11 @@ impl Checks<'_> {
     async fn analyse_plan(
         &self,
         frame: &DataFrame,
-        texts: &[String],
+        texts: &[MergeExpr],
     ) -> Result<Arc<crate::dataframe::Analysis>, KrishivError> {
         let columns = texts
             .iter()
-            .map(|t| expr_with(t, self.parser))
+            .map(|t| t.column(self.parser))
             .collect::<Result<Vec<_>, _>>()?;
         let probe = frame.select(columns);
         probe
@@ -262,10 +263,10 @@ impl Checks<'_> {
         &self,
         target: &DataFrame,
         source: &DataFrame,
-        on: &str,
+        on: &MergeExpr,
     ) -> Result<(DataFrame, ConflictFilter), KrishivError> {
         let both = target.join(source, expr("true")?, JoinType::Inner);
-        let analysis = self.analyse_plan(&both, &[on.to_owned()]).await?;
+        let analysis = self.analyse_plan(&both, std::slice::from_ref(on)).await?;
         let plan = analysis.analyzed.plan.root();
         if let krishiv_plan::PlanNode::Project { exprs, .. } = &plan.node
             && let Some(e) = exprs.first()
@@ -273,7 +274,7 @@ impl Checks<'_> {
             self.condition(on, e, "search condition")?;
         }
         Ok((
-            target.join(source, expr_with(on, self.parser)?, JoinType::Inner),
+            target.join(source, on.column(self.parser)?, JoinType::Inner),
             ConflictFilter::of(plan, self.columns),
         ))
     }
@@ -295,13 +296,13 @@ impl Checks<'_> {
                 ClauseKind::NotMatched => source,
                 ClauseKind::NotMatchedBySource => target,
             };
-            let mut values: Vec<Option<String>> = vec![None; self.evolved.len()];
+            let mut values: Vec<Option<MergeExpr>> = vec![None; self.evolved.len()];
             let mut defaults = vec![false; self.evolved.len()];
             // `*`: each target column from the source column of its name. Under schema evolution
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
             // (`INSERT`), and a source column the target lacks is one of `evolved`
             // (`ResolveDeltaMergeInto.scala:285-345`).
-            let star = || -> Result<Vec<Option<String>>, KrishivError> {
+            let star = || -> Result<Vec<Option<MergeExpr>>, KrishivError> {
                 self.evolved
                     .iter()
                     .map(|c| {
@@ -310,11 +311,9 @@ impl Checks<'_> {
                             .iter()
                             .find(|s| s.eq_ignore_ascii_case(&c.name))
                         {
-                            Some(name) => Ok(Some(format!(
-                                "{}.{}",
-                                ident(self.source_alias),
-                                ident(name)
-                            ))),
+                            Some(name) => Ok(Some(
+                                format!("{}.{}", ident(self.source_alias), ident(name)).into(),
+                            )),
                             None if self.evolve => Ok(None),
                             None => Err(self.no_column(&c.name)),
                         }
@@ -374,7 +373,7 @@ impl Checks<'_> {
                     (false, insert)
                 }
             };
-            let mut texts: Vec<String> = values.iter().flatten().cloned().collect();
+            let mut texts: Vec<MergeExpr> = values.iter().flatten().cloned().collect();
             if let Some(c) = &clause.condition {
                 texts.push(c.clone());
             }
@@ -434,21 +433,21 @@ impl Checks<'_> {
                     self.columns.iter().map(|c| c.name.as_str()).collect(),
                 )),
             };
-            let parse = |text: &str| -> Result<krishiv_plan::Expr, KrishivError> {
-                let e = Arc::new(expr_with(text, self.parser)?.expr);
+            let parse = |value: &MergeExpr| -> Result<krishiv_plan::Expr, KrishivError> {
+                let e = Arc::new(value.column(self.parser)?.expr);
                 Ok(match &side {
                     Some((alias, names)) => (*qualify(&e, alias, names)).clone(),
                     None => (*e).clone(),
                 })
             };
-            let cond = clause.condition.as_deref().map(parse).transpose()?;
+            let cond = clause.condition.as_ref().map(parse).transpose()?;
             let exprs = values
                 .iter()
-                .map(|v| v.as_deref().map(parse).transpose())
+                .map(|v| v.as_ref().map(parse).transpose())
                 .collect::<Result<_, _>>()?;
             out.push(Resolved {
                 kind: clause.kind,
-                condition: clause.condition.clone(),
+                condition: clause.condition.as_ref().map(|c| c.text().to_owned()),
                 cond,
                 delete,
                 insert,

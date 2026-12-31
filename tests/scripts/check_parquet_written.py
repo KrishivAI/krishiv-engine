@@ -39,6 +39,7 @@ WIDE = decimal.Context(prec=100)
 DUCKDB_UNREADABLE = {
     "lz4": "no reader for the Hadoop-framed LZ4 codec (Spark's lz4 writes it too)",
     "v2": "no DELTA_BYTE_ARRAY for fixed-length decimals (Spark's v2 writer without dictionary uses it too)",
+    "int96_v2": "no DELTA_BYTE_ARRAY for fixed-length decimals, as for v2",
     "nested_v2": "no DELTA_BYTE_ARRAY for fixed-length decimals (the decimal(38,10) list), as for v2",
 }
 
@@ -91,8 +92,10 @@ def page_index(path: Path) -> bool:
     import pyarrow.parquet as pq
 
     md = pq.ParquetFile(path).metadata
+    # INT96 has no defined order, so its columns have an offset index only.
     return all(
-        md.row_group(g).column(c).has_column_index and md.row_group(g).column(c).has_offset_index
+        md.row_group(g).column(c).has_column_index != (md.row_group(g).column(c).physical_type == "INT96")
+        and md.row_group(g).column(c).has_offset_index
         for g in range(md.num_row_groups)
         for c in range(md.num_columns)
     )
@@ -117,7 +120,7 @@ def bad_statistics(path: Path) -> tuple[list[str], int]:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    pf = pq.ParquetFile(path)
+    pf = pq.ParquetFile(path, coerce_int96_timestamp_unit="us")
     bad: list[str] = []
     checked = [0]
     for g in range(pf.metadata.num_row_groups):
@@ -160,7 +163,7 @@ def main() -> None:
     for path in sorted(written.glob("*.parquet")):
         variant = path.stem
         bad, compared = bad_statistics(path)
-        reads["pyarrow"][variant] = digest(pq.read_table(path)) | {
+        reads["pyarrow"][variant] = digest(pq.read_table(path, coerce_int96_timestamp_unit="us")) | {
             "page_index": page_index(path),
             "bad_statistics": bad,
             "statistics_compared": compared,

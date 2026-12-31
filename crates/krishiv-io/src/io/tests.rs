@@ -17,8 +17,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::directories::without_markers;
 use super::*;
 use crate::format::ReadAt;
+
+mod listing;
 
 struct Setup {
     sched: Arc<IoScheduler>,
@@ -1320,7 +1323,7 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
         let io = sched.context();
         let dir = Path::from_absolute_path(&root).unwrap();
-        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        let names = |listed: Held<Vec<ObjectMeta>>| -> Vec<String> {
             listed
                 .iter()
                 .map(|m| {
