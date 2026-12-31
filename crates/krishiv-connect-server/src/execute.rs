@@ -598,6 +598,14 @@ pub async fn execute_plan(
     Ok(stream)
 }
 
+/// What a translated plan needs its session to hold: the ids of its cached remote relations, and
+/// the tables of its Python data sources, which live as long as the frame that reads them.
+#[derive(Default)]
+struct PlanHeld {
+    ids: Vec<String>,
+    sources: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 /// A request's plan with the DataFrames its cached remote relations name (`checkpoint_command`
 /// results the session holds), looked up at translation as Spark's `transformCachedRemoteRelation`
 /// does. The frames are held here, so a `remove_cached_remote_relation_command` that arrives
@@ -606,6 +614,7 @@ pub(crate) struct Requested {
     /// The translated plan; a cached remote relation is a read of the reserved table.
     pub(crate) plan: krishiv_plan::Plan,
     frames: Vec<(Vec<String>, DataFrame)>,
+    sources: Vec<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Requested {
@@ -616,10 +625,10 @@ impl Requested {
     fn bind(
         entry: &SessionEntry,
         plan: krishiv_plan::Plan,
-        ids: &[String],
+        held: &PlanHeld,
     ) -> Result<Self, KrishivError> {
-        let mut frames = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut frames = Vec::with_capacity(held.ids.len());
+        for id in &held.ids {
             let Some(frame) = entry.cached_frame(id) else {
                 return Err(ConnectInvalidPlanDataframeNotFound {
                     df_id: id.clone(),
@@ -629,7 +638,11 @@ impl Requested {
             };
             frames.push((cached_remote_table(id), frame));
         }
-        Ok(Self { plan, frames })
+        Ok(Self {
+            plan,
+            frames,
+            sources: held.sources.clone(),
+        })
     }
 
     /// The plan as a `DataFrame` of `session`, the frames spliced in.
@@ -641,9 +654,10 @@ impl Requested {
         session: &krishiv_session::Session,
         options: QueryOptions,
     ) -> Result<DataFrame, KrishivError> {
-        session
+        Ok(session
             .from_plan_over(&self.plan, options, &self.frames)
-            .await
+            .await?
+            .keeping(self.sources.iter().cloned()))
     }
 }
 
@@ -799,6 +813,7 @@ fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
 /// in several steps shares (one configuration snapshot: [`Memo`]).
 fn translate_conf_with(session: &krishiv_session::Session, variables: Variables) -> TranslateConf {
     TranslateConf {
+        python_sources: Arc::default(),
         variables,
         default_data_source: session
             .conf()
@@ -878,6 +893,9 @@ async fn execution_plan(
                 RunCommand::RegisterPythonUdtf(udtf) => {
                     entry.python().register_udtf(session, &udtf)?;
                 }
+                RunCommand::RegisterPythonDataSource(source) => {
+                    entry.python().register_data_source(session, &source)?;
+                }
                 RunCommand::Checkpoint(spec) => {
                     // No operation id or tags on the source: the result is held by the session
                     // for good, and its frame would hold them with it.
@@ -951,7 +969,7 @@ async fn command_source(
     entry: &SessionEntry,
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
     udfs: InlineUdfs<'_>,
-    cached: &[String],
+    cached: &PlanHeld,
     options: QueryOptions,
 ) -> Result<DataFrame, KrishivError> {
     let session = entry.session();
@@ -1016,7 +1034,8 @@ async fn prepared_plan(
 ) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
-    // Inline Python UDFs are typed, never registered: analysis runs no client code.
+    // Inline Python UDFs are typed, never registered: analysis runs none of them. A Python data
+    // source is loaded, after its own `Usage` check (`translate_locals_memo`).
     let mut udfs = InlineUdfs::analysis(entry.python());
     let (translated, cached) = translate_locals_memo(
         entry,
@@ -1193,7 +1212,7 @@ async fn translate_locals(
     decompressed: Option<&[u8]>,
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
-) -> Result<(Translated, Vec<String>), KrishivError> {
+) -> Result<(Translated, PlanHeld), KrishivError> {
     translate_locals_memo(
         entry,
         plan,
@@ -1213,8 +1232,11 @@ async fn translate_locals_memo(
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
     memo: &mut Memo,
-) -> Result<(Translated, Vec<String>), KrishivError> {
-    let translate = translate_conf_with(entry.session(), memo.variables.clone());
+) -> Result<(Translated, PlanHeld), KrishivError> {
+    let translate = TranslateConf {
+        python_sources: entry.python().source_names(),
+        ..translate_conf_with(entry.session(), memo.variables.clone())
+    };
     let cached = translate.cached_remote.clone();
     let collecting = LocalRelations::collecting();
     let first = TranslateConf {
@@ -1232,7 +1254,11 @@ async fn translate_locals_memo(
         Translated::Command(c) => matches!(c.input, Some(Ok(_))),
     };
     if requests.is_empty() || !has_plan {
-        return Ok((translated, cached.take()));
+        let held = PlanHeld {
+            ids: cached.take(),
+            sources: Vec::new(),
+        };
+        return Ok((translated, held));
     }
     // A command's class is checked before anything is built for it: a caller the class refuses
     // gets its 42501, not the error of a local relation it should never have caused to be built.
@@ -1241,6 +1267,7 @@ async fn translate_locals_memo(
     }
     drop(translated);
     let mut built = Vec::with_capacity(requests.len());
+    let mut sources: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
     for request in requests {
         built.push(match request {
             LocalRequest::PivotValues { input, column } => {
@@ -1252,6 +1279,13 @@ async fn translate_locals_memo(
             LocalRequest::Statistics { input, call } => {
                 Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
             }
+            // Loading runs client code (`__init__`, `schema()`), analysis included.
+            LocalRequest::DataSource(read) => {
+                crate::auth::enforce(&crate::auth::client_code(), entry.session()).await?;
+                let (name, guard) = crate::data_source::load(entry, &read).await?;
+                sources.push(Arc::new(guard));
+                Built::Table(vec![name])
+            }
             request => Built::Relation(build_local_relation(entry, request).await?),
         });
     }
@@ -1260,7 +1294,11 @@ async fn translate_locals_memo(
         ..translate
     };
     let translated = translate_input(plan, decompressed, &second, udfs)?;
-    Ok((translated, cached.take()))
+    let held = PlanHeld {
+        ids: cached.take(),
+        sources,
+    };
+    Ok((translated, held))
 }
 
 /// Most pivots without values, `describe`, `summary` and `crosstab` calls inside one another.
@@ -1356,7 +1394,9 @@ async fn build_local_relation(
             ));
             return run.await;
         }
-        LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {
+        LocalRequest::PivotValues { .. }
+        | LocalRequest::Statistics { .. }
+        | LocalRequest::DataSource(_) => {
             return Err(krishiv_common::error::InternalError {
                 message: "a pivot or statistics request reached the relation builder".to_owned(),
             }

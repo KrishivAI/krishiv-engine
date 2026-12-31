@@ -36,6 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `sample.rs`
 - `union.rs`
 - `spilled_scan.rs` `SpilledScan`, one driver streaming a spill file a batch at a time under its own consumer
+- `partitioned_scan.rs` `PartitionedScan`, a source's partitions read in parallel
 - `expr.rs` the `Predicate`/`ScalarExpr` evaluator interface the physical planner plugs in
 - `select.rs` `Selection` and `RowSelect`
 - `hash.rs` shared hash-table blocks
@@ -51,6 +52,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `probe/held.rs`: the survivors of a fused row stage that keeps under a quarter of a batch, copied into one held buffer and probed once a full batch
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
+- `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
 - `broadcast.rs` `BroadcastTables`, a worker resource
 - `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 
@@ -58,6 +60,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
+- `src/mv_table/lost_mark.rs` what a sink does with a group commit when its mark is lost
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
@@ -70,10 +73,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
 - `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
-- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13)
+- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
 - `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
 - `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
+- `src/planner/transfer.rs` predicate transfer (F-39, off by default): `src/physical/transfer.rs` its steps, `src/physical/instantiate/transfer.rs` their run
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
 - `src/planner/subquery.rs` uncorrelated scalar and `EXISTS` subqueries: one sink per deterministic plan, one per occurrence otherwise
@@ -84,6 +88,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/agg_state.rs` the invertible aggregate state `IncAggregateOp` wraps
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
+- `src/ivm/match_count.rs` the matches of a preserved row (outer, semi, anti, existence joins; `StreamMatchJoin` wraps it)
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/partitions.rs` `RecomputePartitions`: the same recompute with several output rows per key (windows)
 - `src/ivm/ordered.rs` the ordered states: `TopN` (`ORDER BY` under a `LIMIT`), `AsOf` (as-of joins) and `ThetaJoin` (joins with no equality), over one key layout in sort order
@@ -96,6 +101,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
+- `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
+- `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink
@@ -133,7 +140,7 @@ benches: `cargo bench -p krishiv-exec --bench pipeline` · `--bench operators` �
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
-- `aggregate/accumulator/` `fold.rs` (the batch fold match), `dense.rs` (dense folds of integer `sum`, integer-like `min`/`max`, `count(col)` and double `sum`/`avg` for unmasked unit-weight rows; `dense_tests.rs` against the per-row loop), `output.rs` (state and result columns), `results.rs` (percentile and struct-extremum results), `rows.rs` (the nested kinds' one-row arrays and their heap count: a running window's snapshots share a group's row, counted once, and a row a group gave up stays counted, as retired, while a snapshot holds it), `helpers.rs` (decimal proofs, column readers, decimal text), `tests.rs`, `proof_tests.rs`; `aggregate/rowtable/` `probe.rs` (lookups), `merge.rs` (merging tables, the salted index), `recur.rs` (`Recur`, the sampled run-start set that returns an append-only table to its index), `tests.rs`; `aggregate/hll/tables.rs` (bias tables); `aggregate/chained.rs` (`ChainedRows`: the batches `collect_list`, `collect_set`, `listagg` and `mode` keep, with a chain of row runs per group instead of an array per group; a running window's snapshot copies the chain's ends, `mode`'s the winner, kept as the rows come by its `Leader`); `aggregate/mode/table.rs` (`SparkTable`: the slots of Spark's `OpenHashMap`, checked against Spark 4.2.0 and 4.3.0, which decide a tie of `mode`: filled once for a window, three times for an aggregation, `Accumulator::in_phases`, as Spark's two phases do); `aggregate/kept.rs` (`Kept`: the values, bytes and, for nested distinct values, encoded bytes and the longest row `mode` hashes that a batch adds to those stores, per radix partition, for `rowtable/projection.rs`); `aggregate/sink/states.rs` (a spill's state batches in frames of `SPILL_FRAME`: halved by rows, then one heavy group's lists cut into several rows of its key while a list is larger than the key and empty states each piece repeats, so readers must merge by key and never assume one row a key); `aggregate/sink/held.rs` (the breaker's reservation helpers); `aggregate/sink/metrics.rs` (the aggregate's `EXPLAIN ANALYZE` counters); `aggregate/sink/sorted_runs.rs` (design `P3-sortagg-morsel-runs.md` §3, §4, `krishiv.exec.agg.sortedRuns`: per driver a run table of a proved-sorted key's runs, committed once their row group is passed, their output rows held on a consumer of their own whose hook spills them and read before the hash output; a decrease, a spill or a refused commit at the input's end moves pending runs to the hash table as states; instantiation hands the scan and the aggregate one `SortedBounds` cell, `physical/instantiate/aggregate.rs` `note_sorted`; metrics `sorted_*`; tests `aggregate/tests/sorted_runs.rs`, `tests/planner/sorted_runs.rs`); `join/build/tests.rs` (the build sink's tests); `views.rs` (`compact_views`, `has_views`: string and binary views copied out of the page buffers they share, also inside structs, lists and maps, for rows held in memory: TopN, join spill chunks, the sort's held rows, aggregate kept values); `planner/build/util.rs` (plan-building helpers); `planner/eval/hof/sort.rs` (the sort-with-comparator function); test modules of `aggregate/tests/`, `window/tests/` in `partN.rs`.
+- `aggregate/accumulator/` `fold.rs` (the batch fold match), `dense.rs` (dense folds of integer `sum`, integer-like `min`/`max`, `count(col)` and double `sum`/`avg` for unmasked unit-weight rows; `dense_tests.rs` against the per-row loop), `output.rs` (state and result columns), `results.rs` (percentile and struct-extremum results), `rows.rs` (the nested kinds' one-row arrays and their heap count: a running window's snapshots share a group's row, counted once, and a row a group gave up stays counted, as retired, while a snapshot holds it), `helpers.rs` (decimal proofs, column readers, decimal text), `tests.rs`, `proof_tests.rs`; `aggregate/rowtable/` `probe.rs` (lookups), `merge.rs` (merging tables, the salted index), `recur.rs` (`Recur`, the sampled run-start set that returns an append-only table to its index), `tests.rs`; `aggregate/hll/tables.rs` (bias tables); `aggregate/chained.rs` (`ChainedRows`: the batches `collect_list`, `collect_set`, `listagg` and `mode` keep, with a chain of row runs per group instead of an array per group; a running window's snapshot copies the chain's ends, `mode`'s the winner, kept as the rows come by its `Leader`); `aggregate/mode/table.rs` (`SparkTable`: the slots of Spark's `OpenHashMap`, checked against Spark 4.2.0 and 4.3.0, which decide a tie of `mode`: filled once for a window, three times for an aggregation, `Accumulator::in_phases`, as Spark's two phases do); `aggregate/kept.rs` (`Kept`: the values, bytes and, for nested distinct values, encoded bytes and the longest row `mode` hashes that a batch adds to those stores, per radix partition, for `rowtable/projection.rs`); `aggregate/sink/states.rs` (a spill's state batches in frames of `SPILL_FRAME`: halved by rows, then one heavy group's lists cut into several rows of its key while a list is larger than the key and empty states each piece repeats, so readers must merge by key and never assume one row a key); `aggregate/sink/held.rs` (the breaker's reservation helpers); `aggregate/sink/metrics.rs` (the aggregate's `EXPLAIN ANALYZE` counters); `aggregate/sink/sorted_runs.rs` (design `P3-sortagg-morsel-runs.md` §3, §4, `krishiv.exec.agg.sortedRuns`: per driver a run table of a proved-sorted key's runs, committed once their row group is passed, their output rows held on a consumer of their own whose hook spills them and read before the hash output; a decrease, a spill or a refused commit at the input's end moves pending runs to the hash table as states; instantiation hands the scan and the aggregate one `SortedBounds` cell, `physical/instantiate/aggregate.rs` `note_sorted`; metrics `sorted_*`; tests `aggregate/tests/sorted_runs.rs`, `tests/planner/sorted_runs.rs`); `join/build/tests.rs` (the build sink's tests); `views.rs` (`compact_views`, `has_views`: string and binary views copied out of the page buffers they share, also inside structs, lists and maps, for rows held in memory: TopN, join spill chunks, the sort's held rows, aggregate kept values); `planner/build/order.rs` (sort, top-N and local limit planning); `planner/build/util.rs` (plan-building helpers); `planner/eval/hof/sort.rs` (the sort-with-comparator function); test modules of `aggregate/tests/`, `window/tests/` in `partN.rs`.
 
 ## Vector carrier (P3-T075)
 `carrier::fixed_to_list` turns a vector carrier into a plain list (shared values, offsets 0,N,2N; null rows get empty slots); `recarried_array` has the FSL to List branch. Expressions never see the carrier: `column()` and `Column::eval` (`planner/eval/mod.rs`) convert on input, while a bare projected column keeps it. Grouping and join keys on lists stay unsupported, vector or not.

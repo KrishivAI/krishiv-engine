@@ -172,6 +172,41 @@ fn late_fetch_is_planned_only_where_it_pays_and_reads_few_rows() {
     assert!(decoded.contains(&3), "{decoded:?}\n{plan}");
 }
 
+/// A view that computes a column hides the scan from the late fetch until the
+/// optimizer moves the top-N below the view's projection.
+#[test]
+fn a_view_that_computes_a_column_is_fetched_late() {
+    const VIEW: &str = "(SELECT v, s, d102, x, date_from_unix_date(k32) AS day, timestamp_seconds(k64) AS at FROM big)";
+    let off = [("krishiv.optimizer.topNBelowProject", "false")];
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 5;
+    let mut t = tables(dir.path(), &table(&mut rng, 3000, 400, 5), &rt);
+    configured(&mut t, &[]);
+    // `plan_sql` optimizes without the session's settings, so the switch goes in here.
+    let planned = |q: &str, settings: &[(&str, &str)]| {
+        let (plan, _) = t.optimized_in(q, settings).unwrap();
+        t.runnable(&plan).unwrap()
+    };
+    for tail in [
+        "ORDER BY day, v LIMIT 5",
+        "ORDER BY day DESC, v LIMIT 5",
+        "ORDER BY day NULLS LAST, v LIMIT 4 OFFSET 3",
+        "WHERE s LIKE '%x%' ORDER BY day, v LIMIT 5",
+        "ORDER BY at DESC, v LIMIT 5",
+    ] {
+        let q = format!("SELECT * FROM {VIEW} {tail}");
+        let plan = planned(&q, &off);
+        assert!(!plan.to_string().contains("LateFetch"), "{q}:\n{plan}");
+        let expected = run(&plan).0;
+        let plan = planned(&q, &[]);
+        assert!(plan.to_string().contains("LateFetch"), "{q}:\n{plan}");
+        let got = run(&plan).0;
+        assert_eq!(rows(&got), rows(&expected), "{q}:\n{plan}");
+        assert_eq!(got[0].schema(), expected[0].schema(), "{q}");
+    }
+}
+
 /// A skipped file would make the second read differ from the first.
 #[test]
 fn late_fetch_stays_away_from_tables_that_skip_files() {

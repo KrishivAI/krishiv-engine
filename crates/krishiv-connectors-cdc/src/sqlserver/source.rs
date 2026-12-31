@@ -908,8 +908,8 @@ fn bounds(limit: &ReadLimit) -> (Option<i64>, Option<i64>) {
         ReadLimit::Composite(limits) => limits.iter().map(bounds).fold((None, None), |all, one| {
             (less(all.0, one.0), less(all.1, one.1))
         }),
-        // The change sources have no limit option of their own.
-        ReadLimit::SourceDefault | ReadLimit::All => (None, None),
+        // The change sources have no limit option of their own, and a change table has no files to count.
+        ReadLimit::SourceDefault | ReadLimit::All | ReadLimit::MaxFiles(_) => (None, None),
     }
 }
 

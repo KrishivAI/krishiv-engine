@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
-    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
+    RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
@@ -386,11 +386,13 @@ pub(crate) struct QueryCatalog {
     )]
     pub(crate) delta: Arc<crate::delta::DeltaReads>,
     pub(crate) scans: FileScans,
-    /// Entries loaded by this query, by lower-case name.
+    /// Entries loaded by this query: a temporary entry or a table read bare under [`key_of`]
+    /// the name it was written with, a permanent table also under `namespace.table` in lower case.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
-    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
-    /// lower-case name: `loaded` cannot hold two that differ in case.
-    spellings: Mutex<HashMap<String, String>>,
+    /// The mean value bytes `ANALYZE ... FOR COLUMNS` stored (`avgLen`) of each permanent table this
+    /// query loaded, by the keys of `loaded`: given to the table's file statistics when it is opened
+    /// (design `0.4-MEM-EST` 4.5).
+    widths: Mutex<HashMap<String, Vec<(String, f64)>>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -465,7 +467,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
-            spellings: Mutex::new(HashMap::new()),
+            widths: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             listed: Mutex::new(Vec::new()),
@@ -582,9 +584,17 @@ impl QueryCatalog {
     /// permanent table; else the bare name of a temporary entry (a temporary
     /// view or table is found by its bare name however the scan spells it).
     fn entry_of(&self, name: &[String]) -> Option<(String, Arc<TempTable>)> {
-        let last = krishiv_types::fold_name(name.last()?);
-        [entry_key(name)?, last]
-            .into_iter()
+        let last = name.last()?;
+        // A bare name is tried as written first: with `spark.sql.caseSensitive`, names that
+        // differ in case are two entries.
+        let qualified = (name.len() > 1).then(|| entry_key(name)).flatten();
+        let written = qualified.iter().cloned().chain([last.clone()]);
+        let folded = qualified
+            .iter()
+            .map(|k| krishiv_types::fold_name(k))
+            .chain([krishiv_types::fold_name(last)]);
+        written
+            .chain(folded)
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
     }
 
@@ -592,7 +602,7 @@ impl QueryCatalog {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&krishiv_types::fold_name(name))
+            .get(name)
             .cloned()
     }
 
@@ -835,7 +845,7 @@ impl QueryCatalog {
                 if self.is_declared_scan(name, scan.scan.version) {
                     return Err(self.declared_refusal(name, " in a distributed stage"));
                 }
-                let Some(table) = self.loaded(last) else {
+                let Some(table) = self.loaded_for(name) else {
                     // A relation cache snapshot lives on the driver (design P3-T083
                     // §3.8): a memory snapshot is dealt as a memory table without a
                     // lease is (no assignment: a stage of one task reads it whole);
@@ -1003,6 +1013,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             // instantiation refuses them), so they add no split leaves.
             | PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
@@ -1044,6 +1055,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::TableWrite { input, .. } => go(input, out),
             PhysNode::Exchange(e) => go(&e.input, out),
             PhysNode::StreamExchange(e) => go(&e.input, out),
+            PhysNode::StreamLookupJoin(j) => go(&j.input, out),
             PhysNode::HashJoin(join) => go(&join.probe, out),
             PhysNode::SortMergeJoin(join) => go(&join.probe, out),
             PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
@@ -1071,7 +1083,7 @@ fn resolve(
     let first = loaded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&krishiv_types::fold_name(name))
+        .get(key_of(name, form.case_sensitive).as_ref())
         .cloned();
     match first {
         Some(t) if !form.case_sensitive || session.get(name, true).is_some() => Some(t),
@@ -1079,18 +1091,14 @@ fn resolve(
     }
 }
 
-/// The key a query loads an entry under, from a scan's name: a single
+/// The key a query loads an entry under, from a scan's name, as spelled there: a single
 /// part is a temporary entry (or a permanent table found by its bare name);
 /// `namespace.table` (a leading catalog part dropped) a permanent table.
 fn entry_key(name: &[String]) -> Option<String> {
     match name {
         [] => None,
-        [one] => Some(krishiv_types::fold_name(one)),
-        [.., namespace, table] => Some(format!(
-            "{}.{}",
-            krishiv_types::fold_name(namespace),
-            krishiv_types::fold_name(table)
-        )),
+        [one] => Some(one.clone()),
+        [.., namespace, table] => Some(format!("{namespace}.{table}")),
     }
 }
 
@@ -1106,10 +1114,11 @@ impl QueryCatalog {
         ) else {
             return Ok(meta);
         };
+        // As `load_stored` keys it: the identifier is lower case unless case-sensitive.
         let key = format!(
             "{}.{}",
-            krishiv_types::fold_name(meta.ident.namespace.first().map_or("", String::as_str)),
-            krishiv_types::fold_name(&meta.ident.name)
+            meta.ident.namespace.first().map_or("", String::as_str),
+            meta.ident.name
         );
         let entry = self.loaded(&key);
         let Some(TempTable::Files {
@@ -1151,31 +1160,6 @@ impl QueryCatalog {
         Ok(meta)
     }
 
-    /// Refuses a second spelling of a temporary view's name: the query would read one of the
-    /// two views for both.
-    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
-        let mut spellings = self
-            .spellings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let first = spellings
-            .entry(krishiv_types::fold_name(name))
-            .or_insert_with(|| name.to_owned());
-        if first == name {
-            return Ok(());
-        }
-        // This class: the analyzer hides every other class's text behind it.
-        Err(KrishivCatalogFailure {
-            catalog: format!("`{CATALOG}`"),
-            relation_name: format!("`{}`", name.replace('`', "``")),
-            reason: format!(
-                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
-                 differ only in case; read each in its own query"
-            ),
-        }
-        .into())
-    }
-
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1212,18 +1196,24 @@ impl QueryCatalog {
             permanent: true,
             partitions: file_tables::known_partitions(&table),
         });
+        let widths: Vec<(String, f64)> = table
+            .column_stats
+            .iter()
+            .filter_map(|(c, s)| Some((c.clone(), s.avg_col_len.parse::<f64>().ok()?)))
+            .collect();
+        // The names are as `entry_key` reads them off the scan: lower case unless case-sensitive.
+        let qualified = format!("{namespace}.{name}");
+        {
+            let mut stored = self.widths.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.insert(qualified.clone(), widths.clone());
+            if !form.qualified {
+                stored.insert(key_of(&name, form.case_sensitive).into_owned(), widths);
+            }
+        }
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        // Keys are lower case whatever the session's case sensitivity: `entry_key` spells scans that way.
-        loaded.insert(
-            format!(
-                "{}.{}",
-                krishiv_types::fold_name(&namespace),
-                krishiv_types::fold_name(&name)
-            ),
-            Arc::clone(&entry),
-        );
+        loaded.insert(qualified, Arc::clone(&entry));
         if !form.qualified {
-            loaded.insert(krishiv_types::fold_name(&name), entry);
+            loaded.insert(key_of(&name, form.case_sensitive).into_owned(), entry);
         }
         Some(TableMeta {
             ident: TableIdent {
@@ -1356,9 +1346,6 @@ impl Catalog for QueryCatalog {
                     "a change data feed read of a temporary table or view",
                 ));
             }
-            if form.case_sensitive {
-                self.one_spelling(&id.name)?;
-            }
             let (columns, kind) = match &*table {
                 TempTable::Memory { columns, .. }
                 | TempTable::Files { columns, .. }
@@ -1376,10 +1363,11 @@ impl Catalog for QueryCatalog {
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(name.clone(), table);
+                .insert(key_of(&id.name, form.case_sensitive).into_owned(), table);
             // The name in a plan is what tells two tables apart (for their scans and for the
             // relation cache), so a temporary table may not share a stored table's.
-            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+            let stored = key_of(&id.name, form.case_sensitive);
+            let shadows = self.session.store.table(NAMESPACE, &stored).is_some();
             let namespace = if marked || shadows {
                 krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
             } else {
