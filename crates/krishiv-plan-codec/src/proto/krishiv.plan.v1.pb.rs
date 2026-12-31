@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 48, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -304,9 +304,15 @@ pub mod node {
         /// feature: stream_topn_v1
         #[prost(message, tag = "46")]
         StreamTopN(super::StreamTopNNode),
+        /// feature: lookup_join_v1
+        #[prost(message, tag = "47")]
+        StreamLookupJoin(super::StreamLookupJoinNode),
         /// feature: stream_window_v1
         #[prost(message, tag = "48")]
         StreamWindow(super::StreamWindowNode),
+        /// feature: ivm_match_join_v1
+        #[prost(message, tag = "50")]
+        StreamMatchJoin(super::StreamMatchJoinNode),
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
@@ -577,6 +583,24 @@ pub struct StreamDeltaJoinNode {
     #[prost(message, optional, tag = "4")]
     pub residual: ::core::option::Option<Residual>,
 }
+/// feature: ivm_match_join_v1
+/// The outer, semi, anti or existence join of two change streams: exactly two
+/// inputs, left first, each with as many keys as `null_safe` has entries. An
+/// inner join is a StreamDeltaJoinNode.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamMatchJoinNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub inputs: ::prost::alloc::vec::Vec<DeltaJoinInput>,
+    #[prost(enumeration = "JoinType", tag = "3")]
+    pub join_type: i32,
+    #[prost(bool, repeated, tag = "4")]
+    pub null_safe: ::prost::alloc::vec::Vec<bool>,
+    #[prost(message, optional, tag = "5")]
+    pub residual: ::core::option::Option<Residual>,
+}
 /// feature: ivm_v1
 /// An aggregate maintained per touched group (`stream_inc_aggregate`:
 /// invertible accumulators; `stream_recompute_groups`: recomputed from the
@@ -798,6 +822,53 @@ pub struct StreamTopNNode {
     pub time: ::core::option::Option<StreamDedupTime>,
     #[prost(enumeration = "StreamTopNOutput", tag = "9")]
     pub output: i32,
+}
+/// feature: lookup_join_v1
+/// A processing-time join with a lookup source (0.4 S18 part B): each input
+/// row joined with the rows the source `relation` answers for its key. Its
+/// output is the input's columns, then `source_schema`'s. Stream plans only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamLookupJoinNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(string, tag = "2")]
+    pub relation: ::prost::alloc::string::String,
+    #[prost(enumeration = "LookupJoinType", tag = "3")]
+    pub join_type: i32,
+    #[prost(enumeration = "LookupOutputMode", tag = "4")]
+    pub output_mode: i32,
+    /// The input's key columns, one per column of the source's lookup key.
+    #[prost(uint64, repeated, tag = "5")]
+    pub left_keys: ::prost::alloc::vec::Vec<u64>,
+    /// The most keys of unemitted rows before the input is no longer read (at least 1).
+    #[prost(uint64, tag = "6")]
+    pub capacity: u64,
+    #[prost(uint64, tag = "7")]
+    pub timeout_ms: u64,
+    /// At least 1.
+    #[prost(uint32, tag = "8")]
+    pub max_attempts: u32,
+    #[prost(uint64, tag = "9")]
+    pub retry_delay_ms: u64,
+    #[prost(bool, tag = "10")]
+    pub retry_on_miss: bool,
+    /// Absent: no cache.
+    #[prost(message, optional, tag = "11")]
+    pub cache: ::core::option::Option<LookupCache>,
+    /// The source's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "12")]
+    pub source_schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LookupCache {
+    /// Absent: an answer stays usable while it is cached.
+    #[prost(uint64, optional, tag = "1")]
+    pub ttl_ms: ::core::option::Option<u64>,
+    #[prost(uint64, tag = "2")]
+    pub max_bytes: u64,
+    #[prost(bool, tag = "3")]
+    pub missing_keys: bool,
 }
 /// feature: stream_window_v1
 /// Window functions over the partitions of a stream (0.4 P4-T034): the input's columns, then one per function.
@@ -2345,7 +2416,7 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
@@ -2364,6 +2435,9 @@ pub mod function {
         /// feature: python_udf
         #[prost(message, tag = "11")]
         PythonUdf(super::PythonUdfFunction),
+        /// feature: wasm_udf
+        #[prost(message, tag = "12")]
+        WasmUdf(super::WasmUdfFunction),
     }
 }
 /// A function of the registry, by name and registry id. A worker must run
@@ -2410,6 +2484,21 @@ pub struct PythonUdfFunction {
 pub struct PythonUdfArgName {
     #[prost(string, optional, tag = "1")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// A session-registered WebAssembly UDF (Rust, JavaScript or any language
+/// compiled to a module), by name and registration version. The plan never
+/// carries the module; the worker resolves it through its UDF runtime.
+/// feature: wasm_udf
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WasmUdfFunction {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub version: u64,
+    /// SHA-256 (32 bytes) of the module and its setup payload: a worker holding
+    /// other code under this name and version refuses the call.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2916,6 +3005,66 @@ impl StreamTopNOutput {
             "STREAM_TOP_N_OUTPUT_CHANGELOG" => Some(Self::Changelog),
             "STREAM_TOP_N_OUTPUT_COMPLETE" => Some(Self::Complete),
             "STREAM_TOP_N_OUTPUT_APPEND" => Some(Self::Append),
+            _ => None,
+        }
+    }
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LookupJoinType {
+    Unspecified = 0,
+    Inner = 1,
+    LeftOuter = 2,
+}
+impl LookupJoinType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LOOKUP_JOIN_TYPE_UNSPECIFIED",
+            Self::Inner => "LOOKUP_JOIN_TYPE_INNER",
+            Self::LeftOuter => "LOOKUP_JOIN_TYPE_LEFT_OUTER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LOOKUP_JOIN_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LOOKUP_JOIN_TYPE_INNER" => Some(Self::Inner),
+            "LOOKUP_JOIN_TYPE_LEFT_OUTER" => Some(Self::LeftOuter),
+            _ => None,
+        }
+    }
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LookupOutputMode {
+    Unspecified = 0,
+    Ordered = 1,
+    Unordered = 2,
+}
+impl LookupOutputMode {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LOOKUP_OUTPUT_MODE_UNSPECIFIED",
+            Self::Ordered => "LOOKUP_OUTPUT_MODE_ORDERED",
+            Self::Unordered => "LOOKUP_OUTPUT_MODE_UNORDERED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LOOKUP_OUTPUT_MODE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LOOKUP_OUTPUT_MODE_ORDERED" => Some(Self::Ordered),
+            "LOOKUP_OUTPUT_MODE_UNORDERED" => Some(Self::Unordered),
             _ => None,
         }
     }

@@ -104,7 +104,9 @@ pub use stream_ops::{StreamOperators, stream_operators};
 mod compile;
 mod observe;
 mod stream_join;
-pub use stream_join::{StreamJoinPredicates, stream_join_predicates};
+pub use stream_join::{
+    StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
+};
 
 use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
@@ -141,6 +143,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the WebAssembly UDFs a plan names.
+    wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -245,6 +249,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            wasm: None,
             relations: None,
             spill: None,
             scopes: None,
@@ -1089,6 +1094,7 @@ impl Instantiation<'_> {
         match n {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
@@ -1099,6 +1105,9 @@ impl Instantiation<'_> {
             | PhysNode::StreamRecomputeGroups(_)
             | PhysNode::StreamSource(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
+            )),
+            PhysNode::StreamLookupJoin(_) => Err(internal(
+                "a stream lookup join reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }

@@ -12,6 +12,7 @@ use super::lexer::{TokenKind, tokenize, unescape_string};
 use super::*;
 
 mod asof;
+mod auto_cdc;
 mod bare_alias;
 mod commands;
 mod function;

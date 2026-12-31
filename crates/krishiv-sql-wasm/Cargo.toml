@@ -19,3 +19,6 @@ crate-type = ["cdylib", "rlib"]
 # The parser alone: with `lower` the module would carry the plan crate, Parquet and an object store.
 krishiv-sql = { path = "../krishiv-sql", default-features = false }
 serde_json = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
