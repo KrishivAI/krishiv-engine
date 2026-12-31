@@ -470,6 +470,27 @@ async fn a_time_is_not_looked_up_on_a_broker_that_is_behind_the_end() {
 }
 
 #[tokio::test]
+async fn a_time_lookup_goes_on_to_the_next_broker_when_one_stays_behind() {
+    let (behind, ahead) = (orders().await, orders().await);
+    add(&behind, "orders", 1, &["a"]);
+    add(&ahead, "orders", 1, &["a", "b", "c"]);
+    let address = |fake: &Fake| fake.stream_options(&[])["url"].clone();
+    let both = format!(
+        "{},{}",
+        address(&behind),
+        address(&ahead).trim_start_matches("rabbitmq-stream://")
+    );
+    let options = [
+        ORDERS,
+        ("url", both.as_str()),
+        ("advertisedAddresses", "false"),
+        ("reconnectTimeoutMs", "2000"),
+    ];
+    let source = source(&behind, &options);
+    assert_eq!(source.shared.at_time("orders", 100, 3).await.unwrap(), 3);
+}
+
+#[tokio::test]
 async fn a_broken_connection_repeats_and_loses_nothing() {
     let fake = orders().await;
     let source = source(&fake, &[ORDERS]);

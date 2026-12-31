@@ -256,6 +256,23 @@ impl Client {
     /// The first and the end offset of `stream` as the broker of this connection has it. Behind a load balancer
     /// another connection can reach another replica.
     async fn end_here(mut self, stream: &str) -> Result<(u64, u64), RabbitError> {
+        let found = self.probe_end(stream).await?;
+        self.close().await;
+        Ok(found)
+    }
+
+    /// The end of `stream`, then the first chunk from `time` on, both from the broker of this connection.
+    async fn end_and_chunk_at(
+        mut self,
+        stream: &str,
+        time: i64,
+    ) -> Result<(u64, Option<Chunk>), RabbitError> {
+        let (_, end) = self.probe_end(stream).await?;
+        let (chunk, _) = self.peek(stream, Begin::Time(time)).await?;
+        Ok((end, chunk))
+    }
+
+    async fn probe_end(&mut self, stream: &str) -> Result<(u64, u64), RabbitError> {
         self.ask(Request::Subscribe {
             subscription: PROBE,
             stream: stream.to_owned(),
@@ -265,7 +282,6 @@ impl Client {
         .await?;
         let first = self.stats(stream).await?.first;
         let chunk = self.probed.take().map(Chunk::decode).transpose()?;
-        self.close().await;
         Ok((first, chunk.map_or(first, |chunk| chunk.next)))
     }
 
@@ -361,12 +377,23 @@ pub(crate) async fn at_time(
         return Ok(offset(chunk));
     }
     let deadline = Instant::now() + broker.settings.reconnect;
-    let mut attempt = 0;
+    let mut attempt = 0_u32;
     loop {
         // Messages can be written between two requests. So the end is read and the time looked up again: a message
-        // from `time` on is then found, and without one, every message before the end is older.
-        let end = bounds(broker, advertised, stream).await?.1;
-        match peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
+        // from `time` on is then found, and without one, every message before the end is older. Both come over one
+        // connection, as another one can reach another replica, and each round starts at the next broker.
+        let call = |retry: u32| {
+            let from = attempt.saturating_add(retry);
+            async move {
+                Client::of(broker, advertised, stream, from)
+                    .await?
+                    .end_and_chunk_at(stream, time)
+                    .await
+            }
+            .boxed()
+        };
+        let (end, chunk) = retried(broker, call).await?;
+        match chunk {
             Some(chunk) if settled(&chunk) => return Ok(offset(chunk)),
             None if end >= reach => return Ok(end),
             _ => {}
