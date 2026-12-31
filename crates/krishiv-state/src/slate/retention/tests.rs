@@ -8,7 +8,9 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::PutPayload;
 use object_store::memory::InMemory;
 
-use super::super::{SlateDbOptions, StateStore};
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{KeyRef, StateSlot, encode_key};
@@ -302,10 +304,21 @@ async fn an_instance_of_the_same_or_a_newer_generation_is_never_touched() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_retained_snapshot_stops_the_sweep() {
     let b = backend();
-    let mut bad = commit(&mut open(&b, 1, None).await, 1, "a").await;
-    bad.format_version = SLATEDB_FORMAT_VERSION + 1;
-    assert!(b.sweep(2, &[bad]).await.is_err());
-    assert_eq!(generations(&b).await, [1]);
+    let good = commit(&mut open(&b, 1, None).await, 1, "a").await;
+    let mut flipped = good.clone();
+    flipped.format_version = SLATEDB_FORMAT_VERSION + 1;
+    let of_version = |version| {
+        let (ns, groups) = (good.namespace.clone(), good.groups.clone());
+        StateSnapshot::new(ns, groups, good.epoch, &good.backend, version, &good.handle)
+    };
+    for bad in [
+        flipped,
+        of_version(SLATEDB_FORMAT_VERSION + 1),
+        of_version(MIN_SLATEDB_FORMAT_VERSION - 1),
+    ] {
+        assert!(b.sweep(2, &[bad]).await.is_err());
+        assert_eq!(generations(&b).await, [1]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
