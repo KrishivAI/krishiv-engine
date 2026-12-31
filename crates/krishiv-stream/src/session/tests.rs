@@ -245,13 +245,8 @@ impl Run {
     /// Starts an epoch with the watermarks `late` and `evict`, in seconds.
     async fn begin(&mut self, late: i64, evict: i64) {
         self.epoch += 1;
-        let micros = |seconds: i64| {
-            if seconds == NEVER {
-                NEVER
-            } else {
-                seconds * SECOND
-            }
-        };
+        // `NEVER` and the largest time stay what they are.
+        let micros = |seconds: i64| seconds.saturating_mul(SECOND);
         let epoch = EpochContext {
             epoch: EpochId(self.epoch),
             batch_timestamp_us: 0,
@@ -650,6 +645,18 @@ async fn a_query_restarts_with_the_other_output_mode() {
     }
 }
 
+/// What append mode emitted is no longer in the state, so complete mode cannot show it.
+#[tokio::test]
+async fn complete_mode_after_append_shows_only_the_sessions_still_open() {
+    let mut run = Run::new(spec(&backend(), Append)).await;
+    run.begin(NEVER, 6).await;
+    run.push(&[row("a", 1, 5, 1), row("b", 50, 5, 2)]).await;
+    let (closed, mut run) = run.checkpoint_and_restart(Complete).await;
+    assert_eq!(closed, [session("a", 1, 6, 1, 1)]);
+    let found = run.epoch((6, 6), &[], BarrierKind::Checkpoint).await;
+    assert_eq!(found, [session("b", 50, 55, 1, 2)]);
+}
+
 #[tokio::test]
 async fn a_function_of_the_order_sees_the_parts_by_their_start() {
     let list = AggregateExpr::new(
@@ -698,12 +705,156 @@ async fn a_batch_over_the_prefetch_budget_is_merged_in_slices() {
     run.push_within(&input, 1).await;
     assert_eq!(run.task().pinned.size(), 0);
     let late = run.late();
-    assert!(late.len() > 1, "one entry a slice that has some");
-    assert_eq!(late.iter().map(|late| late.rows).sum::<u64>(), 100);
+    assert_eq!(late.len(), 1, "all with the first slice");
+    assert_eq!(late[0].rows, 100);
     run.barrier(BarrierKind::Checkpoint).await;
     let closed = run.epoch((3, 19), &[], BarrierKind::Checkpoint).await;
     let expected = keys.iter().map(|key| session(key, 8, 19, 4, 15)).collect();
     assert_eq!(closed, normal(expected));
+}
+
+/// `i64::MAX`, then `+1` and `-1` in one batch: the sum overflows only when the two are merged one after the other.
+#[tokio::test]
+async fn a_slice_never_parts_the_rows_of_a_key() {
+    let mut fields = schema().fields().to_vec();
+    fields[2] = Arc::new(Field::new("v", arrow_schema::DataType::Int64, true));
+    let schema = Arc::new(Schema::new(fields));
+    let longs = |input: &[(&str, i64)]| {
+        let narrow: Vec<Row<'_>> = input.iter().map(|(k, _)| row(k, 1, 5, 0)).collect();
+        let mut columns = rows(&narrow).columns().to_vec();
+        columns[2] = Arc::new(arrow_array::Int64Array::from_iter_values(
+            input.iter().map(|(_, v)| *v),
+        ));
+        RecordBatch::try_new(Arc::clone(&schema), columns).expect("a batch")
+    };
+    let sum = AggregateExpr::new(
+        AggregateFunction::Sum,
+        2,
+        arrow_schema::DataType::Int64,
+        "s",
+    );
+    let others: Vec<String> = (0..40).map(|n| format!("k{n}")).collect();
+    let mut input = vec![("a", 1)];
+    input.extend(others.iter().map(|key| (key.as_str(), 7)));
+    input.push(("a", -1));
+    for budget in [1, 1 << 20] {
+        let mut spec = spec_of(&backend(), vec![sum.clone()], Complete);
+        spec.aggregate.input = Arc::clone(&schema);
+        let mut run = Run::new(spec).await;
+        run.begin(NEVER, NEVER).await;
+        let first = run.try_push(longs(&[("a", i64::MAX)]), budget).await;
+        first.expect("the first batch");
+        let second = run.try_push(longs(&input), budget).await;
+        second.expect("the second batch");
+        let found = json_rows(&run.barrier(BarrierKind::EpochOnly).await.batches);
+        assert_eq!(found.len(), 41);
+        let expected = json!({"k": "a", "ss": 1, "se": 6, "s": i64::MAX});
+        assert!(found.contains(&expected), "{budget}: {:?}", found[0]);
+    }
+}
+
+#[tokio::test]
+async fn a_prefetch_holds_only_the_sessions_a_row_touches() {
+    let many: Vec<Row<'_>> = (0..3_000).map(|n| row("a", n * 10, 5, 1)).collect();
+    let mut run = Run::new(spec(&backend(), Append)).await;
+    run.epoch((NEVER, NEVER), &many, BarrierKind::Checkpoint)
+        .await;
+    run.begin(NEVER, NEVER).await;
+    // One touches the end of the first session, one the start of the last; 2,998 lie between them.
+    let input = [row("a", 5, 1, 2), row("a", 29_989, 1, 4)];
+    let batch = Batch::new(rows(&input));
+    let step = run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await;
+    assert_eq!(step.expect("a prefetch"), PrefetchStep::Ready);
+    let cursor = run.task().cursor.as_ref().expect("a slice");
+    let held: Vec<Bounds> = cursor.open.values().flatten().map(|s| s.bounds).collect();
+    assert_eq!(held, [seconds(0, 5), seconds(29_990, 29_995)]);
+    run.push(&input).await;
+    let bounds = run.bounds().await;
+    assert_eq!(bounds.len(), 3_000);
+    assert_eq!((bounds[0], bounds[2_999]), ((0, 6), (29_989, 29_995)));
+}
+
+#[tokio::test]
+async fn a_key_over_the_prefetch_budget_is_a_slice_of_its_own() {
+    let keys = ["a", "b", "c", "d"];
+    let many: Vec<Row<'_>> = (keys.iter())
+        .flat_map(|key| (0..3_000).map(move |n| row(key, n * 10, 5, 1)))
+        .collect();
+    let mut run = Run::new(spec(&backend(), Append)).await;
+    run.epoch((NEVER, NEVER), &many, BarrierKind::Checkpoint)
+        .await;
+    run.begin(NEVER, NEVER).await;
+    let input = keys.map(|key| row(key, 0, 30_000, 1));
+    let batch = Batch::new(rows(&input));
+    let step = run.op.prefetch(0, &batch, 1, &mut run.local).await;
+    assert_eq!(step.expect("a prefetch"), PrefetchStep::More);
+    let cursor = run.task().cursor.as_ref().expect("a slice");
+    assert_eq!((cursor.next, cursor.open.len()), (Some(1), 1));
+    run.push_within(&input, 1).await;
+    let closed = run.barrier(BarrierKind::Checkpoint).await;
+    assert!(closed.batches.is_empty());
+    let closed = run.epoch((0, 30_000), &[], BarrierKind::Checkpoint).await;
+    let expected = keys.map(|key| session(key, 0, 30_000, 3_001, 3_001));
+    assert_eq!(closed, normal(expected.to_vec()));
+}
+
+/// The pool holds a few of the sessions, not all of them.
+#[tokio::test]
+async fn a_barrier_emits_large_sessions_a_few_at_a_time() {
+    let keys: Vec<String> = (0..64).map(|n| format!("k{n}")).collect();
+    let input: Vec<Row<'_>> = (keys.iter())
+        .flat_map(|key| (0..2_000).map(move |v| row(key, 1, 5, v)))
+        .collect();
+    for output in [Append, Complete] {
+        let list = AggregateExpr::new(
+            AggregateFunction::CollectList,
+            2,
+            arrow_schema::DataType::Int32,
+            "l",
+        );
+        let mut run = Run::new(spec_of(&backend(), vec![list], output)).await;
+        run.begin(NEVER, NEVER).await;
+        run.push(&input).await;
+        let out = run.barrier(BarrierKind::Checkpoint).await;
+        let spec = SessionAggregateSpec {
+            restore: out.snapshots.expect("snapshots"),
+            ..run.op.spec.clone()
+        };
+        let mut run = Run::with(spec, Some(256 << 10), 0..KEY_GROUPS).await;
+        run.epoch = 1;
+        run.begin(NEVER, 6).await;
+        let out = run.barrier(BarrierKind::Checkpoint).await;
+        assert!(out.batches.len() > 1, "{output:?}");
+        let found = json_rows(&out.batches);
+        assert_eq!(found.len(), keys.len());
+        let whole = |row: &Value| row["l"].as_array().is_some_and(|list| list.len() == 2_000);
+        assert!(found.iter().all(whole));
+        let left = run.sessions().await.len();
+        assert_eq!(left, if output == Append { 0 } else { keys.len() });
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_ends_at_the_largest_time_closes() {
+    let mut run = Run::new(spec(&backend(), Append)).await;
+    run.begin(NEVER, i64::MAX / SECOND).await;
+    let bounds = Bounds {
+        start: i64::MAX - 5,
+        end: i64::MAX,
+    };
+    let schema = schema();
+    let mut columns = rows(&[row("a", 1, 5, 7)]).columns().to_vec();
+    columns[1] =
+        window_column(schema.field(1).data_type(), [bounds].into_iter()).expect("a window");
+    let batch = RecordBatch::try_new(schema, columns).expect("a batch");
+    run.try_push(batch, 1).await.expect("a processed batch");
+    let out = run.barrier(BarrierKind::Checkpoint).await;
+    assert!(out.batches.is_empty());
+    assert_eq!(run.sessions().await[0].bounds, bounds);
+    run.begin(NEVER, i64::MAX).await;
+    let out = run.barrier(BarrierKind::Checkpoint).await;
+    assert_eq!(json_rows(&out.batches).len(), 1);
+    assert!(run.sessions().await.is_empty());
 }
 
 #[tokio::test]

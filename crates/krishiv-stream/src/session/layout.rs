@@ -19,7 +19,8 @@ use arrow_schema::{DataType as ArrowType, TimeUnit};
 use bytes::Bytes;
 use krishiv_exec::Result;
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
-use krishiv_state::key::{decode_ordered_i64, ordered_i64};
+use krishiv_state::KeyGroup;
+use krishiv_state::key::{decode_ordered_i64, encode_key, ordered_i64};
 
 use crate::ivm_state::{NO_TTL, arrow_error, corrupt, internal};
 
@@ -109,6 +110,11 @@ pub(super) fn index_key(prefix: &[u8], bounds: Bounds) -> Bytes {
     [group, &end, norm, &ordered_i64(bounds.start)]
         .concat()
         .into()
+}
+
+/// What the index keys of `group`'s sessions that end at `end` start with. Every earlier end sorts before it.
+pub(super) fn closed_prefix(group: KeyGroup, end: i64) -> Bytes {
+    encode_key(group, &ordered_i64(end))
 }
 
 /// The value of an index entry.

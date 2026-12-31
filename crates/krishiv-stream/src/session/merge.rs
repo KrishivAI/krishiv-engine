@@ -45,3 +45,25 @@ pub(super) fn sessions<'a>(stored: &'a [Stored], new: &[(usize, Bounds)]) -> Vec
     found.retain(|session| (session.parts.iter()).any(|part| matches!(part, Part::New(_))));
     found
 }
+
+/// What `windows` cover: ranges in order that neither overlap nor touch.
+pub(super) fn joined(mut windows: Vec<Bounds>) -> Vec<Bounds> {
+    windows.sort_by_key(|bounds| bounds.start);
+    windows.dedup_by(|next, open| {
+        let one = next.start <= open.end;
+        if one {
+            open.end = open.end.max(next.end);
+        }
+        one
+    });
+    windows
+}
+
+/// Whether a stored session overlaps or touches one of `ranges`, which come from [`joined`].
+///
+/// No other session of the key can become part of a merge: a merge grows only by stored sessions, and two stored sessions
+/// of a key never touch.
+pub(super) fn touches(ranges: &[Bounds], stored: Bounds) -> bool {
+    let next = ranges.partition_point(|range| range.end < stored.start);
+    (ranges.get(next)).is_some_and(|range| range.start <= stored.end)
+}
