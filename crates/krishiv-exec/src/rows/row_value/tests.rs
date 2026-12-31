@@ -41,7 +41,22 @@ fn assert_round_trip(columns: &[ArrayRef]) {
     let rows = columns.first().map_or(0, Array::len);
     let encoded: Vec<Vec<u8>> = (0..rows).map(|r| encode(columns, r)).collect();
     let slices: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
-    let decoded = decode_rows(&fields_of(columns), &slices).expect("decodes");
+    let fields = fields_of(columns);
+    let decoded = decode_rows(&fields, &slices).expect("decodes");
+    // The body is the row without its format byte.
+    let bodies: Vec<Vec<u8>> = (0..rows)
+        .map(|row| {
+            let mut body = Vec::new();
+            encode_row_body(columns, row, &mut body).expect("encodes");
+            assert_eq!(body, encoded[row][1..]);
+            body
+        })
+        .collect();
+    let bodies: Vec<&[u8]> = bodies.iter().map(Vec::as_slice).collect();
+    let from_bodies = decode_row_bodies(&fields, &bodies).expect("decodes");
+    for (one, other) in decoded.iter().zip(&from_bodies) {
+        assert_eq!(one.to_data(), other.to_data());
+    }
     for (index, (want, got)) in columns.iter().zip(&decoded).enumerate() {
         assert_eq!(
             want.to_data(),
