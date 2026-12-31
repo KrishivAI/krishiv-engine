@@ -501,28 +501,23 @@ fn diagnosis_json(d: &Diagnosis) -> Value {
     if d.planning_dominates() {
         notes.push("Planning took longer than the run.");
     }
-    // An operator that spilled spent time on it: a zero means that the profile does not hold the time.
-    let spill_known = !d
-        .findings
-        .iter()
-        .any(|f| f.code == HintCode::Spill && f.time.is_zero());
-    if !spill_known {
+    if d.time.spill_incomplete {
         notes.push(
-            "The profile does not hold the time spent spilling. It is not in the totals; waiting \
-             for memory may include it.",
+            "Where spill_ms is null, data was spilled and the profile does not hold the time as spill \
+             time. That time is in the total and in another part, such as waiting for memory.",
         );
     }
     let slowest: Vec<_> = d
         .slowest
         .iter()
-        .map(|o| json!({"name": o.name, "node": o.node, "driver_time": time_json(&o.time, spill_known)}))
+        .map(|o| json!({"name": o.name, "node": o.node, "driver_time": time_json(&o.time)}))
         .collect();
     json!({
         "profile": true,
         "run_ms": millis(d.wall),
         "planning_ms": d.planning.map(millis),
         "planning_dominates": d.planning_dominates(),
-        "driver_time": time_json(&d.time, spill_known),
+        "driver_time": time_json(&d.time),
         "findings": d.findings.iter().map(finding_json).collect::<Vec<_>>(),
         "slowest_operators": slowest,
         "notes": notes,
@@ -546,13 +541,13 @@ fn finding_json(f: &Finding) -> Value {
     })
 }
 
-fn time_json(t: &TimeSplit, spill_known: bool) -> Value {
+fn time_json(t: &TimeSplit) -> Value {
     json!({
         "total_ms": millis(t.total()),
         "compute_ms": millis(t.compute),
         "waiting_ms": millis(t.waiting),
         "memory_wait_ms": millis(t.memory),
-        "spill_ms": spill_known.then(|| millis(t.spill)),
+        "spill_ms": (!t.spill_incomplete).then(|| millis(t.spill)),
     })
 }
 

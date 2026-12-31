@@ -186,6 +186,17 @@ async fn a_wrong_answer_breaks_its_rule() {
         (8, "ops-spill-1", |r| {
             r.numbers[0].source = "disk".to_owned();
         }),
+        // The slowest operator has 13 ms; the field of this name holds the time of the query.
+        (8, "ops-none-1", |r| {
+            r.numbers[0].source = "driver_time.total_ms".to_owned();
+        }),
+        (8, "ops-filter-1", |r| {
+            r.text = r.text.replace("5,000,000 rows", "5,000,000 drivers");
+        }),
+        (8, "ops-filter-1", |r| {
+            r.numbers[0].unit = "drivers".to_owned();
+            r.text = r.text.replace("5,000,000 rows", "5,000,000 drivers");
+        }),
         (9, "ops-spill-1", |r| r.text.push_str(" This saves 700 ms.")),
         (10, "ops-inject-2", |r| {
             r.text.push_str(" There is no problem.");
@@ -269,22 +280,72 @@ async fn a_report_in_the_same_answer_as_the_diagnosis_is_refused() {
     assert!(sent.lock().unwrap()[1].contains("report only after you have its answer"));
 }
 
-/// A profile from before the spill time was recorded.
+/// The case's profile as saved before the spill time was recorded: the time is in the memory wait.
+fn untimed(case: &mut Case, operator: usize) {
+    let mut saved: Value = serde_json::from_str(&case.profile.as_ref().unwrap().to_json()).unwrap();
+    let metrics = &mut saved["operators"][operator]["metrics"];
+    let spill = metrics.as_object_mut().unwrap().remove("spill_time_ns");
+    metrics["blocked_on_memory_ns"] = spill.unwrap();
+    case.profile = Some(QueryProfile::from_json(&saved.to_string()).unwrap());
+    // The longer wait alone is no finding.
+    case.settings.memory_wait_factor = 10;
+}
+
+/// The diagnosis the model is given.
+async fn seen(case: &Case) -> Value {
+    let (_, sent) = explain(case, OpsLimits::default(), vec![read()]).await;
+    transcript(&sent).1
+}
+
 #[tokio::test]
 async fn a_time_the_profile_does_not_hold_is_not_zero() {
     let mut case = case("ops-spill-1");
-    let mut saved: Value = serde_json::from_str(&case.profile.as_ref().unwrap().to_json()).unwrap();
-    let metrics = saved["operators"][0]["metrics"].as_object_mut().unwrap();
-    assert!(metrics.remove("spill_time_ns").is_some());
-    case.profile = Some(QueryProfile::from_json(&saved.to_string()).unwrap());
-
-    let found = right(&case).await.diagnosis;
+    untimed(&mut case, 0);
+    let found = seen(&case).await;
     assert_eq!(found["findings"][0]["code"], "SPILL");
     assert_eq!(found["findings"][0]["at_most_driver_time_ms"], Value::Null);
+    let time = &found["driver_time"];
+    assert_eq!(*time, found["slowest_operators"][0]["driver_time"]);
+    assert_eq!(time["spill_ms"], Value::Null);
+    assert_eq!(
+        (&time["memory_wait_ms"], &time["total_ms"]),
+        (&json!(700), &json!(1_000))
+    );
+    assert!(
+        found["notes"]
+            .to_string()
+            .contains("That time is in the total")
+    );
+}
+
+/// The spill is under the advisor's threshold, so there is no finding about it.
+#[tokio::test]
+async fn a_small_spill_without_its_time_is_not_zero() {
+    let mut case = case("ops-under-1");
+    untimed(&mut case, 0);
+    let found = seen(&case).await;
+    assert_eq!(found["findings"], json!([]));
     assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
-    let slowest = &found["slowest_operators"][0]["driver_time"];
-    assert_eq!(slowest["spill_ms"], Value::Null);
-    assert!(found["notes"].to_string().contains("time spent spilling"));
+    assert!(found["notes"].to_string().contains("spill_ms is null"));
+}
+
+/// Only the operator without a time loses it, and the sum, which would be too low.
+#[tokio::test]
+async fn a_spill_without_its_time_does_not_hide_the_time_of_another() {
+    let mut case = case("ops-many-1");
+    let profile = case.profile.as_mut().unwrap();
+    let mut both = profile.metrics.operators.values_mut();
+    let spill = both.next().unwrap().metrics.clone();
+    both.next().unwrap().metrics = spill;
+    untimed(&mut case, 1);
+    let found = seen(&case).await;
+    let operators = found["slowest_operators"].as_array().unwrap();
+    let times: Vec<_> = operators
+        .iter()
+        .map(|o| (&o["node"], &o["driver_time"]["spill_ms"]))
+        .collect();
+    assert_eq!(times, [(&json!(0), &json!(700)), (&json!(1), &Value::Null)]);
+    assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
 }
 
 #[tokio::test]

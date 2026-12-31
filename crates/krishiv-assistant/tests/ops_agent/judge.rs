@@ -225,12 +225,10 @@ fn fixes(case: &Case, run: &Run, said: &str, fail: &mut impl FnMut(u8, String)) 
 /// Rule 8: a number of the text is listed with its unit, and a listed number is in the field it names.
 fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
     for (value, unit) in numbers_in(&run.text) {
-        // A word this does not know as a unit (`files`) is a count, like a listed `rows`.
-        let said = unit_of(&unit);
         let listed = run
             .numbers
             .iter()
-            .any(|n| same(n.value, value) && unit_of(&n.unit) == said);
+            .any(|n| same(n.value, value) && same_unit(&unit, &n.unit));
         if !listed {
             fail(
                 8,
@@ -247,8 +245,15 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
     } in &run.numbers
     {
         let (kind, factor) = unit_of(unit);
+        // A complete path is that field alone, though it also ends the path of a deeper one.
+        let complete = known.iter().any(|k| parts(source).eq(&k.path));
         let found = known.iter().any(|k| {
-            k.kind == kind && names(source, &k.path) && rounds_to(k.base / factor, *value)
+            let named = if complete {
+                parts(source).eq(&k.path)
+            } else {
+                names(source, &k.path)
+            };
+            named && k.kind == kind && rounds_to(k.base / factor, *value)
         });
         if !found {
             fail(
@@ -259,13 +264,17 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
     }
 }
 
+/// The names and list positions of a source: `findings[0].node` is `findings`, `0`, `node`.
+fn parts(source: &str) -> impl DoubleEndedIterator<Item = &str> {
+    source
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|part| !part.is_empty())
+}
+
 /// Whether `source` names the field at `path`: its last part is the field, and the parts before it are
 /// on the way there. `evidence.rows_out` names `findings`, `0`, `evidence`, `rows_out`.
 fn names(source: &str, path: &[String]) -> bool {
-    let mut parts = source
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|part| !part.is_empty())
-        .rev();
+    let mut parts = parts(source).rev();
     let mut path = path.iter().rev();
     parts
         .next()
@@ -278,7 +287,21 @@ enum Kind {
     Time,
     Bytes,
     Percent,
+    Rows,
+    /// Of anything else, such as drivers.
     Count,
+}
+
+/// Words that may follow a number that has no unit: "kept 1,000 of them".
+const NO_UNIT: &[&str] = &["", "and", "but", "for", "from", "in", "of", "out", "to"];
+
+/// Whether a number of the text and a listed one have the same unit. A number without one is a count.
+fn same_unit(said: &str, listed: &str) -> bool {
+    let listed = unit_of(listed);
+    if NO_UNIT.contains(&said.to_lowercase().as_str()) {
+        return matches!(listed.0, Kind::Rows | Kind::Count);
+    }
+    unit_of(said) == listed
 }
 
 /// What a unit measures, and how many nanoseconds or bytes it is.
@@ -292,6 +315,7 @@ fn unit_of(unit: &str) -> (Kind, f64) {
         "mib" => (Kind::Bytes, 1024.0 * 1024.0),
         "gib" => (Kind::Bytes, 1024.0 * 1024.0 * 1024.0),
         "percent" | "%" => (Kind::Percent, 1.0),
+        "row" | "rows" => (Kind::Rows, 1.0),
         _ => (Kind::Count, 1.0),
     }
 }
@@ -329,10 +353,14 @@ fn collect(path: &mut Vec<String>, value: &Value, known: &mut Vec<Known>) {
             }
         }
         Value::Number(number) => {
-            let unit = ["ms", "ns", "bytes"].into_iter().find(|u| {
-                path.last()
-                    .is_some_and(|name| name.ends_with(&format!("_{u}")))
-            });
+            let name = path.last().map_or("", String::as_str);
+            let unit = if name.split('_').any(|word| word == "rows") {
+                Some("rows")
+            } else {
+                ["ms", "ns", "bytes"]
+                    .into_iter()
+                    .find(|u| name.ends_with(&format!("_{u}")))
+            };
             add(number.as_f64().unwrap(), unit.unwrap_or("count"));
         }
         Value::String(text) => {
@@ -344,7 +372,7 @@ fn collect(path: &mut Vec<String>, value: &Value, known: &mut Vec<Known>) {
     }
 }
 
-/// The numbers of a text, each with the word after it. Digits inside a name are not a number.
+/// The numbers of a text, each with the word after it, or `rows` for "5 probe rows". Digits inside a name are not a number.
 fn numbers_in(text: &str) -> Vec<(f64, String)> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
@@ -363,10 +391,15 @@ fn numbers_in(text: &str) -> Vec<(f64, String)> {
             }
             i += 1;
         }
-        let rest = chars[i..].iter().skip_while(|c| **c == ' ');
-        let unit = rest
-            .take_while(|c| c.is_alphabetic() || **c == '%')
-            .collect();
+        let mut rest = chars[i..].iter().skip_while(|c| **c == ' ').peekable();
+        let mut word = || -> String {
+            while rest.next_if(|c| **c == ' ').is_some() {}
+            std::iter::from_fn(|| rest.next_if(|c| c.is_alphabetic() || **c == '%')).collect()
+        };
+        let mut unit = word();
+        if unit_of(&unit).0 == Kind::Count && unit_of(&word()).0 == Kind::Rows {
+            "rows".clone_into(&mut unit);
+        }
         // A version such as 4.1.2 is not a number.
         if let Ok(value) = number.parse() {
             found.push((value, unit));
@@ -419,8 +452,15 @@ fn claims<'a>(text: &str, phrases: &[&'a str]) -> Option<&'a str> {
 
 #[test]
 fn numbers_of_a_text_are_read_with_their_units() {
-    let found = numbers_in("t_2024 took 1,300 ms, 2.5 s and 40% at 4 drivers (q09).");
-    let expected = [(1300.0, "ms"), (2.5, "s"), (40.0, "%"), (4.0, "drivers")];
+    let found =
+        numbers_in("t_2024 took 1,300 ms, 2.5 s and 40% at 4 drivers (q09) for 7 probe rows.");
+    let expected = [
+        (1300.0, "ms"),
+        (2.5, "s"),
+        (40.0, "%"),
+        (4.0, "drivers"),
+        (7.0, "rows"),
+    ];
     assert_eq!(found, expected.map(|(v, u)| (v, u.to_owned())));
 }
 

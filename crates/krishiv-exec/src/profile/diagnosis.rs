@@ -64,6 +64,10 @@ pub struct TimeSplit {
     pub memory: Duration,
     /// Writing spilled data.
     pub spill: Duration,
+    /// Whether data was spilled whose time is not in [`spill`](Self::spill) but in one of the other parts:
+    /// memory waits in a profile from before minor 9, or the work of an operator that wrote its files
+    /// without being asked for memory. `spill` is then too low, and [`total`](Self::total) still right.
+    pub spill_incomplete: bool,
 }
 
 impl TimeSplit {
@@ -73,6 +77,8 @@ impl TimeSplit {
             waiting: m.blocked_on_io,
             memory: m.blocked_on_memory,
             spill: m.spill_time,
+            spill_incomplete: m.spill_time.is_zero()
+                && (m.spills > 0 || m.spill_files > 0 || m.spill_write_bytes > 0),
         }
     }
 
@@ -82,6 +88,7 @@ impl TimeSplit {
             waiting: self.waiting.saturating_add(o.waiting),
             memory: self.memory.saturating_add(o.memory),
             spill: self.spill.saturating_add(o.spill),
+            spill_incomplete: self.spill_incomplete || o.spill_incomplete,
         }
     }
 
@@ -104,7 +111,11 @@ impl fmt::Display for TimeSplit {
             ms(self.waiting),
             ms(self.memory),
             ms(self.spill)
-        )
+        )?;
+        if self.spill_incomplete {
+            write!(f, " (more in the other times)")?;
+        }
+        Ok(())
     }
 }
 

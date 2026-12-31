@@ -350,3 +350,42 @@ fn the_text_lists_cause_evidence_and_fix() {
          spilling 0 ms\n"
     );
 }
+
+/// One operator's spill was not timed; the times of the others stay as they are.
+#[test]
+fn a_spill_without_its_time_marks_its_operator_and_the_sum() {
+    // Below the advisor's threshold, so no finding tells of it.
+    let untimed = OperatorMetrics {
+        spill_write_bytes: MB,
+        spill_time: Duration::ZERO,
+        blocked_on_memory: millis(900),
+        ..spilling()
+    };
+    let operators = vec![
+        ("Sort", untimed),
+        ("HashAggregate", spilling()),
+        ("Scan", skewed()),
+    ];
+    let d = diagnose(&profile("Sort", None, operators), &HintSettings::default());
+    let marked: Vec<_> = d
+        .slowest
+        .iter()
+        .map(|o| (o.name.as_str(), o.time.spill, o.time.spill_incomplete))
+        .collect();
+    let expected = [
+        ("Scan", Duration::ZERO, false),
+        ("Sort", Duration::ZERO, true),
+        ("HashAggregate", millis(700), false),
+    ];
+    assert_eq!(marked, expected);
+    assert!(d.time.spill_incomplete);
+    let text = d.to_string();
+    assert!(
+        text.contains("spilling 0 ms (more in the other times)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("spilling 700 ms (more in the other times)."),
+        "{text}"
+    );
+}
