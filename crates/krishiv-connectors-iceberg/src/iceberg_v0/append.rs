@@ -838,6 +838,16 @@ pub(crate) async fn prepare(
                 .unwrap_or_else(|| metadata.last_column_id()),
         });
     }
+    if new.restores.is_some() {
+        // The restored schema was checked against this base's partitioning and write order
+        // (`Validation::admit_layout`).
+        requirements.push(TableRequirement::DefaultSpecIdMatch {
+            default_spec_id: metadata.default_partition_spec_id(),
+        });
+        requirements.push(TableRequirement::DefaultSortOrderIdMatch {
+            default_sort_order_id: metadata.default_sort_order_id(),
+        });
+    }
     Ok(Attempt {
         requirements,
         updates,

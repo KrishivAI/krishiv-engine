@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The writer token of a streaming sink's commit (ADR 0085): two more `txn` actions beside the
 //! sink's mark, `<scope>/<sink id>/token` at the token and `<query id>/<sink id>/generation` at
-//! the generation, and the text form in `commitInfo.tags`. Every attempt reads both from its
+//! the generation, and the tag form in `commitInfo.tags`. Every attempt reads both from its
 //! snapshot, and a lost race reads them from the winners, so a run whose token was replaced is
 //! refused also when the newer run lands between its attempts.
 //!
@@ -49,7 +49,7 @@ impl FenceTxn {
     /// The `commitInfo.tags` entry.
     #[must_use]
     pub fn tag(&self) -> (String, String) {
-        (SINK_FENCE.to_owned(), self.fence.to_text())
+        (SINK_FENCE.to_owned(), self.fence.to_tag())
     }
 
     /// Refuses the commit when `snapshot` records a newer run of the sink.

@@ -652,7 +652,7 @@ async fn replayed<S: MvSink + ?Sized>(
         && let Some(fence) = commit.fence()
     {
         let tag = own.tags.iter().find(|(key, _)| key == SINK_FENCE);
-        fence.admit_text(table_id, tag.map(|(_, text)| text.as_str()))?;
+        fence.admit_tag(table_id, tag.map(|(_, text)| text.as_str()))?;
     }
     Ok(mark_check(own.as_ref(), table_id, commit.epoch()))
 }

@@ -7,7 +7,11 @@
 # uv and network once (PyIceberg). No Docker. Run from the repository root; OUT defaults to a fresh temporary
 # directory.
 set -euo pipefail
-OUT="${OUT:-$(mktemp -d)}"
+if [ -z "${OUT:-}" ]; then
+    OUT="$(mktemp -d)"
+    # A failed run leaves nothing behind; a directory the caller named is the caller's.
+    trap 'status=$?; [ "$status" -eq 0 ] || rm -rf -- "$OUT"' EXIT
+fi
 OUT="$(cd "$OUT" && pwd -P)"
 export KRISHIV_ICEBERG_MV_OUT="$OUT"
 cargo nextest run -p krishiv-connectors-iceberg --run-ignored only -E 'test(krishiv_writes_an_mv_table_by_row_deltas) + test(krishiv_restores_a_stream_sinks_table)'

@@ -42,10 +42,10 @@ fn an_append_and_an_overwrite_store_the_token_and_name_it_in_the_snapshot() {
         .append(&sink, &fenced(own(), 1, Some(5), 1), vec![range(0, 4)])
         .unwrap();
     let text = fence(own(), Some(5), 1).to_text();
-    assert_eq!(stored(&f), Some(text.clone()));
+    assert_eq!(stored(&f), Some(text));
     assert_eq!(
         summary(&f.catalog.metadata(), snapshot_of(&v), SINK_FENCE),
-        Some(text)
+        Some(fence(own(), Some(5), 1).to_tag())
     );
 
     // A full refresh: another query id over the whole table, in the same scope.

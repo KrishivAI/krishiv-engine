@@ -302,7 +302,7 @@ fn a_sink_commit_records_its_token_and_generation() {
         );
     }
     let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
-    assert_eq!(info["tags"][SINK_FENCE], f.to_text());
+    assert_eq!(info["tags"][SINK_FENCE], f.to_tag());
 }
 
 #[test]
@@ -353,11 +353,29 @@ fn a_higher_token_passes_and_fences_the_writer_before_it() {
     let commit =
         |id: &str, app: &str, epoch, f| env.commit(&env.snapshot(), fenced_by(id, app, epoch, f));
     // A table no fenced writer has written, then a token over none.
-    commit("w0", APP, 1, fence(APP, None, 1)).unwrap();
-    commit("w1", APP, 2, fence(APP, Some(5), 1)).unwrap();
     // The next generation; a new token starts its generations again.
-    commit("w2", APP, 3, fence(APP, Some(5), 2)).unwrap();
-    commit("w3", APP, 4, fence(APP, Some(6), 1)).unwrap();
+    for (id, epoch, token, generation) in [
+        ("w0", 1, None, 1),
+        ("w1", 2, Some(5), 1),
+        ("w2", 3, Some(5), 2),
+        ("w3", 4, Some(6), 1),
+    ] {
+        let f = fence(APP, token, generation);
+        let done = commit(id, APP, epoch, f.clone()).unwrap();
+        assert!(!done.deduplicated, "{id}");
+        let log = env.log(done.version);
+        let stored = |app: &str| {
+            let mut txns = log.iter().map(|a| &a["txn"]);
+            txns.find(|t| t["appId"] == app)
+                .and_then(|t| t["version"].as_u64())
+        };
+        assert_eq!(stored(&f.delta_token_app_id()), token, "{id}");
+        assert_eq!(
+            stored(&f.delta_generation_app_id()),
+            Some(generation),
+            "{id}"
+        );
+    }
     // The same group again is still a duplicate.
     let again = commit("w4", APP, 4, fence(APP, Some(6), 1)).unwrap();
     assert!(again.deduplicated);

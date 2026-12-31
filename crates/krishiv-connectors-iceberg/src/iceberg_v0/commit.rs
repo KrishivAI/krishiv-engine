@@ -937,6 +937,11 @@ impl Loop<'_> {
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
     fn check_rebase(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() == self.s0_uuid {
+            self.validation
+                .admit_layout(m, &self.table.name())
+                .map_err(End::Error)?;
+        }
         let to = m.format_version();
         let from = self.s0_version;
         let problem = if m.uuid().to_string() != self.s0_uuid {

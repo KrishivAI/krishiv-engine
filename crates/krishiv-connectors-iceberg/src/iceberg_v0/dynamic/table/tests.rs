@@ -775,7 +775,10 @@ fn a_replaced_run_is_refused_at_its_next_commit() {
     let text = format!("v1:6/{REFRESHED}/1");
     assert_eq!(metadata.properties()["krishiv.writer-token.pipe.s"], text);
     let summary = metadata.current_snapshot().unwrap().summary();
-    assert_eq!(summary.additional_properties[SINK_FENCE], text);
+    assert_eq!(
+        summary.additional_properties[SINK_FENCE],
+        format!("v1:pipe/6/{REFRESHED}/1")
+    );
 }
 
 #[test]

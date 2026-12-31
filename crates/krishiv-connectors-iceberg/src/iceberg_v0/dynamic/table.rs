@@ -421,7 +421,7 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
             (EPOCH_PROP, mark.to_string()),
         ];
         if let Some(fence) = self.sink.fence {
-            extra.push((SINK_FENCE, fence.to_text()));
+            extra.push((SINK_FENCE, fence.to_tag()));
             new.properties.push((fence.property(), fence.to_text()));
         }
         let ids = WriteIds {

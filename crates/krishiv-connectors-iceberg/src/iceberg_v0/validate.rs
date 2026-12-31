@@ -101,7 +101,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
-use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
+use iceberg::spec::{FormatVersion, Operation, SchemaRef, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::mv_table::{SINK_WRITER, SinkFence, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
@@ -287,6 +287,9 @@ pub(crate) struct Validation {
     /// The writer token and generation of a stream sink's commit, checked against the table
     /// property of its scope on every attempt's base ([`Self::admit_fence`]). `None`: no check.
     pub(crate) fence: Option<SinkFence>,
+    /// A restore: the snapshot put back and its schema, which every attempt's base must be able
+    /// to take ([`Self::admit_layout`]).
+    pub(crate) restoring: Option<(i64, SchemaRef)>,
 }
 
 impl Default for Validation {
@@ -324,7 +327,32 @@ impl Validation {
             writer: None,
             cherry_pick: None,
             fence: None,
+            restoring: None,
         }
+    }
+
+    /// Refuses a restore onto `m` when its default partitioning or write order uses a column
+    /// the restored schema lacks: the table's metadata would name a column that is not there.
+    pub(super) fn admit_layout(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        let Some((target, schema)) = &self.restoring else {
+            return Ok(());
+        };
+        let partition = m.default_partition_spec().fields().iter();
+        let sort = m.default_sort_order().fields.iter();
+        let lost = partition
+            .map(|f| f.source_id)
+            .chain(sort.map(|f| f.source_id))
+            .find(|id| schema.field_by_id(*id).is_none());
+        let Some(id) = lost else {
+            return Ok(());
+        };
+        Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "restoring the Iceberg table {table} to snapshot {target}: its partitioning or \
+                 write order uses the column with id {id}, which was added later"
+            ),
+        }
+        .into())
     }
 
     /// The checks under a head whose current schema is `schema_id`: without the filter when the statement was planned

@@ -14,10 +14,14 @@
 //! - Everything after the restored snapshot is undone, other writers' commits too, those that
 //!   land while the restore is retried included (as `RESTORE TABLE` does).
 //! - The restored snapshot's schema is made current again. A partition or sort field over a
-//!   column it lacks is refused.
+//!   column it lacks is refused, one that lands while the restore is retried too.
+//! - The restored snapshot must not hold a later epoch of the sink than the start's. The newest
+//!   mark in its ancestry tells; when an expired ancestor comes first, the restore is refused.
 //! - The operation is `overwrite`: files leave the branch and none is added.
-//! - A repeated restore of the same start (scope, sink, token, generation, snapshot) finds the
-//!   first by its idempotency key and answers `NoOp`.
+//! - A repeated restore of the same start (scope, sink, token, generation, ref, snapshot) finds
+//!   the first by its idempotency key and answers `NoOp`.
+
+use std::sync::Arc;
 
 use iceberg::spec::{Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivTimeTravelNotFound, KrishivUnsupportedFeature};
@@ -80,7 +84,7 @@ impl IcebergMvTable {
                 writer: None,
             }));
         }
-        let validation = Validation {
+        let mut validation = Validation {
             fence: Some(fence.clone()),
             ..Validation::none()
         };
@@ -92,26 +96,10 @@ impl IcebergMvTable {
             })
         })?;
         check_mark(&base, restored, commit, &table)?;
-        let schema = restored
-            .schema_id()
-            .and_then(|id| base.schema_by_id(id))
-            .map(|s| s.as_ref().clone());
-        if let Some(s) = &schema {
-            let partition = base.default_partition_spec();
-            let sort = base.default_sort_order();
-            let lost = partition
-                .fields()
-                .iter()
-                .map(|f| f.source_id)
-                .chain(sort.fields.iter().map(|f| f.source_id))
-                .find(|id| s.field_by_id(*id).is_none());
-            if let Some(id) = lost {
-                return Err(refused(format!(
-                    "restoring the Iceberg table {table} to snapshot {target}: its partitioning \
-                     or write order uses the column with id {id}, which was added later"
-                )));
-            }
-        }
+        let schema = restored.schema_id().and_then(|id| base.schema_by_id(id));
+        validation.restoring = schema.map(|s| (*target, Arc::clone(s)));
+        validation.admit_layout(&base, &table)?;
+        let schema = schema.map(|s| s.as_ref().clone());
 
         let write_id = random_uuid();
         let mut new = write_new_manifests(
@@ -126,7 +114,12 @@ impl IcebergMvTable {
         new.restores = Some(*target);
         new.schema = schema;
         new.properties.push((fence.property(), fence.to_text()));
-        let key = format!("restore:{}={}:{target}", fence.property(), fence.to_text());
+        let key = format!(
+            "restore:{}={}:{}:{target}",
+            fence.property(),
+            fence.to_text(),
+            self.ref_name
+        );
         let (query_id, extra) = summary_of(commit);
         let ids = WriteIds {
             branch: &self.ref_name,
@@ -179,17 +172,17 @@ impl IcebergMvTable {
     }
 }
 
-/// Refuses a snapshot that holds an epoch of `commit`'s sink above `commit`'s: the start would
-/// write that epoch's rows a second time.
+/// Refuses a snapshot that holds an epoch of `commit`'s sink above `commit`'s, or may hold one in
+/// expired history: the start would write that epoch's rows a second time.
 fn check_mark(
     m: &TableMetadata,
     restored: &Snapshot,
     commit: &MvCommit,
     table: &str,
 ) -> Result<(), KrishivError> {
-    let mut at = Some(restored);
-    while let Some(s) = at {
-        if let Some((mark, epoch)) = mark_of(s)
+    let mut at = restored;
+    loop {
+        if let Some((mark, epoch)) = mark_of(at)
             && mark == *commit.mark()
         {
             if epoch > commit.epoch() {
@@ -202,10 +195,15 @@ fn check_mark(
             }
             return Ok(());
         }
-        at = s
-            .parent_snapshot_id()
-            .and_then(|id| m.snapshot_by_id(id))
-            .map(AsRef::as_ref);
+        let Some(id) = at.parent_snapshot_id() else {
+            return Ok(());
+        };
+        at = m.snapshot_by_id(id).ok_or_else(|| {
+            refused(format!(
+                "restoring the Iceberg table {table} to snapshot {}, whose ancestor {id} has \
+                 expired, so the epochs of the stream it holds cannot be checked",
+                restored.snapshot_id()
+            ))
+        })?;
     }
-    Ok(())
 }

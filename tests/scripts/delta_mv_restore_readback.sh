@@ -6,7 +6,11 @@
 # and network (delta-spark is fetched by Spark's --packages). Run from the repository root; OUT, an empty directory,
 # defaults to a fresh temporary one.
 set -euo pipefail
-OUT="${OUT:-$(mktemp -d)}"
+if [ -z "${OUT:-}" ]; then
+    OUT="$(mktemp -d)"
+    # A failed run leaves nothing behind; a directory the caller named is the caller's.
+    trap 'status=$?; [ "$status" -eq 0 ] || rm -rf -- "$OUT"' EXIT
+fi
 OUT="$(cd "$OUT" && pwd -P)"
 IMAGE="${SPARK_IMAGE:-apache/spark:4.2.0}"
 if [ -n "$(ls -A "$OUT")" ]; then

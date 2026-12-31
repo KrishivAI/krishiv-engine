@@ -16,8 +16,10 @@
 //! - Iceberg: one table property, [`SinkFence::property`], holding [`SinkFence::to_text`]. It
 //!   names only the last query id that committed; an earlier one's generation is not kept.
 //!
-//! [`SINK_FENCE`] in the commit's own metadata repeats the text for readers of the history. The
-//! check never reads it.
+//! [`SINK_FENCE`] in the commit's own metadata repeats the text with its scope
+//! ([`SinkFence::to_tag`]). The check inside a commit never reads it. The sink's drivers do, before
+//! they answer that an epoch has landed, so that a replaced run is told to stop there
+//! ([`SinkFence::admit_tag`]).
 
 use krishiv_common::error::{
     KrishivError, KrishivSinkWriterFencedLowerToken, KrishivSinkWriterFencedReplaced,
@@ -29,7 +31,8 @@ use crate::Result;
 use crate::error::internal;
 
 /// The commit metadata key (Iceberg snapshot summary, Delta `commitInfo.tags`) holding
-/// [`SinkFence::to_text`], and the prefix of the Iceberg table property.
+/// [`SinkFence::to_tag`], and the prefix of the Iceberg table property, which holds
+/// [`SinkFence::to_text`].
 pub const SINK_FENCE: &str = "krishiv.writer-token";
 
 const TEXT_VERSION: &str = "v1:";
@@ -108,6 +111,15 @@ impl SinkFence {
     #[must_use]
     pub fn to_text(&self) -> String {
         fence_text(self.token, self.mark.query_id(), self.generation)
+    }
+
+    /// The text form with its scope, `v1:<scope>/<token or ->/<query id>/<generation>`: the
+    /// value of [`SINK_FENCE`] in a commit's metadata. On-disk format.
+    #[must_use]
+    pub fn to_tag(&self) -> String {
+        let text = self.to_text();
+        let rest = text.strip_prefix(TEXT_VERSION).unwrap_or(&text);
+        format!("{TEXT_VERSION}{}/{rest}", self.scope)
     }
 
     /// The Iceberg table property that holds [`Self::to_text`].
@@ -198,6 +210,24 @@ impl SinkFence {
         self.admit(table, StoredFence { token, generation })
     }
 
+    /// [`Self::admit`] with the tag of a commit ([`Self::to_tag`]); `None` for a commit without
+    /// one. Tokens are ordered within one scope, so the tag of another scope admits.
+    ///
+    /// # Errors
+    /// `KRISHIV_SINK_WRITER_FENCED`, also for a tag this version cannot read.
+    pub fn admit_tag(&self, table: &str, stored: Option<&str>) -> Result<()> {
+        let Some(tag) = stored else {
+            return Ok(());
+        };
+        let Some((scope, text)) = parse_tag(tag) else {
+            return Err(self.unreadable(table, tag));
+        };
+        if scope != self.scope {
+            return Ok(());
+        }
+        self.admit_text(table, Some(&text))
+    }
+
     /// The refusal of a stored record that cannot be read: it may be a higher one.
     #[must_use]
     pub fn unreadable(&self, table: &str, stored: &str) -> KrishivError {
@@ -239,6 +269,13 @@ fn parse(text: &str) -> Option<(Option<u64>, &str, u64)> {
     };
     let generation = generation.parse().ok()?;
     (fence_text(token, query_id, generation) == text).then_some((token, query_id, generation))
+}
+
+/// The scope and the text form of a tag; `None` for any other text.
+fn parse_tag(tag: &str) -> Option<(&str, String)> {
+    let (scope, rest) = tag.strip_prefix(TEXT_VERSION)?.split_once('/')?;
+    let text = format!("{TEXT_VERSION}{rest}");
+    (valid_scope(scope) && parse(&text).is_some()).then_some((scope, text))
 }
 
 #[cfg(test)]
@@ -328,8 +365,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_counts_only_in_its_scope() {
+        let own = fence(QUERY, Some(5), 3);
+        let of = |scope: &str| {
+            let mark = SinkMark::new(QUERY, "s0").expect("a mark");
+            SinkFence::new(mark, Some(scope), Some(6), 1).expect("a fence")
+        };
+        let class = |tag: &str| own.admit_tag("t", Some(tag)).err().map(|e| e.error_class());
+        assert_eq!(
+            class(&of("pipe-1").to_tag()),
+            Some(ErrorClass::KrishivSinkWriterFencedLowerToken)
+        );
+        assert_eq!(class(&of("pipe-2").to_tag()), None);
+        assert_eq!(class(&own.to_tag()), None);
+        own.admit_tag("t", None).expect("a commit without a tag");
+        // The form without a scope, a scope that is none, another version, a bad number.
+        for tag in [
+            own.to_text().as_str(),
+            "v1:a.b/5/q/1",
+            "v2:pipe-2/5/q/1",
+            "v1:pipe-2/05/q/1",
+            "",
+        ] {
+            assert_eq!(
+                class(tag),
+                Some(ErrorClass::KrishivSinkWriterFencedUnreadable),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
     fn stored_forms_are_fixed_and_no_marks() {
         let own = fence(QUERY, Some(5), 3);
+        assert_eq!(own.to_tag(), format!("v1:pipe-1/5/{QUERY}/3"));
         assert_eq!(own.to_text(), format!("v1:5/{QUERY}/3"));
         assert_eq!(fence(QUERY, None, 3).to_text(), format!("v1:-/{QUERY}/3"));
         assert_eq!(own.property(), "krishiv.writer-token.pipe-1.s0");

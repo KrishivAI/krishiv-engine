@@ -4,7 +4,11 @@
 
 use std::sync::atomic::Ordering;
 
-use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+use iceberg::spec::{
+    NestedField, NullOrder, PrimitiveType, Schema, SnapshotReference, SnapshotRetention,
+    SortDirection, SortField, SortOrder, TableMetadataBuilder, Transform, Type,
+    UnboundPartitionSpec,
+};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
     MetadataChange, MvCommit, MvSink as _, SINK_FENCE, SinkCommit, TableCheck, TableVersion,
@@ -61,11 +65,11 @@ fn a_restore_undoes_later_epochs_and_the_restarted_run_writes_them_again() {
     assert_eq!(m.current_snapshot_id(), Some(id));
     let made = m.snapshot_by_id(id).unwrap();
     assert_eq!(made.parent_snapshot_id(), Some(snapshot_of(&v[1])));
-    let text = start.fence().unwrap().to_text();
-    assert_eq!(summary(&m, id, SINK_FENCE), Some(text.clone()));
+    let fence = start.fence().unwrap();
+    assert_eq!(summary(&m, id, SINK_FENCE), Some(fence.to_tag()));
     assert_eq!(summary(&m, id, "krishiv.epoch").as_deref(), Some("2"));
     assert_eq!(summary(&m, id, "total-records").as_deref(), Some("4"));
-    assert_eq!(stored(&f), Some(text));
+    assert_eq!(stored(&f), Some(fence.to_text()));
 
     // The old run's late commit.
     let late = fenced(own(), 5, Some(5), 1);
@@ -187,6 +191,120 @@ fn the_schema_of_the_version_comes_back() {
     f.append(&sink, &fenced(own(), 2, Some(6), 1), vec![range(2, 4)])
         .unwrap();
     assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+}
+
+/// A partition or sort field over a column the restored schema lacks, added while the restore is
+/// in flight: with the column in the same commit, and over a column that was there before.
+#[test]
+fn a_layout_over_a_later_column_landing_during_the_restore_is_refused() {
+    for (sorted, column_before) in [(false, false), (false, true), (true, true)] {
+        let f = Fixture::new(ixn_schema());
+        let sink = f.sink("main");
+        let v = epochs(&f, &sink, 1);
+        let m = f.catalog.metadata();
+        let id = m.last_column_id() + 1;
+        let mut fields = m.current_schema().as_struct().fields().to_vec();
+        fields.push(NestedField::optional(id, "z", Type::Primitive(PrimitiveType::String)).into());
+        let wider = Schema::builder().with_fields(fields).build().unwrap();
+        let widen = |b: TableMetadataBuilder| b.add_current_schema(wider).unwrap();
+        let layout = |b: TableMetadataBuilder| {
+            if sorted {
+                let field = SortField::builder()
+                    .source_id(id)
+                    .transform(Transform::Identity)
+                    .direction(SortDirection::Ascending)
+                    .null_order(NullOrder::First)
+                    .build();
+                let order = SortOrder::builder()
+                    .with_sort_field(field)
+                    .build_unbound()
+                    .unwrap();
+                b.add_sort_order(order)
+                    .unwrap()
+                    .set_default_sort_order(-1)
+                    .unwrap()
+            } else {
+                let spec = UnboundPartitionSpec::builder()
+                    .add_partition_field(id, "z", Transform::Identity)
+                    .unwrap()
+                    .build();
+                b.add_partition_spec(spec)
+                    .unwrap()
+                    .set_default_partition_spec(-1)
+                    .unwrap()
+            }
+        };
+        let landing = if column_before {
+            f.catalog.restore(foreign_change(&f.catalog, widen));
+            foreign_change(&f.catalog, layout)
+        } else {
+            foreign_change(&f.catalog, |b| layout(widen(b)))
+        };
+        let fired = in_the_window(&f.catalog, landing);
+        let head = f.head("main");
+        let start = fenced(own(), 1, Some(6), 1);
+        let err = restore(&f, &sink, &start, &v[0]).unwrap_err();
+        assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{err}"
+        );
+        assert!(err.to_string().contains("added later"), "{err}");
+        assert_eq!(f.head("main"), head, "nothing was committed");
+    }
+}
+
+#[test]
+fn a_snapshot_with_expired_ancestors_is_restored_only_when_a_mark_comes_first() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 2);
+    let theirs = f
+        .append(&sink, &commit(foreign(), 1), vec![range(4, 6)])
+        .unwrap();
+    let ours = f
+        .append(&sink, &fenced(own(), 3, Some(5), 1), vec![range(6, 8)])
+        .unwrap();
+    let expired = [snapshot_of(&v[0]), snapshot_of(&v[1])];
+    let state = foreign_change(&f.catalog, |b| b.remove_snapshots(&expired));
+    f.catalog.restore(state);
+
+    // Epoch 2 is in the table, and its mark is gone.
+    let start = fenced(own(), 1, Some(6), 1);
+    let err = restore(&f, &sink, &start, &theirs).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(err.to_string().contains("has expired"), "{err}");
+    assert_eq!(f.head("main"), ours);
+
+    let start = fenced(own(), 3, Some(6), 1);
+    committed(restore(&f, &sink, &start, &ours).unwrap());
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..8));
+}
+
+#[test]
+fn one_start_restores_two_refs_to_one_snapshot() {
+    let f = Fixture::new(ixn_schema());
+    let v = epochs(&f, &f.sink("main"), 2);
+    let target = snapshot_of(&v[0]);
+    let state = foreign_change(&f.catalog, |b| {
+        let retention = SnapshotRetention::branch(None, None, None);
+        b.set_ref("b", SnapshotReference::new(snapshot_of(&v[1]), retention))
+            .unwrap()
+    });
+    f.catalog.restore(state);
+    let start = fenced(own(), 1, Some(6), 1);
+    for name in ["main", "b"] {
+        let to = TableVersion::Iceberg {
+            table_uuid: f.uuid(),
+            ref_name: name.to_owned(),
+            snapshot_id: Some(target),
+        };
+        let done = committed(restore(&f, &f.sink(name), &start, &to).unwrap());
+        assert_eq!(f.head(name), done, "{name}");
+        let done = restore(&f, &f.sink(name), &start, &to).unwrap();
+        assert!(matches!(done, SinkCommit::NoOp { .. }), "{name}: {done:?}");
+    }
 }
 
 #[test]

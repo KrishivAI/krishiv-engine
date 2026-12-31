@@ -153,7 +153,7 @@ pub(super) fn summary_of(commit: &MvCommit) -> (String, Vec<(&'static str, Strin
             .writer()
             .map(|w| (SINK_WRITER, w.current().to_text())),
     );
-    extra.extend(commit.fence().map(|f| (SINK_FENCE, f.to_text())));
+    extra.extend(commit.fence().map(|f| (SINK_FENCE, f.to_tag())));
     (query_id, extra)
 }
 

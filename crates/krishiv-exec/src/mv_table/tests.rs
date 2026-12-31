@@ -397,7 +397,7 @@ mod sink {
         let fence = |token| SinkFence::new(mark(Q, "s0"), Some("pipe"), token, 1).expect("fence");
         let ours = |token| commit(5).with_fence(fence(token));
         let own = |epoch, token| {
-            let tags = vec![(SINK_FENCE.to_owned(), fence(token).to_text())];
+            let tags = vec![(SINK_FENCE.to_owned(), fence(token).to_tag())];
             OwnCommit::new(v(7), epoch, tags)
         };
         for own_epoch in [4, 5, 6] {
@@ -430,6 +430,21 @@ mod sink {
             let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
             let out = commit_append(&t, &ours(Some(8)), v(7), "t", rows(1)).await;
             assert_eq!(out.expect("append"), SinkCommit::NoOp { version: v(7) });
+        }
+        // So does a higher token of another scope; a tag that cannot be read refuses.
+        let scoped = SinkFence::new(mark(Q, "s0"), Some("other"), Some(9), 1).expect("fence");
+        for (tag, class) in [
+            (scoped.to_tag(), None),
+            (
+                "v9:x".to_owned(),
+                Some("KRISHIV_SINK_WRITER_FENCED.UNREADABLE"),
+            ),
+        ] {
+            let tagged = OwnCommit::new(v(7), 5, vec![(SINK_FENCE.to_owned(), tag)]);
+            let t = Fake::new(Some(tagged), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &ours(Some(8)), v(7), "t", rows(1)).await;
+            assert_eq!(out.err().map(|e| e.error_class().name()), class);
+            assert!(t.writes().is_empty());
         }
         let elsewhere = own(5, Some(8)).with_table_id("other");
         let t = Fake::new(Some(elsewhere), TableCheck::Clean { head: v(7) });
