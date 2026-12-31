@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::rows::norm_key::state_name;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_state::{KeyGroup, KeyRef, StateSlot};
 use krishiv_types::stream::EpochId;
@@ -597,6 +598,37 @@ fn a_state_added_to_a_stored_operator_gets_a_new_slot_in_its_snapshots() {
         message.contains("has no state snapshot of operator 0"),
         "{message}"
     );
+}
+
+/// The key of a deduplication becomes collated, or stops being it: the start is refused before a state is
+/// opened, also with the schema check off; it does not go on with every key forgotten.
+#[test]
+fn a_state_under_another_key_format_is_refused() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(4), pool(MIB));
+    let named = |collated: bool, schema_check: bool| {
+        let mut plan = plan(4);
+        plan.schema_check = schema_check;
+        let states = &mut plan.operators[0].states;
+        let schemas = states.remove(OperatorDescriptor::DEFAULT_STATE).unwrap();
+        states.insert(state_name("dedup_keys", collated), schemas);
+        plan
+    };
+    for (was, is) in [(false, true), (true, false)] {
+        let mut m = manifest(3, 0, 4, made_up(4));
+        let stored = m.operators.get_mut(&StateOperatorId(0)).unwrap();
+        stored.descriptor = named(was, true).operators.remove(0);
+        stored.places = [(state_name("dedup_keys", was), place(0))].into();
+        for schema_check in [true, false] {
+            let same = starting(&state, named(was, schema_check), &budget, &pool);
+            same.check_plan(&m).unwrap();
+            let changed = starting(&state, named(is, schema_check), &budget, &pool);
+            assert_eq!(
+                class(&changed.check_plan(&m)),
+                Some(ErrorClass::StateStoreKeySchemaNotCompatible)
+            );
+        }
+    }
 }
 
 /// A query that has used every slot starts again, but takes no further state; nothing is opened.

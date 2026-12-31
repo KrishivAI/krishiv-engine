@@ -437,13 +437,14 @@ impl SlateDbBackend {
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
-        let mut handle = SlateDbHandle {
+        let handle = SlateDbHandle {
             db,
             admin,
             rel,
             ns: ns.clone(),
             groups,
             slots: slots.clone(),
+            retire: restored.is_some(),
             snapshots,
             called: entered.into_iter().collect(),
             stored: None,
@@ -461,12 +462,6 @@ impl SlateDbBackend {
             broken: None,
             closed: false,
         };
-        // Written in parts by the first flush: `Unflushed` limits what the memtable holds.
-        if restored.is_some() {
-            for (from, to) in slots.retired_ranges(handle.groups.clone()) {
-                handle.push_range(from, to);
-            }
-        }
         Ok(Box::new(handle))
     }
 }
@@ -658,10 +653,10 @@ fn deletes_of(
 /// Deletes what `db` holds in `ranges`. The ranges are scanned at the same time: among deletes, order does not matter.
 async fn delete_ranges(
     db: &Db,
-    ranges: &mut Vec<(Bytes, Bytes)>,
+    ranges: impl Iterator<Item = (Bytes, Bytes)>,
     unflushed: &mut Unflushed,
 ) -> Result<(), ::slatedb::Error> {
-    let mut batches = stream::iter(ranges.drain(..))
+    let mut batches = stream::iter(ranges)
         .map(|(from, to)| deletes_of(db, from, to))
         .flatten_unordered(DELETE_SCAN_CONCURRENCY);
     while let Some((batch, n)) = batches.try_next().await? {
@@ -679,7 +674,7 @@ async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), :
     let mut ranges = Vec::new();
     for op in ops {
         if !ranges.is_empty() && !matches!(op, Op::DeleteRange(..)) {
-            delete_ranges(db, &mut ranges, unflushed).await?;
+            delete_ranges(db, ranges.drain(..), unflushed).await?;
         }
         match op {
             Op::Put(k, v) => {
@@ -711,7 +706,7 @@ async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), :
             bytes = 0;
         }
     }
-    delete_ranges(db, &mut ranges, unflushed).await?;
+    delete_ranges(db, ranges.into_iter(), unflushed).await?;
     if n > 0 {
         unflushed.write(db, batch, n).await?;
     }
@@ -725,6 +720,9 @@ struct SlateDbHandle {
     ns: StateNamespace,
     groups: Range<u32>,
     slots: StateSlots,
+    /// Whether the first flush still has the rows of the retired slots to delete. There is a range per key
+    /// group and slot, so they are made as they are deleted, never buffered.
+    retire: bool,
     /// The snapshots that reads at the epochs of `called` need, oldest first, each with the epoch that stored it
     /// (the restored one with the checkpoint's).
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
@@ -867,7 +865,16 @@ impl SlateDbHandle {
         self.usable()?;
         let ops = std::mem::take(&mut self.buffer);
         self.buffered = 0;
-        if let Err(e) = apply(&self.db, ops, &mut self.unflushed).await {
+        let written = async {
+            if self.retire {
+                // `Unflushed` limits what the memtable holds. No live state writes to these slots.
+                let ranges = self.slots.retired_ranges(self.groups.clone());
+                delete_ranges(&self.db, ranges, &mut self.unflushed).await?;
+                self.retire = false;
+            }
+            apply(&self.db, ops, &mut self.unflushed).await
+        };
+        if let Err(e) = written.await {
             let err = write_err(&format!("write of {:?}", self.ns), &e);
             self.broken = Some(e.to_string());
             return Err(err);
