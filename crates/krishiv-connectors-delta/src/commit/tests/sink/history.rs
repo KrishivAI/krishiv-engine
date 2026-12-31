@@ -66,6 +66,28 @@ fn the_own_commit_is_found_past_a_removed_version() {
     }
 }
 
+/// The first put fails and writes nothing, then another writer takes the version. Log cleanup
+/// removes that commit right after the look before the resend: a put would now succeed below the
+/// table's head, so nothing may be sent.
+#[test]
+fn a_version_removed_after_the_look_is_not_written_again() {
+    const SECOND: &str = "_delta_log/00000000000000000002.json";
+    let env = Env::new();
+    let s = env.snapshot();
+    env.hooks.on_put(SECOND, false, || {});
+    let dir = env.dir.clone();
+    env.hooks
+        .on_missing_head(SECOND, move || other_commit(&dir, 2));
+    let dir = env.dir.clone();
+    env.hooks.on_found_head(SECOND, move || {
+        other_commit(&dir, 3);
+        std::fs::remove_file(log_file(&dir, 2)).unwrap();
+    });
+    assert_unknown(env.commit_with(&s, append(), on_path(true)), 2);
+    assert!(!log_file(&env.dir, 2).exists(), "written below the head");
+    assert_eq!(env.latest(), 3);
+}
+
 /// A lost race with a removed version among the winners: an append is not sent again, since the
 /// removed commit may have been its own.
 #[test]

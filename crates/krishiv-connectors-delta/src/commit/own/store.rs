@@ -180,6 +180,11 @@ impl OwnPut {
         }
     }
 
+    /// Settles an earlier unclear send from the version's file alone; nothing is sent.
+    pub(in crate::commit) fn settle(&self, log: &dyn LogStore) -> Sent {
+        self.resolve(log, None)
+    }
+
     /// Reads the version's file by name. `cause` is the put's own error, kept over a read's.
     fn resolve(&self, log: &dyn LogStore, cause: Option<KrishivError>) -> Sent {
         let why = match log.read(self.version) {

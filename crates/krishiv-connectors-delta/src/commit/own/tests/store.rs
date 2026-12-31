@@ -158,6 +158,19 @@ fn a_put_that_lands_late_is_found_by_the_resend() {
 }
 
 #[test]
+fn settling_reads_the_file_and_sends_nothing() {
+    let log = Scripted::of([Step::LostBefore]);
+    let mut put = ours();
+    unresolved(put.send(&log));
+    unresolved(Ok(put.settle(&log)));
+    log.set(OTHERS);
+    assert!(matches!(put.settle(&log), Sent::Lost));
+    log.set(OURS);
+    assert!(matches!(put.settle(&log), Sent::Landed { read_back: true }));
+    assert_eq!(log.sent.borrow().len(), 1);
+}
+
+#[test]
 fn a_cut_off_file_is_never_another_writers() {
     let log = Scripted::of([Step::LostAfter(CUT_OFF), Step::Answer, Step::Answer]);
     let mut put = ours();
