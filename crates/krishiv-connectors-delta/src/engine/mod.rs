@@ -307,6 +307,11 @@ impl DeltaEngine {
         &self.shared.limits
     }
 
+    /// What the handlers share: the bridge from the log pool to the runtime.
+    pub(crate) fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
     /// Fails with the kernel's `Cancelled` once this engine's cancellation fired.
     pub(crate) fn check_cancelled(&self) -> KernelResult<()> {
         self.shared.check_cancelled()

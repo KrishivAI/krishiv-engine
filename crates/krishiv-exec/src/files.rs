@@ -1070,6 +1070,7 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            ignore_missing: mode.ignore_missing,
             sink_log: false,
             // Under one log the listing above counted the files of every match already.
             left_out: if under_log {
@@ -1136,6 +1137,7 @@ impl FileReads {
             skip_all_dirs: false,
             sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
+            ignore_missing: self.ignores_missing_files(options),
             left_out: Arc::default(),
         })
     }
@@ -1314,7 +1316,9 @@ impl FileReads {
         };
         // The output of Spark's streaming file sink: the files its log lists.
         let sunk = match (&committed, &inherited) {
-            (None, None) if mode.sink_log => Box::pin(self.sink_log_files(at, &listed)).await?,
+            (None, None) if mode.sink_log => {
+                Box::pin(self.sink_log_files(at, &listed, mode.ignore_missing)).await?
+            }
             _ => None,
         };
         // The listed files of the log that are there, as it names them.
@@ -1663,6 +1667,8 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// `ignoreMissingFiles`: a file a commit log lists that is gone is left out.
+    ignore_missing: bool,
     /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
     sink_log: bool,
     /// The data files this listing leaves out because the commit log does not list them.
