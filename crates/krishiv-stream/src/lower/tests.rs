@@ -8,7 +8,8 @@ use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
 use krishiv_exec::physical::{
-    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan, StreamWatermarkPlan,
+    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamSourcePlan, StreamWatermarkPlan,
 };
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
@@ -427,4 +428,59 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
         (stage.lineage, stage.detail)
     };
     assert_eq!(hashes(&short), hashes(&long));
+}
+
+/// A deduplication is a stage with its own state: a watermark below it is read from its input, and
+/// what is above it is a stage after it.
+#[test]
+fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
+    let dedup = |delay_us: i64| {
+        PhysNode::StreamDedup(StreamDedupPlan {
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            input: Box::new(watermark(0, leaf(), 5)),
+            keys: vec![StreamDedupKey {
+                column: 0,
+                field: None,
+                data_type: DataType::Timestamp,
+            }],
+            time: Some(StreamDedupTime {
+                column: 0,
+                window: false,
+            }),
+            kind: StreamDedupKind::WithinWatermark { delay_us },
+        })
+    };
+    let query = lowered(dedup(5_000), typed(micros()), vec![0]).unwrap();
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert!(matches!(query.stages[1], StagePlan::Stateful(_)));
+    let stage = query.stateful().remove(0);
+    assert!(stage.lineage != 0 && stage.detail != 0);
+    // A restart restores the declared states only, so the expiry index is one of them.
+    let states: Vec<_> = stage.states.keys().map(String::as_str).collect();
+    assert_eq!(states, ["dedup_expiry.k1", "dedup_expiry_index.k1"]);
+
+    let longer = lowered(dedup(9_000), typed(micros()), vec![0]).unwrap();
+    let longer = longer.stateful().remove(0);
+    assert_eq!(
+        (stage.lineage, stage.detail),
+        (longer.lineage, longer.detail)
+    );
+
+    let twice = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(8),
+        input: Box::new(dedup(5_000)),
+        keys: vec![StreamDedupKey {
+            column: 0,
+            field: None,
+            data_type: DataType::Timestamp,
+        }],
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let chain = lowered(twice, typed(micros()), vec![0]).unwrap();
+    let stages = chain.stateful();
+    assert_eq!(stages.len(), 2);
+    assert_ne!(stages[0].lineage, stages[1].lineage);
+    let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
+    assert_eq!(states.iter().sum::<usize>(), 3);
 }

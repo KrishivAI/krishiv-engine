@@ -162,8 +162,8 @@ not hold, it uses the session's value; the last column is what Spark uses then.
 ### Changes to a query
 
 The changes that Spark's guide names under "Recovery Semantics after Changes in a Streaming Query".
-The queries that run today keep no state: a checkpoint that holds state is refused for them. The
-operator and schema checks below apply to the stored state of an operator.
+Aggregations and deduplications keep state, and the operator and schema checks below apply to it. A
+checkpoint that holds state is refused for a query that keeps none.
 
 | Change between restarts | Spark's guide | Krishiv | Test |
 |---|---|---|---|

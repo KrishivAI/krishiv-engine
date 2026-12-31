@@ -37,15 +37,19 @@ pub fn dedup_spec(
             ordinal: time.column,
             window: time.window,
         }),
-        kind: match plan.kind {
-            StreamDedupKind::Keys => DedupKind::Keys,
-            StreamDedupKind::WithinWatermark { delay_us } => {
-                DedupKind::WithinWatermark { delay_us }
-            }
-        },
+        kind: plan.kind.into(),
         backend,
         restore,
     })
+}
+
+impl From<StreamDedupKind> for DedupKind {
+    fn from(kind: StreamDedupKind) -> Self {
+        match kind {
+            StreamDedupKind::Keys => Self::Keys,
+            StreamDedupKind::WithinWatermark { delay_us } => Self::WithinWatermark { delay_us },
+        }
+    }
 }
 
 #[cfg(test)]

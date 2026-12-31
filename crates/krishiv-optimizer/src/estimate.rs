@@ -604,6 +604,7 @@ impl<'a> Estimator<'a> {
             // Rows pass through unchanged.
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             // A window adds columns (without statistics), never rows.
             | PlanNode::Window { input, .. }
             // Each distinct row of an `INTERSECT ALL` / `EXCEPT ALL` count:

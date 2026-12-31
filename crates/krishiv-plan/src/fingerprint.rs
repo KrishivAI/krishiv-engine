@@ -279,6 +279,7 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
             | PlanNode::Tail { .. }
             | PlanNode::Window { .. }
             | PlanNode::EventTimeWatermark { .. }
+            | PlanNode::StreamDeduplicate { .. }
             | PlanNode::CollectMetrics { .. }
             | PlanNode::Sample { .. }
             | PlanNode::Hint { .. }

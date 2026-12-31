@@ -161,6 +161,15 @@ pub enum ColumnNamesOp {
         /// The key columns.
         subset: Vec<String>,
     },
+    /// `dropDuplicates()` and `DataFrame.distinct()`: [`ColumnNamesOp::Deduplicate`] with every column a key.
+    DeduplicateAll,
+    /// `dropDuplicatesWithinWatermark(subset)`: over a stream, rows with equal keys within the
+    /// watermark delay of the first one are dropped (Spark's `DeduplicateWithinWatermark`). A
+    /// batch query with it is refused when it runs.
+    DeduplicateWithinWatermark {
+        /// The key columns; `None` is every column.
+        subset: Option<Vec<String>>,
+    },
     /// `na.fill`: a NULL (and a NaN, in a float or double column) becomes the value, in the
     /// columns whose type the value's matches (Spark's `DataFrameNaFunctions.fillValue`: a
     /// number fills a numeric column, a string a string column, a boolean a boolean column; the
@@ -423,6 +432,20 @@ pub enum PlanNode {
         name: String,
         /// The metric expressions (aliased once resolved).
         metrics: Vec<Arc<Expr>>,
+    },
+    /// `dropDuplicates` and `dropDuplicatesWithinWatermark` over a streaming input (Spark's
+    /// `Deduplicate` and `DeduplicateWithinWatermark`): the first row of each key passes, over
+    /// the whole life of the query. Rows and attributes are the input's. Only resolution makes
+    /// it: over a batch input `dropDuplicates` is an aggregate, and the other form is kept for
+    /// [`crate::analyzer::check_batch`] to refuse.
+    StreamDeduplicate {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The key columns: bare columns of the input.
+        keys: Vec<Arc<Expr>>,
+        /// Whether a key is forgotten once the watermark passes its first row's event time plus
+        /// the delay (`dropDuplicatesWithinWatermark`).
+        within_watermark: bool,
     },
     /// `Dataset.withWatermark(column, delay)` (Spark's
     /// `EventTimeWatermark`): `column` is the event time of a streaming
@@ -1240,6 +1263,7 @@ impl LogicalPlan {
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1314,6 +1338,7 @@ impl LogicalPlan {
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1393,7 +1418,9 @@ impl LogicalPlan {
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
                 | ColumnNamesOp::DropNa { .. }
-                | ColumnNamesOp::Deduplicate { .. } => {}
+                | ColumnNamesOp::Deduplicate { .. }
+                | ColumnNamesOp::DeduplicateAll
+                | ColumnNamesOp::DeduplicateWithinWatermark { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1456,7 +1483,9 @@ impl LogicalPlan {
                 .for_each(f),
             PlanNode::InlineTable { rows, .. } => rows.iter().flatten().for_each(f),
             PlanNode::TableFunction { args, .. } => args.iter().for_each(f),
-            PlanNode::GroupMap { keys, .. } => keys.iter().for_each(f),
+            PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
+                keys.iter().for_each(f);
+            }
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1522,7 +1551,9 @@ impl LogicalPlan {
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
                 | ColumnNamesOp::DropNa { .. }
-                | ColumnNamesOp::Deduplicate { .. } => {}
+                | ColumnNamesOp::Deduplicate { .. }
+                | ColumnNamesOp::DeduplicateAll
+                | ColumnNamesOp::DeduplicateWithinWatermark { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1597,7 +1628,9 @@ impl LogicalPlan {
             PlanNode::TableFunction { args, .. } => {
                 args.iter_mut().for_each(f);
             }
-            PlanNode::GroupMap { keys, .. } => keys.iter_mut().for_each(f),
+            PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
+                keys.iter_mut().for_each(f);
+            }
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1650,6 +1683,7 @@ impl LogicalPlan {
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
                 | PlanNode::EventTimeWatermark { input, .. }
+                | PlanNode::StreamDeduplicate { input, .. }
                 | PlanNode::Distinct { input }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
                 PlanNode::SetOp {

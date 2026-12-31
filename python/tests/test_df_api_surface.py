@@ -304,7 +304,6 @@ def test_same_semantics(df) -> None:
     "call",
     [
         lambda df: df.inputFiles(),
-        lambda df: df.dropDuplicatesWithinWatermark(),
     ],
 )
 def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:

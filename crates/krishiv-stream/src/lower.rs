@@ -5,8 +5,8 @@
 //! Every task runs the same chain. Which splits a task reads is the coordinator's choice per epoch,
 //! so the number of tasks is the caller's and does not follow the number of splits. A chain with a
 //! [`StatefulStage`] runs as one task that owns every key group: nothing sends a row to the task of
-//! its key yet. A streaming aggregate is such a stage; the filters and projections above it run in
-//! the same task.
+//! its key yet. A streaming aggregate is such a stage; the filters, projections and generators above
+//! it run in the same task.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,8 +16,9 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, StreamWatermarkPlan,
-    WorkerContext, stream_aggregate_rules, stream_operators_over,
+    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
+    StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
+    stream_operators_over,
 };
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
@@ -35,12 +36,14 @@ use crate::aggregate::{
 };
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::dedup::lower::dedup_spec;
+use crate::dedup::{StreamDedup, entries_name, index_name};
 use crate::definition::Definition;
 use crate::future_rows::EventTimeGuard;
 use crate::late::EventTimeColumn;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
-use crate::plan_check::{OperatorDescriptor, OperatorKind};
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
 use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
@@ -162,8 +165,8 @@ impl fmt::Debug for TaskRun {
     }
 }
 
-/// Lowers `plan`: filters, projections and watermarks over one streaming source, with at most one
-/// streaming aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's
+/// Lowers `plan`: filters, projections, watermarks and deduplications over one streaming source, with
+/// at most one streaming aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's
 /// leaf.
 ///
 /// # Errors
@@ -212,6 +215,15 @@ where
                     ..input.then(stage, schema)
                 }
             }
+            (PhysNode::StreamDedup(dedup), _) => {
+                let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let (stage, definition) = dedup_stage(dedup, &input)?;
+                let schema = Arc::clone(input.schema());
+                LoweredQuery {
+                    definition: Some(definition),
+                    ..input.then(stage, schema)
+                }
+            }
             (PhysNode::StreamWatermark(watermark), _) => {
                 lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
             }
@@ -224,7 +236,7 @@ where
     above(below, node, chain.operators)
 }
 
-/// `below` with `operators`, lowered from the filters and projections at `top`, between it and
+/// `below` with `operators`, lowered from the filters, projections and generators at `top`, between it and
 /// the sink.
 fn above(
     below: Option<LoweredQuery>,
@@ -281,13 +293,7 @@ fn aggregate_stage(
     mode: OutputMode,
     input: &LoweredQuery,
 ) -> Result<(StatefulStage, SchemaRef, Definition), KrishivError> {
-    let (hashes, definition) = (input.definition.as_ref())
-        .ok_or_else(|| {
-            KrishivError::from(InternalError {
-                message: "a streaming aggregate over rows without a definition".to_owned(),
-            })
-        })?
-        .aggregate(&node.aggregate)?;
+    let (hashes, definition) = input.defined()?.aggregate(&node.aggregate)?;
     let output = match mode {
         OutputMode::Update => StreamAggregateOutput::Update,
         OutputMode::Complete => StreamAggregateOutput::Complete,
@@ -339,11 +345,88 @@ fn aggregate_stage(
     Ok((stage, schema, definition))
 }
 
+/// The stage of the deduplication `node` over `input`; its rows have the input's columns.
+fn dedup_stage(
+    node: &StreamDedupPlan,
+    input: &LoweredQuery,
+) -> Result<(StatefulStage, Definition), KrishivError> {
+    if let Some(fault) = node.fault() {
+        return Err(InternalError {
+            message: fault.to_owned(),
+        }
+        .into());
+    }
+    let (hashes, definition) = input.defined()?.dedup(node)?;
+    let schema = Arc::clone(input.schema());
+    let mut key = Vec::with_capacity(node.keys.len());
+    for part in &node.keys {
+        let field = schema.field(part.column);
+        // A window's part goes by the names of both, as `window.start`.
+        let name = match (part.field, field.data_type()) {
+            (Some(at), arrow_schema::DataType::Struct(ends)) => {
+                let end = ends.get(at).map_or("", |end| end.name());
+                format!("{}.{end}", field.name())
+            }
+            _ => field.name().clone(),
+        };
+        let nullable = field.is_nullable();
+        key.push(StructField::new(name, part.data_type.clone(), nullable));
+    }
+    let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
+    let encoder = NormKeyEncoder::new(&types)?;
+    let (kind, value, index) = match node.kind {
+        StreamDedupKind::Keys => (OperatorKind::Dedupe, Vec::new(), None),
+        StreamDedupKind::WithinWatermark { .. } => {
+            // Spark's name for the value.
+            let expires = StructField::new("expiresAtMicros", DataType::Long, false);
+            let index = StateSchemas {
+                key: std::iter::once(&expires).chain(&key).cloned().collect(),
+                value: Vec::new(),
+                value_encoding_version: 1,
+            };
+            let index = (index_name(&encoder), index);
+            (
+                OperatorKind::DedupeWithinWatermark,
+                vec![expires],
+                Some(index),
+            )
+        }
+    };
+    let state_name = entries_name(&encoder, node.kind.into());
+    let mut descriptor = OperatorDescriptor::new(kind, key, value)
+        .with_state_name(state_name)
+        .with_lineage(hashes.lineage)
+        .with_detail(hashes.detail);
+    descriptor.states.extend(index);
+    let node = node.clone();
+    let stage = StatefulStage {
+        name: "StreamDedup",
+        descriptor,
+        build: Arc::new(move |state: StageState| {
+            let schema = Arc::clone(&schema);
+            let mut spec = dedup_spec(&node, schema, state.backend, state.restore)?;
+            spec.operator = state.operator;
+            Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
+        }),
+    };
+    Ok((stage, definition))
+}
+
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
 impl LoweredQuery {
+    /// What the rows are, for the hashes of a stateful operator over them.
+    fn defined(&self) -> Result<&Definition, KrishivError> {
+        self.definition.as_ref().ok_or_else(|| {
+            InternalError {
+                message: "a stateful streaming operator over rows without a definition".to_owned(),
+            }
+            .into()
+        })
+    }
+
     /// The delay of every watermark of the query, in milliseconds.
     #[must_use]
     pub fn delays_ms(&self) -> &BTreeMap<WatermarkId, i64> {

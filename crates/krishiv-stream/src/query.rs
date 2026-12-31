@@ -43,6 +43,7 @@ use crate::recovery::{
 use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
+use crate::task::Stage;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 
 #[cfg(test)]
@@ -346,6 +347,12 @@ async fn run_generation(
         run.parallelism,
         assignment,
     )?;
+    let no_data_epochs = (tasks.iter().flat_map(|task| &task.stages))
+        .filter_map(|stage| match stage {
+            Stage::Stateful(op) => Some(op.no_data_epoch()),
+            Stage::Stateless(_) => None,
+        })
+        .collect();
     let mut task_sources = BTreeMap::new();
     let mut aligned_tasks = Vec::new();
     for task in &tasks {
@@ -432,6 +439,7 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
+        .with_no_data_epochs(no_data_epochs)
         .with_retention(retention(log, &settings).await?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 

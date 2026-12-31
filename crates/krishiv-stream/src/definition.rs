@@ -11,8 +11,12 @@ use std::collections::HashMap;
 
 use arrow_schema::Schema;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::physical::{AggregatePlan, PhysNode, ProjectItemPlan};
-use krishiv_plan::{AttrId, DefinitionHasher, Expr};
+use krishiv_exec::physical::{
+    AggregatePlan, PhysNode, ProjectItemPlan, StreamDedupKind, StreamDedupPlan,
+};
+use krishiv_plan::{
+    AttrId, DefinitionHasher, Expr, ExprNode, GeneratorKind, ResolvedExpr, generator_arg,
+};
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
 
@@ -46,12 +50,15 @@ impl Definition {
         })
     }
 
-    /// The rows after the filters and projections from `top` down to the first other node, whose
+    /// The rows after the filters, projections and generators from `top` down to the first other node, whose
     /// rows `self` is.
     pub(crate) fn above(&self, top: &PhysNode) -> Result<Self, KrishivError> {
         let mut nodes = Vec::new();
         let mut node = top;
-        while let PhysNode::Filter { input, .. } | PhysNode::Project { input, .. } = node {
+        while let PhysNode::Filter { input, .. }
+        | PhysNode::Project { input, .. }
+        | PhysNode::Generate { input, .. } = node
+        {
             nodes.push(node);
             node = input;
         }
@@ -81,10 +88,47 @@ impl Definition {
                         })
                         .collect::<Result<_, _>>()?;
                 }
+                PhysNode::Generate {
+                    layout,
+                    kind,
+                    outer,
+                    arg,
+                    ..
+                } => below = below.generate(layout, *kind, *outer, arg)?,
                 _ => {}
             }
         }
         Ok(below)
+    }
+
+    /// The rows of a generator over these: the columns but the one it reads, then what it makes of it.
+    fn generate(
+        &self,
+        layout: &[AttrId],
+        kind: GeneratorKind,
+        outer: bool,
+        arg: &Expr,
+    ) -> Result<Self, KrishivError> {
+        let made = generated_columns(kind, arg)
+            .ok_or_else(|| internal("a generator over an argument that is no such column"))?;
+        let read = expr_hash(arg, &self.by_id(layout)?)?;
+        let rows = DefinitionHasher::new("generate")
+            .hash(self.rows)
+            .bytes(generator_name(kind))
+            .number(u64::from(outer))
+            .hash(read)
+            .finish();
+        let skip = generator_arg(arg);
+        let carried = (layout.iter().zip(&self.columns)).filter(|(id, _)| Some(**id) != skip);
+        let made = (0..made as u64).map(|at| {
+            DefinitionHasher::new("generated")
+                .bytes(generator_name(kind))
+                .hash(read)
+                .number(at)
+                .finish()
+        });
+        let columns = carried.map(|(_, column)| *column).chain(made).collect();
+        Ok(Self { rows, columns })
     }
 
     /// The hashes of the aggregate `plan` over these rows, and its own rows: the keys, then the
@@ -145,6 +189,36 @@ impl Definition {
         Ok((hashes, Self { rows, columns }))
     }
 
+    /// The hashes of the deduplication `plan` over these rows, and its own rows: the same columns.
+    /// The delay is in neither: the entries hold when they expire, and Spark takes a new delay.
+    pub(crate) fn dedup(
+        &self,
+        plan: &StreamDedupPlan,
+    ) -> Result<(OperatorHashes, Self), KrishivError> {
+        let mut lineage = DefinitionHasher::new("dedup")
+            .hash(self.rows)
+            .number(plan.keys.len() as u64);
+        for key in &plan.keys {
+            // 0 for the whole column, else one more than its field.
+            let field = key.field.map_or(0, |at| at as u64 + 1);
+            lineage = lineage.hash(self.column(key.column)?).number(field);
+        }
+        let rows = lineage.finish();
+        let mut detail = DefinitionHasher::new("dedup-time").number(match plan.kind {
+            StreamDedupKind::Keys => 0,
+            StreamDedupKind::WithinWatermark { .. } => 1,
+        });
+        if let Some(time) = &plan.time {
+            detail = detail.hash(self.column(time.column)?);
+        }
+        let hashes = OperatorHashes {
+            lineage: low(rows),
+            detail: low(detail.finish()),
+        };
+        let columns = self.columns.clone();
+        Ok((hashes, Self { rows, columns }))
+    }
+
     fn column(&self, at: usize) -> Result<u128, KrishivError> {
         (self.columns.get(at).copied())
             .ok_or_else(|| internal(&format!("column {at} of a streaming operator's input")))
@@ -161,6 +235,40 @@ impl Definition {
         Ok((layout.iter().copied())
             .zip(self.columns.iter().copied())
             .collect())
+    }
+}
+
+/// The name of `kind` in the hashes, which are stored: never the enum's own order or `Debug`.
+const fn generator_name(kind: GeneratorKind) -> &'static [u8] {
+    match kind {
+        GeneratorKind::Explode => b"explode",
+        GeneratorKind::PosExplode => b"posexplode",
+        GeneratorKind::Inline => b"inline",
+        GeneratorKind::VariantExplode => b"variant_explode",
+        GeneratorKind::PythonUdtf => b"python_udtf",
+    }
+}
+
+/// How many columns the generator `kind` makes of `arg`, as `krishiv-exec`'s `Generate` does. `None`
+/// for an argument it does not take.
+fn generated_columns(kind: GeneratorKind, arg: &Expr) -> Option<usize> {
+    let ExprNode::Resolved(ResolvedExpr::Column(column)) = &arg.node else {
+        return None;
+    };
+    let position = usize::from(kind == GeneratorKind::PosExplode);
+    match (kind, &column.data_type) {
+        (GeneratorKind::Explode | GeneratorKind::PosExplode, DataType::Array(_)) => {
+            Some(position + 1)
+        }
+        (GeneratorKind::Explode | GeneratorKind::PosExplode, DataType::Map(_)) => {
+            Some(position + 2)
+        }
+        (GeneratorKind::Inline, DataType::Array(array)) => match array.element_type() {
+            DataType::Struct(fields) => Some(fields.fields().len()),
+            _ => None,
+        },
+        (GeneratorKind::VariantExplode, DataType::Variant) => Some(3),
+        _ => None,
     }
 }
 

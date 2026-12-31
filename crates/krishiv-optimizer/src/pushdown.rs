@@ -935,6 +935,7 @@ pub(crate) fn collect_ids(plan: &LogicalPlan, out: &mut Attrs) -> bool {
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Repartition { input, .. }
         | PlanNode::EventTimeWatermark { input, .. }
+        | PlanNode::StreamDeduplicate { input, .. }
         | PlanNode::Sample { input, .. }
         | PlanNode::ReplicateRows { input, .. } => collect_ids(input, out),
         PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {

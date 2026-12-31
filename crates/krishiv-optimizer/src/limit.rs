@@ -100,6 +100,7 @@ fn rows_bound_of(
         | PlanNode::Sample { input, .. }
         | PlanNode::CollectMetrics { input, .. }
         | PlanNode::EventTimeWatermark { input, .. }
+        | PlanNode::StreamDeduplicate { input, .. }
         | PlanNode::Repartition { input, .. } => rows_bound(input, memo),
         PlanNode::Union { inputs, .. } => inputs
             .iter()
