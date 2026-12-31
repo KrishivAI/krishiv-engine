@@ -8,8 +8,9 @@ description: "`pyspark.sql.pandas.functions`: `pandas_udf` and `arrow_udf`."
 
 `pyspark.sql.pandas.functions`: `pandas_udf` and `arrow_udf`.
 
-The engine runs the scalar kinds (`PandasUDFType.SCALAR`, `ArrowUDFType.SCALAR`); a UDF of another kind is
-made as in Spark and raises `NOT_IMPLEMENTED` when called.
+The engine runs batched and scalar UDFs and, in an embedded session, scalar iterator, map, grouped map, cogrouped map
+and grouped aggregate UDFs. A UDF of a kind it does not run is made as in Spark and raises `NOT_IMPLEMENTED`
+when called.
 
 ## Functions
 

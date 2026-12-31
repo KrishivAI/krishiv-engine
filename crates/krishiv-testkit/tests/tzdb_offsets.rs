@@ -102,16 +102,13 @@ fn zones_differ_from_each_spark_version_only_where_listed() -> R {
     Ok(())
 }
 
-/// Spark resolves the JVM-only ids; Krishiv refuses them (known differences, same section).
+/// Spark resolves the JVM-only ids, and so does Krishiv. Their offsets are checked against a Spark
+/// run in `krishiv-kernels`' `systemv_zones` test.
 #[test]
-fn the_jvm_only_zone_ids_are_refused() {
+fn the_jvm_only_zone_ids_resolve() {
     for name in JVM_ONLY {
-        let err = krishiv_kernels::datetime::resolve_zone(name)
-            .err()
-            .map(|e| e.error_class());
-        assert_eq!(
-            err,
-            Some(krishiv_common::error::ErrorClass::InvalidTimezone),
+        assert!(
+            krishiv_kernels::datetime::resolve_zone(name).is_ok(),
             "{name}"
         );
     }

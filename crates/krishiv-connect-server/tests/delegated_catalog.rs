@@ -462,6 +462,68 @@ async fn analyze_plan_uses_its_own_requests_token() {
     assert_eq!(loads, ["Bearer x-alice-jwt"]);
 }
 
+/// Review of #1782: `readStream.table` looks its table up during translation, with the credential of its own
+/// request, not the session's latest stored one.
+#[cfg(feature = "streaming")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_stream_table_is_looked_up_with_its_own_requests_token() {
+    use krishiv_connect::proto::v4_3::analyze_plan_request::{self as areq, Analyze};
+    let (base, seen) = fake_catalog(None);
+    let (manager, _) = manager(&base, DeclMode::Server, &[]);
+    let credential = |token: &str| {
+        InboundCredential::new(
+            CredentialKind::Oidc,
+            SecretString::new(token),
+            ExchangeClaims::with_audiences(vec!["krishiv".to_owned()]),
+            SystemTime::now() + Duration::from_secs(3600),
+        )
+    };
+    let alice = Authenticated::new(
+        Principal::new("alice", PrincipalKind::User),
+        Some(Role::Operator),
+        Method::Oidc,
+    )
+    .with_credential(Some(credential("alice-jwt")));
+    let entry = manager
+        .get_or_create(&alice, session_of("alice-jwt"), None, "alice")
+        .expect("session");
+    // Another request of the session stored a different token meanwhile.
+    entry
+        .session()
+        .set_inbound_credential(Method::Oidc, Some(credential("stale-jwt")));
+    let request = pb::AnalyzePlanRequest {
+        session_id: session_of("alice-jwt").to_owned(),
+        analyze: Some(Analyze::Schema(Box::new(areq::Schema {
+            plan: Some(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(stream_of_t()))),
+            }),
+        }))),
+        ..Default::default()
+    };
+    let options = krishiv_session::QueryOptions::new()
+        .inbound_credential(Method::Oidc, Some(credential("alice-jwt")));
+    let r = krishiv_connect_server::analyze::analyze_plan(
+        &entry,
+        &request,
+        &krishiv_connect_server::ExecuteLimits::default(),
+        &options,
+    )
+    .await;
+    // Found for alice (and refused until the table provider exists).
+    assert!(r.is_err());
+    let loads: Vec<String> = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|(p, _, _)| p == "/v1/namespaces/db/tables/t")
+        .map(|(_, a, _)| a.clone())
+        .collect();
+    assert!(
+        !loads.is_empty() && loads.iter().all(|a| a == "Bearer x-alice-jwt"),
+        "{loads:?}"
+    );
+}
+
 /// Review of #1071: a pivot without values runs its values query during translation; an
 /// AnalyzePlan's query carries its own request's token, not the session's latest stored one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

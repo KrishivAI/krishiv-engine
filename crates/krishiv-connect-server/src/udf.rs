@@ -28,15 +28,21 @@
 //! **Clones** (`CloneSession`, PR-15) must not share a runtime: its owner is the source session.
 //! `SessionPython::copy_for` builds the clone's own runtime with the payloads the source registered.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::data_source::{LoadedSource, RegisteredSource, SourceSpec, is_builtin};
 #[cfg(feature = "streaming")]
 use arrow_array::RecordBatch;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_connect::translate::{PythonUdf, PythonUdtf, UdfCallName, UdfHost as TranslateHost};
+use krishiv_common::error::{
+    DataSourceAlreadyExists, DataSourceNotFound, InternalError, KrishivError,
+    KrishivUnsupportedFeature,
+};
+use krishiv_connect::translate::{
+    PythonDataSource, PythonUdf, PythonUdtf, UdfCallName, UdfHost as TranslateHost,
+};
 use krishiv_exec::python_eval::UdfRuntime;
 use krishiv_plan::PythonUdfRef;
 use krishiv_session::{ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdtfDef, Session};
@@ -131,6 +137,21 @@ pub trait SessionUdfRuntime: UdfRuntime {
         let _ = (command, python_ver);
         None
     }
+
+    /// Loads a registered Python data source on the session's workers: its class is constructed
+    /// and its schema asked. By default refused.
+    fn load_source(
+        &self,
+        source: &crate::data_source::RegisteredSource,
+        spec: crate::data_source::SourceSpec,
+    ) -> futures::future::BoxFuture<'static, Result<crate::data_source::LoadedSource, KrishivError>>
+    {
+        let _ = (source, spec);
+        Box::pin(std::future::ready(Err(KrishivUnsupportedFeature {
+            feature: "Python data sources on this server's UDF workers".to_owned(),
+        }
+        .into())))
+    }
 }
 
 /// One micro-batch, as the relation the client's function reads, and its batch id. It blocks until
@@ -171,6 +192,16 @@ impl UdfHost for krishiv_udf_pool::Pool {
 
 #[cfg(target_os = "linux")]
 impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
+    fn load_source(
+        &self,
+        source: &crate::data_source::RegisteredSource,
+        spec: crate::data_source::SourceSpec,
+    ) -> futures::future::BoxFuture<'static, Result<crate::data_source::LoadedSource, KrishivError>>
+    {
+        let class = self.source_class(&source.payload);
+        Box::pin(crate::data_source::pool::load(class, spec))
+    }
+
     fn register(&self, name: &str, version: u32, udf: &PythonUdf) {
         krishiv_udf_pool::SessionUdfs::register(
             self,
@@ -330,6 +361,8 @@ struct State {
     /// The registrations [`SessionPython::load_persisted`] made from the store, by lower-case name:
     /// the copy a `DROP FUNCTION` of the stored function takes out of the session with it.
     from_store: HashMap<String, u32>,
+    /// The registered Python data sources, by lower-case name.
+    sources: BTreeMap<String, Arc<RegisteredSource>>,
 }
 
 impl fmt::Debug for SessionPython {
@@ -680,6 +713,54 @@ impl SessionPython {
         Ok(())
     }
 
+    /// Registers a Python data source for the session, replacing one of the same name in any case.
+    /// The class is only constructed when it is read, as in Spark.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_ALREADY_EXISTS` for the name of one of Spark's own sources, or the refusal of a
+    /// server that runs no Python.
+    pub(crate) fn register_data_source(
+        &self,
+        session: &Session,
+        source: &PythonDataSource,
+    ) -> Result<(), KrishivError> {
+        self.grant(session)?;
+        let registered = RegisteredSource::new(source);
+        if is_builtin(registered.name()) {
+            return Err(DataSourceAlreadyExists {
+                provider: source.name.clone(),
+            }
+            .into());
+        }
+        let name = registered.name().to_owned();
+        self.lock().sources.insert(name, Arc::new(registered));
+        Ok(())
+    }
+
+    /// The names of the registered Python data sources, lower-case.
+    pub(crate) fn source_names(&self) -> Arc<BTreeSet<String>> {
+        Arc::new(self.lock().sources.keys().cloned().collect())
+    }
+
+    /// Loads the source registered as `name` (lower-case) on the session's workers.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND`, or the class's own failure.
+    pub(crate) async fn load_source(
+        &self,
+        session: &Session,
+        name: &str,
+        spec: SourceSpec,
+    ) -> Result<(Arc<RegisteredSource>, LoadedSource), KrishivError> {
+        let registered = self.lock().sources.get(name).cloned();
+        let registered = registered.ok_or_else(|| DataSourceNotFound {
+            provider: name.to_owned(),
+        })?;
+        let runtime = Arc::clone(self.grant(session)?);
+        let loaded = runtime.load_source(&registered, spec).await?;
+        Ok((registered, loaded))
+    }
+
     /// Hands the session's Python artifacts, read from `artifacts` now, to its workers
     /// (`AddArtifacts`, after every transfer, whether it succeeded or not: one that fails can still
     /// have installed some; `CloneSession`, after the copy): the whole set, which replaces the last
@@ -881,9 +962,10 @@ impl<'a> InlineUdfs<'a> {
         }
     }
 
-    /// Lets the plan hold streaming reads of `session`.
-    pub(crate) fn with_session(mut self, session: &Session) -> Self {
-        self.session = Some(session.clone());
+    /// Lets the plan hold streaming reads of `session`, the request's own handle: a `readStream.table`
+    /// is looked up during translation, with the credential of the request.
+    pub(crate) fn with_session(mut self, session: Session) -> Self {
+        self.session = Some(session);
         self
     }
 

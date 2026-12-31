@@ -13,8 +13,8 @@ use futures::stream::BoxStream;
 use object_store::path::Path;
 use object_store::{
     CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result as StoreResult,
-    UploadPart,
+    ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    Result as StoreResult, UploadPart,
 };
 
 /// Marker the scheduler puts in the extensions of every request it issues.
@@ -76,6 +76,7 @@ struct FaultState {
     fail_puts: u32,
     fail_lists: u32,
     fail_deletes: u32,
+    ignore_create: bool,
     retry_after: Option<Duration>,
     latency: Duration,
     list_latency: Duration,
@@ -142,6 +143,12 @@ impl FaultStore {
         let mut st = lock(&self.state);
         st.fail_gets = n;
         st.retry_after = retry_after;
+    }
+
+    /// Whether a conditional create overwrites instead, as on a store that ignores
+    /// `If-None-Match`.
+    pub fn ignore_create(&self, ignore: bool) {
+        lock(&self.state).ignore_create = ignore;
     }
 
     /// The next `n` PUTs or parts fail transiently.
@@ -219,7 +226,7 @@ impl ObjectStore for FaultStore {
         &self,
         location: &Path,
         payload: PutPayload,
-        opts: PutOptions,
+        mut opts: PutOptions,
     ) -> StoreResult<PutResult> {
         self.check_scheduled(opts.extensions.get::<ScheduledRequest>().is_some());
         {
@@ -228,6 +235,9 @@ impl ObjectStore for FaultStore {
             if st.fail_puts > 0 {
                 st.fail_puts -= 1;
                 return Err(transient(None));
+            }
+            if st.ignore_create {
+                opts.mode = PutMode::Overwrite;
             }
         }
         self.inner.put_opts(location, payload, opts).await

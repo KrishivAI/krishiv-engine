@@ -589,6 +589,7 @@ mod tests {
             version: 1,
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
+            digest: None,
             arg_types: vec![SparkType::Long],
             arg_names: Vec::new(),
             return_type: SparkType::Long,

@@ -19,10 +19,10 @@ use super::columns::{ColumnError, Field, Names, create_list};
 use super::encode::{Parameter, parameter};
 use super::modes::SaveMode;
 use super::options::WriteOptions;
-use super::scripted::{Answer, Script, client};
+use super::scripted::{Answer, Script, session};
 use super::target::{Shape, prepare};
 use crate::clock::{Clock, SparkLine, days_from_civil};
-use crate::dialect::{ColumnType, Dialect, PostgreSql, TypeRules};
+use crate::dialect::{ColumnType, DateText, Dialect, PostgreSql, TypeRules};
 use crate::options::Release;
 
 const NAMES: Names = Names {
@@ -109,7 +109,7 @@ fn every_type_is_created_as_spark_does() {
             let name = entry["type"].as_str().unwrap();
             let rules = TypeRules {
                 release,
-                legacy_postgres_datetime: entry["legacy"].as_bool().unwrap(),
+                legacy: entry["legacy"].as_bool().unwrap(),
             };
             let fields = [field("c", column_type(name), true)];
             let list = create_list(&PostgreSql, &fields, &[], NAMES, rules);
@@ -206,6 +206,8 @@ fn value_of(name: &str, literal: &str) -> Option<ArrayRef> {
             decimals(vec![Some(unscaled)], precision, scale)
         }
         "string" => Arc::new(StringArray::from(vec![match literal {
+            "'ab'" => "ab",
+            "'abc'" => "abc",
             "''" => "",
             "'line\\nend'" => "line\nend",
             "'nul\\0'" => "nul\0",
@@ -297,7 +299,9 @@ fn same(sent: &Parameter<'_>, name: &str, logged: &str) -> bool {
             let hex: String = v.iter().map(|b| format!("{b:02x}")).collect();
             logged == format!("\\x{hex}")
         }
-        // The server quotes only the elements that need it; these strings all do.
+        // The driver sends booleans in binary, so the server logs them as it writes them.
+        // The server quotes only the elements that need it (these strings all do),
+        // and prints an element the way it was stored, not the way it was sent.
         Parameter::Text(v) if name.starts_with("array<") && name != "array<string>" => {
             server_form(logged) == server_form(v)
         }
@@ -345,7 +349,7 @@ fn other_values_are_sent_as_spark_does() {
                 }
                 let at = format!("{release:?} {name} {literal}");
                 let array = value_of(name, literal).unwrap_or_else(|| panic!("{at}: unknown"));
-                let sent = parameter(&array, wanted.as_ref(), 0, 0, &clock);
+                let sent = parameter(&array, wanted.as_ref(), 0, 0, &clock, DateText::WithOffset);
                 seen += 1;
                 match (logged(value), &sent) {
                     (Some(logged), Ok(sent)) => {
@@ -353,10 +357,14 @@ fn other_values_are_sent_as_spark_does() {
                     }
                     // Spark's own code fails on a null pointer here; the value has one meaning, so it is sent.
                     (None, Ok(_)) if name == "array<timestamp_ntz>" => {}
-                    // The server refuses the uneven array.
-                    (None, Ok(_)) if literal == "array(array(1), array(2, 3))" => {}
-                    // The server refuses the zero byte.
-                    (None, Ok(_)) if literal == "'nul\\0'" => {}
+                    // The server refuses the uneven array and the zero byte.
+                    (None, Ok(sent)) if literal == "'nul\\0'" => {
+                        assert_eq!(format!("{sent:?}"), "Str(\"nul\\0\")", "{at}");
+                    }
+                    (None, Ok(sent)) if literal == "array(array(1), array(2, 3))" => {
+                        let uneven = r#"Text("{{\"1\"},{\"2\",\"3\"}}")"#;
+                        assert_eq!(format!("{sent:?}"), uneven, "{at}");
+                    }
                     (None, Err(_)) => {}
                     _ => panic!("{at}: {sent:?} {value}"),
                 }
@@ -382,6 +390,36 @@ fn wall(literal: &str) -> (i64, i64) {
         days_from_civil(sign * day[0], day[1], day[2]),
         seconds * 1_000_000 + fraction,
     )
+}
+
+/// The microseconds since the epoch of a date, time and offset such as `2024-01-02 03:04:05+05:30`.
+fn instant(text: &str) -> Option<(i64, bool)> {
+    let before = text.ends_with(" BC");
+    let text = text.strip_suffix(" BC").unwrap_or(text);
+    let (day, rest) = text.split_once(' ')?;
+    let (time, offset) = rest.split_at(rest.rfind(['+', '-'])?);
+    let day: Vec<i64> = day
+        .split('-')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let seconds = |clock: &str| {
+        clock.split(':').try_fold(0, |sum, part| {
+            part.parse::<i64>().ok().map(|part| sum * 60 + part)
+        })
+    };
+    // An offset of hours only, `+05`, counts hours and not seconds.
+    let mut east = seconds(&offset[1..])?;
+    for _ in offset.matches(':').count()..2 {
+        east *= 60;
+    }
+    if offset.starts_with('-') {
+        east = -east;
+    }
+    let fraction: i64 = format!("{fraction:0<6}").parse().ok()?;
+    let days = days_from_civil(*day.first()?, *day.get(1)?, *day.get(2)?);
+    let micros = days * MICROS_PER_DAY + (seconds(time)? - east) * 1_000_000 + fraction;
+    Some((micros, before))
 }
 
 /// Compares each date and time of `entry` with the parameter Spark sent; how many it compared.
@@ -415,13 +453,30 @@ fn compare_times(entry: &Value, zone_name: &str, at: &str) -> usize {
         } else {
             Arc::new(TimestampMicrosecondArray::from(vec![micros]))
         };
-        let sent = parameter(&array, column_type(name).as_ref(), 0, 0, &clock);
+        let sent = parameter(
+            &array,
+            column_type(name).as_ref(),
+            0,
+            0,
+            &clock,
+            DateText::WithOffset,
+        );
         let Ok(Parameter::Text(sent)) = sent else {
             panic!("{at} {zone_name} {literal}: {sent:?}");
         };
         let logged = value["insert"][0]["parameters"].to_string();
+        // The server logs a date or a timestamp without time zone without the
+        // offset the driver's text has; such a column ignores it.
+        let bare = match sent.rfind(['+', '-']) {
+            Some(at) if sent[..at].contains(' ') => sent[..at].trim_end(),
+            _ => sent.as_str(),
+        };
+        // Before zones had whole minutes, the same instant has another text than the driver's.
+        let spark = logged.split('\'').nth(1).and_then(instant);
         assert!(
-            logged.contains(&format!("'{sent}'")),
+            logged.contains(&format!("'{sent}'"))
+                || logged.contains(&format!("'{bare}'"))
+                || (name != "date" && spark.is_some() && instant(&sent) == spark),
             "{at} {zone_name} {literal}: {sent} {value}"
         );
         seen += 1;
@@ -548,11 +603,11 @@ async fn run_step(step: &Value, release: Release, script: Script, at: &str) {
         names: NAMES,
         rules: TypeRules {
             release,
-            legacy_postgres_datetime: false,
+            legacy: false,
         },
     };
-    let (session, log) = client(script).await;
-    let ready = prepare(&session, &PostgreSql, &options, mode, shape)
+    let (mut session, log) = session(script).await;
+    let ready = prepare(&mut *session, &PostgreSql, &options, mode, shape)
         .await
         .unwrap();
     let ran: Vec<String> = log.lock().unwrap().iter().map(|text| plain(text)).collect();

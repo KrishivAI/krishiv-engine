@@ -31,9 +31,8 @@ use krishiv_connect::translate::{
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
-use super::{
-    Caller, Executed, Sender, Stop, arrow, decode_command, decompress, deep, execution_plan,
-};
+use super::compressed::{decode_command, decompress};
+use super::{Caller, Executed, Sender, Stop, arrow, deep, execution_plan};
 use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 

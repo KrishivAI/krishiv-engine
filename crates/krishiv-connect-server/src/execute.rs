@@ -47,6 +47,7 @@
 pub mod arrow;
 mod cache_command;
 pub(crate) mod catalog_call;
+mod compressed;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
@@ -61,7 +62,6 @@ pub(crate) mod streaming;
 mod write_command;
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::Arc;
 
 use crate::auth::{Check, check_command};
@@ -69,8 +69,7 @@ use arrow_schema::SchemaRef;
 use futures::StreamExt;
 use krishiv_common::error::{
     ConnectInvalidPlanCannotFindCachedLocalRelation, ConnectInvalidPlanDataframeNotFound,
-    ConnectInvalidPlanInvalidEnum, ConnectInvalidPlanInvalidOneOfFieldNotSet,
-    ConnectInvalidPlanPlanSizeLargerThanMax, InternalError, InvalidCursorNotReattachable,
+    ConnectInvalidPlanInvalidOneOfFieldNotSet, InternalError, InvalidCursorNotReattachable,
     KrishivError, OperationCanceled,
 };
 use krishiv_connect::proto::v4_3 as pb;
@@ -93,6 +92,7 @@ use tokio::sync::{Semaphore, TryAcquireError};
 use tonic::Status;
 
 use self::arrow::EncodeSettings;
+use self::compressed::{decode_command, decompressed};
 use crate::errors::SessionErrors;
 use crate::manager::SessionEntry;
 use crate::operation::replay::{Held, uuid_text};
@@ -623,6 +623,14 @@ pub async fn execute_plan(
     Ok(stream)
 }
 
+/// What a translated plan needs its session to hold: the ids of its cached remote relations, and
+/// the tables of its Python data sources, which live as long as the frame that reads them.
+#[derive(Default)]
+struct PlanHeld {
+    ids: Vec<String>,
+    sources: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 /// A request's plan with the DataFrames its cached remote relations name (`checkpoint_command`
 /// results the session holds), looked up at translation as Spark's `transformCachedRemoteRelation`
 /// does. The frames are held here, so a `remove_cached_remote_relation_command` that arrives
@@ -631,6 +639,7 @@ pub(crate) struct Requested {
     /// The translated plan; a cached remote relation is a read of the reserved table.
     pub(crate) plan: krishiv_plan::Plan,
     frames: Vec<(Vec<String>, DataFrame)>,
+    sources: Vec<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Requested {
@@ -641,10 +650,10 @@ impl Requested {
     fn bind(
         entry: &SessionEntry,
         plan: krishiv_plan::Plan,
-        ids: &[String],
+        held: &PlanHeld,
     ) -> Result<Self, KrishivError> {
-        let mut frames = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut frames = Vec::with_capacity(held.ids.len());
+        for id in &held.ids {
             let Some(frame) = entry.cached_frame(id) else {
                 return Err(ConnectInvalidPlanDataframeNotFound {
                     df_id: id.clone(),
@@ -654,7 +663,11 @@ impl Requested {
             };
             frames.push((cached_remote_table(id), frame));
         }
-        Ok(Self { plan, frames })
+        Ok(Self {
+            plan,
+            frames,
+            sources: held.sources.clone(),
+        })
     }
 
     /// The plan as a `DataFrame` of `session`, the frames spliced in.
@@ -666,9 +679,10 @@ impl Requested {
         session: &krishiv_session::Session,
         options: QueryOptions,
     ) -> Result<DataFrame, KrishivError> {
-        session
+        Ok(session
             .from_plan_over(&self.plan, options, &self.frames)
-            .await
+            .await?
+            .keeping(self.sources.iter().cloned()))
     }
 }
 
@@ -833,6 +847,7 @@ fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
 /// in several steps shares (one configuration snapshot: [`Memo`]).
 fn translate_conf_with(session: &krishiv_session::Session, variables: Variables) -> TranslateConf {
     TranslateConf {
+        python_sources: Arc::default(),
         variables,
         default_data_source: session
             .conf()
@@ -874,7 +889,8 @@ async fn execution_plan(
     let session = entry.session();
     load_persisted_udfs(entry).await;
     let decompressed = decompressed(plan, limits).await?;
-    let mut udfs = InlineUdfs::execution(entry.python()).with_session(entry.session());
+    let mut udfs = InlineUdfs::execution(entry.python())
+        .with_session(entry.session().for_request(helper_options.clone())?);
     let (translated, cached) = translate_locals(
         entry,
         Input::Plan(plan),
@@ -916,6 +932,9 @@ async fn execution_plan(
                 }
                 RunCommand::RegisterPythonUdtf(udtf) => {
                     entry.python().register_udtf(session, &udtf)?;
+                }
+                RunCommand::RegisterPythonDataSource(source) => {
+                    entry.python().register_data_source(session, &source)?;
                 }
                 RunCommand::Checkpoint(spec) => {
                     // No operation id or tags on the source: the result is held by the session
@@ -1016,7 +1035,7 @@ async fn command_source(
     entry: &SessionEntry,
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
     udfs: InlineUdfs<'_>,
-    cached: &[String],
+    cached: &PlanHeld,
     options: QueryOptions,
 ) -> Result<DataFrame, KrishivError> {
     let session = entry.session();
@@ -1081,8 +1100,10 @@ async fn prepared_plan(
 ) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
-    // Inline Python UDFs are typed, never registered: analysis runs no client code.
-    let mut udfs = InlineUdfs::analysis(entry.python()).with_session(entry.session());
+    // Inline Python UDFs are typed, never registered: analysis runs none of them. A Python data
+    // source is loaded, after its own `Usage` check (`translate_locals_memo`).
+    let mut udfs = InlineUdfs::analysis(entry.python())
+        .with_session(entry.session().for_request(options.clone())?);
     let (translated, cached) = translate_locals_memo(
         entry,
         Input::Plan(plan),
@@ -1119,7 +1140,8 @@ pub(crate) async fn request_relation(
     relation: &pb::Relation,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
-    let mut udfs = InlineUdfs::analysis(entry.python()).with_session(entry.session());
+    let mut udfs = InlineUdfs::analysis(entry.python())
+        .with_session(entry.session().for_request(options.clone())?);
     let (translated, cached) =
         translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
@@ -1173,31 +1195,6 @@ fn translate_input(
             translate_relation_with(relation, conf, udfs).map(Translated::Relation)
         }
     }
-}
-
-/// A compressed operation's bytes, decompressed off the async workers
-/// (bounded by `maxPlanSize`); `None` for any other plan.
-async fn decompressed(
-    plan: &pb::Plan,
-    limits: &ExecuteLimits,
-) -> Result<Option<Vec<u8>>, KrishivError> {
-    Ok(match &plan.op_type {
-        Some(OpType::CompressedOperation(c)) => {
-            let c = (**c).clone();
-            let max = limits.max_plan_size;
-            Some(
-                tokio::task::spawn_blocking(move || decompress(&c, max))
-                    .await
-                    .map_err(|e| -> KrishivError {
-                        krishiv_common::error::InternalError {
-                            message: format!("decompressing a plan: {e}"),
-                        }
-                        .into()
-                    })??,
-            )
-        }
-        _ => None,
-    })
 }
 
 /// Runs `f` on a big-stack thread (a deeply nested proto is built, encoded or dropped there).
@@ -1258,7 +1255,7 @@ async fn translate_locals(
     decompressed: Option<&[u8]>,
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
-) -> Result<(Translated, Vec<String>), KrishivError> {
+) -> Result<(Translated, PlanHeld), KrishivError> {
     translate_locals_memo(
         entry,
         plan,
@@ -1278,8 +1275,11 @@ async fn translate_locals_memo(
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
     memo: &mut Memo,
-) -> Result<(Translated, Vec<String>), KrishivError> {
-    let translate = translate_conf_with(entry.session(), memo.variables.clone());
+) -> Result<(Translated, PlanHeld), KrishivError> {
+    let translate = TranslateConf {
+        python_sources: entry.python().source_names(),
+        ..translate_conf_with(entry.session(), memo.variables.clone())
+    };
     let cached = translate.cached_remote.clone();
     let collecting = LocalRelations::collecting();
     let first = TranslateConf {
@@ -1297,7 +1297,11 @@ async fn translate_locals_memo(
         Translated::Command(c) => matches!(c.input, Some(Ok(_))),
     };
     if requests.is_empty() || !has_plan {
-        return Ok((translated, cached.take()));
+        let held = PlanHeld {
+            ids: cached.take(),
+            sources: Vec::new(),
+        };
+        return Ok((translated, held));
     }
     // A command's class is checked before anything is built for it: a caller the class refuses
     // gets its 42501, not the error of a local relation it should never have caused to be built.
@@ -1306,6 +1310,7 @@ async fn translate_locals_memo(
     }
     drop(translated);
     let mut built = Vec::with_capacity(requests.len());
+    let mut sources: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
     for request in requests {
         built.push(match request {
             LocalRequest::PivotValues { input, column } => {
@@ -1317,6 +1322,13 @@ async fn translate_locals_memo(
             LocalRequest::Statistics { input, call } => {
                 Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
             }
+            // Loading runs client code (`__init__`, `schema()`), analysis included.
+            LocalRequest::DataSource(read) => {
+                crate::auth::enforce(&crate::auth::client_code(), entry.session()).await?;
+                let (name, guard) = crate::data_source::load(entry, &read).await?;
+                sources.push(Arc::new(guard));
+                Built::Table(vec![name])
+            }
             request => Built::Relation(build_local_relation(entry, request).await?),
         });
     }
@@ -1325,7 +1337,11 @@ async fn translate_locals_memo(
         ..translate
     };
     let translated = translate_input(plan, decompressed, &second, udfs)?;
-    Ok((translated, cached.take()))
+    let held = PlanHeld {
+        ids: cached.take(),
+        sources,
+    };
+    Ok((translated, held))
 }
 
 /// Most pivots without values, `describe`, `summary` and `crosstab` calls inside one another.
@@ -1421,7 +1437,9 @@ async fn build_local_relation(
             ));
             return run.await;
         }
-        LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {
+        LocalRequest::PivotValues { .. }
+        | LocalRequest::Statistics { .. }
+        | LocalRequest::DataSource(_) => {
             return Err(krishiv_common::error::InternalError {
                 message: "a pivot or statistics request reached the relation builder".to_owned(),
             }
@@ -1479,66 +1497,6 @@ fn translate_plan(
         }
         .into()),
     }
-}
-
-/// A decompressed `Command`, decoded through the bounded decoder as the `command` field (2) of a
-/// `Plan`, which `wire` can start from.
-fn decode_command(bytes: &[u8]) -> Result<wire::Decoded<pb::Plan>, KrishivError> {
-    let mut wrapped = Vec::with_capacity(bytes.len() + 11);
-    prost::encoding::encode_key(2, prost::encoding::WireType::LengthDelimited, &mut wrapped);
-    prost::encoding::encode_varint(bytes.len() as u64, &mut wrapped);
-    wrapped.extend_from_slice(bytes);
-    wire::decode_plan(&wrapped)
-}
-
-/// Spark's `PlanCompressionUtils.decompressBytesWithZstd`: the frame's
-/// declared size is checked first, then the output is read through a bound,
-/// so a small input that expands past `max` fails before `max` bytes are
-/// held.
-fn decompress(c: &pb::plan::CompressedOperation, max: usize) -> Result<Vec<u8>, KrishivError> {
-    if pb::CompressionCodec::try_from(c.compression_codec) != Ok(pb::CompressionCodec::Zstd) {
-        let name = pb::CompressionCodec::try_from(c.compression_codec)
-            .map_or("UNRECOGNIZED", |codec| codec.as_str_name());
-        return Err(ConnectInvalidPlanInvalidEnum {
-            full_name: "spark.connect.CompressionCodec".to_owned(),
-            name: name.to_owned(),
-            number: c.compression_codec.to_string(),
-        }
-        .into());
-    }
-    let too_large = |size: String| -> KrishivError {
-        ConnectInvalidPlanPlanSizeLargerThanMax {
-            plan_size: size,
-            max_plan_size: max.to_string(),
-        }
-        .into()
-    };
-    if let Some(declared) = zstd::zstd_safe::get_frame_content_size(&c.data)
-        .ok()
-        .flatten()
-        .filter(|d| *d > max as u64)
-    {
-        return Err(too_large(declared.to_string()));
-    }
-    let cannot_parse = |e: std::io::Error| -> KrishivError {
-        krishiv_common::error::ConnectInvalidPlanCannotParse {
-            error_msg: e.to_string(),
-        }
-        .into()
-    };
-    let decoder =
-        zstd::stream::read::Decoder::with_buffer(c.data.as_slice()).map_err(cannot_parse)?;
-    let mut out = Vec::new();
-    // Spark's `BoundedInputStream` fires once `max` bytes were read and the
-    // parser asks for more, so a plan of exactly `max` bytes is refused too.
-    decoder
-        .take(max as u64)
-        .read_to_end(&mut out)
-        .map_err(cannot_parse)?;
-    if out.len() >= max {
-        return Err(too_large("unknown".to_owned()));
-    }
-    Ok(out)
 }
 
 fn encode_settings(

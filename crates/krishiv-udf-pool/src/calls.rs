@@ -294,6 +294,29 @@ impl CallThreads {
         self.push(queue, owner, job, true)
     }
 
+    /// Whether something waits for the pool that a running call of `owner` may hold back: a call for a thread, or
+    /// an operator for its slots. One that only its own owner's or tenant's share keeps waiting counts for that
+    /// owner and tenant alone. A read whose consumer stalls then gives way (`source_read.rs`).
+    pub(crate) fn contended(&self, owner: &Owner) -> bool {
+        let queue = self.shared.lock();
+        let ours = |o: &Owner| o == owner || o.same_group(owner);
+        queue
+            .calls
+            .iter()
+            .any(|c| ours(&c.owner) || self.shared.may_run(&queue, &c.owner))
+            || queue
+                .waiting_slots
+                .iter()
+                .any(|w| ours(&w.owner) || self.slot_room(&queue, &w.owner, w.n))
+    }
+
+    /// Whether `owner` may hold `n` more slots under its own and its tenant's share.
+    fn slot_room(&self, queue: &Queue, owner: &Owner, n: usize) -> bool {
+        queue.slots.get(owner).copied().unwrap_or(0) + n <= self.slot_limit()
+            && (owner.group().is_none()
+                || group_total(&queue.slots_by_group, owner) + n <= self.tenant_slot_limit())
+    }
+
     fn push(
         &self,
         mut queue: MutexGuard<'_, Queue>,
@@ -343,6 +366,11 @@ impl CallThreads {
         } else {
             self.owner_calls()
         }
+    }
+
+    /// Whether `owner` can run a call beside a relation task it holds open.
+    pub(crate) fn runs_beside_a_task(&self, owner: &Owner) -> bool {
+        self.owner_calls_for(owner) > 1
     }
 
     /// The most relation task slots one owner holds: one less than the calls it can run, so its scalar calls
@@ -403,7 +431,7 @@ impl CallThreads {
         // An owner with a callback running may be asking from inside it: what could be granted only after
         // that callback ends is refused, not waited for. (A request of the same owner from elsewhere is
         // refused too: the two cannot be told apart here.)
-        {
+        let inside = {
             let queue = self.shared.lock();
             let held = queue.callback_slots.get(owner).copied().unwrap_or(0);
             let all: usize = queue.callback_slots.values().sum();
@@ -421,8 +449,9 @@ impl CallThreads {
             {
                 return (SlotTake::TooMany, Vec::new());
             }
-        }
-        self.queue_slots(owner, n, ticket, waker)
+            held > 0
+        };
+        self.queue_slots(owner, n, ticket, waker, inside)
     }
 
     /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it.
@@ -431,7 +460,11 @@ impl CallThreads {
         let mut ticket = None;
         loop {
             // One slot is within every limit ([`Self::slot_limit_for`] is at least 1).
-            if let Some(slot) = self.queue_slots(owner, 1, &mut ticket, &waker).1.pop() {
+            if let Some(slot) = self
+                .queue_slots(owner, 1, &mut ticket, &waker, false)
+                .1
+                .pop()
+            {
                 *self
                     .shared
                     .lock()
@@ -444,13 +477,16 @@ impl CallThreads {
         }
     }
 
-    /// [`Self::take_slots`] for a request within the owner's limit.
+    /// [`Self::take_slots`] for a request within the owner's limit. One from `inside` a callback passes the
+    /// waiters ahead: they may be waiting for the callback's own slot, which is free only once this request
+    /// was served. A callback itself takes its slot in arrival order, so those waiters get their turn.
     fn queue_slots(
         &self,
         owner: &Owner,
         n: usize,
         ticket: &mut Option<TaskTicket>,
         waker: &Waker,
+        inside: bool,
     ) -> (SlotTake, Vec<TaskSlot>) {
         let mut queue = self.shared.lock();
         let at = ticket.as_ref().and_then(|t| {
@@ -459,7 +495,11 @@ impl CallThreads {
                 .iter()
                 .position(|w| w.id == t.id && Arc::ptr_eq(&t.shared, &self.shared))
         });
-        let ahead = at.unwrap_or(queue.waiting_slots.len());
+        let ahead = if inside {
+            0
+        } else {
+            at.unwrap_or(queue.waiting_slots.len())
+        };
         // A waiter's arrival is its ticket's; a new request arrives now.
         let arrived = at
             .and_then(|i| queue.waiting_slots.get(i))
@@ -546,18 +586,10 @@ impl CallThreads {
         ahead: usize,
         arrived: u64,
     ) -> bool {
-        let limit = self.slot_limit();
-        let tenant_limit = self.tenant_slot_limit();
-        let held_by = |o: &Owner| queue.slots.get(o).copied().unwrap_or(0);
-        let tenant_room = |o: &Owner, n: usize| {
-            o.group().is_none() || group_total(&queue.slots_by_group, o) + n <= tenant_limit
-        };
         // A waiter ahead holds this request back if it is the same owner's, or if its owner has room (it waits
         // for room in all, which this request would take).
         let held_back = queue.waiting_slots.iter().take(ahead).any(|w| {
-            &w.owner == owner
-                || w.owner.same_group(owner)
-                || (held_by(&w.owner) + w.n <= limit && tenant_room(&w.owner, w.n))
+            &w.owner == owner || w.owner.same_group(owner) || self.slot_room(queue, &w.owner, w.n)
         });
         // With one thread, no task is granted while another owner's call that arrived before the request waits
         // for that thread: arrival order across both kinds, so neither a stream of one owner's tasks (review
@@ -569,8 +601,7 @@ impl CallThreads {
                 .any(|c| &c.owner != owner && c.seq < arrived);
         !held_back
             && !thread_wanted
-            && held_by(owner) + n <= limit
-            && tenant_room(owner, n)
+            && self.slot_room(queue, owner, n)
             && queue.slots_total + n <= self.total_limit()
     }
 
@@ -744,6 +775,31 @@ mod tests {
         assert!(matches!(take, SlotTake::Taken));
     }
 
+    /// A request from inside a callback is served though another session waits ahead of it for the slot the
+    /// callback holds: of the same tenant, or of none with the threads as the limit. That session is served
+    /// once the callback ended, before the owner's next callback.
+    #[test]
+    fn a_callbacks_request_passes_a_waiter_that_needs_its_slot() {
+        let tenant = CallThreads::with_tenant_cap(8, 4, 3, Duration::from_secs(60));
+        let plain = CallThreads::new(3, 4, Duration::from_secs(60));
+        for (calls, a, b) in [
+            (tenant, tenant_owner("t", "a"), tenant_owner("t", "b")),
+            (plain, owner("a"), owner("b")),
+        ] {
+            let callback = calls.take_callback_slot(&a);
+            let mut waiting = None;
+            let (take, _) = calls.take_slots(&b, 2, &mut waiting, Waker::noop());
+            assert_eq!(take, SlotTake::Wait, "the callback holds one of the two");
+            let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+            assert_eq!(take, SlotTake::Taken, "from inside the callback");
+            drop((slots, callback));
+            let (take, _) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+            assert_eq!(take, SlotTake::Wait, "no callback runs: arrival order");
+            let (take, _slots) = calls.take_slots(&b, 2, &mut waiting, Waker::noop());
+            assert_eq!(take, SlotTake::Taken);
+        }
+    }
+
     /// A `foreachBatch` callback's slot: what its own queries would wait for is refused.
     #[test]
     fn a_callback_slot_refuses_what_could_only_wait_for_it() {
@@ -767,6 +823,71 @@ mod tests {
             calls.take_slots(&owner("a"), 1, &mut None, &waker).0,
             SlotTake::Taken
         );
+    }
+
+    #[test]
+    fn a_waiting_call_is_contention_and_a_running_one_is_not() {
+        let calls = CallThreads::new(1, 1, Duration::from_secs(60));
+        assert!(!calls.contended(&owner("a")));
+        let (go, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                }),
+            )
+            .expect("submitted");
+        running.recv().expect("it runs");
+        assert!(!calls.contended(&owner("a")), "nobody waits");
+        let (done, finished) = mpsc::channel();
+        calls
+            .submit(
+                owner("b"),
+                Box::new(move || {
+                    let _ = done.send(());
+                }),
+            )
+            .expect("submitted");
+        assert!(calls.contended(&owner("a")));
+        go.send(()).expect("the first call ends");
+        finished.recv().expect("the second runs");
+        assert!(!calls.contended(&owner("a")));
+    }
+
+    #[test]
+    fn a_call_its_own_share_holds_back_is_contention_for_that_owner_only() {
+        let calls = CallThreads::new(4, 1, Duration::from_secs(60));
+        let (go, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                }),
+            )
+            .expect("submitted");
+        running.recv().expect("it runs");
+        let (done, finished) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = done.send(());
+                }),
+            )
+            .expect("submitted");
+        assert!(calls.contended(&owner("a")));
+        assert!(
+            !calls.contended(&owner("b")),
+            "threads are free, so ending a read of b helps nobody"
+        );
+        go.send(()).expect("the first call ends");
+        finished.recv().expect("the second runs");
     }
 
     #[test]
