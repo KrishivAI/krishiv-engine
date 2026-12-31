@@ -40,6 +40,7 @@ use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
 use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
+use super::work::RunWork;
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
     PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
@@ -50,10 +51,12 @@ use crate::Session;
 #[derive(Debug)]
 pub(crate) struct RunLocks {
     /// Names this process in the run records it writes.
-    instance: String,
+    pub(super) instance: String,
     locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Callers per open run. Taken inside the catalog's lock, never around it.
     waiters: Mutex<BTreeMap<String, usize>>,
+    /// What each run has at work.
+    pub(super) work: RunWork,
 }
 
 impl RunLocks {
@@ -62,6 +65,7 @@ impl RunLocks {
             instance: crate::session::job_uuid(),
             locks: Mutex::default(),
             waiters: Mutex::default(),
+            work: RunWork::default(),
         }
     }
 
@@ -311,7 +315,9 @@ impl Drop for Waiter {
                 .run(&self.pipeline, &self.run)
                 .is_some_and(RunRecord::is_open);
             if open && (self.driving || left == 0) {
-                catalog.finish_run(&self.pipeline, &self.run, ended(RunStatus::Cancelled));
+                let end = ended(RunStatus::Cancelled);
+                let work = &runtime.pipeline_runs.work;
+                work.finish(catalog, &self.pipeline, &self.run, end);
             }
         });
     }
@@ -422,7 +428,9 @@ async fn execute(
     let run_id = store
         .change_pipelines(|catalog| {
             let mut waiters = locks.waiters();
-            let id = catalog.queue_run(record, keep, |id| waiters.contains_key(id))?;
+            let id = catalog.queue_run(record, keep, |id| {
+                waiters.contains_key(id) || locks.work.is_open(id)
+            })?;
             *waiters.entry(id.clone()).or_default() += 1;
             Ok(id)
         })
@@ -479,7 +487,7 @@ async fn execute(
                     .map_or(1, |last| last.saturating_add(1)),
             );
         }
-        catalog.finish_run(&target.id, &run_id, end);
+        locks.work.finish(catalog, &target.id, &run_id, end);
     });
     let run =
         outcome(session, &target.id, run_id).ok_or_else(|| refused(LifecycleRefused::NotFound))?;

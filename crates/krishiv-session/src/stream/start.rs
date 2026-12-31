@@ -140,6 +140,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             checkpoint,
             rights,
             reported,
+            flow: None,
         },
     )
     .await?;

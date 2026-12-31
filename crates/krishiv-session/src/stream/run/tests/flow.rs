@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Queries that are flows of a pipeline run (writer-token run-path design, section 4): two servers with one checkpoint,
+//! and what each server's run says of its flow.
+
+use std::sync::mpsc;
+
+use super::*;
+use crate::pipelines::RunWriter;
+use crate::pipelines::run_record::{EntryWrite, FlowRun};
+use crate::pipelines::store::runs::tests::{finish_in, run_in, run_now};
+use crate::pipelines::{RunStatus, flow_start::FlowStart};
+
+/// A server with a run of its own copy of the pipeline.
+struct Server {
+    _dir: tempfile::TempDir,
+    session: Session,
+}
+
+impl Server {
+    fn new(token: u64, request: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(&dir, &[]);
+        let writer = RunWriter {
+            token,
+            scope: "p".to_owned(),
+            request_id: request.to_owned(),
+        };
+        run_in(&session, Some(writer));
+        Self { _dir: dir, session }
+    }
+
+    /// Starts `new` as the flow `f` of the run.
+    fn start(&self, mut new: Starting) -> Result<StreamingQuery, KrishivError> {
+        let run = run_now(&self.session);
+        new.flow = Some(FlowStart::new(&self.session, &run, "f".to_owned()).unwrap());
+        block_on(start(&self.session.state, new))
+    }
+
+    /// Runs `new` to its end.
+    fn run(&self, new: Starting) -> Result<(), KrishivError> {
+        block_on(self.start(new)?.await_termination()).map(drop)
+    }
+
+    fn flow(&self) -> FlowRun {
+        let run = run_now(&self.session);
+        assert_eq!(run.flows.len(), 1);
+        run.flows[0].clone()
+    }
+}
+
+/// A source with one batch per value, so that two servers count the same offsets.
+fn batches(values: &[i64]) -> Arc<MemorySource> {
+    let all = source(&values[..1]);
+    for value in &values[1..] {
+        add(&all, *value);
+    }
+    all
+}
+
+fn add(source: &MemorySource, value: i64) {
+    let column = Arc::new(Int64Array::from(vec![value]));
+    let batch = RecordBatch::try_new(schema(), vec![column]).unwrap();
+    source.add(batch).unwrap();
+}
+
+/// The numbers of the entries in the checkpoint's log.
+fn entries(location: &tempfile::TempDir) -> usize {
+    std::fs::read_dir(location.path().join("log"))
+        .unwrap()
+        .count()
+}
+
+fn fenced(error: &KrishivError) {
+    let text = format!("{error} {error:?}");
+    assert!(text.contains("KRISHIV_STREAM_WRITER_FENCED"), "{text}");
+}
+
+#[test]
+fn a_flow_records_its_entry_and_what_its_sink_enforces() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new(1, "q1");
+    let seen = Seen::default();
+    let now = StreamTrigger::AvailableNow;
+    let new = starting(batches(&[1]), now, at(&location), &seen, None);
+    server.run(new).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
+    let flow = server.flow();
+    assert_eq!(
+        (flow.entry, flow.start_slot),
+        (EntryWrite::Written, Some(0))
+    );
+    assert!(flow.checkpoint_enforced);
+    // A user's function cannot refuse an older writer, so neither does the run.
+    assert_eq!(flow.sinks.values().copied().collect::<Vec<_>>(), [false]);
+    assert!(!run_now(&server.session).is_enforced());
+    finish_in(&server.session, RunStatus::Succeeded);
+    assert!(run_now(&server.session).ended_by.is_some());
+}
+
+#[test]
+fn a_newer_run_on_another_server_stops_the_older_ones_next_epoch() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let old = Server::new(1, "q1");
+    // Each server reads through a source of its own, so the test says who sees a row first.
+    let old_rows = batches(&[1]);
+    let new = starting(
+        Arc::clone(&old_rows),
+        EVERY_10_MS,
+        at(&location),
+        &seen,
+        None,
+    );
+    let query = old.start(new).unwrap();
+    block_on(query.process_all_available()).unwrap();
+
+    let newer = Server::new(2, "q2");
+    let now = StreamTrigger::AvailableNow;
+    let new = starting(batches(&[1, 2]), now, at(&location), &seen, None);
+    newer.run(new).unwrap();
+    assert_eq!(newer.flow().entry, EntryWrite::Written);
+
+    add(&old_rows, 2);
+    fenced(&block_on(query.await_termination()).unwrap_err());
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1]), (1, vec![2])]);
+    assert_eq!(old.flow().start_slot, Some(0));
+}
+
+/// The older run has given epoch 1 to its sink and not written the checkpoint when the newer run starts. The newer run
+/// gives the same rows under the same id, and the older run's checkpoint is refused.
+#[test]
+fn a_run_replaced_between_its_commit_and_its_checkpoint_saves_nothing() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let old = Server::new(1, "q1");
+    let mut new = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
+    let (committed, inside) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    new.sink = Box::new(move |_| {
+        Ok(Arc::new(ForeachBatchSink::new(
+            SinkId::default_single(),
+            Arc::new(move |batch, _: &[RecordBatch]| {
+                committed.send(batch).unwrap();
+                // Ends when the test lets go, also by a failed assertion.
+                let _gone = wait.lock().unwrap().recv();
+                Ok(())
+            }),
+        )))
+    });
+    let query = old.start(new).unwrap();
+    assert_eq!(inside.recv().unwrap(), 0);
+
+    let newer = Server::new(2, "q2");
+    let now = StreamTrigger::AvailableNow;
+    let new = starting(batches(&[1]), now, at(&location), &seen, None);
+    newer.run(new).unwrap();
+    let after = entries(&location);
+    go.send(()).unwrap();
+    fenced(&block_on(query.await_termination()).unwrap_err());
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
+    assert_eq!(entries(&location), after, "the older run added an entry");
+}
+
+#[test]
+fn another_request_with_the_same_token_and_a_lower_token_write_nothing() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let flow_of = |values: &[i64]| {
+        let now = StreamTrigger::AvailableNow;
+        starting(batches(values), now, at(&location), &seen, None)
+    };
+    Server::new(2, "q1").run(flow_of(&[1])).unwrap();
+    let before = entries(&location);
+    for (token, request) in [(2, "q2"), (1, "q3")] {
+        let server = Server::new(token, request);
+        fenced(&server.run(flow_of(&[1, 2])).unwrap_err());
+        let flow = server.flow();
+        assert_eq!(
+            (flow.entry, flow.start_slot),
+            (EntryWrite::NotWritten, None)
+        );
+        assert!(!flow.checkpoint_enforced);
+    }
+    assert_eq!(entries(&location), before);
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
+}
+
+#[test]
+fn a_flow_that_cannot_make_its_sink_leaves_no_doubt() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new(1, "q1");
+    let mut new = starting(
+        batches(&[1]),
+        StreamTrigger::AvailableNow,
+        at(&location),
+        &Seen::default(),
+        None,
+    );
+    new.sink = Box::new(|_| Err(internal("no sink")));
+    server.run(new).unwrap_err();
+    finish_in(&server.session, RunStatus::Failed);
+    let run = run_now(&server.session);
+    assert!(run.flows.is_empty(), "the flow never came to its start");
+    assert!(run.ended_by.is_some());
+}

@@ -35,8 +35,8 @@ use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, OnDefinitionChange, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    self, Replay, StartChecks, StartConfig, Started, VerifyError, check_sources,
-    left_staged_warning, source_warning, start,
+    self, Replay, StartChecks, StartConfig, StartObserver, StartOutcome, Started, Unobserved,
+    VerifyError, check_sources, left_staged_warning, source_warning, start_with_entry,
 };
 use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
@@ -148,6 +148,20 @@ pub async fn run_query<C: StartChecks + Sync>(
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
+    run_query_observed(run, checks, env, &Unobserved, on_started).await
+}
+
+/// [`run_query`], telling `observer` how the start ended before the first epoch.
+///
+/// # Errors
+/// As [`run_query`], and the observer's own error, which ends the run before an epoch.
+pub async fn run_query_observed<C: StartChecks + Sync>(
+    run: QueryRun,
+    checks: &C,
+    env: &dyn DriverEnv,
+    observer: &dyn StartObserver,
+    on_started: impl FnOnce(LocalCancel),
+) -> Result<DriveEnd, KrishivError> {
     run.trigger.check_at_start(&run.settings)?;
     // The floor only sizes a continuous trigger, refused here.
     let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
@@ -168,8 +182,15 @@ pub async fn run_query<C: StartChecks + Sync>(
     let log = CheckpointLog::new(run.root.clone(), writer);
     let metadata = log.open_metadata(run.metadata).await?;
     // A start refused or failed in here has written its own end record.
-    let started = start(&log, &run.start, checks).await?;
-    let result = run_generation(&run, &log, metadata, &started, profile, env, on_started).await;
+    let (entry, started) = start_with_entry(&log, &run.start, checks).await;
+    let sinks = BTreeMap::from([(run.sink_id.clone(), Arc::clone(&run.sink))]);
+    let report = started.as_ref().ok().map(|s| s.report(&sinks));
+    let observed = observer.start_ended(StartOutcome { entry, report }).await;
+    let started = started?;
+    let result = match observed {
+        Ok(()) => run_generation(&run, &log, metadata, &started, profile, env, on_started).await,
+        Err(e) => Err(e),
+    };
     let reason = match &result {
         Ok(_) => EndReason::Graceful,
         Err(e) => EndReason::Failed {

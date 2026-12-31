@@ -41,6 +41,7 @@ use krishiv_types::stream::EpochId;
 
 use super::FailedStarts;
 use super::background::BackgroundCheck;
+use super::entry::StartEntry;
 use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
@@ -288,16 +289,30 @@ pub async fn start<C: StartChecks + Sync>(
     config: &StartConfig,
     checks: &C,
 ) -> Result<Started, KrishivError> {
-    match attempt(log, config, checks, &mut false).await? {
-        Attempt::Started(started) => Ok(*started),
-        Attempt::AlreadyStarted { expected, token } => Err(refused_file(
+    start_with_entry(log, config, checks).await.1
+}
+
+/// [`start`], with whether its entry is in the log: a refusal before the entry says
+/// [`StartEntry::NotWritten`], a failure after it [`StartEntry::Written`], and a write whose answer
+/// was lost [`StartEntry::Unknown`].
+pub async fn start_with_entry<C: StartChecks + Sync>(
+    log: &CheckpointLog,
+    config: &StartConfig,
+    checks: &C,
+) -> (StartEntry, Result<Started, KrishivError>) {
+    let mut entry = StartEntry::NotWritten;
+    let result = match attempt(log, config, checks, &mut entry).await {
+        Ok(Attempt::Started(started)) => Ok(*started),
+        Ok(Attempt::AlreadyStarted { expected, token }) => Err(refused_file(
             format!(
                 "the rollback to checkpoint {expected} with token {token} has already started and \
                  has newer checkpoints"
             ),
             None,
         )),
-    }
+        Err(e) => Err(e),
+    };
+    (entry, result)
 }
 
 /// [`start`] for a claim that names a checkpoint, with what is known of the rollback afterwards.
@@ -308,12 +323,13 @@ pub async fn start_named<C: StartChecks + Sync>(
     config: &StartConfig,
     checks: &C,
 ) -> (NamedOutcome, Result<Option<Box<Started>>, KrishivError>) {
-    let mut wrote = false;
-    match attempt(log, config, checks, &mut wrote).await {
+    let mut entry = StartEntry::NotWritten;
+    match attempt(log, config, checks, &mut entry).await {
         Ok(Attempt::Started(started)) => (NamedOutcome::Started, Ok(Some(started))),
         Ok(Attempt::AlreadyStarted { .. }) => (NamedOutcome::Started, Ok(None)),
         Err(e) => {
-            let outcome = NamedOutcome::after(log, &config.claim, wrote).await;
+            let outcome =
+                NamedOutcome::after(log, &config.claim, entry != StartEntry::NotWritten).await;
             (outcome, Err(e))
         }
     }
@@ -325,12 +341,13 @@ enum Attempt {
     AlreadyStarted { expected: u64, token: u64 },
 }
 
-/// The start itself. `wrote` is set once an entry was created, or may have been.
+/// The start itself. `entry` follows what is known of the entry at each moment, also when the start
+/// fails.
 async fn attempt<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
     checks: &C,
-    wrote: &mut bool,
+    entry: &mut StartEntry,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
     loop {
@@ -349,11 +366,12 @@ async fn attempt<C: StartChecks + Sync>(
         });
         // Every file from here on relies on it, and nothing is written yet.
         log.require_exclusive_create().await?;
-        let before = std::mem::replace(wrote, true);
+        let before = std::mem::replace(entry, StartEntry::Unknown);
         if !log.create_entry(look.slot, &look.header, &body).await? {
-            *wrote = before;
+            *entry = before;
             continue;
         }
+        *entry = StartEntry::Written { slot: look.slot };
         match log.above(look.slot, claim.token).await? {
             None => {}
             // Another start, a fence or a seal came after this one: it was replaced.

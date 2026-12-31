@@ -87,6 +87,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
+  `recovery/entry.rs` (+ `recovery/start/tests/entry.rs`): `StartEntry` (not written, written in a slot, or unknown when the
+  store's answer was lost), `StartOutcome` and `StartObserver`, which `run_query_observed` tells once after the start attempt
+  and before the first epoch; its error ends the run without an epoch, a refused start's own error wins.
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
   the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `check_request` (of equal ones

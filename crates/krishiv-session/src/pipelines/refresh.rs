@@ -31,6 +31,7 @@ use super::analysis;
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, Refresher, case_sensitive, stored_request};
+use super::work::OpenWork;
 use crate::DataFrame;
 use crate::rows_reservation::RowsReservation;
 
@@ -39,11 +40,21 @@ pub(super) struct FullRefresher;
 
 impl Refresher for FullRefresher {
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
-        Box::pin(refresh(job))
+        Box::pin(async move {
+            let mut work = OpenWork::begin(&job.session.state.runtime, job.run)?;
+            work.start();
+            let mut unanswered = false;
+            let refreshed = refresh(job, &mut unanswered).await;
+            if !unanswered {
+                work.settle();
+            }
+            refreshed
+        })
     }
 }
 
-async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
+/// `unanswered` is set while the table may take the commit after this ended.
+async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, KrishivError> {
     let RefreshJob {
         session: owner,
         run,
@@ -99,7 +110,9 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
+    *unanswered = true;
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
+    *unanswered = done.is_err();
     // As after the other write paths. Also after an error: the catalog may have taken the commit.
     session
         .state
