@@ -591,6 +591,80 @@ fn an_update_deletes_and_inserts_in_one_snapshot() {
     }
 }
 
+/// A table whose `write.format.default` is Avro: data files, and on v2 its
+/// position delete files, are Avro, whose entries have the row count alone
+/// (Java's Avro writer records no bounds, so a later delete adds a file and
+/// absorbs none); v3 keeps DVs and row ids.
+#[test]
+fn an_avro_table_is_appended_updated_and_deleted_from() {
+    for (version, partitioned) in [(2_u8, false), (2, true), (3, false), (3, true)] {
+        let what = format!("v{version}, partitioned: {partitioned}");
+        let env = env();
+        let t = create(
+            &env,
+            version,
+            partitioned,
+            &[("write.format.default", "avro")],
+        );
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 9));
+        Mor::open(&env, &catalog, RowLevelOperation::Update)
+            .update("id = 4", "'u'")
+            .unwrap();
+        let m = Mor::open(&env, &catalog, RowLevelOperation::Delete)
+            .delete("id IN (1, 7)")
+            .unwrap();
+        let mut want = expected(0..9);
+        want[4] = "4|1|u".to_owned();
+        want.retain(|r| !r.starts_with("1|") && !r.starts_with("7|"));
+        assert_eq!(read_back(&env, &catalog), want, "{what}");
+        assert_eq!(files_ending(&env, ".parquet"), Vec::<String>::new());
+        let files = data_files(&env, &catalog);
+        assert!(files.iter().all(|f| f.ends_with(".avro")), "{files:?}");
+        let deletes = delete_entries(&env, &m);
+        assert!(!deletes.is_empty(), "{what}");
+        for d in &deletes {
+            if version == 3 {
+                assert_eq!(d.format, DataFileFormat::Puffin, "{what}");
+                continue;
+            }
+            assert_eq!(d.format, DataFileFormat::Avro, "{what}");
+            assert!(d.name.ends_with("-deletes.avro"), "{}", d.name);
+            assert!(d.bounds.is_none() && d.referenced.is_none(), "{what}");
+        }
+        let records: u64 = deletes.iter().map(|d| d.records).sum();
+        assert_eq!(records, 3, "{what}");
+        if version == 3 {
+            let rows = super::cow_tests::lineage_rows(&env, &catalog);
+            assert!(rows.contains(&"4|4|2".to_owned()), "{rows:?}");
+        }
+        live(&env, &m);
+    }
+}
+
+/// `write.delete.format.default` alone: Parquet data files with Avro
+/// position delete files, and the other way round.
+#[test]
+fn delete_files_have_a_format_of_their_own() {
+    for (data, delete) in [("parquet", "avro"), ("avro", "parquet")] {
+        let env = env();
+        let props = [
+            ("write.format.default", data),
+            ("write.delete.format.default", delete),
+        ];
+        let t = create(&env, 2, false, &props);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 9));
+        Mor::open(&env, &catalog, RowLevelOperation::Delete)
+            .delete("id IN (1, 7)")
+            .unwrap();
+        assert_eq!(read_back(&env, &catalog), without(0..9, &[1, 7]));
+        assert!(only_data_file(&env, &catalog).ends_with(data));
+        let deletes = files_ending(&env, &format!("-deletes.{delete}"));
+        assert_eq!(deletes.len(), 1, "{deletes:?}");
+    }
+}
+
 /// `MERGE`: matched rows updated and deleted, unmatched rows inserted
 /// (`overwrite`); a `MERGE` that only inserts is an `append`.
 #[test]

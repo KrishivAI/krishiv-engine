@@ -160,6 +160,9 @@ pub(crate) struct SessionState {
     pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -172,6 +175,7 @@ pub(crate) struct SessionState {
     /// The session's Python UDFs (P2-T059), shared with the registry above:
     /// plans name them by name and version only.
     pub(crate) python_udfs: Arc<crate::python_udfs::PythonUdfLibrary>,
+    pub(crate) wasm_udfs: Arc<crate::wasm_udfs::WasmUdfLibrary>,
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
@@ -454,6 +458,7 @@ impl SessionBuilder {
             mode: SessionMode::Full,
             data_only: false,
             managed: None,
+            hides_history: false,
         };
         // With declared catalogs an unknown default already stopped the runtime.
         let declared: Vec<String> = runtime
@@ -487,6 +492,7 @@ struct SessionParts {
     mode: SessionMode,
     data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
+    hides_history: bool,
 }
 
 impl Session {
@@ -1486,6 +1492,7 @@ impl Session {
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
             .err();
         let mut inlined = std::mem::take(&mut expansion.views);
+        let metrics = std::mem::take(&mut expansion.metrics);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
         let mut keeps = std::mem::take(&mut expansion.keeps);
@@ -1657,20 +1664,11 @@ impl Session {
             }
         }
         // The view side table: where each view the query and its functions' bodies inlined landed.
-        inlined.extend(env.sql_functions.body_views());
+        view_table::record_views(&mut analyzed, env, inlined, metrics, views);
         keeps.extend(env.sql_functions.body_keeps());
-        analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
-        for view in views {
-            let securable = krishiv_plan::analyzer::Securable::View(view);
-            if !analyzed.securables.iter().any(|s| s.securable == securable) {
-                analyzed
-                    .securables
-                    .push(krishiv_plan::analyzer::SecurableUse {
-                        securable,
-                        privilege: env.analysis.mode.read_privilege(),
-                        columns: std::collections::BTreeSet::new(),
-                    });
-            }
+        // A read-only session makes no view, so an observation one carries is another session's.
+        if self.state.mode.reads_only() {
+            keeps.clear();
         }
         Ok(Some((analyzed, keeps)))
     }
@@ -1965,6 +1963,7 @@ mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;
+mod view_table;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement, command_row,
     command_statement, command_uses, evaluation_failed,

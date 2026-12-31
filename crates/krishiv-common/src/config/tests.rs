@@ -1020,6 +1020,7 @@ mod semi_through_join;
 mod time_type;
 mod topic_lists;
 mod topn_below_project;
+mod wasm_udf;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {

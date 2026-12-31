@@ -1,0 +1,9 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Project [min(ResolutionHeight#14)#4611686018427387904 AS min(ResolutionHeight)#18, max(ResolutionHeight#14)#4611686018427387905 AS max(ResolutionHeight)#19, sum(JavaEnable#17)#4611686018427387906 AS sum(JavaEnable)#20, count(1)#4611686018427387907 AS count(1)#21]
++- HashAggregate keys=[], functions=[min(ResolutionHeight#14), max(ResolutionHeight#14), sum(JavaEnable#17), count(1)]
+   +- Exchange SinglePartition
+      +- PartialHashAggregate keys=[], functions=[min(ResolutionHeight#14), max(ResolutionHeight#14), sum(JavaEnable#17), count(1)]
+         +- Scan spark_catalog.default.hits [ResolutionHeight#14, JavaEnable#17]
