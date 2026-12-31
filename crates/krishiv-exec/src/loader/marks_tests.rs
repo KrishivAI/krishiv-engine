@@ -127,7 +127,7 @@ fn the_accepted_names_are_pinned() {
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         (names.len(), hash.as_str()),
-        (148, "619cadfe237ab424"),
+        (150, "1d80ff7ac60a7d51"),
         "{names:#?}"
     );
 }
