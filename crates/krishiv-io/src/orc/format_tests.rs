@@ -378,7 +378,10 @@ fn an_iceberg_file_without_ids_needs_a_name_mapping() {
     use crate::{FieldMapping, NameMapping, WithoutFieldIds};
     let env = Env::new();
     let file = env.put("test1.orc", TEST1);
-    let format = crate::IcebergFiles::all(crate::TableFileKind::Orc);
+    let format = crate::IcebergFiles::all(
+        crate::TableFileKind::Orc,
+        Arc::new(crate::parquet::ParquetFormat),
+    );
     let o = FormatOptions::defaults(format.options());
     let read = env
         .io

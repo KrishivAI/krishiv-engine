@@ -26,7 +26,6 @@ use crate::format::{
 use crate::io::{ByteRange, FileRef, IoContext, StoreId};
 use crate::options::{FormatOptions, OptionSchema};
 use crate::orc::{OrcFormat, OrcMetadata};
-use crate::parquet::ParquetFormat;
 use crate::request::{FieldMapping, ScanRequest, WithoutFieldIds};
 use crate::{AvroFormat, has_field_ids};
 
@@ -53,29 +52,43 @@ enum Kinds {
 
 /// Files of an Iceberg table, each in the format its manifest entry names (see
 /// the module docs). Read only.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IcebergFiles {
     kinds: Kinds,
+    /// Reads the Parquet files. The caller gives it: this crate names Parquet
+    /// only in the format's own module (`cargo xtask check-format-neutral`).
+    parquet: Arc<dyn FileFormat>,
+}
+
+impl std::fmt::Debug for IcebergFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IcebergFiles")
+            .field("kinds", &self.kinds)
+            .field("parquet", &self.parquet.name())
+            .finish()
+    }
 }
 
 impl IcebergFiles {
-    /// The format of files that are all `kind`. For Parquet that is
-    /// [`ParquetFormat`] itself.
+    /// The format of files that are all `kind`. For Parquet that is `parquet`
+    /// itself.
     #[must_use]
-    pub fn all(kind: TableFileKind) -> Arc<dyn FileFormat> {
+    pub fn all(kind: TableFileKind, parquet: Arc<dyn FileFormat>) -> Arc<dyn FileFormat> {
         match kind {
-            TableFileKind::Parquet => Arc::new(ParquetFormat),
+            TableFileKind::Parquet => parquet,
             _ => Arc::new(Self {
                 kinds: Kinds::All(kind),
+                parquet,
             }),
         }
     }
 
     /// The format of `files`; a file it is not given is Parquet. Files that
-    /// are all Parquet have [`ParquetFormat`] itself.
+    /// are all Parquet have `parquet` itself.
     #[must_use]
     pub fn each(
         files: impl IntoIterator<Item = (StoreId, Path, TableFileKind)>,
+        parquet: Arc<dyn FileFormat>,
     ) -> Arc<dyn FileFormat> {
         let kinds: HashMap<_, _> = files
             .into_iter()
@@ -83,10 +96,11 @@ impl IcebergFiles {
             .map(|(store, path, kind)| ((store, path), kind))
             .collect();
         if kinds.is_empty() {
-            return Arc::new(ParquetFormat);
+            return parquet;
         }
         Arc::new(Self {
             kinds: Kinds::Each(Arc::new(kinds)),
+            parquet,
         })
     }
 
@@ -121,7 +135,7 @@ impl FileFormat for IcebergFiles {
     }
 
     fn options(&self) -> &'static OptionSchema {
-        ParquetFormat.options()
+        self.parquet.options()
     }
 
     /// What all three formats can do. `statistics` is about what the planner
@@ -138,7 +152,7 @@ impl FileFormat for IcebergFiles {
     }
 
     fn file_suffix(&self, o: &FormatOptions) -> String {
-        ParquetFormat.file_suffix(o)
+        self.parquet.file_suffix(o)
     }
 
     fn read_metadata<'a>(
@@ -149,7 +163,7 @@ impl FileFormat for IcebergFiles {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         match self.kind(file) {
-            TableFileKind::Parquet => ParquetFormat.read_metadata(io, file, needs, o),
+            TableFileKind::Parquet => self.parquet.read_metadata(io, file, needs, o),
             TableFileKind::Avro => Box::pin(async move {
                 let opts = AvroOptions::iceberg()?;
                 let m = crate::avro::read_meta(io, file, &opts).await?;
@@ -169,7 +183,7 @@ impl FileFormat for IcebergFiles {
         req: &ScanRequest,
     ) -> FormatResult<UnitPlan> {
         let mut plan = match kind_of(m) {
-            TableFileKind::Parquet => return ParquetFormat.plan_units(m, split, req),
+            TableFileKind::Parquet => return self.parquet.plan_units(m, split, req),
             TableFileKind::Avro => AvroFormat.plan_units(m, split, req)?,
             TableFileKind::Orc => OrcFormat.plan_units(m, split, req)?,
         };
@@ -191,7 +205,7 @@ impl FileFormat for IcebergFiles {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         match kind_of(m.as_ref()) {
-            TableFileKind::Parquet => ParquetFormat.open(io, m, units, req, o),
+            TableFileKind::Parquet => self.parquet.open(io, m, units, req, o),
             TableFileKind::Avro => Box::pin(async move {
                 let any: Arc<dyn std::any::Any + Send + Sync> = m;
                 let meta = any
@@ -216,7 +230,7 @@ impl FileFormat for IcebergFiles {
     ) -> FormatResult<()> {
         let kind = kind_of(m);
         if kind == TableFileKind::Parquet {
-            return ParquetFormat.check_read(m, req, o);
+            return self.parquet.check_read(m, req, o);
         }
         let by_position = matches!(
             req.mapping,
@@ -256,12 +270,14 @@ impl FileFormat for IcebergFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parquet::ParquetFormat;
 
     fn kinds(k: &[TableFileKind]) -> Arc<dyn FileFormat> {
         IcebergFiles::each(
             k.iter()
                 .enumerate()
                 .map(|(i, k)| (StoreId::new("s"), Path::from(format!("f{i}")), *k)),
+            Arc::new(ParquetFormat),
         )
     }
 
@@ -270,11 +286,14 @@ mod tests {
         use TableFileKind::{Avro, Orc, Parquet};
         assert_eq!(kinds(&[]).name(), ParquetFormat.name());
         assert_eq!(kinds(&[Parquet, Parquet]).name(), ParquetFormat.name());
-        assert_eq!(IcebergFiles::all(Parquet).name(), ParquetFormat.name());
+        assert_eq!(
+            IcebergFiles::all(Parquet, Arc::new(ParquetFormat)).name(),
+            ParquetFormat.name()
+        );
         for f in [
             kinds(&[Parquet, Avro]),
             kinds(&[Orc]),
-            IcebergFiles::all(Orc),
+            IcebergFiles::all(Orc, Arc::new(ParquetFormat)),
         ] {
             assert_eq!(f.name(), "iceberg-files");
         }

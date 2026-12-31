@@ -48,6 +48,7 @@ use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
     ScanPushdowns, Sink, Source, TakeRows,
 };
+use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
     ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IcebergFiles,
@@ -920,7 +921,7 @@ impl IcebergScan {
             ordinal,
             lineage: false,
             io,
-            format: IcebergFiles::each(kinds),
+            format: IcebergFiles::each(kinds, Arc::new(ParquetFormat)),
             format_options: read_format::read_options(),
             scan_options: ScanOptions::from_config(config),
             splits: SplitConfig::from_config(config, worker_slots),

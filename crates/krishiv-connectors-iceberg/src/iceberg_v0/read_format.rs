@@ -34,7 +34,10 @@ pub(super) fn kind_of(f: &ContentFile, what: &str) -> Result<TableFileKind, Kris
 /// # Errors
 /// As [`kind_of`].
 pub(super) fn format_of(f: &ContentFile, what: &str) -> Result<Arc<dyn FileFormat>, KrishivError> {
-    Ok(IcebergFiles::all(kind_of(f, what)?))
+    Ok(IcebergFiles::all(
+        kind_of(f, what)?,
+        Arc::new(ParquetFormat),
+    ))
 }
 
 /// The options of every read: no user option applies to a table's files.

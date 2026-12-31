@@ -53,7 +53,7 @@ impl Env {
 
     /// The schema and the rows of the file `bytes`, read as an Iceberg table's.
     fn read(&self, name: &str, bytes: Vec<u8>) -> (SchemaRef, RecordBatch) {
-        let format = IcebergFiles::all(TableFileKind::Avro);
+        let format = IcebergFiles::all(TableFileKind::Avro, Arc::new(ParquetFormat));
         let o = FormatOptions::defaults(ParquetFormat.options());
         self.rt.block_on(async {
             let path = Path::from(name);
@@ -271,7 +271,7 @@ fn rows_are_taken_by_position() {
         ("avro_blocks", TableFileKind::Avro),
         ("orc_blocks", TableFileKind::Orc),
     ] {
-        let format = IcebergFiles::all(kind);
+        let format = IcebergFiles::all(kind, Arc::new(ParquetFormat));
         env.rt.block_on(async {
             let path = Path::from(table);
             let bytes = golden(table, "data").remove(0);
