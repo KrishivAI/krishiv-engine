@@ -38,7 +38,7 @@ pub use writer::RunWriter;
 
 mod analysis;
 mod assemble;
-mod catalog_file;
+pub(crate) mod catalog_file;
 mod conf;
 mod deploy;
 mod diff;
