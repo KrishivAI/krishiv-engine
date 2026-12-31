@@ -1,0 +1,43 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [i_item_id#191 ASC NULLS FIRST, i_item_desc#194 ASC NULLS FIRST, s_state#185 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [i_item_id#191 ASC NULLS FIRST, i_item_desc#194 ASC NULLS FIRST, s_state#185 ASC NULLS FIRST]
+      +- Project [i_item_id#191, i_item_desc#194, s_state#185, count(ss_quantity#10)#4611686018427388090 AS store_sales_quantitycount#212, avg(ss_quantity#10)#4611686018427388091 AS store_sales_quantityave#213, stddev_samp(krishiv_cse_0#4294967296)#4611686018427388092 AS store_sales_quantitystdev#214, (stddev_samp(krishiv_cse_0#4294967296)#4611686018427388092 / avg(ss_quantity#10)#4611686018427388091) AS store_sales_quantitycov#215, count(sr_return_quantity#33)#4611686018427388093 AS store_returns_quantitycount#216, avg(sr_return_quantity#33)#4611686018427388094 AS store_returns_quantityave#217, stddev_samp(krishiv_cse_1#4294967297)#4611686018427388095 AS store_returns_quantitystdev#218, (stddev_samp(krishiv_cse_1#4294967297)#4611686018427388095 / avg(sr_return_quantity#33)#4611686018427388094) AS store_returns_quantitycov#219, count(cs_quantity#61)#4611686018427388096 AS catalog_sales_quantitycount#220, avg(cs_quantity#61)#4611686018427388097 AS catalog_sales_quantityave#221, stddev_samp(krishiv_cse_2#4294967298)#4611686018427388098 AS catalog_sales_quantitystdev#222, (stddev_samp(krishiv_cse_2#4294967298)#4611686018427388098 / avg(cs_quantity#61)#4611686018427388097) AS catalog_sales_quantitycov#223]
+         +- HashAggregate keys=[i_item_id#191, i_item_desc#194, s_state#185], functions=[count(ss_quantity#10), avg(ss_quantity#10), stddev_samp(krishiv_cse_0#4294967296), count(sr_return_quantity#33), avg(sr_return_quantity#33), stddev_samp(krishiv_cse_1#4294967297), count(cs_quantity#61), avg(cs_quantity#61), stddev_samp(krishiv_cse_2#4294967298)]
+            +- Exchange hashpartitioning(i_item_id#191, i_item_desc#194, s_state#185)
+               +- PartialHashAggregate keys=[i_item_id#191, i_item_desc#194, s_state#185], functions=[count(ss_quantity#10), avg(ss_quantity#10), stddev_samp(krishiv_cse_0#4294967296), count(sr_return_quantity#33), avg(sr_return_quantity#33), stddev_samp(krishiv_cse_1#4294967297), count(cs_quantity#61), avg(cs_quantity#61), stddev_samp(krishiv_cse_2#4294967298)]
+                  +- Project [cs_quantity#61, sr_return_quantity#33, i_item_id#191, i_item_desc#194, ss_quantity#10, s_state#185, CAST(ss_quantity#10 AS DOUBLE) AS krishiv_cse_0#4294967296, CAST(sr_return_quantity#33 AS DOUBLE) AS krishiv_cse_1#4294967297, CAST(cs_quantity#61 AS DOUBLE) AS krishiv_cse_2#4294967298]
+                     +- HashJoin Inner, [d_date_sk#105] = [sr_returned_date_sk#23], RuntimeFilter #10: d_date_sk#105 -> spark_catalog.default.date_dim.d_date_sk
+                        :- Project [d_date_sk#105]
+                        :  +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_quarter_name#92], PushedFilters: [((d_quarter_name#92 IN ('2001Q1', '2001Q2', '2001Q3')) and isnotnull(d_date_sk#77))] (ids +28)
+                        +- BroadcastExchange
+                           +- Project [cs_quantity#61, sr_returned_date_sk#23, sr_return_quantity#33, i_item_id#191, i_item_desc#194, ss_quantity#10, s_state#185]
+                              +- HashJoin Inner, [d_date_sk#133] = [cs_sold_date_sk#43], RuntimeFilter #9: d_date_sk#133 -> spark_catalog.default.date_dim.d_date_sk
+                                 :- Project [d_date_sk#133]
+                                 :  +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_quarter_name#92], PushedFilters: [((d_quarter_name#92 IN ('2001Q1', '2001Q2', '2001Q3')) and isnotnull(d_date_sk#77))] (ids +56)
+                                 +- BroadcastExchange
+                                    +- Project [cs_sold_date_sk#43, cs_quantity#61, sr_returned_date_sk#23, sr_return_quantity#33, i_item_id#191, i_item_desc#194, ss_quantity#10, s_state#185]
+                                       +- HashJoin Inner, [cs_item_sk#58, cs_bill_customer_sk#46] = [ss_item_sk#2, ss_customer_sk#3], RuntimeFilter #7: cs_item_sk#58 -> spark_catalog.default.catalog_sales.cs_item_sk (bloom), RuntimeFilter #8: cs_bill_customer_sk#46 -> spark_catalog.default.catalog_sales.cs_bill_customer_sk (bloom)
+                                          :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#43, cs_bill_customer_sk#46, cs_item_sk#58, cs_quantity#61], PushedFilters: [((isnotnull(cs_bill_customer_sk#46) and isnotnull(cs_item_sk#58)) and isnotnull(cs_sold_date_sk#43))]
+                                          +- BroadcastExchange
+                                             +- Project [sr_returned_date_sk#23, sr_return_quantity#33, i_item_id#191, i_item_desc#194, ss_item_sk#2, ss_customer_sk#3, ss_quantity#10, s_state#185]
+                                                +- HashJoin Inner, [sr_customer_sk#26, sr_item_sk#25, sr_ticket_number#32] = [ss_customer_sk#3, ss_item_sk#2, ss_ticket_number#9], RuntimeFilter #4: sr_customer_sk#26 -> spark_catalog.default.store_returns.sr_customer_sk (bloom), RuntimeFilter #5: sr_item_sk#25 -> spark_catalog.default.store_returns.sr_item_sk (bloom), RuntimeFilter #6: sr_ticket_number#32 -> spark_catalog.default.store_returns.sr_ticket_number (bloom)
+                                                   :- Scan spark_catalog.default.store_returns [sr_returned_date_sk#23, sr_item_sk#25, sr_customer_sk#26, sr_ticket_number#32, sr_return_quantity#33], PushedFilters: [(((isnotnull(sr_item_sk#25) and isnotnull(sr_customer_sk#26)) and isnotnull(sr_ticket_number#32)) and isnotnull(sr_returned_date_sk#23))]
+                                                   +- BroadcastExchange
+                                                      +- Project [i_item_id#191, i_item_desc#194, ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_quantity#10, s_state#185]
+                                                         +- HashJoin Inner, [i_item_sk#190] = [ss_item_sk#2], RuntimeFilter #3: i_item_sk#190 -> spark_catalog.default.item.i_item_sk
+                                                            :- Scan spark_catalog.default.item [i_item_sk#190, i_item_id#191, i_item_desc#194], PushedFilters: [isnotnull(i_item_sk#190)]
+                                                            +- BroadcastExchange
+                                                               +- Project [ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_quantity#10, s_state#185]
+                                                                  +- HashJoin Inner, [d_date_sk#77] = [ss_sold_date_sk#0], RuntimeFilter #2: d_date_sk#77 -> spark_catalog.default.date_dim.d_date_sk
+                                                                     :- Project [d_date_sk#77]
+                                                                     :  +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_quarter_name#92], PushedFilters: [((d_quarter_name#92 == '2001Q1') and isnotnull(d_date_sk#77))]
+                                                                     +- BroadcastExchange
+                                                                        +- Project [ss_sold_date_sk#0, ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_quantity#10, s_state#185]
+                                                                           +- HashJoin Inner, [ss_store_sk#7] = [s_store_sk#161], RuntimeFilter #1: ss_store_sk#7 -> spark_catalog.default.store_sales.ss_store_sk (bloom)
+                                                                              :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_quantity#10], PushedFilters: [((((isnotnull(ss_item_sk#2) and isnotnull(ss_customer_sk#3)) and isnotnull(ss_ticket_number#9)) and isnotnull(ss_sold_date_sk#0)) and isnotnull(ss_store_sk#7))]
+                                                                              +- BroadcastExchange
+                                                                                 +- Scan spark_catalog.default.store [s_store_sk#161, s_state#185], PushedFilters: [isnotnull(s_store_sk#161)]
