@@ -402,3 +402,42 @@ def test_a_failing_query_is_recorded_and_the_others_still_run(tmp_path: Path, mo
     raw = json.loads(out.with_suffix(".json").read_text())
     assert raw["q01"] == {"error": "RunnerError: [KRISHIV_UNSUPPORTED_FEATURE] something"}
     assert seen["timeout"] == 30
+
+
+def test_compare_builds_reports_changed_plans_without_their_text(tmp_path, monkeypatch):
+    from krishiv_bench import runner
+    from krishiv_bench.adapters import krishiv
+    from krishiv_bench.adapters.base import Query
+
+    class Fake:
+        def __init__(self, threads, memory_limit, binary):
+            self.binary = binary
+
+        def setup(self, dataset):
+            pass
+
+        def teardown(self):
+            pass
+
+        def run(self, query):
+            assert query.sql.startswith("EXPLAIN SELECT secret")
+            if query.id == "q03" and self.binary == "new":
+                raise RuntimeError("near secret")
+            # Ids differ on every build; only q02's operator does.
+            op = "Sort" if query.id == "q02" and self.binary == "new" else "Scan"
+            n = 1 if self.binary == "base" else 7
+            return [(f"{op} hits [c#{n}], plan_id={n}",)]
+
+    (tmp_path / "clickbench").mkdir()
+    (tmp_path / "clickbench" / "hits.parquet").write_bytes(b"")
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    monkeypatch.setattr(krishiv, "KrishivEngine", Fake)
+    queries = [Query(q, "SELECT secret FROM hits;", "clickbench") for q in ("q01", "q02", "q03")]
+    monkeypatch.setattr(runner, "load_queries", lambda *a, **k: queries)
+
+    text = ed.compare_builds(None, None, "base", "new", out_dir=tmp_path / "out").read_text()
+
+    assert "q01 unchanged\nq02 changed\nq03 not compared (new: RuntimeError)\n" in text
+    assert "3 queries: 1 changed, 1 unchanged, 1 not compared" in text
+    assert "secret" not in text
+    assert "hits [" not in text
