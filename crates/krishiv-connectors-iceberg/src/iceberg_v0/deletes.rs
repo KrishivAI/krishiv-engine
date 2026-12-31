@@ -30,20 +30,18 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field, Schema};
 use futures::{StreamExt, TryStreamExt};
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::FileSelections;
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    ByteRange, ColumnPath, FieldMapping, FileFormat as _, FileRef, FormatOptions, IoContext,
-    PushdownExpr, RowSelection, ScalarValue, ScanOptions, ScanRequest, ScanStream,
+    ByteRange, ColumnPath, FieldMapping, FileRef, IoContext, PushdownExpr, RowSelection,
+    ScalarValue, ScanOptions, ScanRequest, ScanStream,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 use roaring::RoaringTreemap;
 
+use super::read_format;
 use crate::plan::deletes::invalid;
-use crate::plan::{
-    ContentFile, DataFileEntry, DeleteFileEntry, FileFormatKind, TaskDeletes, decode_dv,
-};
+use crate::plan::{ContentFile, DataFileEntry, DeleteFileEntry, TaskDeletes, decode_dv};
 
 /// Delete files read at once.
 pub(super) const DELETE_FILE_CONCURRENCY: usize = 8;
@@ -243,15 +241,7 @@ pub(super) async fn read_position_file(
     paths: &BTreeSet<String>,
 ) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
     let f = &d.entry.file;
-    if f.format != FileFormatKind::Parquet {
-        return Err(KrishivUnsupportedFeature {
-            feature: format!(
-                "reading Iceberg {:?} position delete files ({})",
-                f.format, f.path
-            ),
-        }
-        .into());
-    }
+    let format = read_format::format_of(f, "position delete files")?;
     let mut file = locate(&f.path)?;
     file.size = f.size;
     let schema = Arc::new(Schema::new(vec![
@@ -275,11 +265,11 @@ pub(super) async fn read_position_file(
     let mut charge = mem.reservation();
     let mut stream = ScanStream::open(
         io,
-        &ParquetFormat,
+        format.as_ref(),
         file.clone(),
         ByteRange::whole(file.size),
         &req,
-        &FormatOptions::defaults(ParquetFormat.options()),
+        &read_format::read_options(),
         mem.reservation(),
         ScanOptions::default(),
     )
