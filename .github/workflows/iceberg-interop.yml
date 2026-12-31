@@ -134,8 +134,9 @@ jobs:
         run: |
           py="$RUNNER_TEMP/venv/bin/python"
           uv export --frozen --no-hashes --no-emit-project -o "$RUNNER_TEMP/locked.txt" >/dev/null
-          uv pip install --python "$py" -r "$RUNNER_TEMP/locked.txt" pyspark-client adbc-driver-flightsql \
-            --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
+          # Only the client's pin: the other constraints there (tzdata) contradict this suite's uv.lock.
+          client="$(grep '^pyspark-client==' "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt")"
+          uv pip install --python "$py" -r "$RUNNER_TEMP/locked.txt" "$client" adbc-driver-flightsql
           "$py" -m pytest -q -p no:cacheprovider --basetemp "$RUNNER_TEMP/permissions" test_lakekeeper_permissions.py
       - name: REST fixture, Polaris and Lakekeeper logs, then remove the containers this run started
         if: always()

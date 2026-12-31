@@ -157,7 +157,7 @@ def _seed(base: str, minio: str, admin: str, token) -> SimpleNamespace:
     )  # fmt: skip
     schema = pa.schema([("id", pa.int64()), ("name", pa.string())])
     rows = pa.table({"id": [r[0] for r in ROWS], "name": [r[1] for r in ROWS]}, schema=schema)
-    for table in ("tpch.nation", "private.salaries", "annas.own"):
+    for table in ("tpch.nation", "tpch.region", "private.salaries", "annas.own"):
         catalog.create_namespace_if_not_exists(table.split(".")[0])
         catalog.create_table(table, schema).append(rows)
     listing = _http(
@@ -312,6 +312,11 @@ def _rows(session, query: str) -> list[tuple]:
     return sorted(tuple(r) for r in session.sql(query).collect())
 
 
+def _versions(stack) -> list[str]:
+    """The current metadata file of peter's table and of anna's own: every commit moves it."""
+    return [stack.catalog.load_table(t).metadata_location for t in ("tpch.nation", "annas.own")]
+
+
 def _refusal(run) -> str:
     """The message of the error `run` ends with; rows instead of an error fail the test."""
     from pyspark.errors import PySparkException
@@ -345,20 +350,33 @@ def test_the_refusal_does_not_say_whether_the_table_exists(anna):
 
 
 def test_flight_sql_answers_no_other_user(stack, peter):
-    """Flight SQL shares the server's caches with Spark Connect. Peter's own cached answer serves him there, so the
-    refusal of anna in the same moment is about her and not about the endpoint."""
+    """Flight SQL shares the server's caches with Spark Connect: peter's cached answer serves him there and never anna.
+    This is about the cache only. That the catalog decides over Flight SQL is the next test."""
     query = f"SELECT * FROM {TABLE} ORDER BY id"
     with stack.flight("peter") as his, stack.flight("anna") as hers, his.cursor() as reads, hers.cursor() as asks:
         assert _rows(peter, query) == ROWS
-        with pytest.raises(hers.Error) as caught:
+        # The first class: no user token reached the catalog. The second: the catalog refused her.
+        refused = r"KRISHIV_CATALOG_DELEGATION_UNAVAILABLE|TABLE_OR_VIEW_NOT_FOUND"
+        with pytest.raises(hers.Error, match=refused) as caught:
             asks.execute(query)
         assert "row-" not in str(caught.value)
         reads.execute(query)
         assert [tuple(r) for r in reads.fetchall()] == ROWS
-        with pytest.raises(hers.Error):
+        with pytest.raises(hers.Error, match=refused):
             asks.execute(query)
         with pytest.raises(hers.Error, match="KRISHIV_INSUFFICIENT_PERMISSIONS"):
             asks.execute(f"SELECT * FROM parquet.`{stack.data_file}`")
+
+
+@pytest.mark.xfail(strict=True, reason="Flight SQL does not hand the user's token to a delegated catalog yet")
+def test_the_catalog_decides_over_flight_sql(stack):
+    """No other test reads `tpch.region`, so no cached answer stands in for the catalog's."""
+    query = "SELECT * FROM lake.tpch.region ORDER BY id"
+    with stack.flight("peter") as his, stack.flight("anna") as hers, his.cursor() as reads, hers.cursor() as asks:
+        reads.execute(query)
+        assert [tuple(r) for r in reads.fetchall()] == ROWS
+        with pytest.raises(hers.Error, match="TABLE_OR_VIEW_NOT_FOUND"):
+            asks.execute(query)
 
 
 @pytest.mark.parametrize(
@@ -375,9 +393,10 @@ def test_flight_sql_answers_no_other_user(stack, peter):
     ],
 )
 def test_a_write_without_the_right_is_refused(stack, anna, statement):
-    before = stack.catalog.load_table("tpch.nation").metadata_location
+    """Neither the table nor anna's own one changes: an error after a commit would be a leak too."""
+    before = _versions(stack)
     assert "NOT_FOUND]" in _refusal(lambda: anna.sql(statement).collect())
-    assert stack.catalog.load_table("tpch.nation").metadata_location == before
+    assert _versions(stack) == before
     assert not stack.catalog.table_exists("tpch.annas_table")
 
 
@@ -390,6 +409,7 @@ def test_the_right_to_read_is_no_right_to_write(stack, peter):
 def test_the_files_are_not_readable_by_path(stack, peter, anna):
     """Also right after peter's read, whose vended credentials open these very files."""
     assert _rows(peter, f"SELECT * FROM {TABLE}") == ROWS
+    before = _versions(stack)
     data, metadata = stack.data_file, stack.metadata_file
     s3a = data.replace("s3://", "s3a://", 1)
     attempts = [
@@ -402,6 +422,7 @@ def test_the_files_are_not_readable_by_path(stack, peter, anna):
     ]
     for attempt in attempts:
         assert "[KRISHIV_INSUFFICIENT_PERMISSIONS]" in _refusal(attempt)
+    assert _versions(stack) == before, "a refused statement committed rows"
 
 
 def test_listings_and_plans_give_no_names_away(peter, anna):
@@ -422,7 +443,7 @@ def test_listings_and_plans_give_no_names_away(peter, anna):
 def test_a_view_does_not_lend_its_owners_right(peter, anna):
     peter.sql(f"CREATE OR REPLACE VIEW peters_view AS SELECT * FROM {TABLE}").collect()
     assert _rows(peter, "SELECT * FROM peters_view") == ROWS
-    _refusal(lambda: anna.sql("SELECT * FROM peters_view").collect())
+    assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql("SELECT * FROM peters_view").collect())
 
 
 def test_a_right_taken_away_ends_within_a_minute(stack, peter):
