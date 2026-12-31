@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 from pathlib import Path
@@ -24,9 +25,12 @@ def split(rows: int, files: int) -> list[Path]:
     if not out.is_dir():
         table = papq.read_table(io_data.input_path(rows, "parquet"))
         tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=out.parent))
-        step = -(-rows // files)
-        for i, start in enumerate(range(0, rows, step)):
-            papq.write_table(table.slice(start, step), tmp / f"part-{i:05d}.parquet")
+        step, longer = divmod(rows, files)  # the first ``longer`` files hold one row more
+        start = 0
+        for i in range(files):
+            length = step + (i < longer)
+            papq.write_table(table.slice(start, length), tmp / f"part-{i:05d}.parquet")
+            start += length
         tmp.chmod(0o755)
         try:
             tmp.rename(out)
@@ -56,7 +60,8 @@ def upload(parts: list[Path], prefix: str) -> None:
 
 
 def remove(prefix: str) -> None:
-    filesystem().delete_dir(f"{io_tables.BUCKET}/{prefix}")
+    with contextlib.suppress(FileNotFoundError):  # an upload that failed before its first object
+        filesystem().delete_dir(f"{io_tables.BUCKET}/{prefix}")
 
 
 def prefix(engine: str, iteration: int) -> str:

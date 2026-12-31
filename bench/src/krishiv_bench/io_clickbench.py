@@ -7,6 +7,7 @@ answer is compared with DuckDB's over the same Parquet rows.
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from pathlib import Path
 
@@ -20,10 +21,17 @@ def default_source() -> Path:
 
 def prepare(source: Path, rows: int) -> Path:
     """The first ``rows`` rows of ``source`` with types Iceberg holds: text as strings (the file has binary) and
-    ``EventDate`` (unsigned days since 1970) as ``INT``, which the queries compare with day numbers. Written once."""
+    ``EventDate`` (unsigned days since 1970) as ``INT``, which the queries compare with day numbers. Written once for
+    each source file and row count. A source with fewer rows is a ``ValueError``."""
     import duckdb
+    import pyarrow.parquet as papq
 
-    out = data_root() / "io-bench" / io_data.VERSION / f"clickbench-{rows}" / "hits.parquet"
+    have = papq.ParquetFile(source).metadata.num_rows
+    if have < rows:
+        raise ValueError(f"{source} has {have} rows, fewer than the {rows} asked for")
+    stat = source.stat()
+    key = hashlib.sha256(f"{source.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}".encode()).hexdigest()[:12]
+    out = data_root() / "io-bench" / io_data.VERSION / f"clickbench-{rows}-{key}" / "hits.parquet"
     if out.exists():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -59,6 +67,18 @@ def load(spark, source: str, namespace: str) -> None:
     spark.sql(f"CREATE TABLE {catalog}.{namespace}.hits ({columns}) USING iceberg").collect()
     frame.writeTo(f"{catalog}.{namespace}.hits").append()
     spark.sql(f"USE {catalog}.{namespace}").collect()
+
+
+def arrow_rows(table) -> list[tuple]:
+    """``table``'s rows as ``collect`` gives them: a timestamp without its zone."""
+    import pyarrow as pa
+
+    columns = []
+    for column in table.columns:
+        if pa.types.is_timestamp(column.type) and column.type.tz is not None:
+            column = column.cast(pa.timestamp(column.type.unit))
+        columns.append(column.to_pylist())
+    return list(zip(*columns, strict=True))
 
 
 def check(rows: list[tuple], want: list[tuple], sql: str) -> tuple[bool, str]:

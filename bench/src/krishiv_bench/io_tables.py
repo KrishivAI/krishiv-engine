@@ -8,6 +8,7 @@ the one DuckDB computes from the source for that state.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -22,19 +23,26 @@ STEPS = ("write", "append", "delete", "scan", "merge", "compaction")
 CATALOG = "lake"
 NAMESPACE = f"{CATALOG}.io_bench"
 BUCKET = "krishiv-io-bench"
-MINIO = {"endpoint": "127.0.0.1:19100", "access_key": "krishiv", "secret_key": "krishiv-bench-secret"}
-KRISHIV_ICEBERG_CONF = [
-    ("krishiv.catalog.lake.type", "iceberg-rest"),
-    ("krishiv.catalog.lake.uri", "http://127.0.0.1:18281"),
-    ("krishiv.catalog.lake.allowInsecure", "true"),
-    ("krishiv.catalog.lake.storage", "allowed-prefixes"),
-    ("krishiv.catalog.lake.option.write", "true"),
+# The ports of the compose files, with their overrides.
+_MINIO_PORT = os.environ.get("MINIO_S3_PORT") or "19100"
+_ICEBERG_PORT = os.environ.get("ICEBERG_REST_PORT") or "18281"
+MINIO = {"endpoint": f"127.0.0.1:{_MINIO_PORT}", "access_key": "krishiv", "secret_key": "krishiv-bench-secret"}
+# What a Krishiv server needs to read and write the bucket. It has no catalog, so a build without one takes it.
+KRISHIV_STORAGE_CONF = [
     # A server reads and writes a catalog table's files only under these prefixes.
     ("krishiv.io.objectStore.allowedPrefixes", f"s3://{BUCKET}"),
     ("fs.s3a.endpoint", f"http://{MINIO['endpoint']}"),
     ("fs.s3a.path.style.access", "true"),
     ("fs.s3a.access.key", MINIO["access_key"]),
     ("fs.s3a.secret.key", MINIO["secret_key"]),
+]
+KRISHIV_ICEBERG_CONF = [
+    ("krishiv.catalog.lake.type", "iceberg-rest"),
+    ("krishiv.catalog.lake.uri", f"http://127.0.0.1:{_ICEBERG_PORT}"),
+    ("krishiv.catalog.lake.allowInsecure", "true"),
+    ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+    ("krishiv.catalog.lake.option.write", "true"),
+    *KRISHIV_STORAGE_CONF,
 ]
 
 _APPENDED = "(SELECT * FROM src UNION ALL SELECT * FROM src)"

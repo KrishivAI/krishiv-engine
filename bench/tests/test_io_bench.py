@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import datetime
 import subprocess
 import sys
 import time
@@ -65,7 +66,7 @@ def test_unknown_engine_is_an_argument_error():
 
 def test_table_states_follow_the_steps():
     data = 200
-    io_data.generate(data)
+    io_data.generate(data, ["parquet"])
     want = io_tables.expected(io_data.input_path(data, "parquet"))
     rows = {step: want[step][0] for step in io_tables.STEPS}
     deleted = 2 * data - 2 * len(range(0, data, 10))
@@ -78,7 +79,7 @@ def test_table_states_follow_the_steps():
 
 def test_an_engine_without_spark_sql_has_no_table_cases():
     data = 200
-    io_data.generate(data)
+    io_data.generate(data, ["parquet"])
     cases = io_bench.run_table_cases([io_bench.make_driver("duckdb")], data, ["delta"], 1)
     assert [c["op"] for c in cases] == list(io_tables.STEPS)
     assert {c["status"] for c in cases} == {"unsupported"}
@@ -86,7 +87,7 @@ def test_an_engine_without_spark_sql_has_no_table_cases():
 
 @pytest.mark.parametrize("engine", ["duckdb", "polars"])
 def test_a_sum_of_no_values_is_null(engine):
-    root = io_data.generate(1)  # its one amount is NULL
+    root = io_data.generate(1, ["parquet"])  # its one amount is NULL
     driver = io_bench.make_driver(engine)
     driver.setup(root)
     try:
@@ -97,7 +98,7 @@ def test_a_sum_of_no_values_is_null(engine):
 
 
 def test_polars_does_not_measure_a_child_process():
-    root = io_data.generate(200)
+    root = io_data.generate(200, ["parquet"])
     driver = io_bench.make_driver("polars")
     driver.setup(root)
     child = subprocess.Popen([sys.executable, "-c", "x = bytearray(400_000_000); input()"], stdin=subprocess.PIPE)
@@ -113,7 +114,7 @@ def test_polars_does_not_measure_a_child_process():
 
 
 def test_each_table_step_counts_its_own_rows():
-    io_data.generate(200)
+    io_data.generate(200, ["parquet"])
     want = io_tables.expected(io_data.input_path(200, "parquet"))
     rows = io_tables.step_rows(want, 200)
     assert rows["write"] == rows["append"] == 200
@@ -143,9 +144,10 @@ def test_a_sheet_takes_no_more_than_its_rows(tmp_path, monkeypatch):
 
 def test_small_files_hold_the_whole_source():
     io_data.generate(200, ["parquet"])
-    parts = io_objects.split(200, 7)
-    assert len(parts) == 7
-    assert sum(papq.read_metadata(p).num_rows for p in parts) == 200
+    for files in (7, 150):  # 150 files of 200 rows: a rounded-up step would write only 100
+        parts = io_objects.split(200, files)
+        assert len(parts) == files
+        assert sum(papq.read_metadata(p).num_rows for p in parts) == 200
 
 
 def test_clickbench_rows_get_iceberg_types(tmp_path):
@@ -158,3 +160,26 @@ def test_clickbench_rows_get_iceberg_types(tmp_path):
     assert out.num_rows == 2
     assert out.schema.field("EventDate").type == pa.int32()
     assert out.schema.field("URL").type == pa.string()
+
+
+def test_clickbench_data_follows_its_source(tmp_path):
+    source = tmp_path / "hits.parquet"
+    papq.write_table(pa.table({"EventDate": pa.array([1, 2], pa.uint16())}), source)
+    first = io_clickbench.prepare(source, 2)
+    with pytest.raises(ValueError, match="fewer than the 3"):
+        io_clickbench.prepare(source, 3)
+    papq.write_table(pa.table({"EventDate": pa.array([7, 8, 9], pa.uint16())}), source)
+    second = io_clickbench.prepare(source, 2)
+    assert second != first
+    assert papq.read_table(second).column("EventDate").to_pylist() == [7, 8]
+
+
+def test_arrow_rows_keep_equal_names_and_drop_the_zone():
+    when = pa.array([0], pa.timestamp("us", tz="UTC"))
+    table = pa.Table.from_arrays([pa.array([1]), pa.array([2]), when], names=["a", "a", "t"])
+    assert io_clickbench.arrow_rows(table) == [(1, 2, datetime.datetime(1970, 1, 1))]
+
+
+def test_object_storage_needs_no_catalog():
+    assert not [key for key, _ in io_tables.KRISHIV_STORAGE_CONF if key.startswith("krishiv.catalog.")]
+    assert set(io_tables.KRISHIV_STORAGE_CONF) <= set(io_tables.KRISHIV_ICEBERG_CONF)

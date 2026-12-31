@@ -463,8 +463,8 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
     for i in range(warmup + iterations):
         for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:
             prefix = io_objects.prefix(driver.name, i)
-            io_objects.upload(parts, prefix)
             try:
+                io_objects.upload(parts, prefix)
                 for step in io_objects.STEPS:
                     try:
                         answer, sample = _timed(driver, lambda d=driver, p=prefix: d.scan_objects(d.object_path(p)))
@@ -512,15 +512,14 @@ def run_clickbench_cases(
                 if loaded:
                     raise RuntimeError("not run: the table was not loaded")
                 frame = spark.sql(text.rstrip().rstrip(";"))
-                answer = [tuple(r) for r in frame.collect()]
-                ok, why = io_clickbench.check(answer, want[q], text)
-                if not ok:
-                    samples.append({"status": "wrong", "answer": why})
-                else:
-                    for i in range(warmup + iterations):
-                        _, sample = _timed(driver, frame.toArrow)
-                        if i >= warmup:
-                            samples.append(sample | {"status": "ok", "bytes": None, "answer": None})
+                for i in range(warmup + iterations):
+                    table, sample = _timed(driver, frame.toArrow)
+                    ok, why = io_clickbench.check(io_clickbench.arrow_rows(table), want[q], text)
+                    if not ok:
+                        samples = [{"status": "wrong", "answer": why}]
+                        break
+                    if i >= warmup:
+                        samples.append(sample | {"status": "ok", "bytes": None, "answer": None})
             except Exception as e:  # an engine's error is a result of the case
                 samples = [_failed(e)]
             result = combine(samples, rows, [])
@@ -589,6 +588,13 @@ def main(argv: list[str] | None = None) -> None:
     hits = a.clickbench or io_clickbench.default_source()
     if a.clickbench_rows and not hits.exists():
         ap.error(f"--clickbench-rows needs ClickBench's hits.parquet: {hits} is not there")
+    if a.object_files > a.rows:
+        ap.error("--object-files cannot be more than --rows: every file holds a row")
+    if a.clickbench_rows:
+        try:
+            io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
+        except ValueError as e:
+            ap.error(str(e))
     root = io_data.generate(a.rows, a.formats)
     iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
     if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
@@ -598,8 +604,11 @@ def main(argv: list[str] | None = None) -> None:
     try:
         for name in a.engines:
             driver = make_driver(name)
-            if (iceberg or a.object_files) and name == "krishiv-connect":
-                driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF  # read when setup starts the server
+            if name == "krishiv-connect":  # read when setup starts the server
+                if iceberg:
+                    driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF
+                elif a.object_files:
+                    driver.engine.conf += io_tables.KRISHIV_STORAGE_CONF
             driver.setup(root)
             drivers.append(driver)
             started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
