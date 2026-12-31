@@ -337,10 +337,16 @@ async fn a_range_delete_flushes_the_memtable_by_row_count() {
 
 /// The rows a snapshot's instance holds, those of pending ranges included.
 async fn held(b: &SlateDbBackend, snap: &StateSnapshot) -> usize {
-    let mut snap = snap.clone();
     let mut handle = SlateHandle::decode(&snap.handle).unwrap_or_else(|| panic!("handle"));
     handle.pending = Pending::default();
-    snap.handle = handle.encode().unwrap_or_else(|| panic!("handle")).into();
+    let snap = StateSnapshot::new(
+        snap.namespace.clone(),
+        snap.groups.clone(),
+        snap.epoch,
+        SLATEDB_BACKEND,
+        SLATEDB_FORMAT_VERSION,
+        &handle.encode().unwrap_or_else(|| panic!("handle")),
+    );
     let h = restored(b, 0..16, &snap).await;
     rows(&*h, snap.epoch).await.len()
 }
@@ -1274,6 +1280,23 @@ async fn a_commit_writes_one_manifest() {
         .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
+    // The compactor registers itself in the background after the open: one manifest, then its own first file.
+    let registered = async || {
+        let mut files = store.inner.list(None);
+        while let Some(o) = files.try_next().await.unwrap_or_else(|e| panic!("{e}")) {
+            if o.location.as_ref().ends_with(".compactions") {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !registered().await {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no compactor"));
     for epoch in 1..=6 {
         if epoch % 3 != 0 {
             h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
