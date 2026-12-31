@@ -1,0 +1,589 @@
+{
+ "mode": "connect",
+ "spark_version": "4.2.0",
+ "cases": {
+  "name_case": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "same": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   },
+   "lower": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   },
+   "upper": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   }
+  },
+  "register_twice": {
+   "first": {
+    "ok": true,
+    "value": null
+   },
+   "read_first": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   },
+   "second": {
+    "ok": true,
+    "value": null
+   },
+   "read_second": {
+    "ok": true,
+    "value": [
+     [
+      "v2",
+      "{}"
+     ]
+    ]
+   }
+  },
+  "replaced_under_a_dataframe": {
+   "first": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": true,
+    "value": null
+   },
+   "second": {
+    "ok": true,
+    "value": null
+   },
+   "old_dataframe": {
+    "ok": true,
+    "value": [
+     [
+      "v2",
+      "{}"
+     ]
+    ]
+   },
+   "new_dataframe": {
+    "ok": true,
+    "value": [
+     [
+      "v2",
+      "{}"
+     ]
+    ]
+   }
+  },
+  "builtin_parquet": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'parquet' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "builtin_csv": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'csv' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "builtin_json": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'json' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "builtin_jdbc": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'jdbc' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "builtin_rate": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'rate' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "builtin_noop": {
+   "register": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "DATA_SOURCE_ALREADY_EXISTS",
+    "sqlstate": "42710",
+    "message_head": [
+     "[DATA_SOURCE_ALREADY_EXISTS] Data source 'noop' already exists. Please choose a different name for the new data source. SQLSTATE: 42710",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "unknown": {
+   "load": {
+    "ok": false,
+    "type": "UnknownException",
+    "condition": "DATA_SOURCE_NOT_FOUND",
+    "sqlstate": "42K02",
+    "message_head": [
+     "(org.apache.spark.SparkClassNotFoundException) [DATA_SOURCE_NOT_FOUND] Failed to find the data source: reg_never_registered. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "odd_names": {
+   "empty": {
+    "ok": true,
+    "value": null
+   },
+   "dotted": {
+    "ok": true,
+    "value": null
+   },
+   "read_dotted": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   },
+   "spaced": {
+    "ok": true,
+    "value": null
+   },
+   "read_spaced": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   }
+  },
+  "class_name_default": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "schema": {
+    "ok": true,
+    "value": "struct<a:int>"
+   }
+  },
+  "not_a_source": {
+   "register": {
+    "ok": false,
+    "type": "AttributeError",
+    "message_head": [
+     "type object 'int' has no attribute 'name'"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "options": {
+   "none": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   },
+   "mixed_case": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"mykey\": \"b\"}"
+     ]
+    ]
+   },
+   "types": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"f\": \"1.5\", \"n\": \"1\", \"t\": \"true\"}"
+     ]
+    ]
+   },
+   "path": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"path\": \"/tmp/x\"}"
+     ]
+    ]
+   },
+   "paths": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"paths\": \"[\\\"/tmp/x\\\",\\\"/tmp/y\\\"]\"}"
+     ]
+    ]
+   },
+   "path_option": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"path\": \"/tmp/z\"}"
+     ]
+    ]
+   },
+   "path_and_option": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_1306",
+    "sqlstate": null,
+    "message_head": [
+     "There is a 'path' or 'paths' option set and load() is called with path parameters. Either remove the path option if it's the same as the path parameter, or add it to the load() parameter if you do want to read multiple paths. To ignore this check, set 'spark.sql.legacy.pathOptionBehavior.enabled' to 'true'.",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "schema": {
+   "declared": {
+    "ok": true,
+    "value": "struct<tag:string,opts:string>"
+   },
+   "struct_not_null": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "user_ddl": {
+    "ok": true,
+    "value": "struct<x:string>"
+   },
+   "user_ddl_rows": {
+    "ok": true,
+    "value": [
+     [
+      "v1"
+     ]
+    ]
+   }
+  },
+  "schema_raises": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "message_head": [
+     "[PYTHON_DATA_SOURCE_ERROR] Failed to create Python data source instance: Traceback (most recent call last):",
+     "  File \"/out/oracle.py\", line 67, in schema"
+    ],
+    "message_python_errors": [
+     "ValueError: boom in schema"
+    ]
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": true,
+    "value": [
+     [
+      "v1"
+     ]
+    ]
+   }
+  },
+  "schema_bad_ddl": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": false,
+    "type": "ParseException",
+    "condition": "PARSE_SYNTAX_ERROR",
+    "sqlstate": "42601",
+    "message_head": [
+     "[PARSE_SYNTAX_ERROR] Syntax error at or near 'notatype': extra input 'notatype'. SQLSTATE: 42601 (line 1, pos 2)",
+     "== SQL =="
+    ],
+    "message_python_errors": []
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": true,
+    "value": [
+     [
+      "v1"
+     ]
+    ]
+   }
+  },
+  "schema_wrong_type": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": false,
+    "type": "UnknownException",
+    "condition": null,
+    "sqlstate": null,
+    "message_head": [
+     "(java.lang.NegativeArraySizeException) -2",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": true,
+    "value": [
+     [
+      "v1"
+     ]
+    ]
+   }
+  },
+  "schema_not_implemented": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "message_head": [
+     "[PYTHON_DATA_SOURCE_ERROR] Failed to create Python data source instance: Traceback (most recent call last):",
+     "  File \"/out/oracle.py\", line 67, in schema"
+    ],
+    "message_python_errors": [
+     "pyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] schema is not implemented."
+    ]
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": true,
+    "value": [
+     [
+      "v1"
+     ]
+    ]
+   }
+  },
+  "reader_not_implemented": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": true,
+    "value": "struct<tag:string,opts:string>"
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "message_head": [
+     "[PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source reader: Traceback (most recent call last):",
+     "  File \"/out/oracle.py\", line 70, in reader"
+    ],
+    "message_python_errors": [
+     "pyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] reader is not implemented."
+    ]
+   }
+  },
+  "reader_wrong_type": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": true,
+    "value": "struct<tag:string,opts:string>"
+   },
+   "load_with_user_schema": {
+    "ok": true,
+    "value": "struct<a:string>"
+   },
+   "collect": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "message_head": [
+     "[PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source reader: Traceback (most recent call last):",
+     "  File \"/opt/spark/python/lib/pyspark.zip/pyspark/sql/worker/utils.py\", line 98, in worker_run"
+    ],
+    "message_python_errors": [
+     "pyspark.errors.exceptions.base.PySparkAssertionError: [DATA_SOURCE_TYPE_MISMATCH] Expected an instance of DataSourceReader, but got 'int'."
+    ]
+   }
+  },
+  "init_raises": {
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "load": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "message_head": [
+     "[PYTHON_DATA_SOURCE_ERROR] Failed to create Python data source instance: Traceback (most recent call last):",
+     "  File \"/out/oracle.py\", line 186, in __init__"
+    ],
+    "message_python_errors": [
+     "ValueError: boom in init"
+    ]
+   }
+  },
+  "sql": {
+   "temp_view": {
+    "ok": true,
+    "value": []
+   },
+   "read_view": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{\"kk\": \"v1\"}"
+     ]
+    ]
+   },
+   "table": {
+    "ok": true,
+    "value": []
+   },
+   "path_query": {
+    "ok": false,
+    "type": "AnalysisException",
+    "condition": "UNSUPPORTED_DATASOURCE_FOR_DIRECT_QUERY",
+    "sqlstate": "0A000",
+    "message_head": [
+     "[UNSUPPORTED_DATASOURCE_FOR_DIRECT_QUERY] Unsupported data source type for direct query on files: reg_opts SQLSTATE: 0A000; line 1 pos 14",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   }
+  },
+  "other_session": {
+   "unseen": {
+    "ok": false,
+    "type": "UnknownException",
+    "condition": "DATA_SOURCE_NOT_FOUND",
+    "sqlstate": "42K02",
+    "message_head": [
+     "(org.apache.spark.SparkClassNotFoundException) [DATA_SOURCE_NOT_FOUND] Failed to find the data source: reg_opts. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02",
+     "JVM stacktrace:"
+    ],
+    "message_python_errors": []
+   },
+   "register": {
+    "ok": true,
+    "value": null
+   },
+   "read_other": {
+    "ok": true,
+    "value": [
+     [
+      "other",
+      "{}"
+     ]
+    ]
+   },
+   "read_own": {
+    "ok": true,
+    "value": [
+     [
+      "v1",
+      "{}"
+     ]
+    ]
+   }
+  }
+ }
+}
