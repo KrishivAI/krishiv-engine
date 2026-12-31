@@ -233,16 +233,10 @@ impl Session {
         result
     }
 
-    /// This session's parser options, from its configuration. Public under `unstable-ir`, for a
-    /// Connect server that parses `Expression.expression_string` while it translates a plan.
-    #[cfg(feature = "unstable-ir")]
+    /// This session's parser options, from its configuration: what a client passes to
+    /// [`register_sql`](crate::pipeline_graph::register_sql) and to the other calls that parse a
+    /// pipeline's files, and a Connect server to parse `Expression.expression_string`.
     pub fn parser_options(&self) -> ParserOptions {
-        parser_options(&self.state.conf.effective(), self.state.profile)
-    }
-
-    /// This session's parser options, from its configuration.
-    #[cfg(not(feature = "unstable-ir"))]
-    pub(crate) fn parser_options(&self) -> ParserOptions {
         parser_options(&self.state.conf.effective(), self.state.profile)
     }
 
@@ -1004,25 +998,42 @@ impl Session {
         &self,
         text: &str,
         env: &QueryEnv,
-    ) -> Result<(krishiv_stream::checkpoint_root::CheckpointRoot, String), KrishivError> {
+    ) -> Result<
+        (
+            krishiv_stream::checkpoint_root::CheckpointRoot,
+            String,
+            krishiv_stream::recovery::CheckpointLocation,
+        ),
+        KrishivError,
+    > {
         let options = BTreeMap::new();
         self.authorize_write_options(&options, &options).await?;
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
+        // Limit: the state store opens its directory by name, while the checkpoint's own files go
+        // through the anchored root below, so a link put in the path after this check is followed
+        // for state files.
+        let place = match checked.at.display.strip_prefix("file:") {
+            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
+            None => krishiv_stream::recovery::CheckpointLocation::Remote {
+                registry: self.scoped_stores(&self.state.conf.query_snapshot().0),
+                url: Box::new(parse_object_url(text)?),
+            },
+        };
         #[cfg(unix)]
         if let Some(anchored) = self.anchor(&checked)? {
             let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
                 Arc::new(anchored),
                 checked.at.path.clone(),
             );
-            return Ok((root, checked.at.display));
+            return Ok((root, checked.at.display, place));
         }
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
             self.state.io.object_store(&checked.at.store)?,
             checked.at.path.clone(),
         );
-        Ok((root, checked.at.display))
+        Ok((root, checked.at.display, place))
     }
 
     /// `path` in the qualified form reads and writes use (`file:/a/b`),

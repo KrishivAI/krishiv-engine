@@ -17,10 +17,29 @@ impl Parser<'_> {
         start: usize,
         statement_start: usize,
     ) -> PR<AlterTableAction> {
-        self.eat_kw("COLUMN");
+        let at = self.pos;
+        if self.eat_kw("COLUMN") {
+            match self.change_column(start, statement_start) {
+                // `COLUMN` is also a name: `CHANGE COLUMN a a` renames the column `COLUMN` to `a`.
+                Err(e) if !matches!(e, Fail::Fatal(_)) => self.pos = at,
+                read => return read,
+            }
+        }
+        self.change_column(start, statement_start)
+    }
+
+    /// `name ...` of `CHANGE [COLUMN]`.
+    fn change_column(&mut self, start: usize, statement_start: usize) -> PR<AlterTableAction> {
+        let name_at = self.pos;
         let name = self.column_path()?;
         if self.at_change_end() {
             return self.column_change_missing("CHANGE", statement_start);
+        }
+        // A default is set and dropped by the same action after either verb.
+        if (self.kw_at(0, "SET") || self.kw_at(0, "DROP")) && self.kw_at(1, "DEFAULT") {
+            self.pos = name_at;
+            let first = self.one_column_change(start, "CHANGE", statement_start)?;
+            return self.more_columns(first, "CHANGE", statement_start);
         }
         let after_name = self.pos;
         let action = match self.change_action() {

@@ -61,6 +61,10 @@
 //! reaches a reader that lacks a feature. A cache of plans keyed by query
 //! text must include the reader capabilities the plan was built for in its
 //! key; a cache keyed by the encoded bytes needs nothing more.
+//!
+//! # Cluster messages and records
+//! [`task`] holds the second schema, `krishiv.task.v1`: the envelope with
+//! its version checks, and the records of the coordinator's log.
 
 #![forbid(unsafe_code)]
 
@@ -94,10 +98,12 @@ mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
+pub mod task;
 mod write_base;
 
 pub use decode::{PlanFeatures, decode, decode_with, features_of, from_message};
 pub use encode::{encode, to_message};
+pub use encode_agg::aggregate_definition;
 pub use error::{CodecError, Result};
 pub use features::{
     Feature, FeatureKind, MIN_READER_VERSION, POST_MIGRATION_READER_VERSION, ReaderFeatures,

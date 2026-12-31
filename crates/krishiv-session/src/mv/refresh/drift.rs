@@ -448,6 +448,8 @@ impl Session {
         entry.state.table_version = Some(version);
         entry.state.row_sum = None;
         entry.state.epoch = epoch;
+        // The state holds what made the rows the repair replaced.
+        entry.state.abandon_roots(now_us());
         self.save(entry, revision)?;
         Ok(Some(version))
     }

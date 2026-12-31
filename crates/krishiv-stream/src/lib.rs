@@ -20,6 +20,7 @@ pub mod context;
 pub mod coordinator;
 pub mod data_loss;
 pub mod dedup;
+mod definition;
 pub mod delivery;
 pub mod delta_join;
 pub mod delta_scan;

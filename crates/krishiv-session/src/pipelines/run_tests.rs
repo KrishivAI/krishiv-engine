@@ -257,7 +257,7 @@ async fn a_selected_member_brings_what_reads_it_and_nothing_else() {
     request.refresh_selection = vec![dataset("missing")];
     fails_with(
         start(&f.session, request, &recorder).await,
-        "KRISHIV_PIPELINE_GRAPH_INVALID",
+        "KRISHIV_PIPELINE_SELECTION_INVALID",
     );
     assert!(recorder.take().is_empty());
 }
@@ -453,7 +453,13 @@ async fn a_stop_while_events_wait_starts_no_member() {
     let (send, mut receive) = tokio::sync::mpsc::channel(1);
     let events = Events(send);
     events.send(None, "fills the queue".to_owned()).await;
-    let mut run = pin!(execute(&f.session, everything(&key), &events, &recorder));
+    let mut run = pin!(execute(
+        &f.session,
+        everything(&key),
+        &events,
+        None,
+        &recorder
+    ));
     let waiting = tokio::time::timeout(Duration::from_millis(500), run.as_mut()).await;
     assert!(waiting.is_err(), "the run waits for room");
 
@@ -517,6 +523,33 @@ async fn run_as_owner_when_admin_triggers() {
     let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
     assert!(runs[0].triggered_by.contains("admin"), "{runs:?}");
     assert!(runs[0].run_as.contains("owner"), "{runs:?}");
+}
+
+#[tokio::test]
+async fn an_adopted_table_starts_with_its_first_refresh() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("src", "SELECT 1 AS other")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("src")]);
+}
+
+#[tokio::test]
+async fn a_run_reads_an_adopted_table_only_with_the_grant_on_it() {
+    let f = Fixture::new().await;
+    let members = vec![
+        mv("src", "SELECT 1 AS k"),
+        mv("reader", "SELECT k FROM src"),
+    ];
+    let (key, _) = deployed(&f, members).await;
+    // The grant went away after the deploy; the table still holds the rows it had before.
+    let session = f.as_user("owner", &[("src", Privilege::Select)]);
+    let recorder = Arc::new(Recorder::default());
+    let run = start(&session, everything(&key), &recorder).await;
+    fails_with(run, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert!(recorder.take().is_empty());
 }
 
 #[tokio::test]
