@@ -87,10 +87,11 @@ impl Definition {
                         .finish();
                 }
                 PhysNode::Project { layout, items, .. } => {
+                    let by_id = below.by_id(layout)?;
                     below.columns = (items.iter())
                         .map(|item| match item {
                             ProjectItemPlan::Column { index, .. } => below.column(*index),
-                            ProjectItemPlan::Expr { expr, .. } => hash(expr, below.by_id(layout)?),
+                            ProjectItemPlan::Expr { expr, .. } => hash(expr, by_id.clone()),
                             ProjectItemPlan::NullOf { index, .. } => {
                                 Ok(DefinitionHasher::new("null-of")
                                     .hash(below.column(*index)?)

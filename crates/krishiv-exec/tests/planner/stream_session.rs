@@ -81,24 +81,20 @@ fn a_session_window_without_a_watermark_is_planned_as_never_closing() {
 #[test]
 fn a_filter_on_the_session_stays_above_the_operator() {
     let window = "session_window(ts, '5 seconds')";
-    for (having, up, down) in [
-        (format!("{window}.start > timestamp_seconds(10)"), 1, 1),
-        (format!("{window}.end > timestamp_seconds(10)"), 1, 1),
-        ("a > 1".to_owned(), 0, 2),
-        (
-            format!("a > 1 AND {window}.start > timestamp_seconds(10)"),
-            1,
-            2,
-        ),
-        (format!("{window}.start > timestamp_seconds(a)"), 1, 1),
+    for (filter, up, down) in [
+        ("s.start > timestamp_seconds(10)", 1, 1),
+        ("s.end > timestamp_seconds(10)", 1, 1),
+        ("a > 1", 0, 2),
+        ("a > 1 AND s.start > timestamp_seconds(10)", 1, 2),
+        ("s.start > timestamp_seconds(a)", 1, 1),
     ] {
         let sql = format!(
-            "SELECT a, {window} AS s, count(*) AS n {FROM} GROUP BY a, {window} HAVING {having}"
+            "SELECT * FROM (SELECT a, {window} AS s, count(*) AS n {FROM} GROUP BY a, {window}) WHERE {filter}"
         );
-        let root = planned(&sql).unwrap_or_else(|e| panic!("{having}: {e}"));
+        let root = planned(&sql).unwrap_or_else(|e| panic!("{filter}: {e}"));
         let (above, _, below) = session(&root);
-        assert_eq!(above.len(), up, "{having}: {root:?}");
-        assert!(below.len() <= down, "{having}: {root:?}");
+        assert_eq!(above.len(), up, "{filter}: {root:?}");
+        assert!(below.len() <= down, "{filter}: {root:?}");
     }
 }
 

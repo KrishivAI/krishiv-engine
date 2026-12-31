@@ -124,6 +124,23 @@ fn next_window<'a>(
     }
 }
 
+/// The attribute that `id` names below the projections `passed` (the top one first), where they only rename it.
+fn renamed_from(mut id: AttrId, passed: &[&Arc<LogicalPlan>]) -> AttrId {
+    for p in passed {
+        let PlanNode::Project { exprs, .. } = &p.node else {
+            continue;
+        };
+        let source = exprs.iter().find_map(|e| match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) if output.id == id => {
+                attr(unaliased(expr))
+            }
+            _ => None,
+        });
+        id = source.unwrap_or(id);
+    }
+    id
+}
+
 /// The parts of a window step.
 fn window_of(
     p: &LogicalPlan,
@@ -163,6 +180,7 @@ fn steps(input: &Arc<LogicalPlan>) -> Option<Steps<'_>> {
     }
     // The session number: a running sum in the order of the starts.
     let second = next_window(below, &mut chain)?;
+    let number = renamed_from(number, &chain[1..]);
     chain.push(second);
     let (below, exprs, _, order) = window_of(second)?;
     let ([sum], [by_start]) = (exprs, order) else {
