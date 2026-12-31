@@ -284,6 +284,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seconds", type=float, default=30.0, help="how long such a stream runs")
     ap.add_argument("--iterations", type=int, default=3)
     ap.add_argument("--warmup", type=int, default=1, help="untimed runs of each write and drain case")
+    global RUN
+    RUN = uuid.uuid4().hex[:12]  # a second run in one process needs new topics and tables
     a = ap.parse_args(argv)
     if a.rows < 1 or a.rate < 1 or a.seconds <= 0 or a.iterations < 1 or a.warmup < 0:
         ap.error("--rows, --rate, --seconds and --iterations must be positive, --warmup at least 0")

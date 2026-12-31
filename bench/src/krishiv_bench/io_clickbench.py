@@ -43,11 +43,12 @@ def prepare(source: Path, rows: int) -> Path:
     if made:  # the Spark container's user reads it; a directory that was there keeps its permissions
         out.parent.chmod(0o755)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp, duckdb.connect() as con:
-        read = "read_parquet('{}', binary_as_string=true)".format(str(source).replace("'", "''"))
         part = Path(tmp) / out.name
+        # Each path is quoted on its own: a brace in one must not be read as a format field.
+        read, write = (str(p).replace("'", "''") for p in (source, part))
         con.execute(
-            f"COPY (SELECT * REPLACE (CAST(EventDate AS INTEGER) AS EventDate) FROM {read} LIMIT {int(rows)}) "
-            "TO '{}' (FORMAT parquet)".format(str(part).replace("'", "''"))
+            "COPY (SELECT * REPLACE (CAST(EventDate AS INTEGER) AS EventDate) "
+            f"FROM read_parquet('{read}', binary_as_string=true) LIMIT {int(rows)}) TO '{write}' (FORMAT parquet)"
         )
         part.replace(out)
     return out
@@ -69,8 +70,14 @@ def load(spark, source: str, namespace: str) -> None:
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{namespace}").collect()
     frame = spark.read.parquet(source)
     # CREATE TABLE then append, as the table steps do: Krishiv has no writeTo(...).create() on a catalog table yet.
-    quoted = (f.name.replace("`", "``") for f in frame.schema.fields)
-    columns = ", ".join(f"`{n}` {f.dataType.simpleString()}" for n, f in zip(quoted, frame.schema.fields, strict=True))
+    columns = []
+    for field in frame.schema.fields:
+        name, kind = field.name.replace("`", "``"), field.dataType.simpleString()
+        # A nested type spells its field names unquoted, so a file could write SQL with them. ClickBench has none.
+        if "<" in kind:
+            raise ValueError(f"the column `{name}` has a nested type, which ClickBench does not have")
+        columns.append(f"`{name}` {kind}")
+    columns = ", ".join(columns)
     spark.sql(f"CREATE TABLE {catalog}.{namespace}.hits ({columns}) USING iceberg").collect()
     frame.writeTo(f"{catalog}.{namespace}.hits").append()
     spark.sql(f"USE {catalog}.{namespace}").collect()

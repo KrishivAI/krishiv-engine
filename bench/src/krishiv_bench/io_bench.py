@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -44,6 +45,8 @@ class Unsupported(Exception):
 
 class Driver:
     """One engine's scan and write of a format, over the adapter that holds its session and measures it."""
+
+    NO_WRITE: ClassVar[tuple[str, ...]] = ()  # formats this engine does not write here
 
     def __init__(self, name: str):
         self.name = name
@@ -200,6 +203,7 @@ def _quoted(text: str) -> str:
 
 
 class DuckDBDriver(Driver):
+    NO_WRITE: ClassVar[tuple[str, ...]] = ("avro",)  # DuckDB's reader is what checks Avro output
     _READ: ClassVar[dict[str, str]] = {
         "parquet": "read_parquet({p})",
         "csv": "read_csv({p}, header=true, columns={cols})",
@@ -237,8 +241,6 @@ class DuckDBDriver(Driver):
         return io_data.normalise(con.execute(f"SELECT {select} FROM {src}").fetchone())
 
     def write(self, fmt: str, source: str, target: str) -> None:
-        if fmt == "avro":  # DuckDB's reader is what checks Avro output
-            raise Unsupported
         options = "FORMAT csv, HEADER true" if fmt == "csv" else f"FORMAT {fmt}"
         self.engine.con.execute(f"COPY (FROM read_parquet({_quoted(source)})) TO {_quoted(target)} ({options})")
 
@@ -296,7 +298,7 @@ class PolarsDriver(Driver):
         row = (
             frame.select(
                 pl.len().alias("rows"),
-                pl.col("amount").count().alias("amounts"),
+                *(pl.col(c).count().alias(f"count_{c}") for c in io_data.COLUMNS),
                 pl.col("id").cast(pl.Int64).sum().alias("ids"),
                 pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
                 # SQL's sum of no values is NULL; Polars gives 0.
@@ -356,6 +358,8 @@ def run_once(driver: Driver, rows: int, fmt: str, op: str, expected: list) -> di
     else:
         path = driver.source(io_data.input_path(rows, "parquet"))
         target, host = driver.target(fmt)
+    if op == "write" and fmt in driver.NO_WRITE:  # before load, which may download an extension
+        raise Unsupported
     driver.load(fmt)
     driver.engine.begin_measure()
     t0 = time.perf_counter()
@@ -540,11 +544,15 @@ def run_clickbench_cases(
     drivers: list[Driver], source: Path, rows: int, iterations: int, warmup: int = 0
 ) -> list[dict]:
     """The 43 queries over each Spark engine's own Iceberg table; the other engines are not run."""
-    path = io_clickbench.prepare(source, rows)
-    reference_sql = io_clickbench.queries("duckdb")
-    want = io_clickbench.reference(path, reference_sql)
     out = []
     engines = [d for d in drivers if isinstance(d, SparkDriver)]
+    try:
+        path = io_clickbench.prepare(source, rows)
+        reference_sql = io_clickbench.queries("duckdb")
+        want = io_clickbench.reference(path, reference_sql)
+        texts = {d.name: io_clickbench.queries(d.name) for d in engines}
+    except Exception as e:  # the queries are downloaded: the cases measured before are still reported
+        return [{"format": "clickbench", "op": "setup", "engine": d.name, **_failed(e)} for d in engines]
     not_loaded: dict[str, dict[str, Any]] = {}
     for driver in engines:
         spark = driver.engine.spark
@@ -558,7 +566,6 @@ def run_clickbench_cases(
         except Exception as e:  # an engine's error is a result of the case
             sample = not_loaded[driver.name] = _failed(e)
         out.append({"format": "clickbench", "op": "load", "engine": driver.name, **combine([sample], rows, [])})
-    texts = {d.name: io_clickbench.queries(d.name) for d in engines}
     for q in reference_sql:
         samples: dict[str, list[dict]] = {d.name: [] for d in engines}
         for i in range(warmup + iterations):
@@ -654,6 +661,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--iterations", type=int, default=3)
     ap.add_argument("--warmup", type=int, default=1, help="untimed runs of each case before the timed ones")
     a = ap.parse_args(argv)
+    io_tables.RUN = uuid.uuid4().hex[:12]  # a second run in one process needs new table names
     if a.rows < 1 or a.iterations < 1 or a.warmup < 0 or a.object_files < 0 or a.clickbench_rows < 0:
         ap.error("--rows and --iterations must be at least 1, the other numbers at least 0")
     if not a.engines:

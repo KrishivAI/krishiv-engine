@@ -35,7 +35,8 @@ COLUMNS = ("id", "category", "amount", "qty", "day", "note")
 # One row, computed by each engine over what it read. Integers only (money in cents), so equality is exact.
 SUMMARY_SQL = (
     "count(*)",
-    "count(amount)",
+    # Every column: a value read as NULL may leave each sum and distinct count as it was (the id 0).
+    *(f"count({c})" for c in COLUMNS),
     "sum(cast(id AS BIGINT))",
     "sum(cast(qty AS BIGINT))",
     "sum(cast(round(amount * 100) AS BIGINT))",

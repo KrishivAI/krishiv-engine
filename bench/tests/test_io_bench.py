@@ -667,3 +667,52 @@ def test_a_clickbench_slice_keeps_a_directory_s_permissions_and_follows_a_replac
     write(2)
     os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert io_clickbench.prepare(source, 1) != first
+
+
+def test_a_null_in_place_of_the_id_zero_changes_the_summary():
+    table = io_data.make_table(5)
+    ids = pa.array([None, 1, 2, 3, 4], pa.int64())
+    lost = table.set_column(0, "id", ids)
+    assert io_data.table_summary("parquet", lost) != io_data.table_summary("parquet", table)
+
+
+def test_a_nested_clickbench_column_is_refused_before_any_sql():
+    from pyspark.sql import types as t
+
+    nested = t.StructType([t.StructField("x int> ) --", t.IntegerType())])
+    frame = SimpleNamespace(schema=t.StructType([t.StructField("s", nested)]))
+    statements = []
+    spark = SimpleNamespace(
+        sql=lambda s: statements.append(s) or SimpleNamespace(collect=list),
+        read=SimpleNamespace(parquet=lambda _: frame),
+    )
+    with pytest.raises(ValueError, match="nested type"):
+        io_clickbench.load(spark, "hits.parquet", "n")
+    assert not [s for s in statements if "TABLE" in s]
+
+
+def test_a_brace_in_the_clickbench_source_path_is_not_a_format_field(tmp_path):
+    source = tmp_path / "{dataset}" / "hits.parquet"
+    source.parent.mkdir()
+    papq.write_table(pa.table({"EventDate": pa.array([1], pa.uint16())}), source)
+    assert papq.read_table(io_clickbench.prepare(source, 1))["EventDate"].to_pylist() == [1]
+
+
+def test_a_clickbench_setup_error_keeps_the_other_cases(monkeypatch, tmp_path):
+    def offline(*_):
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr(io_clickbench, "prepare", offline)
+    driver = io_bench.SparkDriver("spark-connect")
+    cases = io_bench.run_clickbench_cases([driver], tmp_path / "hits.parquet", 1, 1)
+    assert [(c["op"], c["status"]) for c in cases] == [("setup", "failed")]
+    assert "| clickbench | setup |" in io_bench.markdown(cases, 1, 1)
+
+
+def test_duckdb_does_not_load_avro_to_refuse_its_write(monkeypatch):
+    driver = io_bench.DuckDBDriver("duckdb")
+    monkeypatch.setattr(driver, "load", lambda _: pytest.fail("loaded"))
+    monkeypatch.setattr(driver, "source", str)
+    monkeypatch.setattr(driver, "target", lambda _: ("out", None))
+    with pytest.raises(io_bench.Unsupported):
+        io_bench.run_once(driver, 1, "avro", "write", [])
