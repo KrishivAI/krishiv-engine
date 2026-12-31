@@ -1072,6 +1072,7 @@ impl krishiv_session::catalog_registry::CatalogSetup
 pub fn krishiv_session::catalog_registry::CatalogSetup::factory(self, alloc::sync::Arc<dyn krishiv_session::catalog_registry::CatalogFactory>) -> Self
 pub fn krishiv_session::catalog_registry::CatalogSetup::new(krishiv_session::catalog_decl::DeclMode) -> Self
 pub fn krishiv_session::catalog_registry::CatalogSetup::setting(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::catalog_registry::CatalogSetup::warehouses(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogSetup
 pub fn krishiv_session::catalog_registry::CatalogSetup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::IdentityKey
