@@ -5745,6 +5745,7 @@ dependencies = [
  "ouroboros",
  "parking_lot 0.12.5",
  "parking_lot_core 0.9.12",
+ "percent-encoding",
  "postgres-protocol",
  "potential_utf",
  "proc-macro2",
