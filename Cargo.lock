@@ -4487,6 +4487,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "rustls",
  "rustls-native-certs",
@@ -4544,6 +4545,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "prost",
  "prost-types",
@@ -4610,6 +4612,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "lz4_flex 0.14.0",
  "object_store",
  "rustls",
@@ -4654,6 +4657,7 @@ version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "krishiv-common",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
