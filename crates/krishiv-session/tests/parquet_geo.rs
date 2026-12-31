@@ -12,7 +12,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use futures::executor::block_on;
 use krishiv_session::Session;
-use parquet::basic::{LogicalType, Repetition, Type as Physical};
+use parquet::basic::{EdgeInterpolationAlgorithm, LogicalType, Repetition, Type as Physical};
 use parquet::data_type::ByteArray;
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::FileReader;
@@ -94,9 +94,13 @@ fn written_columns_carry_spark_s_logical_type_and_crs() {
         ("g3857".to_owned(), geometry("EPSG:3857")),
         ("g4326".to_owned(), geometry("OGC:CRS84")),
         ("g4269".to_owned(), geometry("OGC:CRS83")),
+        // Spark names the algorithm (`ParquetSchemaConverter`), though it is also the default.
         (
             "h4326".to_owned(),
-            Some(LogicalType::geography(Some("OGC:CRS84".to_owned()), None)),
+            Some(LogicalType::geography(
+                Some("OGC:CRS84".to_owned()),
+                Some(EdgeInterpolationAlgorithm::SPHERICAL),
+            )),
         ),
     ];
     assert_eq!(got, want, "{}", schema_text(&file));

@@ -66,8 +66,8 @@ pub(crate) fn later_type(text: &str) -> Option<LaterType> {
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` when the iceberg-rust of this build does not know the type.
-fn parsed_type(text: String) -> Result<PrimitiveType, KrishivError> {
-    serde_json::from_value(serde_json::Value::String(text.clone()))
+fn parsed_type(text: &str) -> Result<PrimitiveType, KrishivError> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
         .map_err(|e| unsupported(format!("the Iceberg type {text}: {e}")))
 }
 
@@ -79,7 +79,7 @@ fn parsed_type(text: String) -> Result<PrimitiveType, KrishivError> {
 /// and as [`parsed_type`].
 pub(crate) fn later_primitive(t: &DataType) -> Result<Option<PrimitiveType>, KrishivError> {
     let (srid, geography) = match t {
-        DataType::Null => return parsed_type("unknown".to_owned()).map(Some),
+        DataType::Null => return parsed_type("unknown").map(Some),
         DataType::Geometry { srid } => (*srid, false),
         DataType::Geography { srid } => (*srid, true),
         _ => return Ok(None),
@@ -92,12 +92,12 @@ pub(crate) fn later_primitive(t: &DataType) -> Result<Option<PrimitiveType>, Kri
     };
     let crs = Srid::crs(srid, geography)
         .ok_or_else(|| unsupported(format!("a {name} of SRID {srid} in an Iceberg table")))?;
-    parsed_type(if geography {
+    let text = if geography {
         format!("geography({crs}, spherical)")
     } else {
         format!("geometry({crs})")
-    })
-    .map(Some)
+    };
+    parsed_type(&text).map(Some)
 }
 
 /// The Spark type of `t`.
