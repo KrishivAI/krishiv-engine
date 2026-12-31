@@ -125,6 +125,7 @@ impl<'a> Walker<'a> {
             | ExprNode::Field { .. }
             | ExprNode::UpdateFields { .. }
             | ExprNode::StoredField { .. }
+            | ExprNode::WithMetadata { .. }
             | ExprNode::Collate { .. }
             | ExprNode::Alias { .. }
             | ExprNode::Pipe { .. }
