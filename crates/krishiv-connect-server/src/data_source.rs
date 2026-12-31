@@ -154,7 +154,8 @@ impl std::fmt::Debug for LoadedSource {
 }
 
 /// Loads the source `read` names and puts its table in the session. The table lives as long as the
-/// returned guard. The caller has checked that the principal may run client code.
+/// returned guard, and with a plan id as long as the session keeps the load
+/// ([`SessionEntry::keep_source`]). The caller has checked that the principal may run client code.
 ///
 /// # Errors
 /// `DATA_SOURCE_NOT_FOUND` when nothing is registered under the name, the class's own failure
@@ -163,7 +164,7 @@ impl std::fmt::Debug for LoadedSource {
 pub(crate) async fn load(
     entry: &SessionEntry,
     read: &DataSourceRead,
-) -> Result<(String, SourceGuard), KrishivError> {
+) -> Result<(String, Arc<SourceGuard>), KrishivError> {
     static LOADS: AtomicU64 = AtomicU64::new(0);
     let session = entry.session();
     let mut options = Vec::with_capacity(read.options.len());
@@ -203,6 +204,10 @@ pub(crate) async fn load(
         loaded.source,
         loaded.planner,
     )?;
+    let guard = Arc::new(guard);
+    if read.plan_id.is_some() {
+        entry.keep_source(&name, &guard);
+    }
     Ok((name, guard))
 }
 
