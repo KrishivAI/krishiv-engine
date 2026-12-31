@@ -17,7 +17,8 @@ use krishiv_session::{EngineRuntime, ExplainMode, Session};
 use serde_json::{Value, json};
 
 use super::postgres_tests::{
-    Database, PASSWORD, catalogs, ends, granted, identifiers, platform, refusal, run, session,
+    Database, PASSWORD, TOKEN, catalogs, ends, granted, identifiers, platform, refusal, run,
+    session,
 };
 use crate::http_test_server::Server;
 
@@ -163,6 +164,39 @@ fn the_limits_of_the_platform_hold() {
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
+/// The role of the server could own the tables: the engine itself must refuse, and say that it does.
+#[test]
+#[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
+fn a_statement_that_writes_is_refused() {
+    let server = live(|_| {});
+    let s = session(&server, "alice", |setup| setup);
+    let rows = "SELECT count(*), sum(i) FROM crm.public.numbers";
+    let before = shown(&s, rows);
+    let mut others = Vec::new();
+    for sql in [
+        "INSERT INTO crm.public.numbers VALUES (1)",
+        "INSERT OVERWRITE crm.public.numbers VALUES (1)",
+        "DELETE FROM crm.public.numbers",
+        "UPDATE crm.public.numbers SET i = 0",
+        "TRUNCATE TABLE crm.public.numbers",
+        "ALTER TABLE crm.public.numbers ADD COLUMN x INT",
+        "DROP TABLE crm.public.numbers",
+        "CREATE TABLE crm.public.made (a INT)",
+        "CREATE TABLE crm.public.made AS SELECT 1 AS a",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        if !matches!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature | ErrorClass::UnsupportedFeatureTableOperation
+        ) {
+            others.push(format!("{sql}: {e}"));
+        }
+    }
+    assert!(others.is_empty(), "{others:#?}");
+    assert_eq!(shown(&s, rows), before);
+    assert!(!shown(&s, "SHOW TABLES IN crm.public").contains("made"));
+}
+
 #[test]
 #[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
 fn the_role_may_not_read_a_table_it_has_no_right_to() {
@@ -268,7 +302,7 @@ fn the_password_is_in_no_plan_log_event_or_history() {
     seen.extend(text.lines().map(|line| ("a log record", line.to_owned())));
 
     for (place, text) in &seen {
-        for hidden in [PASSWORD, "krishiv_ro", "compute-token"] {
+        for hidden in [PASSWORD, "krishiv_ro", TOKEN] {
             assert!(
                 !text.contains(hidden),
                 "{hidden} is in {place}: {}",

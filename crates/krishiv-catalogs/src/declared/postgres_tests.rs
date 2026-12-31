@@ -17,16 +17,15 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{EngineRuntime, Session};
-use krishiv_store::egress::PrivateAddresses;
 use serde_json::{Value, json};
 
 use super::PostgresFactory;
-use super::tests::{decl, deps};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::iceberg_rest::ACT_AS_USER;
-use krishiv_session::catalog_registry::CatalogFactory as _;
 
 pub(super) const PASSWORD: &str = "marker-password";
+/// The service credential of the engine at the platform.
+pub(super) const TOKEN: &str = "compute-token";
 /// What the platform says and no user may see.
 const SERVER_TEXT: &str = "marker-server-text";
 
@@ -117,16 +116,27 @@ pub(super) fn session(
         .unwrap()
 }
 
+/// A reference to [`TOKEN`]: a declaration takes no literal secret. The file is private and replaced in one
+/// step, so tests in other processes may read it meanwhile.
+fn token_reference() -> String {
+    let path = std::env::temp_dir().join("krishiv-postgres-catalog-test-token");
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(TOKEN.as_bytes()).unwrap();
+    file.persist(&path).unwrap();
+    format!("file:{}", path.display())
+}
+
 /// The declaration of the catalog `crm` on `server`.
 pub(super) fn catalogs(server: &Server) -> CatalogSetup {
     let uri = format!("{}/foreign/", server.base);
+    let token = token_reference();
     [
         ("type", "postgres"),
         ("uri", uri.as_str()),
         ("warehouse", "ws/crm"),
         ("allowInsecure", "true"),
         ("auth", "token"),
-        ("token", "compute-token"),
+        ("token", token.as_str()),
         ("option.actAsUser", "true"),
     ]
     .iter()
@@ -143,7 +153,7 @@ pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<RecordBatch>, KrishivErr
 fn error(s: &Session, sql: &str) -> KrishivError {
     let error = run(s, sql).unwrap_err();
     let text = format!("{error} {error:?}");
-    for hidden in [SERVER_TEXT, PASSWORD, "krishiv_ro", "compute-token"] {
+    for hidden in [SERVER_TEXT, PASSWORD, "krishiv_ro", TOKEN] {
         assert!(!text.contains(hidden), "{text}");
     }
     error
@@ -300,50 +310,42 @@ fn the_lists_show_what_the_platform_shows() {
 }
 
 #[test]
-fn time_travel_and_writes_are_refused_before_a_credential_is_asked_for() {
+fn time_travel_is_refused_before_a_credential_is_asked_for() {
     let server = platform(|_| refusal(500, "internal"));
     let s = session(&server, "alice", |setup| setup);
-    for sql in [
-        "SELECT * FROM crm.public.orders VERSION AS OF 1",
-        "CREATE TABLE crm.public.n (a INT)",
-        "DROP TABLE crm.public.orders",
-    ] {
-        error(&s, sql);
-    }
+    let e = error(&s, "SELECT * FROM crm.public.orders VERSION AS OF 1");
+    assert!(e.to_string().contains("time travel"), "{e}");
     assert!(identifiers(&server).0.is_empty());
 }
 
 #[test]
 fn the_declaration_needs_an_address_and_a_credential_for_the_person() {
-    let build = |pairs: &[(&str, &str)]| {
-        PostgresFactory.build(
-            &decl(pairs, DeclMode::Server),
-            &deps(DeclMode::Server, PrivateAddresses::Allow),
-        )
+    let token = token_reference();
+    let all = [
+        ("type", "postgres"),
+        ("uri", "https://platform.example/foreign/"),
+        ("warehouse", "ws/crm"),
+        ("auth", "token"),
+        ("token", token.as_str()),
+        ("option.actAsUser", "true"),
+    ];
+    let build = |without: &str| {
+        let setup = all.iter().filter(|(key, _)| *key != without).fold(
+            CatalogSetup::new(DeclMode::Server).factory(Arc::new(PostgresFactory)),
+            |setup, (key, value)| setup.setting(format!("krishiv.catalog.crm.{key}"), *value),
+        );
+        EngineRuntime::builder().catalogs(setup).build()
     };
-    let e = build(&[("krishiv.catalog.crm.type", "postgres")]).unwrap_err();
-    assert!(e.to_string().contains("krishiv.catalog.crm.uri"), "{e}");
-    // Without a token there is nobody the platform could trust to name the user.
-    assert!(
-        build(&[
-            ("krishiv.catalog.crm.type", "postgres"),
-            (
-                "krishiv.catalog.crm.uri",
-                "https://platform.example/foreign/"
-            ),
-            ("krishiv.catalog.crm.option.actAsUser", "true"),
-        ])
-        .is_err()
-    );
-    let built = build(&[
-        ("krishiv.catalog.crm.type", "postgres"),
-        (
-            "krishiv.catalog.crm.uri",
-            "https://platform.example/foreign/",
-        ),
-        ("krishiv.catalog.crm.auth", "token"),
-        ("krishiv.catalog.crm.token", "marker-token"),
-    ])
-    .unwrap();
-    assert!(!format!("{built:?}").contains("marker-token"));
+    build("").unwrap();
+    // Without `actAsUser` the platform would not learn who asks.
+    for (without, named) in [
+        ("uri", "krishiv.catalog.crm.uri"),
+        ("warehouse", "krishiv.catalog.crm.warehouse"),
+        ("token", "krishiv.catalog.crm.auth"),
+        ("option.actAsUser", "krishiv.catalog.crm.auth"),
+    ] {
+        let e = build(without).unwrap_err().to_string();
+        assert!(e.contains(named), "{without}: {e}");
+        assert!(!e.contains(TOKEN), "{e}");
+    }
 }
