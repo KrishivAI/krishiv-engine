@@ -82,10 +82,11 @@ def to_rrd(
     # Made before any data is read: if the folder is swapped for a link meanwhile, this name is not found there.
     # Readable by its owner only, and written through its descriptor.
     descriptor, staged = tempfile.mkstemp(dir=folder, prefix=".to_rrd-")
-    ours = os.fstat(descriptor)
+    ours = None
     try:
         # Rerun opens a path, so it gets one in a private folder: beside the target, others may be able to swap it.
         with os.fdopen(descriptor, "wb") as out, tempfile.TemporaryDirectory(prefix=".to_rrd-") as scratch:
+            ours = os.fstat(out.fileno())
             written = os.path.join(scratch, "recording.rrd")
             recording = rr.RecordingStream(application_id)
             recording.save(written)
@@ -112,7 +113,7 @@ def to_rrd(
     finally:
         with contextlib.suppress(FileNotFoundError):
             # Only the file made above: whatever else is at its name now is not ours to delete.
-            if os.path.samestat(ours, os.lstat(staged)):
+            if ours is None or os.path.samestat(ours, os.lstat(staged)):
                 os.unlink(staged)
     return rows
 
