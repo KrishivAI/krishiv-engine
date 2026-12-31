@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::state_layout::RestoreFrom;
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, BooleanArray, StringArray};
 use arrow_schema::{Field, Schema};
@@ -17,6 +18,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::delta_join::DeltaJoinSide;
 use crate::ivm_state::concat;
+use crate::state_layout::{OperatorLayout, test_layout};
 
 /// A change of one input: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<&'static str>, i64);
@@ -76,7 +78,8 @@ fn join_of(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         schema: strings(&["k", "v"].repeat(inputs)),
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: OperatorLayout::default(),
+        restore: None,
     }
 }
 
@@ -109,6 +112,15 @@ fn spec(backend: &Arc<MemoryBackend>, join_type: JoinType, on: On) -> StreamMatc
     if on.residual {
         join.residual = Some(Arc::new(FirstValueLess));
     }
+    let keys: Vec<JoinKey> = (on.key.into_iter())
+        .map(|null_safe| JoinKey {
+            data_type: krishiv_types::DataType::String,
+            null_safe,
+        })
+        .collect();
+    let names = StreamMatchJoin::state_names(join.operator, join_type, on.residual, &keys);
+    // A join type the operator refuses has no names.
+    join.layout = names.map_or_else(|_| OperatorLayout::default(), |names| test_layout(&names));
     StreamMatchJoinSpec { join, join_type }
 }
 
@@ -179,7 +191,7 @@ impl Run {
             sink: self.sink,
             ..Self::new(StreamMatchJoinSpec {
                 join: StreamDeltaJoinSpec {
-                    restore,
+                    restore: RestoreFrom::for_tests(&restore),
                     ..spec.join
                 },
                 join_type: spec.join_type,
@@ -330,7 +342,7 @@ async fn changes_of_both_sides_in_one_epoch_show_one_result() {
 async fn the_residual_condition_never_sees_a_pair_of_no_snapshot() {
     for join_type in TYPES {
         let backend = Arc::new(MemoryBackend::default());
-        let mut spec = spec(&backend, join_type, KEY);
+        let mut spec = spec(&backend, join_type, KEY_AND_LESS);
         spec.join.residual = Some(Arc::new(FailsOnOneAndTwo));
         let mut run = Run::new(spec).await;
         run.step(&[(1, &[(A, TWO, 1)])]).await;
@@ -377,6 +389,11 @@ async fn a_restored_task_keeps_the_match_counts() {
     let backend = Arc::new(MemoryBackend::default());
     for (on, tables) in [(KEY, 2), (KEY_AND_LESS, 4)] {
         let spec = spec(&backend, JoinType::FullOuter, on);
+        assert_eq!(
+            spec.join.layout.states.len(),
+            tables,
+            "the inputs, and a count for each side: {on:?}"
+        );
         let mut run = Run::new(spec.clone()).await;
         let snapshots = run
             .epoch(
@@ -385,11 +402,7 @@ async fn a_restored_task_keeps_the_match_counts() {
             )
             .await
             .expect("a checkpoint");
-        assert_eq!(
-            snapshots.len(),
-            tables,
-            "the inputs, and a count for each side: {on:?}"
-        );
+        assert_eq!(snapshots.len(), 1, "one state instance");
 
         let mut run = run.restart(spec, snapshots).await;
         run.step(&[(1, &[(A, TWO, -1)])]).await;
@@ -464,8 +477,15 @@ fn a_join_it_cannot_run_is_refused() {
         let error = StreamMatchJoin::new(spec(&backend, join_type, KEY)).expect_err("its type");
         assert!(error.to_string().contains("cannot run"), "{error}");
     }
+    let mut join = join_of(&backend, 3);
+    let key = JoinKey {
+        data_type: krishiv_types::DataType::String,
+        null_safe: false,
+    };
+    let names = StreamDeltaJoin::state_names(join.operator, 3, &[key]).expect("the names");
+    join.layout = test_layout(&names);
     let three = StreamMatchJoinSpec {
-        join: join_of(&backend, 3),
+        join,
         join_type: JoinType::LeftOuter,
     };
     let error = StreamMatchJoin::new(three).expect_err("three inputs");

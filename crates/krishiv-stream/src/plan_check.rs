@@ -29,9 +29,11 @@ use krishiv_common::error::{
     StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
     StreamingStatefulOperatorNotMatchInStateMetadata,
 };
+use krishiv_exec::rows::norm_key::state_base;
 use krishiv_state::StateOperatorId;
 use krishiv_types::{DataType, StructField, StructType};
 
+use crate::state_layout::StatePlace;
 use crate::ttl::StateTtl;
 
 /// A stateful operator's kind, with Spark's `StateStoreWriter.shortName`
@@ -249,6 +251,8 @@ pub struct StoredOperator {
     pub lineage_version: u16,
     /// Kind, hashes, name and states.
     pub descriptor: OperatorDescriptor,
+    /// The slot and the value schema id of every state of `descriptor`, by the same names.
+    pub places: BTreeMap<String, StatePlace>,
     /// The state TTL the operator last wrote its state with, `None` without one (S14).
     pub ttl: Option<StateTtl>,
 }
@@ -422,7 +426,8 @@ pub enum Matching {
 /// first state whose schema changed in a way Spark refuses, then the first class again for a pair
 /// whose `detail` differs under [`Matching::Lineage`];
 /// `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` before those, also with `schema_check` off, for a
-/// stored state whose `value_encoding_version` is above the plan operator's (D5).
+/// stored state whose `value_encoding_version` is above the plan operator's (D5), and
+/// `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` there too for a state whose key format changed.
 pub fn match_operators(
     stored: &[OperatorDescriptor],
     plan: &[OperatorDescriptor],
@@ -439,6 +444,7 @@ pub fn match_operators(
     .ok_or_else(|| not_match(stored, plan))?;
     for &(s, p) in &pairs {
         check_value_encoding(&stored[s], &plan[p])?;
+        check_key_formats(&stored[s], &plan[p])?;
     }
     if schema_check {
         for &(s, p) in &pairs {
@@ -582,7 +588,8 @@ fn not_match(stored: &[OperatorDescriptor], plan: &[OperatorDescriptor]) -> Kris
 ///
 /// States pair by name within an operator, under both matchings (Fable r1 nit 4): a stored state
 /// the plan no longer declares is not compared (its data is left unread), and a plan state with
-/// no stored one is new and starts empty (tested, `states_pair_by_name_within_an_operator`).
+/// no stored one is new and starts empty (tested, `states_pair_by_name_within_an_operator`). The
+/// same state under another key format is neither: [`check_key_formats`] refuses it before.
 fn check_schemas(
     stored: &OperatorDescriptor,
     plan: &OperatorDescriptor,
@@ -637,6 +644,41 @@ fn check_value_encoding(
                 .into(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// A state's name holds the format of its keys (`<base>.k1`, `<base>.k1.c1` with a collated key).
+/// A stored state the plan has only in another format is a hard error, also with the schema check
+/// off: taken as one state dropped and one added, the query would go on with empty state.
+fn check_key_formats(
+    stored: &OperatorDescriptor,
+    plan: &OperatorDescriptor,
+) -> Result<(), KrishivError> {
+    for (name, new) in &plan.states {
+        if stored.states.contains_key(name) {
+            continue;
+        }
+        let same = |old: &&String| {
+            !plan.states.contains_key(*old) && state_base(old.as_str()) == state_base(name)
+        };
+        let Some((old_name, old)) = stored.states.iter().find(|(old, _)| same(old)) else {
+            continue;
+        };
+        return Err(KrishivError::from(StateStoreKeySchemaNotCompatible {
+            stored_key_schema: struct_string(&old.key),
+            new_key_schema: struct_string(&new.key),
+        })
+        .with_cause(
+            InternalError {
+                message: format!(
+                    "the `{}` operator stored its state as `{old_name}`; the plan's keys are in \
+                     another format, `{name}`, and cannot read it",
+                    plan.kind.spark_name()
+                ),
+            }
+            .into(),
+        ));
     }
     Ok(())
 }

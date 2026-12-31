@@ -233,7 +233,7 @@ fn krishiv_meets_spark_tables() {
             }
         }
 
-        // MERGE on the copy-on-write table (Iceberg `MERGE` on the merge-on-read ones is refused): id 8 updated,
+        // MERGE on the copy-on-write table: id 8 updated,
         // id 101 deleted, id 120 inserted. The NULL id matches no source row and is kept.
         if name == "evolved" {
             Dml::open(&env, &catalog, RowLevelOperation::Merge)
