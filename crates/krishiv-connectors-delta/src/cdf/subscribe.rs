@@ -90,8 +90,8 @@ pub enum Since {
 /// Dropping it before the end leaves the subscription's position where it was.
 #[derive(Debug)]
 pub struct Commit {
-    /// The `id` of the subscription that returned it.
-    owner: Arc<()>,
+    /// The `latest` of its subscription when it was returned.
+    ticket: Arc<()>,
     position: Position,
     /// The batch read to find that the commit changed rows.
     first: Option<RecordBatch>,
@@ -112,16 +112,17 @@ impl Commit {
     /// [`Self::position`].
     ///
     /// # Errors
-    /// As [`Subscription::next`], and an internal error for another subscription. After an
+    /// As [`Subscription::next`], and an internal error for another subscription, or once the
+    /// subscription has returned a newer commit. After an
     /// error of the read, or a call dropped before it finished, the
     /// commit cannot be read further; the position has not moved.
     pub async fn next_batch(
         &mut self,
         subscription: &mut Subscription,
     ) -> Result<Option<RecordBatch>, KrishivError> {
-        if !Arc::ptr_eq(&self.owner, &subscription.id) {
+        if !Arc::ptr_eq(&self.ticket, &subscription.latest) {
             return Err(InternalError {
-                message: "this commit belongs to another subscription".to_owned(),
+                message: "not the latest commit of this subscription".to_owned(),
             }
             .into());
         }
@@ -153,8 +154,8 @@ impl Commit {
 /// One consumer's cursor over one table's changelog.
 #[derive(Debug)]
 pub struct Subscription {
-    /// Tells this cursor's commits from another's.
-    id: Arc<()>,
+    /// Held by the last commit returned: only that one may move the position.
+    latest: Arc<()>,
     engine: DeltaEngine,
     name: String,
     at: Position,
@@ -202,7 +203,7 @@ impl Subscription {
             Since::Position(p) => (p, true),
         };
         let this = Self {
-            id: Arc::new(()),
+            latest: Arc::new(()),
             engine,
             name,
             at,
@@ -273,8 +274,9 @@ impl Subscription {
                 table_id: self.at.table_id.clone(),
                 version,
             };
+            self.latest = Arc::new(());
             return Ok(Some(Commit {
-                owner: Arc::clone(&self.id),
+                ticket: Arc::clone(&self.latest),
                 position,
                 first: Some(first),
                 rows: Some(rows),

@@ -118,6 +118,43 @@ async fn a_subscription_needs_authentication() {
     assert_eq!(h.flight.session_count(), 0, "no session work");
 }
 
+/// The session a cookie-less subscription creates outlives its stream: the client holds its
+/// cookie.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cookie_of_a_subscription_keeps_its_session() {
+    let (mut h, dir) = with_grants().await;
+    let path = dir.path().join("t").display().to_string();
+    update(&mut h, OPS, None, &create_with_feed(&path))
+        .await
+        .expect("create");
+    let request = authed(
+        futures::stream::iter([subscribe_to(format!("delta.`{path}`"))]),
+        OPS,
+        None,
+    );
+    let response = h.client.do_exchange(request).await.expect("subscribe");
+    let cookie = response
+        .metadata()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once('='))
+        .map(|(_, id)| id)
+        .expect("cookie")
+        .to_owned();
+    drop(response);
+    // The server drops the stream on its own time.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (_, reset) = update(
+        &mut h,
+        OPS,
+        Some(&cookie),
+        &format!("INSERT INTO delta.`{path}` VALUES (1)"),
+    )
+    .await
+    .expect("insert");
+    assert_eq!(reset, None, "the subscription's session is still there");
+}
+
 /// `CloseSession` ends the session's subscriptions: they deliver nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_the_session_ends_its_subscription() {

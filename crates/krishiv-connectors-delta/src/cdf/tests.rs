@@ -608,6 +608,16 @@ mod subscriptions {
             .is_some()
         {}
         assert_eq!(resumed.position(), &seen[1]);
+        // A handle the cursor has replaced cannot move it back.
+        let mut older = env.block_on(resumed.next()).unwrap().unwrap();
+        let mut newer = env.block_on(resumed.next()).unwrap().unwrap();
+        while env
+            .block_on(newer.next_batch(&mut resumed))
+            .unwrap()
+            .is_some()
+        {}
+        assert!(env.block_on(older.next_batch(&mut resumed)).is_err());
+        assert_eq!(resumed.position(), &seen[2]);
     }
 
     #[test]

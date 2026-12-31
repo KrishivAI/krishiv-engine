@@ -104,7 +104,7 @@ impl FlightSqlServer {
         caller: &Authenticated,
     ) -> Result<Response<ExchangeStream>, Status> {
         let command = command_of(descriptor)?;
-        let call = self.call_session(metadata, caller).await?;
+        let mut call = self.call_session(metadata, caller).await?;
         let subscription = {
             let entry = Arc::clone(&call.entry);
             let _gate = entry.shared().await;
@@ -125,6 +125,7 @@ impl FlightSqlServer {
             .map_err(|_| Status::internal("a position that is not a header value"))?;
         let mut headers = Response::new(());
         call.cookie_on(&mut headers);
+        call.kept();
         let mut acks = JoinSet::new();
         acks.spawn(async move {
             let mut stream = stream;
