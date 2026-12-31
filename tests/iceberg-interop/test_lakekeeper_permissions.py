@@ -4,10 +4,12 @@
 Lakekeeper with OpenFGA decides who may use a table, Keycloak signs the users in, MinIO holds the files. Krishiv
 declares the catalog with `auth = delegated`, `delegation = forward` and `storage = vended`. `peter` may read the schema
 `tpch`; `anna` has a schema of her own and no right on `tpch`. Both hold Krishiv's `admin` role, so the catalog alone
-stands between anna and the rows. Every check goes through Spark Connect with the stock `pyspark-client`.
+stands between anna and the rows. The checks go through Spark Connect with the stock `pyspark-client`, and one through
+Flight SQL with the ADBC driver.
 
 Environment:
-  KRISHIV_SERVER_BIN   a `krishiv` built with `cloud,iceberg,connect,catalog-iceberg-rest`; the module skips without it
+  KRISHIV_SERVER_BIN   a `krishiv` built with `cloud,iceberg,connect,flight-sql,catalog-iceberg-rest`; the module skips
+                       without it
   KEYCLOAK_IMAGE, OPENFGA_IMAGE   (default: pinned by digest below); the other images are test_lakekeeper.py's
 """
 
@@ -28,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from test_lakekeeper import KEY, LAKEKEEPER_IMAGE, MINIO_IMAGE, POSTGRES_IMAGE, _docker, _free_port, _published
 
 SERVER = os.environ.get("KRISHIV_SERVER_BIN")
@@ -174,10 +177,10 @@ def _seed(base: str, minio: str, admin: str, token) -> SimpleNamespace:
 
 @pytest.fixture(scope="module")
 def stack(tmp_path_factory: pytest.TempPathFactory):
-    """The containers and one `krishiv server`; `connect(user)` opens a session of its own."""
+    """The containers and one `krishiv server`; `connect(user)` and `flight(user)` open a session of their own."""
     from pyarrow import fs
 
-    tag = f"krishiv-lk-perm-{os.getpid()}"
+    tag = f"krishiv-lk-interop-perm-{os.getpid()}"
     names = {part: f"{tag}-{part}" for part in ("kc", "fga", "pg", "minio", "srv")}
     passwords = {user: secrets.token_hex(8) for user in ("peter", "anna")}
     admin_secret = secrets.token_hex(16)
@@ -264,9 +267,16 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
             sessions.append(session)
             return session
 
+        def flight(user: str):
+            import adbc_driver_flightsql.dbapi as adbc
+
+            header = {"adbc.flight.sql.rpc.call_header.authorization": f"Bearer {token(user)}"}
+            return adbc.connect(f"grpc://127.0.0.1:{port}", db_kwargs=header, autocommit=True)
+
         table = seeded.catalog.load_table("tpch.nation")
         yield SimpleNamespace(
             connect=connect,
+            flight=flight,
             rights=seeded.rights,
             catalog=seeded.catalog,
             data_file=next(iter(table.scan().plan_files())).file.file_path,
@@ -332,6 +342,23 @@ def test_the_refusal_does_not_say_whether_the_table_exists(anna):
     refused = _refusal(lambda: anna.sql(f"SELECT * FROM {TABLE}").collect())
     missing = _refusal(lambda: anna.sql("SELECT * FROM lake.tpch.absent").collect())
     assert refused.replace("nation", "absent").splitlines()[0] == missing.splitlines()[0]
+
+
+def test_flight_sql_answers_no_other_user(stack, peter):
+    """Flight SQL shares the server's caches with Spark Connect. Peter's own cached answer serves him there, so the
+    refusal of anna in the same moment is about her and not about the endpoint."""
+    query = f"SELECT * FROM {TABLE} ORDER BY id"
+    with stack.flight("peter") as his, stack.flight("anna") as hers, his.cursor() as reads, hers.cursor() as asks:
+        assert _rows(peter, query) == ROWS
+        with pytest.raises(hers.Error) as caught:
+            asks.execute(query)
+        assert "row-" not in str(caught.value)
+        reads.execute(query)
+        assert [tuple(r) for r in reads.fetchall()] == ROWS
+        with pytest.raises(hers.Error):
+            asks.execute(query)
+        with pytest.raises(hers.Error, match="KRISHIV_INSUFFICIENT_PERMISSIONS"):
+            asks.execute(f"SELECT * FROM parquet.`{stack.data_file}`")
 
 
 @pytest.mark.parametrize(

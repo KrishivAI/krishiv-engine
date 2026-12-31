@@ -4,14 +4,17 @@ name: Iceberg interop (PyIceberg)
 # here) reads, joins, aggregates them and is checked against PyIceberg's own scan (tests/iceberg-interop).
 # Nightly, and on pull requests only when the Iceberg catalog or connector paths change. The suite runs against the
 # PyIceberg version tests/iceberg-interop/uv.lock pins and against the previous minor; the table in the job summary
-# is the published version matrix.
+# is the published version matrix. Nightly and manual runs also check that a user without rights in the catalog reads
+# nothing through `krishiv server` (test_lakekeeper_permissions.py); the merge queue skips that server build.
 on:
   workflow_dispatch:
   # Merge queue only; merge_group takes no `paths` filter, so the guard job checks the changed files.
   merge_group:
     types: [checks_requested]
   schedule:
-    - cron: "41 1 * * *"
+    # GitHub starts this 5 to 7 hours late: 20:13 lands near 02:00 UTC, inside the guard's night window; 01:41 landed
+    # after 06:00 and every run was skipped.
+    - cron: "13 20 * * *"
 
 concurrency:
   group: iceberg-interop-${{ github.ref }}
@@ -68,7 +71,7 @@ jobs:
     if: needs.guard.outputs.go == 'true'
     needs: guard
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -119,9 +122,27 @@ jobs:
           if "$py" -m pytest -q -m docker -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
           echo "| $v (previous minor) | $r |" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Build the server for the permission test
+        if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+        run: cargo build --locked -p krishiv-cli --features cloud,iceberg,connect,flight-sql,catalog-iceberg-rest
+      - name: A user without rights reads nothing (Lakekeeper with OpenFGA, Keycloak)
+        if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+        working-directory: tests/iceberg-interop
+        env:
+          KRISHIV_INTEROP_KEEP: "1"
+          KRISHIV_SERVER_BIN: ${{ github.workspace }}/target/debug/krishiv
+        run: |
+          py="$RUNNER_TEMP/venv/bin/python"
+          uv export --frozen --no-hashes --no-emit-project -o "$RUNNER_TEMP/locked.txt" >/dev/null
+          uv pip install --python "$py" -r "$RUNNER_TEMP/locked.txt" pyspark-client adbc-driver-flightsql \
+            --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
+          "$py" -m pytest -q -p no:cacheprovider --basetemp "$RUNNER_TEMP/permissions" test_lakekeeper_permissions.py
       - name: REST fixture, Polaris and Lakekeeper logs, then remove the containers this run started
         if: always()
         run: |
+          for log in "$RUNNER_TEMP"/permissions/*/server.log; do
+            if [ -f "$log" ]; then echo "--- krishiv server, last 150 lines ---"; tail -150 "$log"; fi
+          done
           for c in $(docker ps -aq --filter name=krishiv-pyi-interop- --filter name=krishiv-polaris-interop- --filter name=krishiv-lk-interop-); do
             echo "--- $(docker inspect -f '{{.Name}} user={{.Config.User}}' "$c"); runner is $(id) ---"
             docker exec "$c" sh -c 'id; grep -n "$(id -u)" /etc/passwd' 2>&1 || true
