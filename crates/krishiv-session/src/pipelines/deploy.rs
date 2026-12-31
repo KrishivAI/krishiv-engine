@@ -51,6 +51,8 @@ use crate::store::CatalogStore as _;
 pub(super) const MARKER: &str = "_krishiv_pipeline";
 /// The table property that names the pipeline a table belongs to.
 const TAG: &str = "krishiv.pipeline.id";
+/// Shown on a member whose table existed before the pipeline.
+const ADOPTED: &str = "a table with this name exists; the first run replaces its rows";
 
 pub(super) async fn deploy(
     session: &Session,
@@ -259,7 +261,7 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     let members = || request.graph.members.iter().map(|member| &member.name);
     request.selection = selection
         .iter()
-        .map(|name| named_member(members(), name, case_sensitive).cloned())
+        .map(|name| named_member(members(), name, case_sensitive, graph_invalid).cloned())
         .collect::<Result<_, _>>()?;
     let prepared = Prepared {
         request,
@@ -486,8 +488,8 @@ async fn attempt(
     check_references(session, prepared, &graph, owner == prepared.caller)?;
     #[cfg(test)]
     pause(Point::AfterSnapshot).await;
-    let added = match check_targets(session, prepared, existing.as_ref()).await {
-        Ok(added) => added,
+    let targets = match check_targets(session, prepared, existing.as_ref()).await {
+        Ok(targets) => targets,
         // This same deploy, sent twice, may have been recorded since the catalog was read.
         Err(refused) => {
             return sent_twice(session, prepared)
@@ -496,14 +498,19 @@ async fn attempt(
                 .ok_or(refused);
         }
     };
-    let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
+    let found = analyse_for_both(session, prepared, &graph, &owner, &targets.added).await?;
 
     let left_behind = existing.as_ref().map_or_else(BTreeSet::new, |e| {
         store.pipelines(|catalog| catalog.out_of_step(&e.id))
     });
     let downstream = downstream(prepared, &graph, &left_behind);
     let mut request = request.clone();
-    let analysed = assemble(&mut request, prepared, &graph, &found)?;
+    let mut analysed = assemble(&mut request, prepared, &graph, &found)?;
+    for (member, analysed) in request.graph.members.iter().zip(&mut analysed) {
+        if targets.adopted.contains(&member.name) {
+            analysed.lints.push(ADOPTED.to_owned());
+        }
+    }
     let id_was_chosen = chosen.is_some();
     let id = existing
         .as_ref()
@@ -905,16 +912,37 @@ fn check_references(
     Ok(())
 }
 
-/// Checks that the caller may write each table and that no one else holds it. Gives the members
-/// with no table yet.
+/// What the catalog holds under the names of the datasets.
+#[derive(Default)]
+struct Targets {
+    /// The members with no table yet.
+    added: BTreeSet<DatasetName>,
+    /// The members whose table no pipeline has written.
+    adopted: BTreeSet<DatasetName>,
+}
+
+/// Whether a table of this name exists that no pipeline has written. The grants on it are the ones
+/// its rows were given, so they hold until the pipeline has replaced the rows.
+pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
+    let [_, namespace, table] = name.as_slice() else {
+        return false;
+    };
+    let store = &session.state.runtime.catalog_store;
+    store
+        .table(namespace, table)
+        .is_some_and(|table| !table.properties.contains_key(TAG))
+}
+
+/// Checks that the caller may write each table and that no one else holds it. A table that no
+/// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
     session: &Session,
     prepared: &Prepared,
     existing: Option<&Existing>,
-) -> Result<BTreeSet<DatasetName>, KrishivError> {
+) -> Result<Targets, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
-    let mut added = BTreeSet::new();
+    let mut targets = Targets::default();
     for member in prepared
         .request
         .graph
@@ -968,20 +996,23 @@ async fn check_targets(
         }
         match table {
             None => {
-                added.insert(member.name.clone());
+                targets.added.insert(member.name.clone());
             }
             Some(table) => {
                 let tag = table.properties.get(TAG).map(String::as_str);
-                if tag.is_none() || tag != id {
+                if table.view.is_some() || (tag.is_some() && tag != id) {
                     return Err(KrishivPipelineTargetExists {
                         member: quoted(&member.name),
                     }
                     .into());
                 }
+                if tag.is_none() {
+                    targets.adopted.insert(member.name.clone());
+                }
             }
         }
     }
-    Ok(added)
+    Ok(targets)
 }
 
 /// Analyses the graph as the caller, whose errors are shown, and as the owner, who runs it. What
