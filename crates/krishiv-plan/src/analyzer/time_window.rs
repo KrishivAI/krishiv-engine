@@ -1219,7 +1219,7 @@ fn time_window_input(
         return Ok((single_window(&inner_input, f, output, time, origin)?, true));
     }
     // `window(w, ..)` where `w` is a column a derived table took from an inner `window(..)`: Spark reads the
-    // window's `window_time`, as for the nested call above.
+    // window's `window_time`, as for the nested call above, so `window(window_time(w), ..)` is the same call.
     if let Some(name) = forwarded_window(base, f) {
         // The column is read under the name the `window_time` check accepts for a window column.
         let renamed = project(
@@ -1234,9 +1234,15 @@ fn time_window_input(
     Ok((input, false))
 }
 
-/// The column the window call `f` reads, when it is a derived table's window column.
+/// The column the window call `f` reads, itself or as its `window_time`, when it is a derived table's window column.
 fn forwarded_window<'a>(base: &Arc<LogicalPlan>, f: &'a FunctionCall) -> Option<&'a str> {
-    let ExprNode::Column(c) = &f.args.first()?.node else {
+    let time = f.args.first()?;
+    let read = match call_of(time, WINDOW_TIME_SCALAR).map(|call| call.args.as_slice()) {
+        Some([window]) => window,
+        Some(_) => return None,
+        None => time,
+    };
+    let ExprNode::Column(c) = &read.node else {
         return None;
     };
     derived_column_name(base, &c.name).filter(|name| is_window_column(base, name))

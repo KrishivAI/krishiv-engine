@@ -172,9 +172,12 @@ fn query(name: &str) -> (Option<&'static str>, String) {
         }
         "multi_agg_windowed_chain_append" => {
             let tens = format!("SELECT window, count(*) AS c FROM s GROUP BY {ten}");
+            // The key is in the output too, as `groupBy` puts it there.
+            let twenty = "window(window_time(window), '20 seconds')";
+            let totals =
+                format!("SELECT {twenty} AS w, sum(c) AS total FROM ({tens}) GROUP BY {twenty}");
             let chain = format!(
-                "SELECT CAST(window.start AS BIGINT) AS ws, CAST(window.end AS BIGINT) AS we, sum(c) AS total \
-                 FROM ({tens}) GROUP BY window(window_time(window), '20 seconds')"
+                "SELECT CAST(w.start AS BIGINT) AS ws, CAST(w.end AS BIGINT) AS we, total FROM ({totals})"
             );
             (wm, chain)
         }
