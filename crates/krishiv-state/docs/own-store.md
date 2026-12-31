@@ -37,22 +37,26 @@ This is a lower bound for each layout, not a measurement of either store.
 
 ## 2. What stays as it is
 
-- **Key and value layout.** This design **requires the slot layout of branch `p4/state-layout-a1`**, which is not on main
-  yet: main's keys have no slot, and there sharing files would mix states. With it, keys are `(key group u16, slot u16,
-  user key)`. A slot numbers one named state of the *query*, so two operators never share one. The mapping is kept in the
-  checkpoint manifest, a number is never used again, and `open` gets the live and retired slots. In windowed states the
-  user key starts with the ordered window end. The store relies on the prefix and on byte order, and on nothing else.
-- **Snapshots.** A `StateSnapshot` already names its backend, a format version, opaque handle bytes and a checksum. The
-  store fits into it without a new field.
+- **Key and value layout.** This design **requires the slot layout of branch `p4/state-layout-a1`**, which is not on
+  main yet: main's keys have no slot, and there sharing files would mix states. With it, keys are `(key group u16,
+  slot u16, user key)`. A slot numbers one named state of the *query*, so two operators never share one. The mapping
+  is kept in the checkpoint manifest, a number is never used again, and `open` gets the live and retired slots. In
+  windowed states the user key starts with the ordered window end. The store relies on the prefix and on byte order,
+  and on nothing else.
+- **Snapshots.** A `StateSnapshot` names its backend, a format version, opaque handle bytes and a checksum. This
+  design also **requires branch `p4/state-idle-epochs-a2`**, which builds on the slot layout: there a snapshot carries
+  the epoch that wrote it, which may be older than the checkpoint's but never newer, and `open` gets the checkpoint's
+  epoch and enters the state at it. The store needs no further field.
 - **Rules of the crate:** no `unsafe`, no panics, versioned formats (ADR 0026), no new dependency.
 
 ### Changes to the trait
 
 | Change | Why | Cost |
 |---|---|---|
-| New `seal(&self, epoch, Vec<StateSnapshot>) -> BoxFuture<Result<Vec<StateSnapshot>>>`; default: returns its input | The one durable step for all handles. SlateDB and memory keep the default | See 3.2: the checkpoint is built later than today. One line in the helpers of conformance, crash test and soak |
+| New `seal(&self, epoch, Vec<StateSnapshot>) -> BoxFuture<Result<Vec<StateSnapshot>>>`; default: returns its input | The one durable step for all handles. SlateDB and memory keep the default: their snapshots are durable already, and one of an ended task may stay at its older epoch (see above) | See 3.2: the checkpoint is built later than today. One line in the helpers of conformance, crash test and soak |
 | `commit_epoch`: "resolves only when everything is durable" becomes "durable after `seal`" | See 3.1 | Text; SlateDB is unchanged |
 | The highest readable format version is per backend, not one number | Two stores have two counters | Start check, see 10.1 |
+| A lookup of a key outside the handle's live slots is refused, as a write is today; a scan returns only rows of live slots | See 7 | A check in the shared helpers, for all stores |
 | `SweepReport` counts files, not only instances | The unit here is a file | Two fields |
 
 All other calls keep their signatures. Outside the trait, the checkpoint gets one new field (5.2), and operators that
@@ -63,16 +67,16 @@ write much at once must call `flush` (3.4).
 ### 3.1 Why `commit_epoch` must not wait
 
 A task forwards a barrier only after its stateful operator has committed. In a join followed by an aggregate, the
-aggregate gets the barrier after the join's commit returned. If the join's commit waited until every handle of the query
-had committed, neither could go on. So the shared wait cannot be inside `commit_epoch`. The alternative, one manifest per
-operator with a wait among its partitions, avoids the deadlock but pays the store's delay once per operator in a chain. It
-stays as the fallback if `seal` is rejected.
+aggregate gets the barrier after the join's commit returned. If the join's commit waited until every handle of the
+query had committed, neither could go on. So the shared wait cannot be inside `commit_epoch`. The alternative, one
+manifest per operator with a wait among its partitions, avoids the deadlock but pays the store's delay once per
+operator in a chain. It stays as the fallback if `seal` is rejected.
 
 ### 3.2 The steps of a checkpoint
 
-1. Each handle buffers its own `put`, `delete` and `delete_range`. Nobody else sees them. A buffer is marked "after commit
-   *e*", the handle's last committed epoch. It does not carry the number of the next one: barriers without a checkpoint
-   (`EpochOnly`) do not commit, so the next commit can be *e+1* or *e+5*.
+1. Each handle buffers its own `put`, `delete` and `delete_range`. Nobody else sees them. A buffer is marked "after
+   commit *e*", the handle's last committed epoch. It does not carry the number of the next one: at barriers
+   without a checkpoint (`EpochOnly`) only a task that ends commits, so the next commit can be *e+1* or *e+5*.
 2. At a checkpoint barrier, `commit_epoch(n)` turns the buffer into an immutable, sorted **fragment**, gives it to the
    store, and returns a **provisional** snapshot. From now on this handle reads its own rows at *n* from the fragment.
    The next writes go into a new buffer, "after commit *n*".
@@ -88,13 +92,22 @@ stays as the fallback if `seal` is rejected.
 A failed seal ends the run like a failed checkpoint write. If the run is cancelled during a seal, the files and the
 manifest are garbage, and the store object is not used again.
 
-**Ended tasks.** A checkpoint repeats the last snapshots of tasks that have ended, and these hand in nothing. So `seal`
-also accepts a snapshot that it sealed earlier and returns one for *n*. The coordinator keeps the sealed snapshots,
-never the provisional ones. The rows of an ended handle stay as long as the list names it.
+**Ended tasks.** A checkpoint repeats the last snapshots of tasks that have ended, and these hand in nothing more. So
+`seal(n)` also accepts:
 
-`open` and `verify` refuse a provisional snapshot, so a caller that forgets `seal` fails at the first test. `seal` fails
-if it does not know a snapshot, or if a handle handed in *n* and is not in the list. At most two epochs wait; then
-`commit_epoch` waits for the older one.
+- a snapshot that it sealed earlier; and
+- a provisional snapshot of an earlier epoch that was never sealed. This happens when a task ends during an
+  `EpochOnly` epoch: it commits, but no checkpoint is written for that epoch. The store keeps the fragment (it may be
+  spilled, and it does not count as a waiting epoch), and its rows get epoch *n*.
+
+It returns a snapshot for *n* in both cases. The write lane makes the list when the turn of *n* comes, after the seal
+before it has ended. For an ended task it keeps the provisional snapshot until the first seal that takes it, and from
+then on the sealed one. The rows of an ended handle stay as long as the list names it.
+
+`open` and `verify` refuse a provisional snapshot, so a caller that forgets `seal` fails at the first test. `seal(n)`
+fails if it does not know a snapshot, or if a handle has handed in something for *n* or earlier that is neither sealed nor
+in the list. What was handed in for a later epoch is not an error. At most two epochs wait; then `commit_epoch` waits
+for the older one.
 
 **Several workers.** Each worker has its own store object and manifest. The coordinator then sends a seal request to
 every worker and waits for all answers. If a worker is lost in between, the checkpoint is not written and the query
@@ -123,11 +136,14 @@ moment. This excess is asked from the pool too. If the pool refuses, the handle 
 
 ### 3.5 Idle epochs
 
-A snapshot carries **its own epoch** and names a manifest that may be older. If no handle wrote, `seal(n)` writes
-nothing and returns snapshots of epoch *n* that name the last manifest. If one handle wrote, the new manifest covers
-all, so an idle handle never keeps an old one alive. Restore, release and the check of equal epochs use the snapshot's
-epoch. The store remembers for each manifest the last epoch that names it, and `release` keeps it until that epoch is
-released. The first seal after an open always writes a manifest in the new generation's directory.
+If no handle wrote since the last seal, `seal(n)` writes nothing and returns the last sealed snapshots again, with their
+older epoch. If one handle wrote, the new manifest covers all, and all snapshots are returned with epoch *n*, so an idle
+handle never keeps an old manifest alive. The store remembers for each manifest the last checkpoint epoch that names it,
+and `release` keeps it until that epoch is released. The first seal after an open always writes a manifest in the new
+generation's directory.
+
+One conformance case of the idle-epochs branch expects idle handles to keep their exact old epoch beside handles that
+wrote. The trait asks only that no snapshot is newer than the checkpoint, so that case has to check this instead.
 
 ## 4. Range deletes and closed windows (question 2)
 
@@ -176,10 +192,10 @@ Operator directories have numeric names, so `shared` cannot collide. The uuid is
 never used again. Every object is written create-only and never changed. All names inside a manifest or a
 snapshot are relative to the checkpoint root, so a copied root restores from its new place.
 
-**What the object store must do.** `native` uses the same `StateStore` as SlateDB: local files are synced to disk before
-a write counts, and remote stores are limited to the writable schemes of the registry. It needs three things: exclusive
-create, a read that sees every finished write, and a complete listing. Without the last two a sweep is not safe. T11
-checks all three.
+**What the object store must do.** `native` uses the same `StateStore` as SlateDB: local files and their directory are
+synced to disk before a write counts (5.3), and remote stores are limited to the writable schemes of the registry. It
+needs three things: exclusive create, a read that sees every finished write, and a complete listing. Without the last
+two a sweep is not safe. T11 checks all three.
 
 ### 5.2 Two writers
 
@@ -196,6 +212,12 @@ An old process may be paused and wake up after a new one has started. No clock a
    new one reads *r* from the newest readable checkpoint and **refuses to fall back to a checkpoint at or below it**. If
    more than the newest checkpoint is unreadable, *r* is not known, and it refuses too. The price is a release that
    comes one checkpoint later.
+
+   **The limit never falls,** also not across restarts. Otherwise a larger `minEpochsToRetain` would let a later process
+   count checkpoints again that an earlier one may still remove. So a new process takes over the *r* it read, and every
+   checkpoint it writes carries at least that. Checkpoints at or below *r* that are still there are not counted for
+   retention; they only wait for removal. The checkpoint it restored from, and newer ones it passed over, stay until the
+   new process has two durable checkpoints of its own, because until then the inherited *r* is read from there.
 4. **A sweep cannot delete what a live process needs.** It touches only older generations, and only after its own
    generation has a checkpoint. It lists the checkpoints and reads all of them. If a listed one above *r* is gone when
    it is read, a fall-back may have moved its files to a newer checkpoint: the sweep starts again with a new listing,
@@ -206,9 +228,15 @@ Rule 3 changes the shared retention code, so SlateDB gets it as well.
 
 ### 5.3 Late and unclear answers
 
-- **A write or manifest create times out or has no clear answer.** It is tried again with the same name and bytes.
-  "Already exists" is followed by a read of length and checksum: equal means success, different is a hard error. If it
-  stays unclear, the seal fails and the query restarts from the last checkpoint.
+- **Remote store: a write or manifest create times out or has no clear answer.** It is tried again with the same name
+  and bytes. "Already exists" is followed by a read of length and checksum: equal means success, different is a hard
+  error. If it stays unclear, the seal fails and the query restarts from the last checkpoint.
+- **Local files: any failed create is final.** The file is linked first and its directory synced after that. If the sync
+  fails, a second try finds the file with equal bytes, but its name may still be lost in a power failure. So equal bytes
+  prove nothing here: the seal fails, the store is broken, and the restart uses a new directory. For the same reason
+  `open` syncs every directory from the checkpoint root down to its own, whether it made or found it, and a start syncs
+  the checkpoint log's directory before it relies on an entry. The query's own checkpoint and log files need the same
+  rule, whichever store is used; their shared create function accepts equal bytes today.
 - **A write lands after we gave up.** It is in our directory and no manifest names it. A later sweep removes it.
 - **A delete lands late.** Names are never used again, so it cannot hit a new file.
 - **A delete fails.** It is tried again from a list in memory; after a crash the sweep finds the file.
@@ -224,7 +252,14 @@ or by a later sweep. There are no clones, so no chain of parents and no limit on
 
 `sweep` runs as today: after the first checkpoint of a generation and every 10 minutes. It reads the manifests that the
 retained checkpoints name (they are immutable, so each is read once), lists the older generations' directories and
-deletes what is not named, by the rules of 5.2. If one retained checkpoint or manifest cannot be read, it deletes nothing.
+deletes what is not named, by the rules of 5.2. If one retained checkpoint or manifest cannot be read, it deletes
+nothing.
+
+A checkpoint is not the only user of an old file: with a retention of one, a compaction can replace an inherited file
+while an older version in memory still reads it. So just before each delete the sweep applies the same test as
+`release`: no version in memory, reader, seal in progress or running compaction of this process uses the file. A file
+that no checkpoint and none of these uses cannot come back. With several workers, the coordinator first asks each
+worker which older files it still uses; without all answers it deletes nothing.
 
 Files taken over from an older generation are removed only by the sweep. This also holds with several workers, where two
 may share an old file after a rescale.
@@ -246,17 +281,19 @@ may share an old file after a rescale.
 **Data file**, version 1. Rows are sorted by key, and each key is in a file once.
 
 ```text
-header   magic "KSF1", version u16, required features u32; crc32c
+header   magic "KSF1", version, required features; crc32c (a copy of the footer's values)
 blocks   about 16 KiB each: keys with shared prefixes removed, values, delete marks; LZ4 or plain; crc32c each
 filter   Bloom filter parts, 10 bits a key, one part for about 64 KiB of rows; crc32c each
 cuts     optional: sorted cuts, each with its epoch and part; crc32c
 index    per block: first key, offset, length; per filter part: offset; crc32c
-footer   fixed size: offsets, row counts, block kind, hash id, version, crc32c, magic
+footer   offsets, row counts, block kind, hash id; then, at a fixed place from the end in every version:
+         footer length, version u16, required features u32, crc32c, magic
 ```
 
 `block kind` leaves room for the columnar Arrow blocks of ADR 0019. Version 1 uses rows, because the trait passes opaque
-bytes and columns would gain nothing there. The header's checksum is checked before its version and features are used;
-so a flipped bit is reported as damage and not as an unknown version.
+bytes and columns would gain nothing there. The **footer** decides on version and required features, because every
+reader starts there, also `Structure` (section 9). Its checksum covers both and is checked before they are used; so a
+flipped bit is reported as damage and not as an unknown version. `Full` also checks that the header says the same.
 
 **Manifest**, version 1. A protobuf message inside an envelope (magic, version, required features, length, crc32c over
 all of it). It has query, generation, uuid, epoch, next file number, the list of files and the cuts. A file entry has
@@ -274,8 +311,8 @@ outer fields. `open` and `verify` compare both, so a snapshot with a widened ran
   `CURRENT`. An unknown version or required feature is a version error, never reported as damage.
 - Version 1 is frozen before the first release candidate. A fixture written by that build is committed and read by every
   later build. Until then the version is 0, which no release reads.
-- Old files are not rewritten at an upgrade. Compaction does it over time. Before `MIN` rises, `verify` can say whether a
-  root still has older files.
+- Old files are not rewritten at an upgrade. Compaction does it over time. Before `MIN` rises, `verify` can say
+  whether a root still has older files.
 - A wrong checksum is a hard error with the object's name. The start then uses the existing fall-back to an older
   checkpoint.
 
@@ -285,42 +322,51 @@ stops there with a clear error.
 
 ## 7. Reads (question 5)
 
-A handle is a view: its key groups, its fragments, and the current **version** (the file list of the newest sealed
-manifest). Versions are immutable and shared. The last four stay in memory, which gives reads at an older epoch without
-storing an epoch in each row.
+A handle is a view: its key groups, its live slots, its fragments, and the current **version** (the file list of the
+newest sealed manifest). Versions are immutable and shared. The last four stay in memory, which gives reads at an
+older epoch without storing an epoch in each row.
 
-- **Batched lookups.** Keys come sorted. Order: own fragments, cuts, file bounds, filter, index, block. Missing blocks of
-  all keys are collected first; neighbours less than 128 KiB apart become one request; at most 16 requests run at once in
-  the process. Newest file first, and a key stops at its first hit.
+**Whose rows.** With one SlateDB instance per operator and range, a read cannot meet another operator's rows. In shared
+files it can: between two key groups of one slot lie all other slots. So the view enforces it. A lookup outside its key
+groups or live slots is refused as an engine error. A scan is split into one range for each key group and live slot, and
+so returns the same rows as an instance of its own.
+
+- **Batched lookups.** Keys come sorted. Order: own fragments, cuts, file bounds, filter, index, block. Missing blocks
+  of all keys are collected first; neighbours less than 128 KiB apart become one request; at most 16 requests run at
+  once in the process. Newest file first, and a key stops at its first hit.
 - **Scans.** A merge over the files that overlap the range, with read-ahead of two blocks a file. A file that is cut
   completely in the range is not opened.
 - **Filters.** Bloom filters for lookups; key bounds and per-slot bounds for both. Values are opaque, so there is no
   filter on them.
 - **Cache.** One per process, `krishiv.state.blockCacheBytes`, shared with SlateDB's setting. It is reserved from
-  krishiv-memory and shrinks when the pool asks. Blocks, index parts and filter parts all count in it. New files put their
-  blocks in on write, so fresh state is not read back.
+  krishiv-memory and shrinks when the pool asks. Blocks, index parts and filter parts all count in it. New files put
+  their blocks in on write, so fresh state is not read back.
 
-**An honest limit.** 100 million rows of 100 bytes need about 125 MB of filters and 26 MB of index in a 256 MiB cache, so
-lookups in 10 GB of cold state cost more than one request until filter parts are cached. An earlier prototype of ours also
-had slower scans over many small runs than SlateDB. So reads are measured, not assumed.
+**An honest limit.** 100 million rows of 100 bytes need about 125 MB of filters and 26 MB of index in a 256 MiB cache,
+so lookups in 10 GB of cold state cost more than one request until filter parts are cached. An earlier prototype of
+ours also had slower scans over many small runs than SlateDB. So reads are measured, not assumed.
 
 ## 8. Compaction (question 6)
 
 - **Where.** On background tasks of the process that owns the store, at most two at a time for all queries. A job is a
   function: files and cuts in, files out. Only the writer adds the result, **in the next seal**, so compaction writes no
   manifest.
-- **What.** Files of single epochs are level 0. Eight of them make a run at level 1, eight runs one at level 2, and so
-  on. A job takes only files that are neighbours in `(epoch, part)` order; otherwise an old row could end up above a
-  newer one.
-- **Windowed files (step B).** A slot counts as windowed once a cut from its start was seen. The writer puts windowed
-  slots into their own files, so that a long-lived state does not keep them alive. Such a file waits up to 64 epochs
-  before it is merged, because it will probably be dropped whole. The two kinds share no slot, so each has its own order
-  of neighbours.
+- **What.** Files of single epochs are level 0. Eight of them make a run at level 1, eight runs one at level 2, etc.
+- **Order rule.** The output takes the place of the newest input in `(epoch, part)` order. A job is therefore allowed
+  only if no file outside it is newer than its oldest input, not newer than its newest input, and shares a slot and a
+  key group with any of its inputs. Otherwise an old row could end up beside or above a newer one. The file entries'
+  bounds answer this. It is checked when the job is picked and again when its result is added.
+- **Windowed files (step B).** A slot counts as windowed once a cut from its start was seen. From then on the writer
+  puts windowed slots into their own files, so that a long-lived state does not keep them alive. Such a file waits up
+  to 64 epochs before it is merged, because it will probably be dropped whole. Files written before that hold both
+  kinds, and the order rule blocks jobs that would jump over a newer file of either kind. A mixed file is therefore
+  first split by a job of its own, which changes no order.
 - **Correctness.** A merge applies the cuts that are newer than a row and at most as new as its newest input. Its output
   has the `(epoch, part)` of the newest input, so a cut that arrives during the merge still applies to it. Delete marks
   go when no older file overlaps.
-- **Adding the result.** At the seal, all inputs of the job must still be in the version. If one was dropped, for example
-  because a new cut covers it, the output is thrown away. Otherwise rows deleted during the merge could come back.
+- **Adding the result.** At the seal, the order rule must hold and all inputs of the job must still be in the version.
+  If one was dropped, for example because a new cut covers it, the output is thrown away. Otherwise rows deleted
+  during the merge could come back.
 - **Cost.** A byte that lives long is written once per level, and the number of levels follows from the number of
   *files*, about log₈(live bytes / size of one epoch's file), not from the live bytes alone. At 3.5 MB/s, 10 GB and one
   file a second that is 4 levels: about 14 MB/s written and as much read again, plus the first write of 3.5 MB/s.
@@ -328,24 +374,26 @@ had slower scans over many small runs than SlateDB. So reads are measured, not a
   the stored bytes for a time. Closed windows are mostly not rewritten. These are estimates; T4 measures them.
 - **Limits.** More than 32 level-0 files: compaction gets both slots and a metric shows it. More than 64, not counting
   files that wait to be dropped: `seal` waits. Buffers are reserved, 32 MiB a job. Output files are 64 MiB.
-- **Failure.** A failed job is tried again with new file names. It never fails the query by itself; the limit above does.
+- **Failure.** A failed job is tried again with new file names. It never fails the query by itself; the limit above
+  does.
 
 ## 9. Recovery and rescaling (question 7)
 
 **Restart.** Read the checkpoint, read the manifests it names (one in a single process), **check the files**, build the
 version, and give each handle its view. Nothing is copied or written before the first seal.
 
-**The check** is the product's `verify`, the same for both stores. `Structure` reads size, footer and index of every
-file: about 160 files for 10 GB, each once, although 600 snapshots name them. The index parts stay in the cache. After
-an unexplained crash the start asks for `Full`, which reads every byte. A `Structure` start that may fall back owes a
+**The check** is the product's `verify`, the same for both stores. `Structure` reads size, footer (with version and
+required features) and index of every file: about 160 files for 10 GB, each once, although 600 snapshots name them.
+The index parts stay in the cache. After an unexplained crash the start asks for `Full`, which reads every byte. A
+`Structure` start that may fall back owes a
 `Full` check in the background, and its files are pinned against release until it ends. Recovery is measured with this
 check, from process start to the first committed epoch, because filters load on first use.
 
-**Rescale.** Files are not split by key group. A new handle takes the parts of all snapshots that cover its groups; the
-file list is the union, with each entry limited to the key groups its snapshot owned. Within one process a new partition
-count is only new views. Between workers, two may read the same old file, and each rewrites its own part at its next
-compaction. All snapshots must have the same epoch, as in both existing stores: parts of different epochs would not fit
-one set of source positions.
+**Rescale.** Files are not split by key group. A new handle takes the parts of all snapshots that cover its groups;
+the file list is the union, with each entry and each cut limited to the key groups its snapshot owned. Within one
+process a new partition count is only new views. Between workers, two may read the same old file, and each rewrites
+its own part at its next compaction. All snapshots must come from one checkpoint. None may be newer than it; an older
+one is right, because its part did not change since. The state is entered at the checkpoint's epoch.
 
 **Damage** in a shared file hits many partitions at once, and an older checkpoint often names the same file. Then
 falling back does not help, and the start says so. This is a real disadvantage of sharing. SlateDB has it too, for files
@@ -371,8 +419,8 @@ start entries mean `slatedb`. The start entry refuses unknown fields, so its own
 
 ### 10.2 What moves over
 
-Files do not: neither store reads the other's. Opening a SlateDB checkpoint with `native`, or the reverse, is the refusal
-above. Nothing is converted silently.
+Files do not: neither store reads the other's. Opening a SlateDB checkpoint with `native`, or the reverse, is the
+refusal above. Nothing is converted silently.
 
 **Converting a stopped query** is feasible but not part of this work. Both stores hold the same keys and values, so the
 tool scans each operator and key-group range, `put`s into the new store, and calls `commit_epoch` and then `seal`. It
@@ -428,8 +476,8 @@ removed store and expects the error. Size: 1½ lane-days, and ½ more if SlateDB
 | Bugs, tuning, metrics, support | – | about 1 to 2 days |
 | Removal | 1½ to 2 days | – |
 
-So about 6½ days once and 2 to 3 for the one release. Fixes for the fallback in that release are limited to wrong results,
-lost state and crashes.
+So about 6½ days once and 2 to 3 for the one release. Fixes for the fallback in that release are limited to wrong
+results, lost state and crashes.
 
 ## 11. How others do it
 
@@ -471,10 +519,10 @@ version, fragment), the signatures below, and a simple in-memory version of each
 | Buffers, fragments, seal, manifest | C | 1½ |
 | `seal` in the write lane, ended tasks; `flush` in the operators | C | 1½ |
 | Open, exact restart, in-process rescale, release, sweep | C | 1½ |
-| Release limit in the checkpoint and in the start check | C | 1 |
+| Release limit in the checkpoint and in the start check; directory syncs | C | 1½ |
 | Conformance, crash sweep, two writers, soak adapter | C, F helps | 1½ |
 | Fixes, first 10-minute run | both | ½ + ½ |
-| **Total** | | **16, about 8 for each lane** |
+| **Total** | | **16½, about 8 for each lane** |
 
 **Preparation, needed for both stores, 1½ days, a third lane:** split the test features (½); make the soak count and
 check correctly (1). Today it assigns requests to q8 by the path `state/8/`, throws scan results away and does not
@@ -520,16 +568,16 @@ memory backend.
 
 | # | Test | Pass |
 |---|---|---|
-| T1 | Conformance suite and the random-operations model | all cases, no exclusions |
-| T2 | Crash at every await and every object-store request, before and after it, in a commit, seal, release, compaction, restore and sweep; several handles, one of them an epoch ahead with a spill; a task that has ended two checkpoints before; first start and restart | rows equal, no named file missing, garbage gone after the next sweep |
-| T3 | Two writers: the old one wakes at every step and writes, commits, releases and sweeps, also while the new one falls back to an older checkpoint and removes checkpoints itself | the new one's rows equal and no file of it deleted; the old one fails |
+| T1 | Conformance suite and the random-operations model | all cases, no exclusions. Includes two operators in one store whose lookups and scans never see each other's rows; a slot that becomes windowed between two compactions; reads of the last four epochs during a sweep with a retention of one |
+| T2 | Crash at every await and every object-store request, before and after it, in a commit, seal, release, compaction, restore and sweep; several handles, one of them an epoch ahead with a spill; a task that has ended two checkpoints before, and one that ended in an epoch without a checkpoint; first start and restart | rows equal, no named file missing, garbage gone after the next sweep |
+| T3 | Two writers: the old one wakes at every step and writes, commits, releases and sweeps, also while the new one falls back to an older checkpoint and removes checkpoints itself; again with a larger `minEpochsToRetain` at each restart | the new one's rows equal and no file of it deleted; the old one fails |
 | T4 | 6 hours, 600 instances, q5 and q8, a commit every second | event latency p99 under 1 s, no stall over 10 s, stored bytes at hour 6 at most 1.25 × hour 2, memory at most 1.10 × |
 | T5 | 10 GB recovery through a real query, killed at six points (random, before the first state write, after the checkpoint, before the sink commit, during compaction, during a recovery) | output rows exact, ready within 30 s, also after nine restarts in a row |
-| T6 | Rescale up and down (200 → 64 → 333), also from an older checkpoint; snapshots of different epochs | rows equal; refused |
-| T7 | Upgrade: a fixture of the previous format (from the second release on), of the release candidate, and an unknown newer version | read; read; named version error, nothing written |
+| T6 | Rescale up and down (200 → 64 → 333), also from an older checkpoint; with an ended task and an idle worker, so with snapshots of older epochs; a snapshot newer than the checkpoint | rows equal; the last one refused |
+| T7 | Upgrade: a fixture of the previous format (from the second release on), of the release candidate, an unknown newer version, and an unknown required feature, with `Structure` and with `Full` | read; read; named version error for both, nothing written |
 | T8 | Disk full, during each kind of write | clear error, last checkpoint usable, query goes on after space is freed |
 | T9 | Slow store: ten times the delay for 5 minutes, and single requests of 60 s | no wrong rows, bounded memory, catches up after it |
-| T10 | Failing store: 1 % and 20 % errors, a 5-minute outage, writes that succeed but answer with an error | rows equal or a clean restart, never a lost epoch |
+| T10 | Failing store: 1 % and 20 % errors, a 5-minute outage, writes that succeed but answer with an error; on local files a directory sync that fails after the link, then a power loss | rows equal or a clean restart, never a lost epoch |
 | T11 | A real S3-compatible store: T1, a short T4 and T5 | as above; exclusive create, read after write and complete listing checked |
 | T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full | stays in the pool, no out-of-memory kill, refused at start if it cannot fit |
 | T13 | Damage: one changed byte in each kind of object, a missing object | always a named error. Then, by case: setting `fail` (the default) or a source or plan that forbids it: refused. Fall-back allowed: older checkpoint, rows equal. The older one names the same file: refused. The store only failed for a moment: tried again, never treated as damage |
@@ -554,8 +602,8 @@ time includes `seal`, and release must use the product's path in both. Filters a
 query has its own root, and its requests are counted there.
 
 **Order.** Three pairs of 10-minute runs, in the order SN NS SN, then one 6-hour run of each, then three recoveries of
-each, alternating. Only epochs after 150 count, because release starts at 101. A run is repeated only for a cause outside
-the store, and that is reported.
+each, alternating. Only epochs after 150 count, because release starts at 101. A run is repeated only for a cause
+outside the store, and that is reported.
 
 | Measure | Definition |
 |---|---|
