@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field, Schema};
+use krishiv_common::error::LegacyErrorTemp3068;
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_functions::signature::SparkProfile;
 use krishiv_functions::sketch::count_min;
@@ -29,13 +30,14 @@ use krishiv_plan::{
 
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
 use super::properties::Distribution;
+use super::session::SessionInput;
 use crate::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, BuiltValue, UdafCall, arity,
 };
 use crate::error::Result;
 use crate::physical::{
     AggregatePlan, OperatorId, PhysNode, ProjectItemPlan, StreamAggregatePlan, StreamDedupTime,
-    aggregate_node, aggregate_spec, merge_of,
+    StreamSessionPlan, aggregate_node, aggregate_spec, merge_of,
 };
 
 /// The id of a stateful operator above `input` when it reads a stream, else
@@ -49,6 +51,7 @@ pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
         match node {
             PhysNode::StreamSource(_) => streaming = true,
             PhysNode::StreamIncAggregate(a) => greatest = greatest.max(a.operator_id.0),
+            PhysNode::StreamSessionAggregate(a) => greatest = greatest.max(a.operator_id.0),
             PhysNode::StreamDedup(d) => greatest = greatest.max(d.operator_id.0),
             _ => {}
         }
@@ -114,6 +117,7 @@ impl Planner<'_> {
         outputs: &[Arc<Expr>],
         unsorted_map_keys_from: Option<usize>,
         logical: Option<(&LogicalPlan, &LogicalPlan)>,
+        session: Option<&SessionInput>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -140,6 +144,23 @@ impl Planner<'_> {
         for e in outputs {
             self.calls(e, &mut calls)?;
         }
+        // Which key is the session, whose value is known only once the operator has merged the rows' windows.
+        let session = match session {
+            Some(s) => {
+                let at = s.key(keys)?;
+                let reads = |c: &Call| (c.f.args.iter().chain(&c.f.filter)).any(|e| s.read_by(e));
+                if calls.iter().any(reads) {
+                    return Err(unsupported(
+                        "an aggregate function over the session window of a streaming query",
+                    ));
+                }
+                if keys.len() < 2 {
+                    return Err(LegacyErrorTemp3068 {}.into());
+                }
+                Some((s, at))
+            }
+            None => None,
+        };
         // Step 1: keys, then each call's arguments, then each call's
         // filter (a boolean mask column when the call filters).
         let mut wanted: Vec<Arc<Expr>> = keys.clone();
@@ -350,6 +371,24 @@ impl Planner<'_> {
         let placement = input.placement.clone().restrict(&layout);
         let child = Box::new(input.node);
         let (name, node) = match stream_id {
+            Some(operator_id) if let Some((_, at)) = session => {
+                let column = plan.group_by[at];
+                if time.is_some_and(|t| t.column != column) {
+                    return Err(unsupported(
+                        "a streaming aggregate grouped by more than one event time column",
+                    ));
+                }
+                (
+                    "StreamSessionAggregate",
+                    PhysNode::StreamSessionAggregate(StreamSessionPlan {
+                        input: child,
+                        operator_id,
+                        aggregate: plan,
+                        session: column,
+                        watermark: time.is_some(),
+                    }),
+                )
+            }
             Some(operator_id) => (
                 "StreamIncAggregate",
                 PhysNode::StreamIncAggregate(StreamAggregatePlan {
@@ -367,7 +406,7 @@ impl Planner<'_> {
                 },
             ),
         };
-        let agg = Planned {
+        let mut agg = Planned {
             ordering: Vec::new(),
             node,
             schema,
@@ -380,6 +419,19 @@ impl Planner<'_> {
             sites,
             placement,
         };
+        // The filters on the session, which its rows alone do not answer.
+        if let Some((s, at)) = session {
+            let field = agg.schema.field(at);
+            let column = BoundColumn {
+                id: agg.layout[at],
+                name: field.name().clone(),
+                data_type: krishiv_types::DataType::from_arrow(field.data_type())?,
+                nullable: field.is_nullable(),
+            };
+            for filter in s.above(&column, &agg.layout)? {
+                agg = self.filter(agg, &filter)?;
+            }
+        }
         // Step 3: the output expressions over keys and results.
         let mut key_ids: HashMap<String, BoundColumn> = HashMap::new();
         for (i, e) in keys.iter().enumerate() {

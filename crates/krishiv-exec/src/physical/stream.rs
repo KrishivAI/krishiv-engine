@@ -17,6 +17,8 @@
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
 //! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
 //!
+//! [`StreamSessionPlan`] is the `GROUP BY session_window(..)` of a stream (0.4 S4), under `stream_session_v1`.
+//!
 //! [`StreamWatermarkPlan`] is the `withWatermark` of a stream (0.4 S1), under `stream_watermark_v1`.
 //!
 //! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
@@ -147,6 +149,38 @@ impl StreamAggregatePlan {
         self.time
             .is_some_and(|time| !self.aggregate.group_by.contains(&time.column))
             .then_some("a stream aggregate whose event time is no grouping key")
+    }
+}
+
+/// An aggregate of a stream by session window and at least one more key. Each input row holds its own window
+/// `[time, time + gap)`; the operator merges the windows of a key that touch, also with the sessions it stores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSessionPlan {
+    /// The input stream.
+    pub input: Box<PhysNode>,
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// Keys and aggregates, as the batch aggregate has them; the session is one of the keys.
+    pub aggregate: AggregatePlan,
+    /// The input column of each row's own window, a `struct<start, end>` of timestamps.
+    pub session: usize,
+    /// Whether a watermark closes the sessions: the time under the window has one.
+    pub watermark: bool,
+}
+
+impl StreamSessionPlan {
+    /// Why the plan is no aggregate the session operator can run, if it is not. The plan codec refuses such a plan
+    /// both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        let keys = &self.aggregate.group_by;
+        if keys.iter().filter(|&&k| k == self.session).count() != 1 {
+            Some("a session aggregate whose window is not one of its grouping keys")
+        } else if keys.len() < 2 {
+            Some("a session aggregate without another grouping key")
+        } else {
+            None
+        }
     }
 }
 
@@ -622,6 +656,7 @@ plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
 plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
 plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate, time });
+plan_data!(struct StreamSessionPlan { input, operator_id, aggregate, session, watermark });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(
     enum StreamJoinType {

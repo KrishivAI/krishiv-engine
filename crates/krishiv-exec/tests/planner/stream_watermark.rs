@@ -162,14 +162,3 @@ fn an_aggregate_by_two_event_times_is_refused() {
     let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
     assert!(e.to_string().contains("more than one event time"), "{e}");
 }
-
-/// Session windows need an operator of their own, which merges them.
-#[test]
-fn a_session_window_over_a_stream_is_refused() {
-    let env = env();
-    let sql = "SELECT a, session_window(ts, '5 seconds'), count(*) \
-               FROM (SELECT a, timestamp_seconds(b) AS ts FROM t) AS w \
-               GROUP BY a, session_window(ts, '5 seconds')";
-    let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
-    assert!(e.to_string().contains("a session window"), "{e}");
-}

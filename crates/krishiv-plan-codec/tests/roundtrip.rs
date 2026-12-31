@@ -84,6 +84,7 @@ variants!(
     StreamTopN,
     StreamWindow,
     StreamIncAggregate,
+    StreamSessionAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
     StreamLookupJoin,
@@ -141,6 +142,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamTopN(_) => Variant::StreamTopN,
         PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
+        PhysNode::StreamSessionAggregate(_) => Variant::StreamSessionAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
         PhysNode::StreamLookupJoin(_) => Variant::StreamLookupJoin,
@@ -821,6 +823,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
             | "stream_aggregate_time"
+            | "stream_session"
             | "ivm_recompute_groups"
             | "ivm_match_join"
             | "ivm_distinct"

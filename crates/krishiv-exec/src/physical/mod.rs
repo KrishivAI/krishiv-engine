@@ -100,7 +100,7 @@ pub use stream::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamSessionPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
@@ -879,6 +879,8 @@ pub enum PhysNode {
     /// An incremental aggregate of invertible accumulators: of an incremental view (`ivm_v1`), or
     /// of a streaming query, whose plan is never encoded.
     StreamIncAggregate(StreamAggregatePlan),
+    /// An aggregate of a stream by session window (`stream_session_v1`).
+    StreamSessionAggregate(StreamSessionPlan),
     /// Weight counts per distinct row (`ivm_v1`).
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).

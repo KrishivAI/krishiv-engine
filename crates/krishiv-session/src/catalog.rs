@@ -1021,6 +1021,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamTopN(_)
             | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
+            | PhysNode::StreamSessionAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_)
             | PhysNode::StreamSource(_) => {}

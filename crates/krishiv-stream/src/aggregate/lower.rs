@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_exec::Result;
 use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec, MomentRules, UdafEnv};
-use krishiv_exec::physical::StreamAggregatePlan;
+use krishiv_exec::physical::{AggregatePlan, StreamAggregatePlan};
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 
@@ -36,7 +36,7 @@ pub fn aggregate_spec(
     backend: Arc<dyn StateBackend>,
     restore: Vec<StateSnapshot>,
 ) -> Result<StreamAggregateSpec> {
-    let (aggregate, key_types) = aggregate_parts(plan, input, eval)?;
+    let (aggregate, key_types) = aggregate_parts(&plan.aggregate, input, eval)?;
     Ok(StreamAggregateSpec {
         operator: StateOperatorId(plan.operator_id.0),
         aggregate,
@@ -65,17 +65,16 @@ pub fn aggregate_time(plan: &StreamAggregatePlan) -> Result<Option<StreamAggrega
     }))
 }
 
-/// What the plan alone says of [`aggregate_spec`]: the aggregate and the types of its grouping keys, known before
+/// What the plan alone says of [`aggregate_spec`], and of an aggregate by session: the aggregate and the types of its grouping keys, known before
 /// a run opens any state.
 ///
 /// # Errors
 /// Those of [`aggregate_spec`].
 pub fn aggregate_parts(
-    plan: &StreamAggregatePlan,
+    aggregate: &AggregatePlan,
     input: SchemaRef,
     eval: StreamAggregateEval,
 ) -> Result<(AggregateSpec, Vec<DataType>)> {
-    let aggregate = &plan.aggregate;
     if aggregate.distinct.contains(&true) {
         return Err(internal("a stream aggregate has no DISTINCT functions"));
     }

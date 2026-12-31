@@ -31,9 +31,6 @@ use serde_json::Value;
 
 const GOLDEN: &str = include_str!("../../../tests/spark-golden/streaming/dedup/spark-4.2.0.json");
 
-/// Shapes whose aggregate needs append mode, which comes with the windowed aggregates (S4).
-const NOT_YET: [&str; 3] = ["dd_then_count", "ww_then_count", "count_then_dd"];
-
 /// The steps added so far, for every source built from them.
 #[derive(Debug)]
 struct Steps {
@@ -143,6 +140,10 @@ impl StreamSourceFactory for Recorded {
 fn shaped(shape: &str, s: &DataFrame) -> Result<Option<DataFrame>, KrishivError> {
     let wm = || s.with_watermark("t", "10 seconds");
     let windowed = || wm()?.select_expr(["k", "v", "window(t, '10 seconds') AS w"]);
+    let count = |rows: DataFrame, keys: &[&str]| {
+        let rows = rows.select_expr(["k", "window(t, '10 seconds') AS window"])?;
+        Ok::<_, KrishivError>(rows.group_by(keys.iter().copied()).count())
+    };
     let all: [&str; 0] = [];
     Ok(Some(match shape {
         "dd_key" => s.drop_duplicates(["k"]),
@@ -163,6 +164,9 @@ fn shaped(shape: &str, s: &DataFrame) -> Result<Option<DataFrame>, KrishivError>
         }
         "ww_window_wm" => windowed()?.drop_duplicates_within_watermark(["k"]),
         "dd_then_dd" => wm()?.drop_duplicates(["k", "t"]).drop_duplicates(["t"]),
+        "dd_then_count" => count(wm()?.drop_duplicates(["k", "t"]), &["window"])?,
+        "ww_then_count" => count(wm()?.drop_duplicates_within_watermark(["k"]), &["window"])?,
+        "count_then_dd" => count(wm()?, &["window", "k"])?.drop_duplicates(["window"]),
         _ => return Ok(None),
     }))
 }
@@ -179,14 +183,24 @@ fn sorted(mut rows: Vec<Vec<Option<String>>>) -> Vec<Vec<Option<String>>> {
     rows
 }
 
-fn emitted(batch: &DataFrame, id: u64, window: bool) -> Result<Emitted, KrishivError> {
-    let last = if window {
-        "concat(CAST(w.start AS STRING), '/', CAST(w.end AS STRING))"
-    } else {
-        "v"
+/// The windows are emitted, but which key each keeps is the first in the order of the rows within a batch. Spark's
+/// order is its hash table's, so only the windows are compared.
+const ANY_KEY: &str = "count_then_dd";
+
+fn emitted(batch: &DataFrame, id: u64, shape: &str) -> Result<Emitted, KrishivError> {
+    let key = "lower(CAST(k AS STRING))";
+    let window = "concat(CAST(window.start AS STRING), '/', CAST(window.end AS STRING))";
+    let columns = match shape {
+        ANY_KEY => vec![window],
+        _ if shape.ends_with("_then_count") => vec![window, "CAST(count AS STRING)"],
+        _ if shape.contains("window") => vec![
+            key,
+            "v",
+            "concat(CAST(w.start AS STRING), '/', CAST(w.end AS STRING))",
+        ],
+        _ => vec![key, "CAST(t AS STRING)", "v"],
     };
-    let middle = if window { "v" } else { "CAST(t AS STRING)" };
-    let text = batch.select_expr(["lower(CAST(k AS STRING))", middle, last])?;
+    let text = batch.select_expr(columns)?;
     let mut rows = Vec::new();
     for part in block_on(text.collect())? {
         let columns: Vec<_> = (part.columns().iter())
@@ -243,13 +257,13 @@ impl Run {
     ) -> Result<StreamingQuery, KrishivError> {
         let input = self.session.read_stream().format("recorded").load()?;
         let shape = shaped(&self.shape, &input)?.expect("a shape of this file");
-        let (told, window) = (Arc::clone(&self.told), self.shape.contains("window"));
+        let (told, name) = (Arc::clone(&self.told), self.shape.clone());
         let writer = (shape
             .write_stream()
             .output_mode(&self.mode)
             .trigger(trigger))
         .foreach_batch(move |batch, id| {
-            let rows = emitted(&batch, id, window)?;
+            let rows = emitted(&batch, id, &name)?;
             told.lock().unwrap().push(rows);
             Ok(())
         });
@@ -274,10 +288,11 @@ fn cell_text(text: &str) -> String {
     }
 }
 
-/// The batches Spark ran for a step.
-fn expected(step: &Value) -> Vec<Emitted> {
+/// The batches Spark ran for a step of a query of this shape.
+fn expected(step: &Value, shape: &str) -> Vec<Emitted> {
+    let compared = if shape == ANY_KEY { 1 } else { usize::MAX };
     let row = |r: &Value| {
-        let cells = r.as_array().unwrap().iter();
+        let cells = r.as_array().unwrap().iter().take(compared);
         cells.map(|c| c.as_str().map(cell_text)).collect()
     };
     let batch = |b: &Value| {
@@ -296,22 +311,13 @@ fn expected(step: &Value) -> Vec<Emitted> {
 fn runs() -> Vec<Value> {
     let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     let all = golden["runs"].as_array().unwrap();
-    let (runs, rest): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|run| {
-        let shape = run["shape"].as_str().unwrap();
-        run["observed"]["kind"] == "steps" && !NOT_YET.contains(&shape)
-    });
+    let (runs, rest): (Vec<_>, Vec<_>) = all
+        .iter()
+        .cloned()
+        .partition(|run| run["observed"]["kind"] == "steps");
     let rest: Vec<_> = rest.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(
-        rest,
-        [
-            "dd_empty_list-basic",
-            "ww_empty_list_wm-basic",
-            "dd_then_count-basic",
-            "ww_then_count-basic",
-            "count_then_dd-basic",
-        ]
-    );
-    assert_eq!(runs.len(), 35);
+    assert_eq!(rest, ["dd_empty_list-basic", "ww_empty_list_wm-basic"]);
+    assert_eq!(runs.len(), 38);
     runs
 }
 
@@ -343,7 +349,11 @@ fn a_running_query_emits_what_spark_emitted() {
                     query = Some(replay.start(Trigger::default(), None).await?);
                 }
                 query.as_ref().unwrap().process_all_available().await?;
-                assert_eq!(replay.take(), expected(step), "{id}, step {n}");
+                assert_eq!(
+                    replay.take(),
+                    expected(step, &replay.shape),
+                    "{id}, step {n}"
+                );
             }
             query.unwrap().stop().await
         })
@@ -367,53 +377,14 @@ fn a_query_restarted_before_every_step_emits_what_spark_emitted() {
                     .start(Trigger::AvailableNow, dir.path().to_str())
                     .await?;
                 query.await_termination().await?;
-                assert_eq!(replay.take(), expected(step), "{id}, step {n}");
+                assert_eq!(
+                    replay.take(),
+                    expected(step, &replay.shape),
+                    "{id}, step {n}"
+                );
             }
             Ok(())
         })
         .unwrap_or_else(|e: KrishivError| panic!("{id}: {e}"));
-    }
-}
-
-/// The three recorded chains with a windowed count: in append mode the count waits for S4. When it runs, move
-/// them into `shaped`.
-#[test]
-fn a_deduplication_and_a_windowed_count_are_refused_in_append_mode() {
-    for shape in NOT_YET {
-        let golden: Value = serde_json::from_str(GOLDEN).unwrap();
-        let runs = golden["runs"].as_array().unwrap();
-        let replay = Run::new(runs.iter().find(|r| r["shape"] == shape).unwrap());
-        // The source takes its schema from a batch.
-        replay.steps.add(&[]);
-        let input = replay
-            .session
-            .read_stream()
-            .format("recorded")
-            .load()
-            .unwrap();
-        let wm = input.with_watermark("t", "10 seconds").unwrap();
-        let count = |rows: DataFrame| {
-            let rows = rows.select_expr(["k", "window(t, '10 seconds') AS window"]);
-            rows.unwrap()
-        };
-        let frame = match shape {
-            "dd_then_count" => count(wm.drop_duplicates(["k", "t"]))
-                .group_by(["window"])
-                .count(),
-            "ww_then_count" => count(wm.drop_duplicates_within_watermark(["k"]))
-                .group_by(["window"])
-                .count(),
-            _ => count(wm)
-                .group_by(["window", "k"])
-                .count()
-                .drop_duplicates(["window"]),
-        };
-        let writer = frame.write_stream().format("noop").output_mode("append");
-        let error = block_on(writer.start()).unwrap_err();
-        assert_eq!(
-            error.error_class().name(),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{shape}: {error}"
-        );
     }
 }

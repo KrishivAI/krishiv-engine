@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53, 54"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -319,6 +319,9 @@ pub mod node {
         /// feature: stream_watermark_v1
         #[prost(message, tag = "53")]
         StreamWatermark(super::StreamWatermarkNode),
+        /// feature: stream_session_v1
+        #[prost(message, tag = "54")]
+        StreamSessionAggregate(super::StreamSessionNode),
     }
 }
 /// feature: nested_loop_split
@@ -621,6 +624,24 @@ pub struct StreamAggregateNode {
     /// The event time among the grouping keys (0.4 S4). Absent: no watermark closes a group.
     #[prost(message, optional, tag = "3")]
     pub time: ::core::option::Option<StreamDedupTime>,
+}
+/// feature: stream_session_v1
+/// The `GROUP BY session_window(..)` of a stream (0.4 S4): each input row holds its own window and the operator
+/// merges those that touch. `aggregate.input` is the input stream; its batch-only settings are refused on both sides,
+/// as those of `StreamAggregateNode`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamSessionNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, optional, tag = "2")]
+    pub aggregate: ::core::option::Option<AggregateNode>,
+    /// The input column of each row's own window; one of at least two grouping keys.
+    #[prost(uint64, tag = "3")]
+    pub session: u64,
+    /// Whether a watermark closes the sessions.
+    #[prost(bool, tag = "4")]
+    pub watermark: bool,
 }
 /// feature: ivm_v1
 /// Weight counts per distinct row, emitting on zero crossings.

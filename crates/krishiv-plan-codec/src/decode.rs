@@ -750,6 +750,7 @@ impl Decoder {
             Kind::StreamTopN(t) => self.stream_top_n(t)?,
             Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
+            Kind::StreamSessionAggregate(a) => self.stream_session(a)?,
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }

@@ -9,7 +9,7 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
 use krishiv_exec::physical::{
     AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamDedupKey, StreamDedupKind,
-    StreamDedupPlan, StreamDedupTime, StreamSourcePlan, StreamWatermarkPlan,
+    StreamDedupPlan, StreamDedupTime, StreamSessionPlan, StreamSourcePlan, StreamWatermarkPlan,
 };
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
@@ -475,6 +475,82 @@ fn an_aggregate_by_event_time_runs_in_append_mode() {
 
     let error = count(None, OutputMode::Append).unwrap_err().to_string();
     assert!(error.contains("without a watermark in append"), "{error}");
+}
+
+/// `GROUP BY k, session` over a source of a window and a key, as each output mode lowers it.
+#[test]
+fn a_session_aggregate_is_a_stage_with_its_sessions_and_an_index_of_their_ends() {
+    let lowered = |watermark, session, mode| {
+        let mut input = leaf();
+        if let PhysNode::StreamSource(source) = &mut input {
+            source.output.push(BoundColumn {
+                id: AttrId(1),
+                name: "k".to_owned(),
+                data_type: DataType::Long,
+                nullable: true,
+            });
+        }
+        let root = PhysNode::StreamSessionAggregate(StreamSessionPlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![1, 0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            session,
+            watermark,
+        });
+        let window = ArrowType::Struct(
+            vec![
+                Field::new("start", micros(), true),
+                Field::new("end", micros(), true),
+            ]
+            .into(),
+        );
+        let schema = Schema::new(vec![
+            Field::new("s", window, true),
+            Field::new("k", ArrowType::Int64, true),
+        ]);
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, mode, |_| {
+            Ok(SourceBinding {
+                source: Arc::new(MemorySource::new(SourceId(0), Arc::new(schema))),
+                columns: vec![0, 1],
+            })
+        })
+    };
+    let stage = |watermark, mode| {
+        let query = lowered(watermark, 0, mode).unwrap();
+        assert_eq!(query.schema().fields().len(), 3);
+        query.stateful().remove(0)
+    };
+    let append = stage(true, OutputMode::Append);
+    assert_eq!(append.kind, OperatorKind::SessionWindowStateStoreSave);
+    let states: Vec<_> = append.states.keys().map(String::as_str).collect();
+    assert_eq!(states, ["session.k1", "session_expiry_index.k1"]);
+    assert!(append.lineage != 0 && append.detail != 0);
+    // The mode and the watermark may change at a restart.
+    assert_eq!(stage(true, OutputMode::Complete), append);
+    assert_eq!(stage(false, OutputMode::Complete), append);
+
+    for (watermark, session, mode, want) in [
+        (
+            false,
+            0,
+            OutputMode::Append,
+            "without a watermark in append",
+        ),
+        (true, 0, OutputMode::Update, "session window in update"),
+        (true, 2, OutputMode::Append, "not one of its grouping keys"),
+    ] {
+        let error = lowered(watermark, session, mode).unwrap_err().to_string();
+        assert!(error.contains(want), "{error}");
+    }
 }
 
 /// A deduplication is a stage with its own state: a watermark below it is read from its input, and

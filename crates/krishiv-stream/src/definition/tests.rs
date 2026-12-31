@@ -108,7 +108,7 @@ fn an_edit_that_keeps_the_meaning_keeps_the_hashes() {
     let turned = project(leaf(), &[10, 11, 12], vec![at(2), at(0), at(1)]);
     let turned = project(turned, &[20, 21, 22], vec![at(1), at(2)]);
     assert_eq!(
-        sum_by_first(&abc.above(&turned).unwrap()),
+        sum_by_first(&abc.above(&turned, None).unwrap()),
         want,
         "reordered"
     );
@@ -125,7 +125,7 @@ fn another_input_or_key_changes_the_lineage_and_another_call_the_detail() {
     let want = sum_by_first(&abc);
     let kept = |than| {
         let above = filter(leaf(), &[0, 1, 2], greater(0, than));
-        sum_by_first(&abc.above(&above).unwrap())
+        sum_by_first(&abc.above(&above, None).unwrap())
     };
     let hashes = |plan| abc.aggregate(&plan).unwrap().0;
 
@@ -194,7 +194,7 @@ fn a_column_the_input_lacks_is_an_internal_error() {
         project(leaf(), &[0, 1], vec![at(0)]),
         filter(leaf(), &[0], greater(5, 1)),
     ] {
-        let error = a.above(&above).unwrap_err().to_string();
+        let error = a.above(&above, None).unwrap_err().to_string();
         assert!(
             error.contains("the definition of a streaming query"),
             "{error}"
@@ -207,7 +207,7 @@ fn a_column_the_input_lacks_is_an_internal_error() {
 fn the_stored_values_never_change() {
     let rows = source(&["a", "b"], false);
     let above = filter(leaf(), &[0, 1], greater(0, 1));
-    let hashes = sum_by_first(&rows.above(&above).unwrap());
+    let hashes = sum_by_first(&rows.above(&above, None).unwrap());
     assert_eq!(
         (hashes.lineage, hashes.detail),
         (8_472_076_858_925_453_639, 4_993_733_814_892_336_224)
@@ -242,7 +242,7 @@ fn a_generator_says_what_it_reads_and_how() {
     let abc = source(&["a", "b", "c"], true);
     let over = |kind, outer, id, of| {
         let node = generate(kind, outer, &[0, 1, 2], id, of);
-        abc.above(&node).unwrap()
+        abc.above(&node, None).unwrap()
     };
     let explode = over(GeneratorKind::Explode, false, 1, longs());
     assert_eq!(explode.columns.len(), 3);
@@ -264,12 +264,12 @@ fn a_generator_says_what_it_reads_and_how() {
     // Pruning or moving the columns it does not read changes nothing.
     let ab = source(&["a", "b"], true);
     let pruned = generate(GeneratorKind::Explode, false, &[8, 9], 9, longs());
-    let pruned = ab.above(&pruned).unwrap();
+    let pruned = ab.above(&pruned, None).unwrap();
     assert_eq!(pruned.rows, explode.rows);
     assert_eq!(pruned.columns, [explode.columns[0], explode.columns[2]]);
 
     let wrong = generate(GeneratorKind::Explode, false, &[0, 1, 2], 1, DataType::Long);
-    abc.above(&wrong).unwrap_err();
+    abc.above(&wrong, None).unwrap_err();
 }
 
 /// Checkpoints hold this value too.
@@ -277,7 +277,7 @@ fn a_generator_says_what_it_reads_and_how() {
 fn the_stored_values_over_a_generator_never_change() {
     let rows = source(&["a", "b"], true);
     let node = generate(GeneratorKind::Explode, false, &[0, 1], 1, longs());
-    let hashes = sum_by_first(&rows.above(&node).unwrap());
+    let hashes = sum_by_first(&rows.above(&node, None).unwrap());
     assert_eq!(
         (hashes.lineage, hashes.detail),
         (10_912_466_846_532_595_749, 767_436_154_243_182_217)
@@ -316,12 +316,16 @@ fn tumbling_windows_of_another_size_keep_the_hashes() {
         id: 0,
     };
     let count = |id: FunctionId, (size, slide, start)| {
-        let mut node = generate(GeneratorKind::Explode, false, &[0, 1], 0, longs());
-        if let PhysNode::Generate { arg, .. } = &mut node {
-            *arg = windows(id, size, slide, start);
-        }
+        // As the analyzer plans it: a projection computes the array and the generator reads its column.
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id, size, slide, start),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
         // The window is the last column.
-        let above = rows.above(&node).unwrap();
+        let above = rows.above(&array, None).unwrap();
+        let above = above.above(&explode, None).unwrap();
         let by_window = by(vec![2], vec![call(AggregateFunction::Sum, 1)]);
         let hashes = above.aggregate(&by_window).unwrap().0;
         (hashes.lineage, hashes.detail)
@@ -343,6 +347,110 @@ fn tumbling_windows_of_another_size_keep_the_hashes() {
     };
     assert_ne!(user(10).0, tumbling.0, "a user's function");
     assert_ne!(user(10).0, user(20).0, "whose arguments all count");
+}
+
+/// `name(args)`, a function of the registry.
+fn registry(name: &str, args: Vec<Arc<Expr>>) -> Expr {
+    Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id: FunctionId::Registry {
+                name: name.to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args,
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Long,
+            nullable: true,
+            deterministic: true,
+        },
+    )))
+}
+
+/// `e` as the column `id`.
+fn computed(e: Expr, id: u64) -> ProjectItemPlan {
+    let output = BoundColumn {
+        id: AttrId(id),
+        name: format!("c{id}"),
+        data_type: DataType::Long,
+        nullable: true,
+    };
+    ProjectItemPlan::Expr {
+        name: output.name.clone(),
+        expr: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
+            expr: Arc::new(e),
+            output,
+        }))),
+    }
+}
+
+/// How the planner writes the input of a session aggregate over the columns `t, k, v`: each row's window, a filter that
+/// drops the empty ones, the session steps as copies of the window's ends, and the window as a struct (column 0).
+/// `below` puts the filter under the first projection, as the optimizer may.
+fn own_windows(time: u64, gap: i64, below: bool) -> PhysNode {
+    let long = |v| Arc::new(Expr::new(ExprNode::Literal(Literal::Long(v))));
+    let text = |v: &str| Arc::new(Expr::new(ExprNode::Literal(Literal::String(v.into()))));
+    let col = |id| Arc::new(column(id));
+    let end = || registry("add_gap", vec![col(time), long(gap)]);
+    let mut input = leaf();
+    if below {
+        let kept = registry("ends_after", vec![Arc::new(end()), col(time)]);
+        input = filter(input, &[0, 1, 2], Arc::new(kept));
+    }
+    let own = vec![
+        at(0),
+        at(1),
+        at(2),
+        computed(column(time), 3),
+        computed(end(), 4),
+    ];
+    input = project(input, &[0, 1, 2], own);
+    if !below {
+        let kept = registry("ends_after", vec![col(4), col(3)]);
+        input = filter(input, &[0, 1, 2, 3, 4], Arc::new(kept));
+    }
+    let mut steps: Vec<_> = (0..5).map(at).collect();
+    steps.extend([computed(column(3), 5), computed(column(4), 6)]);
+    input = project(input, &[0, 1, 2, 3, 4], steps);
+    let window = registry(
+        "named_struct",
+        vec![text("start"), col(5), text("end"), col(6)],
+    );
+    project(
+        input,
+        &[0, 1, 2, 3, 4, 5, 6],
+        vec![computed(window, 7), at(1), at(2)],
+    )
+}
+
+/// Spark goes on from the sessions of another gap (golden `restart_session_gap_5s_to_10s`).
+#[test]
+fn sessions_of_another_gap_keep_the_hashes() {
+    let rows = source(&["t", "k", "v"], true);
+    let of = |input: &PhysNode, session: Option<usize>, keys: &[usize]| {
+        let above = rows.above(input, session).unwrap();
+        let sum = by(keys.to_vec(), vec![call(AggregateFunction::Sum, 2)]);
+        let hashes = above.aggregate(&sum).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    for below in [false, true] {
+        let five = of(&own_windows(0, 5, below), Some(0), &[0, 1]);
+        let ten = of(&own_windows(0, 10, below), Some(0), &[0, 1]);
+        assert_eq!(five, ten, "another gap, filter below: {below}");
+        let other = of(&own_windows(2, 5, below), Some(0), &[0, 1]);
+        assert_ne!(five.0, other.0, "another time, filter below: {below}");
+        let keyed = of(&own_windows(0, 5, below), Some(0), &[0, 2]);
+        assert_ne!(five.0, keyed.0, "another key, filter below: {below}");
+        let filtered = filter(own_windows(0, 5, below), &[7, 1, 2], greater(1, 3));
+        let filtered = of(&filtered, Some(0), &[0, 1]);
+        assert_ne!(five.0, filtered.0, "a filter, filter below: {below}");
+
+        // Without a session aggregate above, nothing says that the end is one.
+        let plain = |gap| of(&own_windows(0, gap, below), None, &[0, 1]).0;
+        assert_ne!(plain(5), plain(10), "filter below: {below}");
+    }
 }
 
 /// A deduplication of columns 0.. by `keys`, `time` its event time column.

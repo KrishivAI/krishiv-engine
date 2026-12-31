@@ -8,6 +8,7 @@
 //! [`LINEAGE_VERSION`](crate::plan_check::LINEAGE_VERSION). `definition/tests.rs` pins values.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use arrow_schema::Schema;
 use krishiv_common::error::{InternalError, KrishivError};
@@ -15,8 +16,8 @@ use krishiv_exec::physical::{
     AggregatePlan, PhysNode, ProjectItemPlan, StreamDedupKind, StreamDedupPlan,
 };
 use krishiv_plan::{
-    AttrId, DefinitionHasher, Expr, ExprNode, FunctionId, GeneratorKind, Literal, ResolvedExpr,
-    generator_arg,
+    AttrId, BoundColumn, DefinitionHasher, Expr, ExprNode, FunctionId, GeneratorKind, Literal,
+    ResolvedExpr, generator_arg,
 };
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
@@ -52,8 +53,13 @@ impl Definition {
     }
 
     /// The rows after the filters, projections and generators from `top` down to the first other node, whose
-    /// rows `self` is.
-    pub(crate) fn above(&self, top: &PhysNode) -> Result<Self, KrishivError> {
+    /// rows `self` is. `session` is the column of the rows of `top` that holds each row's own session window, if one
+    /// does: how its end is computed is in no hash, see [`SessionEnd`].
+    pub(crate) fn above(
+        &self,
+        top: &PhysNode,
+        session: Option<usize>,
+    ) -> Result<Self, KrishivError> {
         let mut nodes = Vec::new();
         let mut node = top;
         while let PhysNode::Filter { input, .. }
@@ -63,24 +69,28 @@ impl Definition {
             nodes.push(node);
             node = input;
         }
+        let end = session.and_then(|column| SessionEnd::of(&nodes, column));
+        let hash = |e: &Expr, columns| match &end {
+            Some(end) => end.expr_hash(e, columns),
+            None => expr_hash(e, &columns),
+        };
         let mut below = self.clone();
         for node in nodes.into_iter().rev() {
             match node {
                 PhysNode::Filter {
                     layout, predicate, ..
                 } => {
-                    let kept = expr_hash(predicate, &below.by_id(layout)?)?;
+                    let kept = hash(predicate, below.by_id(layout)?)?;
                     below.rows = DefinitionHasher::new("filter")
                         .hash(below.rows)
                         .hash(kept)
                         .finish();
                 }
                 PhysNode::Project { layout, items, .. } => {
-                    let by_id = below.by_id(layout)?;
                     below.columns = (items.iter())
                         .map(|item| match item {
                             ProjectItemPlan::Column { index, .. } => below.column(*index),
-                            ProjectItemPlan::Expr { expr, .. } => expr_hash(expr, &by_id),
+                            ProjectItemPlan::Expr { expr, .. } => hash(expr, below.by_id(layout)?),
                             ProjectItemPlan::NullOf { index, .. } => {
                                 Ok(DefinitionHasher::new("null-of")
                                     .hash(below.column(*index)?)
@@ -273,12 +283,93 @@ fn generated_columns(kind: GeneratorKind, arg: &Expr) -> Option<usize> {
     }
 }
 
-/// The time column of `e` when it makes the tumbling windows of one.
-fn tumbling_time(mut e: &Expr) -> Option<&Expr> {
+/// How the rows of a session aggregate compute the end of their own window, `time + gap`.
+///
+/// A query may start on its old state with another gap (golden `restart_session_gap_5s_to_10s`): a stored session
+/// holds its own end. So the end counts as "an end", wherever the window and the filter that drops empty windows
+/// compute it. The time, the other keys and the other filters count as ever.
+struct SessionEnd(Expr);
+
+impl SessionEnd {
+    /// The column that stands for the end in an expression. The analyzer numbers attributes from 0 up.
+    const ID: AttrId = AttrId(u64::MAX);
+
+    /// Follows the window in `column` of the first of `nodes` down to the expression of its end. `None` when the
+    /// window is not made there; its hash then holds the gap, which refuses more than it must.
+    fn of(nodes: &[&PhysNode], mut column: usize) -> Option<Self> {
+        let mut in_window = false;
+        for node in nodes {
+            let PhysNode::Project { layout, items, .. } = node else {
+                if matches!(node, PhysNode::Filter { .. }) {
+                    continue;
+                }
+                return None;
+            };
+            let mut e = match items.get(column)? {
+                ProjectItemPlan::Column { index, .. } => {
+                    column = *index;
+                    continue;
+                }
+                ProjectItemPlan::Expr { expr, .. } => unaliased(expr),
+                ProjectItemPlan::NullOf { .. } => return None,
+            };
+            if !in_window {
+                let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+                    return None;
+                };
+                let [_, _, _, end] = f.args.as_slice() else {
+                    return None;
+                };
+                if f.id.name() != "named_struct" {
+                    return None;
+                }
+                in_window = true;
+                e = unaliased(end);
+            }
+            let ExprNode::Resolved(ResolvedExpr::Column(c)) = &e.node else {
+                return Some(Self(e.clone()));
+            };
+            column = layout.iter().position(|id| *id == c.id)?;
+        }
+        None
+    }
+
+    /// [`expr_hash`] with the end's expression as one column.
+    fn expr_hash(
+        &self,
+        e: &Expr,
+        mut columns: HashMap<AttrId, u128>,
+    ) -> Result<u128, KrishivError> {
+        columns.insert(Self::ID, DefinitionHasher::new("session-end").finish());
+        let e = Arc::new(e.clone()).transform_up(&mut |e: Arc<Expr>| {
+            Ok::<_, KrishivError>(if *e == self.0 {
+                Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+                    BoundColumn {
+                        id: Self::ID,
+                        name: String::new(),
+                        data_type: DataType::Timestamp,
+                        nullable: true,
+                    },
+                ))))
+            } else {
+                e
+            })
+        })?;
+        expr_hash(&e, &columns)
+    }
+}
+
+/// `e` without the names around it.
+fn unaliased(mut e: &Expr) -> &Expr {
     while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &e.node {
         e = expr;
     }
-    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+    e
+}
+
+/// The time column of `e` when it makes the tumbling windows of one.
+fn tumbling_time(e: &Expr) -> Option<&Expr> {
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &unaliased(e).node else {
         return None;
     };
     let [time, window, slide, _start] = f.args.as_slice() else {
@@ -304,7 +395,9 @@ fn tumbling_time(mut e: &Expr) -> Option<&Expr> {
 fn expr_hash(e: &Expr, columns: &HashMap<AttrId, u128>) -> Result<u128, KrishivError> {
     if let Some(time) = tumbling_time(e) {
         let time = expr_hash(time, columns)?;
-        return Ok(DefinitionHasher::new("tumbling-windows").hash(time).finish());
+        return Ok(DefinitionHasher::new("tumbling-windows")
+            .hash(time)
+            .finish());
     }
     DefinitionHasher::expr(e, columns)
         .ok_or_else(|| internal("an expression over a column its input lacks"))

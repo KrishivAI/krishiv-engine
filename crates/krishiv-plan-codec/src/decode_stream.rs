@@ -12,7 +12,7 @@ use krishiv_exec::physical::{
     StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamSessionPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
@@ -21,7 +21,7 @@ use krishiv_types::stream::WatermarkId;
 use crate::arrow::schema_from;
 use crate::decode::{
     Decoder, aggregate, bound_column, enum_map, read_source, required, sort_keys, spark_type,
-    usizes,
+    usize_of, usizes,
 };
 use crate::decode_join::join_type;
 use crate::decode_window::{rank_like, window_function};
@@ -221,6 +221,27 @@ impl Decoder {
         match plan.fault() {
             Some(fault) => Err(corrupt(fault.to_owned())),
             None => Ok(plan),
+        }
+    }
+
+    /// An aggregate by session window.
+    pub(crate) fn stream_session(&mut self, a: &pb::StreamSessionNode) -> Result<PhysNode> {
+        let operator_id = operator_id(a.operator_id)?;
+        let node = required(&a.aggregate, "a session aggregate's aggregate")?;
+        let aggregate = aggregate(node)?;
+        if let Some(setting) = batch_only_setting(&aggregate) {
+            return Err(corrupt(format!("a stream aggregate with {setting}")));
+        }
+        let plan = StreamSessionPlan {
+            input: self.boxed(node.input)?,
+            operator_id,
+            aggregate,
+            session: usize_of(a.session)?,
+            watermark: a.watermark,
+        };
+        match plan.fault() {
+            Some(fault) => Err(corrupt(fault.to_owned())),
+            None => Ok(PhysNode::StreamSessionAggregate(plan)),
         }
     }
 

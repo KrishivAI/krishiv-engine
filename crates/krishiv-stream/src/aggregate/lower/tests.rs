@@ -3,9 +3,7 @@
 
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_exec::aggregate::AggregateExpr;
-use krishiv_exec::physical::{
-    AggregatePlan, OperatorId, PhysNode, RangeNode, StreamDedupTime,
-};
+use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode, StreamDedupTime};
 use krishiv_state::MemoryBackend;
 
 use super::*;

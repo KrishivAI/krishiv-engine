@@ -169,6 +169,11 @@ impl Planner<'_> {
         {
             return Ok(answered);
         }
+        // A session window of a stream: the operator merges the rows' own windows.
+        let session = self.own_windows(input)?;
+        let input = session.as_ref().map_or(input, |s| &s.input);
+        self.made
+            .extend(session.as_ref().map(|s| Arc::clone(&s.input)));
         if let Grouping::GroupBy(keys) = grouping {
             self.request_moves(node, input, aggregates, true, keys.clone());
         }
@@ -188,6 +193,7 @@ impl Planner<'_> {
             &aggregates,
             unsorted,
             Some((node, input)),
+            session.as_ref(),
         )
     }
 

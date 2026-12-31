@@ -264,7 +264,8 @@ impl Run {
             kind,
         };
         let mut batches = Vec::new();
-        let mut updated = 0;
+        // One step may both emit and clear: count before it, and after it for the group that a barrier seeds.
+        let mut updated = self.task().touched.len();
         loop {
             let step = self.emit(EmitTrigger::Barrier(frame)).await;
             updated = updated.max(self.task().touched.len());
