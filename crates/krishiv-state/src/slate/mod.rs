@@ -7,9 +7,12 @@
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
 //!   files). Reads go through the SlateDB snapshot taken at the last `commit_epoch`, so flushed writes stay
 //!   invisible until their epoch commits. The newest [`READ_EPOCHS`] committed epochs stay readable.
-//! - `commit_epoch` writes what is left, flushes the memtable and creates a SlateDB checkpoint named `e<epoch>`
-//!   with `CheckpointScope::All` (which waits for the memtable to reach L0) and no expiry; it resolves once the
-//!   checkpoint is stored, so every object the snapshot names is durable (S0 §5.1).
+//! - `commit_epoch` writes what is left and creates a SlateDB checkpoint named `e<epoch>` with
+//!   `CheckpointScope::All` and no expiry. That scope flushes the memtable to L0 itself, and one manifest write stores
+//!   the new L0 files and the checkpoint. The commit resolves once that manifest is stored, so every object the
+//!   snapshot names is durable (S0 §5.1).
+//! - `release` deletes checkpoints in a background task, so an epoch does not wait for those manifest writes. A
+//!   writer that finds another manifest than it read merges and tries again, so a commit and a release can overlap.
 //! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
 //! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
 //!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
@@ -56,6 +59,7 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 use object_store::ObjectStore;
 use object_store::path::Path;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
@@ -442,10 +446,11 @@ impl SlateDbBackend {
                 .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
             snapshots.push_back((epoch, snap));
         }
-        let admin = self.admin(self.full(&rel));
+        let admin = Arc::new(self.admin(self.full(&rel)));
         let mut handle = SlateDbHandle {
             db,
             admin,
+            releasing: None,
             rel,
             ns: ns.clone(),
             groups,
@@ -741,7 +746,10 @@ struct SlateDbHandle {
     /// This instance's own checkpoints not yet released, oldest first.
     checkpoints: VecDeque<(EpochId, Uuid)>,
     /// Deletes released checkpoints.
-    admin: Admin,
+    admin: Arc<Admin>,
+    /// The deletion of released checkpoints that was started last. It returns how many of the oldest
+    /// [`Self::checkpoints`] it deleted; they stay listed until the next release reads that.
+    releasing: Option<JoinHandle<usize>>,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
     /// The ancestry depth at open (one more than the source's; 0 for a new instance).
@@ -768,6 +776,9 @@ impl fmt::Debug for SlateDbHandle {
 
 impl Drop for SlateDbHandle {
     fn drop(&mut self) {
+        if let Some(releasing) = self.releasing.take() {
+            releasing.abort();
+        }
         // Stops the instance's background tasks. Nothing uncommitted needs saving: a later open restores a
         // checkpoint into a new instance.
         if self.closed {
@@ -899,8 +910,6 @@ impl SlateDbHandle {
             return Ok(last);
         }
         let committed = async {
-            flush_memtable(&self.db).await?;
-            self.unflushed.rows = 0;
             // The checkpoint's manifest lies between these two reads of the live one; a compaction
             // picked up in between could drop the last ancestor file from the second. The larger
             // depth is the safe side for `maxAncestors` (design D3).
@@ -916,6 +925,8 @@ impl SlateDbHandle {
                     },
                 )
                 .await?;
+            // `CheckpointScope::All` flushed the memtable. A flush of our own first would write the manifest twice.
+            self.unflushed.rows = 0;
             let depth = depth_before.max(self.depth_now());
             Ok::<_, ::slatedb::Error>((ck, self.db.snapshot()?, depth))
         }
@@ -1048,23 +1059,48 @@ impl StateHandle for SlateDbHandle {
 
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
         async move {
-            // The checkpoint of `through + 1` names the newest one at or before it.
-            let kept = EpochId(through.0.saturating_add(1));
-            while let Some(&(_, id)) = self.checkpoints.front()
-                && self.checkpoints.get(1).is_some_and(|(e, _)| *e <= kept)
-            {
-                // A checkpoint already gone is a success. After a failure the rest waits for the next call.
-                if self.admin.delete_checkpoint(id).await.is_err() {
+            if let Some(releasing) = self.releasing.take() {
+                if !releasing.is_finished() {
+                    // One at a time: the next call takes up what is due by then.
+                    self.releasing = Some(releasing);
                     return;
                 }
-                self.checkpoints.pop_front();
+                // A task that panicked counts as none deleted. Deleting a checkpoint already gone is a success.
+                let deleted = releasing.await.unwrap_or(0);
+                self.checkpoints
+                    .drain(..deleted.min(self.checkpoints.len()));
             }
+            // The checkpoint of `through + 1` names the newest one at or before it, so that one stays.
+            let named = through.0.saturating_add(1);
+            let past = self.checkpoints.iter().take_while(|(e, _)| e.0 <= named);
+            let due = past.count().saturating_sub(1);
+            let due: Vec<Uuid> = self.checkpoints.iter().take(due).map(|c| c.1).collect();
+            if due.is_empty() {
+                return;
+            }
+            let admin = Arc::clone(&self.admin);
+            self.releasing = Some(tokio::spawn(async move {
+                let mut deleted = 0;
+                for id in due {
+                    // After a failure the rest waits for the next call.
+                    if admin.delete_checkpoint(id).await.is_err() {
+                        break;
+                    }
+                    deleted += 1;
+                }
+                deleted
+            }));
         }
         .boxed()
     }
 
     fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
+            // Not waited for to the end: with the store down it would try for ever. The sweep removes the rest.
+            if let Some(releasing) = self.releasing.take() {
+                releasing.abort();
+                drop(releasing.await);
+            }
             let db = self.db.clone();
             // An error leaves nothing to undo: a later open never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.

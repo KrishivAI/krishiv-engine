@@ -481,16 +481,19 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
     );
 }
 
-/// An object store whose writes wait while `held` is set. It counts its reads, and each takes `latency`.
+/// An object store whose writes wait while `held` is set. It notes what is read, and each read takes `latency`.
 #[derive(Debug)]
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
     latency: std::time::Duration,
-    reads: AtomicUsize,
     reading: AtomicUsize,
     /// The most reads there were at once.
     most: AtomicUsize,
+    /// Manifests written.
+    manifests: AtomicUsize,
+    /// What was read, in order.
+    paths: std::sync::Mutex<Vec<Path>>,
 }
 
 impl fmt::Display for HoldStore {
@@ -505,10 +508,16 @@ impl HoldStore {
             inner: InMemory::new(),
             held: tokio::sync::watch::channel(false).0,
             latency,
-            reads: AtomicUsize::new(0),
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
+            manifests: AtomicUsize::new(0),
+            paths: std::sync::Mutex::default(),
         }
+    }
+
+    /// What was read since the last call.
+    fn take_paths(&self) -> Vec<Path> {
+        std::mem::take(&mut *self.paths.lock().unwrap_or_else(|e| panic!("{e}")))
     }
 
     async fn wait(&self) {
@@ -526,7 +535,11 @@ impl ObjectStore for HoldStore {
         opts: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
         self.wait().await;
-        self.inner.put_opts(location, payload, opts).await
+        let put = self.inner.put_opts(location, payload, opts).await;
+        if put.is_ok() && location.as_ref().contains("/manifest/") {
+            self.manifests.fetch_add(1, Ordering::SeqCst);
+        }
+        put
     }
 
     async fn put_multipart_opts(
@@ -543,7 +556,10 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.paths
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .push(location.clone());
         let reading = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(reading, Ordering::SeqCst);
         if !self.latency.is_zero() {
@@ -997,9 +1013,11 @@ async fn grouped_delete_ranges_keep_their_place_among_puts() {
     assert_eq!(keys, vec![key(3, "new")]);
 }
 
-/// No compactor and no poll of the manifest, so that only the test's own reads reach the store.
+/// No compactor, no garbage collector (its first pass starts at the open and reads manifests) and no poll of the
+/// manifest, so that only the test's own reads reach the store.
 fn no_background_reads(s: &mut Settings) {
     s.compactor_options = None;
+    s.garbage_collector_options = None;
     s.manifest_poll_interval = std::time::Duration::from_secs(3_600);
 }
 
@@ -1047,14 +1065,18 @@ async fn count(h: &dyn StateHandle, at: EpochId) -> usize {
 async fn a_repeated_scan_reads_the_block_cache() {
     let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let h = cold(&store).await;
-    let mut reads = Vec::new();
-    for _ in 0..2 {
-        let before = store.reads.load(Ordering::SeqCst);
-        assert_eq!(count(&*h, EpochId(1)).await, 320);
-        reads.push(store.reads.load(Ordering::SeqCst) - before);
-    }
-    assert!(reads[0] > 0, "the first scan finds an empty cache");
-    assert_eq!(reads[1], 0, "the second scan finds every block");
+    store.take_paths();
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert!(
+        !store.take_paths().is_empty(),
+        "the first scan finds an empty cache"
+    );
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert_eq!(
+        store.take_paths(),
+        Vec::<Path>::new(),
+        "the second scan finds every block"
+    );
     h.close().await;
 }
 
@@ -1067,7 +1089,7 @@ fn roomy() -> Arc<StateCache> {
 async fn the_cache_counts_hits_and_misses() {
     let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let mut writer = over_store(&store)
-        .open(&ns(), 1, 0..64, &[])
+        .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     writer.put(key(1, "a"), Bytes::from_static(b"v"));
@@ -1079,7 +1101,7 @@ async fn the_cache_counts_hits_and_misses() {
 
     let reader = over_store(&store).with_cache(roomy());
     let h = reader
-        .open(&ns(), 1, 0..64, &[snapshot])
+        .open(&ns(), 1, 0..64, &slots(), Restore::for_tests(&[snapshot]))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(count(&*h, EpochId(1)).await, 1);
@@ -1100,7 +1122,7 @@ async fn backends_that_share_a_cache_read_their_own_blocks() {
     for value in ["one", "two"] {
         let b = backend().with_cache(Arc::clone(&cache));
         let mut h = b
-            .open(&ns(), 1, 0..64, &[])
+            .open(&ns(), 1, 0..64, &slots(), None)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         h.put(key(1, "a"), Bytes::from(value));
@@ -1142,6 +1164,96 @@ async fn consecutive_range_deletes_scan_together() {
     assert!(most > DELETE_SCAN_CONCURRENCY / 2, "{most} reads at once");
     assert_eq!(count(&*h, EpochId(2)).await, 0);
     h.close().await;
+}
+
+/// The checkpoint flushes the memtable itself, so its manifest is the only one an epoch writes. An
+/// epoch without rows writes none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_writes_one_manifest() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let mut h = over_store(&store)
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for epoch in 1..=6 {
+        if epoch % 3 != 0 {
+            h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
+        }
+        let before = store.manifests.load(Ordering::SeqCst);
+        h.commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let written = store.manifests.load(Ordering::SeqCst) - before;
+        assert_eq!(written, usize::from(epoch % 3 != 0), "epoch {epoch}");
+    }
+    assert_eq!(rows(&*h, EpochId(6)).await.len(), 4);
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_does_not_wait_for_the_store() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let mut h = over_store(&store)
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for epoch in 1..=3 {
+        h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
+        h.commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    store.held.send_replace(true);
+    // Also while the first one still runs.
+    for through in 1..=2 {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            h.release(EpochId(through)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the release waits for the store"));
+    }
+    store.held.send_replace(false);
+    h.close().await;
+}
+
+/// Commits and releases write the same manifest. Neither may lose the other's change: every kept epoch must restore.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_commits_and_releases_keep_every_retained_epoch() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::from_millis(3)));
+    let mut h = over_store(&store)
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut kept = VecDeque::new();
+    for epoch in 1..=30 {
+        h.put(key(1, &format!("{epoch:02}")), Bytes::from_static(b"v"));
+        let snapshot = h
+            .commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        kept.push_back((epoch, snapshot));
+        if kept.len() > 3 {
+            kept.pop_front();
+            h.release(EpochId(epoch - 3)).await;
+        }
+    }
+    h.close().await;
+    for (generation, (epoch, snapshot)) in (2..).zip(kept) {
+        let r = over_store(&store)
+            .open(
+                &ns(),
+                generation,
+                0..64,
+                &slots(),
+                Restore::for_tests(&[snapshot]),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("epoch {epoch}: {e}"));
+        let found = rows(&*r, EpochId(epoch)).await.len();
+        assert_eq!(u64::try_from(found).ok(), Some(epoch));
+        r.close().await;
+    }
 }
 
 /// SlateDB's own limit of 8 files in L0 would hold the ninth commit until a compaction ends.

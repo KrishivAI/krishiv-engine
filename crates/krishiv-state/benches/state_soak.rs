@@ -617,6 +617,7 @@ async fn query(
             instances.push(inst);
         }
         if epoch > KEEP {
+            // Part of the epoch's work, as in `krishiv_stream`'s commit: its wait counts in `wall_us`.
             let through = EpochId(epoch - KEEP);
             join_all(instances.iter_mut().map(|i| i.handle.release(through))).await;
         }
@@ -831,8 +832,7 @@ fn summary(
     }
     s.push_str(
         "\n`write amp`: bytes put under `compacted/` (memtable flushes and compaction share it) over the key and value \
-         bytes written. An hour whose `other CPU` is \
-         above 25% cannot fail the run: re-run it on a quiet box.\n",
+         bytes written. An hour whose `other CPU` is above 25% cannot fail the run: re-run it on a quiet box.\n",
     );
     s
 }

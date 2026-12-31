@@ -23,7 +23,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   idle range is older), checked by `snapshot::check_sources`;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
-  `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
+  `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, in the background for
+  SlateDB, never fails) (S0 §4).
   Idle epochs: a `commit_epoch` with no write since the last one stores nothing and returns the last snapshot this handle
   stored, under that snapshot's own epoch; the first commit after an open always stores one. A put or delete is a write, a
   `delete_range` that found no key is not. So `release(through)` keeps the newest snapshot at or below `through + 1`: a
@@ -57,7 +58,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   row per 256 bytes of it (32 Ki rows by default; a tombstone takes far more in the memtable than its encoded bytes),
   L0 files 4 MiB; its compactions write files of 8 MiB (one `put` each; an open one
   holds its key hashes and index in memory), read ahead at most 32 MiB and, through
-  `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, memtable flush,
+  `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, then one
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
   per key group; consecutive ones are scanned 16 at a time, and no put or delete passes them. Scans fill the block
   cache. Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
