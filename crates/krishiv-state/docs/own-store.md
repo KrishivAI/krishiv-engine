@@ -1,7 +1,9 @@
 # A shared state store for krishiv-state (design)
 
 Status: design, no code yet. It proposes a second durable `StateBackend` beside SlateDB, called `native` below, so
-that both can be measured on the same work. Sizes are in lane-days: one person or agent, tests and review included.
+that both can be measured on the same work. Both are built behind a setting and pass the same tests. The better one becomes
+the default. The other stays for one release as a fallback for new queries and is then removed (section 10). Sizes are
+in lane-days: one person or agent, tests and review included.
 
 ## 1. Summary
 
@@ -304,7 +306,7 @@ Snapshots of different epochs are allowed, because their key groups do not overl
 - A restart takes the store from the checkpoint. If the setting is not given, a new default in a later release therefore
   changes nothing for a running query. If it is given and differs, the start is refused before anything is opened or
   written: `KRISHIV_STATE_STORE_MISMATCH`, with both names, the checkpoint and the two ways out (remove the setting, or
-  convert). A build without the store refuses too, as it does today.
+  start again with a new checkpoint location). A build without the store refuses too, as it does today.
 - Before the first checkpoint there is no state, so the setting still decides.
 - The choice is made in one place (`QueryState::choose`), and operators do not know which store they use.
 
@@ -313,26 +315,57 @@ Snapshots of different epochs are allowed, because their key groups do not overl
 Files do not: neither store reads the other's. Opening a SlateDB checkpoint with `native`, or the reverse, is the refusal
 above. Nothing is converted silently.
 
-**Converting a stopped query is feasible.** Both stores hold the same keys and values, so a tool needs only the trait: open
-the last checkpoint with the old store, scan each operator and key-group range, `put` into the new store, `seal`, and write a
-checkpoint with the same source positions, sink marks and epoch **into a new root**. The old root stays untouched as the way
-back. It must take over the query's id and next generation, and compare row counts and a checksum over all rows at the
-end. Size: 3 lane-days, half of it tests. The run time grows with the state; it is one full scan and one full write, and
-must be measured. Converting a running query is not planned.
+**Converting a stopped query** is feasible but not part of this work. Both stores hold the same keys and values, so a tool
+needs only the trait: open the last checkpoint with the old store, scan each operator and key-group range, `put` into the new
+store, `seal`, and write a checkpoint with the same source positions, sink marks and epoch into a **new root**. The old root
+stays untouched as the way back. The tool must take over the query's id and next generation, and compare row counts and a
+checksum over all rows at the end. Cost: 3 lane-days, half of it tests. Its run time is one full scan and one full write.
 
-### 10.3 What it costs to support both for users
+### 10.3 Life of the store that is not chosen
 
-| Item | Once | Each release |
+"Release 1" is the first release with both stores, "release 2" the next minor release.
+
+| | New query, no setting | New query, setting names the other store | Restart of a query on the other store |
+|---|---|---|---|
+| Release 1 | default store | works, with a warning that release 2 removes it | works, same warning |
+| Release 2 | default store | refused: `KRISHIV_STATE_STORE_REMOVED` | refused with the same error before anything is written |
+
+The error names the store, the checkpoint, and the ways on: finish the query on release 1, or start it again with a new
+checkpoint location and read the sources again.
+
+**This is an exception to ADR 0026.** Release N must read what N−1 wrote, and release 2 will not read the removed store.
+The exception has to be recorded in an ADR and in the notes of release 1, so that nobody chooses the fallback without knowing. If
+queries on the fallback must survive the upgrade, the converter is needed, and it has to ship in release 1, because release 2
+can no longer read the old files.
+
+**Built so that it can be removed.** These rules hold from the first line of code:
+
+- Everything of one store is in its own directory (`src/slate/`, `src/native/`) behind its own build feature. They share only
+  the trait, the key helpers and the cache setting.
+- Outside the crate, one place names the stores: `QueryState::choose`. No operator, no coordinator code and no shared
+  test asks which store it runs on. A test builds and runs the crate with each feature alone.
+- Tests take the store as a parameter. Tests of one store only are in its directory.
+- Settings of one store carry its name (`krishiv.state.native.*`).
+
+**Removing it** then means: delete the directory, its tests, benches and fixtures, the build feature and (for SlateDB) two
+dependencies; reduce `choose` to one case; keep the old name in a list of removed stores for the error, for ever, so that it is
+never used again; keep `krishiv.state.store` as a known setting for one more release; update the documentation. A last test opens a
+release 1 checkpoint of the removed store and expects the error. Size: 1½ lane-days for either store. If SlateDB goes, one
+more half day moves its three settings to the names that remain. If `native` goes, `seal` can stay or go; it does nothing for SlateDB.
+
+### 10.4 What it costs to support both
+
+| Item | Once | While both exist, each release |
 |---|---|---|
-| Setting, refusal, docs | 1 day (needed for the comparison anyway, except the docs) | – |
-| Test runs: every item of section 13 twice | 1 day | about 1 lane-day plus twice the machine time for soaks and recovery |
-| Upgrade fixtures | ½ day | one fixture per store. A change of the key or value layout is made once in the operators but tested on both |
+| Setting, refusal, warning, docs | 1 day | – |
+| Test runs: section 13 for both | 1 day | about 1 lane-day plus twice the machine time for soaks and recovery |
+| Upgrade fixtures | ½ day | one per store. A change of the key or value layout is made once in the operators but tested on both |
 | Format changes | – | two version counters. SlateDB's format changes when its version does, and we do not control that |
 | Bugs, tuning, metrics, support | – | two sets of settings and failure patterns; about 1 to 2 lane-days |
-| Converter | 3 days | ½ day |
+| Removal | 1½ to 2 days | – |
 
-So about 5 days once and 3 to 4 a release. **Recommendation:** keep the choice in the code, because the refusal is needed
-in any case, but support one store for users. Support both only if each clearly wins a different kind of query.
+So about 4½ days once and 2 to 3 for the one release. Fixes for the fallback in that release are limited to wrong
+results, lost state and crashes.
 
 ## 11. How others do it
 
@@ -379,7 +412,11 @@ fragment), the signatures below, and a simple in-memory version of each, so that
 A leaves out: manifest changes, small epochs inside the manifest, waiting for windowed files, pool pressure, several
 workers, and the upgrade fixture. Where A meets such a case it refuses with an error.
 
-### 12.2 Step B: up to a release, only if `native` wins
+### 12.2 Step B: up to a release
+
+`native` ships in release 1 as the default or as the fallback. So its format must be final and its tests complete in both
+cases, and most of step B does not depend on the comparison. Only B2 to B4 can be cut to their limits and refusals if it is the
+fallback; that saves about 4 days.
 
 | # | Part | Size | Depends on |
 |---|---|---|---|
@@ -390,18 +427,19 @@ workers, and the upgrade fixture. Where A meets such a case it refuses with an e
 | B5 | Memory: reservations, shrinking, spill under pressure | 2 | A |
 | B6 | Rescale and restart through real queries, several manifests, several epochs | 2 | A |
 | B7 | Faults: disk full, slow and failing store, real S3-compatible store | 2 | A |
-| B8 | Setting, refusal, metrics, `verify` depths, documentation, build features | 1 | – |
-| B9 | The full test scope of section 13 and its fixes | 4 | all |
-| **Total** | | **20** | |
+| B8 | Setting, refusal, removal warning, metrics, `verify` depths, documentation, build features | 1 | – |
+| B9 | The full test scope of section 13 for **both** stores, and fixes | 5 | all |
+| **Total** | | **21** | |
 
 **In parallel:** three groups touch different files: B2 + B3 (`merge`, `read`, `cache`), B1 + B4 + B6 (`manifest`, `version`,
 `open`), and B5 + B7 + B8 (`buffer`, tests, `krishiv-stream`). Three lanes finish B1 to B8 in about 6 days. A fourth lane
 could take B7 alone, which saves perhaps one day. More lanes would meet in the same files. B9 needs a quiet machine and
-does not get shorter with more lanes. Not in this list: compaction on other workers, and the converter (3 days).
+does not get shorter with more lanes. Not in this list: compaction on other workers, the converter (3 days), and the removal
+(1½ to 2 days, in release 2).
 
-## 13. Tests that the winner must pass
+## 13. Tests that both stores must pass
 
-The same list for both stores, on the build that is to be released. "Rows equal" means equal to the memory backend.
+The same list for the default and for the fallback, on the build that is to be released. "Rows equal" means equal to the memory backend.
 
 | # | Test | Pass |
 |---|---|---|
@@ -418,9 +456,14 @@ The same list for both stores, on the build that is to be released. "Rows equal"
 | T11 | A real S3-compatible store: T1, a short T4 and T5 | as above; exclusive create checked |
 | T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full | stays in the pool, no out-of-memory kill, refused at start if it cannot fit |
 | T13 | Damage: one changed byte in each kind of object, a missing object | named error, fall-back to the older checkpoint |
-| T14 | The other store's checkpoint | refusal of 10.1, nothing written |
+| T14 | The other store's checkpoint; a mix of both; a store the build does not have | refusal of 10.1, nothing written |
+
+T4 is the only item where the fallback may miss the limits: it then ships with its measured limit in the documentation. A store
+that fails T1 to T3, T5's rows or T13 does not ship, not even as a fallback.
 
 ## 14. The comparison, fixed before anything is measured
+
+It gives the numbers and a recommendation; the choice of the default is made from them.
 
 **Builds.** SlateDB with its three fixes (one manifest write a commit, release outside the epoch, cheaper window deletes) and
 `native` step A, both on the same main commit, each frozen by its commit id. T1 and T2 must be green on both. If a fix is not
@@ -451,10 +494,10 @@ p99.9, CPU, memory, bytes read and written, and files per lookup are reported bu
 3. It is not more than 1.5 times worse on any of the four.
 4. No wrong or missing row in any run.
 
-| Result | Decision |
+| Result | Recommendation |
 |---|---|
-| `native` wins | Step B starts, SlateDB stays as the fallback until B1 is done |
-| SlateDB keeps up and `native` does not win | SlateDB ships, `native` stops |
+| `native` wins | Recommend `native` as the default, SlateDB as the fallback |
+| SlateDB keeps up and `native` does not win | Recommend SlateDB as the default, `native` as the fallback |
 | SlateDB does not keep up, `native` keeps up but misses rule 2 or 3 | ADR 0019's rule says no. Reported as an open decision, because then no store meets both |
 | Neither keeps up | Neither is ready at a commit every second. Both are run once at the default interval of 10 s, and the decision is reported as open |
 
@@ -463,7 +506,7 @@ an epoch replace at least one file and one manifest per instance; commit time 2 
 for the store alone but under 2 times through a query; reads equal, or up to 1.5 times worse. So rule 2 is likely to follow
 from the sharing itself. The real risks are correctness, the time to prove it, and reads.
 
-**What would make us stop earlier:**
+**What would make us stop `native`** and ship SlateDB alone:
 
 - Day 4 of step A: 600 handles, commit plus seal without compaction. If p50 is over 300 ms with the delay model, the idea has
   failed.
@@ -474,7 +517,8 @@ from the sharing itself. The real risks are correctness, the time to prove it, a
 
 ## 15. Decisions to record
 
-If `native` wins, ADR 0019 needs an update, because this design departs from its text in four places: files may hold
+The choice of the default, the one-release fallback and the exception to ADR 0026 (10.3) need an ADR. ADR 0019 needs an update
+as soon as `native` ships in any role, because this design departs from its text in four places: files may hold
 several key groups and operators; several tasks share one writer and one manifest; blocks hold rows and not Arrow columns in
 version 1; and durability moves from `commit_epoch` to `seal`. ADR 0026's table gets the two new formats.
 
