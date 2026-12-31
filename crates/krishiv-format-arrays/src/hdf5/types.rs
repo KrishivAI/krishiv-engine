@@ -366,6 +366,15 @@ impl Packer {
         self.stored
     }
 
+    /// Bytes of one value, at most [`Self::stored`].
+    pub(super) fn packed(&self) -> usize {
+        match &self.kind {
+            Kind::Copy | Kind::Swap(_) => self.stored,
+            Kind::Each(element) => self.stored / element.stored.max(1) * element.packed(),
+            Kind::Fields(fields) => fields.iter().map(|(_, field)| field.packed()).sum(),
+        }
+    }
+
     /// Appends the values in `raw`, which holds whole stored elements.
     pub(super) fn pack(&self, raw: &[u8], out: &mut Vec<u8>) -> FormatResult<()> {
         if !raw.len().is_multiple_of(self.stored) {
@@ -474,6 +483,12 @@ mod tests {
             .unwrap();
         assert_eq!(out, [1, 2, 0, 3, 0, 4, 5, 0, 6, 0]);
         assert_eq!(stored_size(&dt, 0).unwrap(), 8);
+        assert_eq!(Packer::new(&dt).unwrap().packed(), 5);
+        let rows = Datatype::Array {
+            base: Box::new(dt),
+            dims: vec![3],
+        };
+        assert_eq!(Packer::new(&rows).unwrap().packed(), 15);
     }
 
     #[test]

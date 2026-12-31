@@ -155,6 +155,13 @@ def full_rows(path: Path) -> None:
         f.create_dataset("chunked", data=np.array([(b"r" * 16, b"t" * 16)] * 2, dtype=row), chunks=(1,))
 
 
+def padded_rows(path: Path) -> None:
+    """One 48-byte row that is 33 bytes with its offsets: a nested compound of mostly padding, and a full text."""
+    inner = np.dtype({"names": ["x"], "formats": ["u1"], "offsets": [0], "itemsize": 32})
+    with h5py.File(path, "w", libver="latest") as f:
+        f["one"] = np.array([((7,), b"t" * 16)], dtype=[("inner", inner), ("text", "S16")])
+
+
 def packed(dtype: np.dtype, values: np.ndarray) -> bytes:
     """`values` little-endian, fields back to back."""
     if dtype.subdtype:
@@ -215,6 +222,7 @@ def main() -> None:
     subprocess.run([sys.executable, Path(__file__).with_name("make_netcdf.py"), out / "netcdf.nc"], check=True)
     refused(out / "refused.h5")
     full_rows(out / "full_rows.h5")
+    padded_rows(out / "padded_rows.h5")
     good = ["earliest.h5", "latest.h5", "netcdf.nc"]
     text = json.dumps({name: expected(out / name) for name in good}, indent=0, sort_keys=True)
     (out / "expected.json").write_text(text + "\n")

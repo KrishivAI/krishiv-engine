@@ -22,17 +22,21 @@ enum Out {
         size: usize,
         bytes: Vec<u8>,
     },
-    /// Per element its start and length in `data`, or [`FILL`]. Only the
-    /// values are kept of a pasted part. No slots before the first part.
+    /// Per element where it is in `data`, [`FILL`] or [`EMPTY`]. Only the
+    /// values are kept of a pasted part, each behind its length. No slots
+    /// before the first part; [`ArrayBuilder::finish`] turns them into the
+    /// offsets of the array, so that there is one table and not two.
     Variable {
         count: usize,
-        slots: Vec<(usize, usize)>,
+        slots: Vec<usize>,
         data: Vec<u8>,
     },
 }
 
 /// The slot of an element that no part covers.
-const FILL: (usize, usize) = (usize::MAX, 0);
+const FILL: usize = usize::MAX;
+/// The slot of a value without bytes.
+const EMPTY: usize = usize::MAX - 1;
 
 impl ArrayBuilder {
     /// An array of `shape` full of `fill`, whose elements take `size` bytes
@@ -108,7 +112,9 @@ impl ArrayBuilder {
         if let Out::Variable { count, slots, .. } = &mut self.out
             && slots.is_empty()
         {
-            (slots.try_reserve_exact(*count)).map_err(|_| too_large_to_address())?;
+            // One more, for the end of the last value.
+            (slots.try_reserve_exact(count.saturating_add(1)))
+                .map_err(|_| too_large_to_address())?;
             slots.resize(*count, FILL);
         }
         // Whole runs along the last dimension.
@@ -140,7 +146,13 @@ impl ArrayBuilder {
                     let dst = slots.get_mut(to..to + run).ok_or_else(mismatch)?;
                     for (i, slot) in dst.iter_mut().enumerate() {
                         let value = part.value(from + i).ok_or_else(mismatch)?;
-                        *slot = (data.len(), value.len());
+                        if value.is_empty() {
+                            *slot = EMPTY;
+                            continue;
+                        }
+                        let len = u32::try_from(value.len()).map_err(|_| too_large_to_address())?;
+                        *slot = data.len();
+                        data.extend_from_slice(&len.to_le_bytes());
                         data.extend_from_slice(value);
                     }
                 }
@@ -158,25 +170,32 @@ impl ArrayBuilder {
     /// # Errors
     /// A value is out of range.
     pub fn finish(self) -> FormatResult<Elements> {
-        let (count, slots, data) = match self.out {
+        let (count, mut offsets, data) = match self.out {
             Out::Fixed { bytes, .. } => return Ok(Elements::Fixed(bytes)),
             Out::Variable { count, slots, data } => (count, slots, data),
         };
-        let mut offsets = Vec::new();
-        (offsets.try_reserve_exact(count.saturating_add(1))).map_err(|_| too_large_to_address())?;
-        let mut bytes = Vec::new();
-        offsets.push(0);
-        // Without slots every element is the fill value.
-        for slot in slots.into_iter().chain(std::iter::repeat(FILL)).take(count) {
-            let value = if slot == FILL {
-                self.fill.as_slice()
-            } else {
-                data.get(slot.0..slot.0 + slot.1)
-                    .ok_or_else(|| bad_chunk("a variable-length value is out of range"))?
-            };
-            bytes.extend_from_slice(value);
-            offsets.push(bytes.len());
+        if offsets.is_empty() {
+            // Without slots every element is the fill value.
+            (offsets.try_reserve_exact(count.saturating_add(1)))
+                .map_err(|_| too_large_to_address())?;
+            offsets.resize(count, FILL);
         }
+        let stored = |at: usize| {
+            let (len, rest) = data.get(at..)?.split_first_chunk::<4>()?;
+            rest.get(..usize::try_from(u32::from_le_bytes(*len)).ok()?)
+        };
+        let mut bytes = Vec::new();
+        for slot in &mut offsets {
+            let value = match *slot {
+                FILL => self.fill.as_slice(),
+                EMPTY => &[],
+                at => stored(at)
+                    .ok_or_else(|| bad_chunk("a variable-length value is out of range"))?,
+            };
+            *slot = bytes.len();
+            bytes.extend_from_slice(value);
+        }
+        offsets.push(bytes.len());
         Ok(Elements::Variable { offsets, bytes })
     }
 }
@@ -202,7 +221,7 @@ fn offset(shape: &[usize], index: impl Iterator<Item = usize>) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::ArrayBuilder;
+    use super::{ArrayBuilder, Out};
     use crate::elements::Elements;
 
     #[test]
@@ -240,6 +259,28 @@ mod tests {
         let mut b = ArrayBuilder::new(vec![], Some(2), vec![0, 0]).unwrap();
         b.paste(&[], &[], &Elements::Fixed(vec![7, 8])).unwrap();
         assert_eq!(b.finish().unwrap(), Elements::Fixed(vec![7, 8]));
+    }
+
+    /// The offsets are the only table: made with the first part, not again.
+    #[test]
+    fn one_table_holds_the_places_and_the_offsets() {
+        let mut b = ArrayBuilder::new(vec![6], None, b"-".to_vec()).unwrap();
+        let part = |offsets: [usize; 3], bytes: &[u8]| Elements::Variable {
+            offsets: offsets.to_vec(),
+            bytes: bytes.to_vec(),
+        };
+        b.paste(&[4], &[2], &part([0, 0, 3], b"xyz")).unwrap();
+        b.paste(&[0], &[2], &part([0, 2, 2], b"ab")).unwrap();
+        let Out::Variable { slots, .. } = &b.out else {
+            panic!("not variable");
+        };
+        let (table, room) = (slots.as_ptr(), slots.capacity());
+        let Elements::Variable { offsets, bytes } = b.finish().unwrap() else {
+            panic!("not variable");
+        };
+        assert_eq!((offsets.as_ptr(), offsets.capacity()), (table, room));
+        assert_eq!(offsets, [0, 2, 2, 3, 4, 4, 7]);
+        assert_eq!(bytes, b"ab--xyz");
     }
 
     #[test]

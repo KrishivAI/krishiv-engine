@@ -269,9 +269,9 @@ impl CodecChain {
             .map(|n| usize::try_from(*n).ok())
             .collect::<Option<_>>()
             .ok_or_else(too_large)?;
-        // A variable-length element takes at least its length prefix, and the
-        // fill value where it is missing.
-        let width = self.element.size().unwrap_or(self.fill.len().max(4));
+        // A variable-length element takes at least its offset, and the fill
+        // value where it is missing.
+        let width = (self.element.size()).unwrap_or(self.fill.len().max(size_of::<usize>()));
         let size = element_count(&shape)
             .and_then(|n| n.checked_mul(width))
             .filter(|n| *n <= limit)

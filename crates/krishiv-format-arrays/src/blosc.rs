@@ -55,6 +55,15 @@ fn corrupt() -> krishiv_io::FormatError {
 
 /// The bytes of the frame `src`, of which there may be at most `cap`.
 pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+    let mut out = Vec::new();
+    decode_to(src, cap, &mut out, &mut Vec::new())?;
+    Ok(out)
+}
+
+/// [`decode`] into `out`, with `scratch` for the shuffled bytes of a block.
+/// Both are empty at first and grow only with what was decompressed: the
+/// sizes that a frame claims are not reserved.
+fn decode_to(src: &[u8], cap: usize, out: &mut Vec<u8>, scratch: &mut Vec<u8>) -> FormatResult<()> {
     let (Some(&version), Some(&flags), Some(&type_size)) = (src.first(), src.get(2), src.get(3))
     else {
         return Err(corrupt());
@@ -82,11 +91,12 @@ pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
         return Err(too_large("blosc", cap));
     }
     if total == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
     if flags & STORED != 0 {
         let end = HEADER.checked_add(total).ok_or_else(corrupt)?;
-        return Ok(src.get(HEADER..end).ok_or_else(corrupt)?.to_vec());
+        out.extend_from_slice(src.get(HEADER..end).ok_or_else(corrupt)?);
+        return Ok(());
     }
     let inner = match flags >> 5 {
         0 => Inner::BloscLz,
@@ -133,27 +143,38 @@ pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
             }
         }
     }
-    let mut out = vec![0; total];
-    let mut scratch = Vec::new();
-    for (i, block) in out.chunks_mut(block_size).enumerate() {
+    for i in 0..blocks {
         let start = length_at(src, HEADER + 4 * i)?;
-        let streams = streams(block.len());
-        let elements = block.len() / type_size;
+        let len = (total - i * block_size).min(block_size);
+        let streams = streams(len);
+        let elements = len / type_size;
         let by_byte = flags & BYTE_SHUFFLE != 0 && type_size > 1;
         let by_bit = flags & BIT_SHUFFLE != 0 && elements > 0 && elements.is_multiple_of(8);
         if !by_byte && !by_bit {
-            read_streams(src, start, streams, inner, block)?;
+            read_streams(src, start, streams, inner, len, total, out)?;
             continue;
         }
-        scratch.resize(block.len(), 0);
-        read_streams(src, start, streams, inner, &mut scratch)?;
+        scratch.clear();
+        read_streams(src, start, streams, inner, len, len, scratch)?;
+        let at = out.len();
+        grow(out, len, total);
+        out.resize(at + len, 0);
+        let block = out.get_mut(at..).unwrap_or_default();
         if by_byte {
-            unshuffle(&scratch, type_size, block);
+            unshuffle(scratch, type_size, block);
         } else {
-            bit_unshuffle(&scratch, type_size, block);
+            bit_unshuffle(scratch, type_size, block);
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Makes room for `more` bytes in `out`, which will hold at most `most`.
+fn grow(out: &mut Vec<u8>, more: usize, most: usize) {
+    if more > out.capacity() - out.len() {
+        let grown = out.len().saturating_mul(2).min(most).max(out.len() + more);
+        out.reserve_exact(grown - out.len());
+    }
 }
 
 /// The little-endian `i32` length or position at `at`.
@@ -172,45 +193,62 @@ fn stream_at(src: &[u8], at: usize) -> FormatResult<(&[u8], usize)> {
     Ok((src.get(from..end).ok_or_else(corrupt)?, end))
 }
 
-/// Fills `block` from the `streams` equally long streams at `start`.
+/// Appends to `out` the `len` bytes of a block, from its `streams` equally
+/// long streams at `start`. `out` will hold at most `most`.
 fn read_streams(
     src: &[u8],
     start: usize,
     streams: usize,
     inner: Inner,
-    block: &mut [u8],
+    len: usize,
+    most: usize,
+    out: &mut Vec<u8>,
 ) -> FormatResult<()> {
-    if !block.len().is_multiple_of(streams) {
-        return Err(corrupt());
-    }
+    let len = len / streams;
     let mut at = start;
-    for out in block.chunks_mut(block.len() / streams) {
+    for _ in 0..streams {
         let stream;
         (stream, at) = stream_at(src, at)?;
-        if stream.len() == out.len() {
-            out.copy_from_slice(stream);
+        if stream.len() == len {
+            grow(out, len, most);
+            out.extend_from_slice(stream);
             continue;
         }
-        let written = match inner {
-            Inner::BloscLz => blosclz(stream, out),
-            Inner::Lz4 => lz4_flex::block::decompress_into(stream, out).ok(),
-            Inner::Snappy => snap::raw::Decoder::new().decompress(stream, out).ok(),
-            Inner::Zlib => Some(fill(out, &bounded::zlib(stream, out.len())?)),
-            Inner::Zstd => Some(fill(out, &bounded::zstd(stream, out.len())?)),
+        // These two can shrink by so much that `len` proves little: they give
+        // what is there, up to `len`.
+        let bytes = match inner {
+            Inner::Zlib => Some(bounded::zlib(stream, len)?),
+            Inner::Zstd => Some(bounded::zstd(stream, len)?),
+            Inner::BloscLz | Inner::Lz4 | Inner::Snappy => None,
         };
-        if written != Some(out.len()) {
+        if let Some(bytes) = bytes {
+            if bytes.len() != len {
+                return Err(corrupt());
+            }
+            if out.is_empty() {
+                *out = bytes;
+            } else {
+                grow(out, len, most);
+                out.extend_from_slice(&bytes);
+            }
+            continue;
+        }
+        // At most 255 times the stream, which was checked.
+        let from = out.len();
+        grow(out, len, most);
+        out.resize(from + len, 0);
+        let to = out.get_mut(from..).unwrap_or_default();
+        let written = match inner {
+            Inner::BloscLz => blosclz(stream, to),
+            Inner::Lz4 => lz4_flex::block::decompress_into(stream, to).ok(),
+            Inner::Snappy => snap::raw::Decoder::new().decompress(stream, to).ok(),
+            Inner::Zlib | Inner::Zstd => None,
+        };
+        if written != Some(len) {
             return Err(corrupt());
         }
     }
     Ok(())
-}
-
-/// Copies `bytes` to `out` when they fill it; returns how many there are.
-fn fill(out: &mut [u8], bytes: &[u8]) -> usize {
-    if bytes.len() == out.len() {
-        out.copy_from_slice(bytes);
-    }
-    bytes.len()
 }
 
 /// Puts byte `b` of element `i`, stored at `b * elements + i`, back. Bytes
@@ -356,17 +394,52 @@ mod tests {
         out
     }
 
-    /// These would need 2 GiB twice: they are refused in no time, before that.
+    /// The error of `frame`, and the memory held for its bytes until then.
+    fn refused(frame: &[u8]) -> usize {
+        let (mut out, mut scratch) = (Vec::new(), Vec::new());
+        assert!(super::decode_to(frame, usize::MAX, &mut out, &mut scratch).is_err());
+        out.capacity() + scratch.capacity()
+    }
+
     #[test]
     fn streams_are_checked_before_the_output_is_allocated() {
-        let started = std::time::Instant::now();
         for compressor in 0..5 {
             for (len, stream) in [(-1, &[][..]), (9, &[]), (0, &[]), (3, &[0; 3])] {
                 let frame = claims(i32::MAX - 3, compressor, len, stream);
-                assert!(decode(&frame, usize::MAX).is_err(), "{compressor} {len}");
+                assert_eq!(refused(&frame), 0, "{compressor} {len}");
             }
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Long enough for what they claim, but damaged.
+        let stream = [0xa5; 8 << 10];
+        for compressor in [3, 4] {
+            let frame = claims(1 << 23, compressor, 8 << 10, &stream);
+            assert_eq!(refused(&frame), 0, "{compressor}");
+        }
+        assert_eq!(refused(&claims(1 << 28, 4, 8 << 10, &stream)), 0);
+        // A whole stream that gives less than the frame claims.
+        let short = zstd::bulk::compress(&[7; 1 << 20], 1).unwrap();
+        let stream = [&short[..], &[0; 8 << 10]].concat();
+        let len = i32::try_from(stream.len()).unwrap();
+        assert_eq!(refused(&claims(1 << 28, 4, len, &stream)), 0);
+    }
+
+    /// A damaged block after good ones: only the good ones were held.
+    #[test]
+    fn the_output_grows_with_its_blocks() {
+        let block = 1 << 16;
+        let good = zstd::bulk::compress(&vec![0; block], 1).unwrap();
+        let mut frame = vec![2, 1, 4 << 5 | 0x11, 4];
+        let blocks = 64;
+        let starts = 16 + 4 * blocks;
+        let bad = starts + 4 + good.len();
+        let size = bad + 4 + good.len();
+        for n in [blocks * block, block, size, starts] {
+            frame.extend(i32::try_from(n).unwrap().to_le_bytes());
+        }
+        frame.extend(i32::try_from(bad).unwrap().to_le_bytes().repeat(blocks - 1));
+        let len = i32::try_from(good.len()).unwrap().to_le_bytes();
+        frame.extend([&len[..], &good, &len, &vec![0xa5; good.len()]].concat());
+        assert!(refused(&frame) <= 2 * block);
     }
 
     /// The most that each compressor can shrink is not taken for damage.

@@ -274,6 +274,7 @@ impl Sharding {
 
 #[cfg(test)]
 mod tests {
+    use krishiv_io::FormatError;
     use serde_json::json;
 
     use super::super::CodecChain;
@@ -336,16 +337,16 @@ mod tests {
             }
             out
         };
-        let (first, second) = (vlen(["abcdef", "ghijkl"]), vlen(["", ""]));
+        let (first, second) = (vlen(["abcdefabcdef", "ghijklghijkl"]), vlen(["", ""]));
         let mut shard = [&first[..], &second].concat();
         for n in [0, first.len(), first.len(), second.len()] {
             shard.extend(u64::try_from(n).unwrap().to_le_bytes());
         }
         let want = Elements::Variable {
-            offsets: vec![0, 6, 12, 12, 12],
-            bytes: b"abcdefghijkl".to_vec(),
+            offsets: vec![0, 12, 24, 24, 24],
+            bytes: b"abcdefabcdefghijklghijkl".to_vec(),
         };
-        assert_eq!(c.decode(&shard, &[4], 16).unwrap(), want);
+        assert_eq!(c.decode(&shard, &[4], 32).unwrap(), want);
     }
 
     #[test]
@@ -413,31 +414,71 @@ mod tests {
             offsets: vec![0, 1, 1],
             bytes: b"a".to_vec(),
         };
-        assert_eq!(c.decode(&wrap(stored, 4), &[2], 8).unwrap(), want);
+        assert_eq!(c.decode(&wrap(stored, 4), &[2], 16).unwrap(), want);
         // The innermost chunk is missing.
         let want = Elements::Variable {
             offsets: vec![0, 1, 2],
             bytes: b"zz".to_vec(),
         };
-        assert_eq!(c.decode(&wrap(vec![255; 16], 3), &[2], 8).unwrap(), want);
+        assert_eq!(c.decode(&wrap(vec![255; 16], 3), &[2], 16).unwrap(), want);
 
         // No memory holds an array of this shape: the damaged chunk is
         // reported because no shard makes one first.
-        for (leaf, element, fill, word) in [
+        for (leaf, element, fill, len, word) in [
             (
                 "vlen-utf8",
                 ElementType::String,
                 &b""[..],
+                usize::MAX / size_of::<usize>(),
                 "variable-length",
             ),
-            ("bytes", ElementType::UInt8, &[0], "bytes of values"),
+            (
+                "bytes",
+                ElementType::UInt8,
+                &[0],
+                usize::MAX,
+                "bytes of values",
+            ),
         ] {
-            let len = 1 << 61;
+            let len = len as u64;
             let c = nested(leaf, &element, fill, len);
             let e = c.decode(&wrap(vec![0; 4], 4), &[len], usize::MAX);
             let e = e.unwrap_err().to_string();
             assert!(e.contains(word), "{e}");
         }
+    }
+
+    /// Two halves, one missing and one with nothing but a missing chunk: 48
+    /// bytes for any number of empty strings. Their offsets count.
+    #[test]
+    fn offsets_count_toward_the_limit() {
+        let index = json!([{"name": "bytes", "configuration": {"endian": "little"}}]);
+        let shards = |len: u64| {
+            let codecs = json!([{"name": "sharding_indexed", "configuration": {
+                "chunk_shape": [len / 2],
+                "codecs": [{"name": "sharding_indexed", "configuration": {
+                    "chunk_shape": [len / 2],
+                    "codecs": ["vlen-utf8"],
+                    "index_codecs": index,
+                }}],
+                "index_codecs": index,
+            }}]);
+            CodecChain::from_v3(&codecs, &ElementType::String, b"", &[len]).unwrap()
+        };
+        let mut shard = vec![255; 16];
+        for n in [0, 16, u64::MAX, u64::MAX] {
+            shard.extend(n.to_le_bytes());
+        }
+        assert_eq!(shard.len(), 48);
+        let e = shards(1 << 26).decode(&shard, &[1 << 26], 1 << 28);
+        assert!(matches!(e, Err(FormatError::ChunkTooLarge { .. })), "{e:?}");
+        let table = 8 * size_of::<usize>();
+        assert!(shards(8).decode(&shard, &[8], table - 1).is_err());
+        let want = Elements::Variable {
+            offsets: vec![0; 9],
+            bytes: Vec::new(),
+        };
+        assert_eq!(shards(8).decode(&shard, &[8], table).unwrap(), want);
     }
 
     #[test]
@@ -448,20 +489,20 @@ mod tests {
             "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
         }}]);
         let c = CodecChain::from_v3(&codecs, &ElementType::String, b"zz", &[6]).unwrap();
-        // One stored chunk of two 10-byte values, used twice around a missing one.
-        let value = [&10_u32.to_le_bytes()[..], b"0123456789"].concat();
+        // One stored chunk of two 20-byte values, used twice around a missing one.
+        let value = [&20_u32.to_le_bytes()[..], &b"0123456789".repeat(2)].concat();
         let mut shard = [&2_u32.to_le_bytes()[..], &value, &value].concat();
         let len = shard.len() as u64;
         for n in [0, len, u64::MAX, u64::MAX, 0, len] {
             shard.extend(n.to_le_bytes());
         }
-        let Elements::Variable { offsets, bytes } = c.decode(&shard, &[6], 44).unwrap() else {
+        let Elements::Variable { offsets, bytes } = c.decode(&shard, &[6], 84).unwrap() else {
             panic!("not variable");
         };
-        assert_eq!(offsets, [0, 10, 20, 22, 24, 34, 44]);
-        assert_eq!(&bytes[20..24], b"zzzz");
-        // 40 stored bytes fit in 43; the 4 bytes of fill values do not.
-        let error = c.decode(&shard, &[6], 43).unwrap_err().to_string();
+        assert_eq!(offsets, [0, 20, 40, 42, 44, 64, 84]);
+        assert_eq!(&bytes[40..44], b"zzzz");
+        // 80 stored bytes fit in 83; the 4 bytes of fill values do not.
+        let error = c.decode(&shard, &[6], 83).unwrap_err().to_string();
         assert!(error.contains("sharding_indexed"), "{error}");
     }
 }

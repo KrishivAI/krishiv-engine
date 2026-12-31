@@ -234,8 +234,8 @@ impl Hdf5Dataset {
         let count = raw.len() / self.element_size;
         let mut bytes = Vec::new();
         if let Stored::Fixed(packer) = &place.stored {
-            // No column is larger than what stores it.
-            let size = count.checked_mul(place.size);
+            // The values only: the padding of the stored elements is dropped.
+            let size = count.checked_mul(packer.packed());
             take(room, size, self.limits.read_bytes)?;
             bytes.reserve_exact(size.unwrap_or(0));
             if place.size == self.element_size {

@@ -258,6 +258,23 @@ fn all_columns_share_one_budget() {
     }
 }
 
+/// What a column drops of its stored elements is not charged.
+#[test]
+fn padding_does_not_count_toward_the_limit() {
+    // A row of 48 bytes, more than its 17 bytes of values and two offsets.
+    let limits = Limits {
+        read_bytes: 48,
+        ..Limits::default()
+    };
+    let file = open_with(fixture("padded_rows.h5"), limits).unwrap();
+    let columns = file.dataset("/one").unwrap().read().unwrap();
+    let text = Elements::Variable {
+        offsets: vec![0, 16],
+        bytes: vec![b't'; 16],
+    };
+    assert_eq!(columns, [Elements::Fixed(vec![7]), text]);
+}
+
 /// Reads everything; only that it returns matters.
 fn exercise(bytes: Vec<u8>) {
     let limits = Limits {
