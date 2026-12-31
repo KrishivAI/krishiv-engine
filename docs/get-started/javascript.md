@@ -151,7 +151,7 @@ try {
 
 The embedded engine runs inside the Node.js process and allocates outside the V8 heap, so
 `process.memoryUsage().heapUsed` does not include it and Node's `--max-old-space-size` does not limit it. The engine's
-pool is limited by [`krishiv.memory.limit`](../guides/deploy.md#the-memory-limit-in-a-container), set when the session
+pool is limited by [`krishiv.memory.limit`](../deploy/index.md#the-memory-limit-in-a-container), set when the session
 is built:
 
 ```js
