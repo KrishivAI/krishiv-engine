@@ -36,7 +36,7 @@ fn hash(keys: Vec<usize>) -> Partitioning {
 fn hash_routing_is_the_plans_routing_hash() {
     let b = batch(500);
     let mut got = Vec::new();
-    route(&hash(vec![0]), &b, 8, &mut got).unwrap();
+    route(&hash(vec![0]), &b, 0, 8, &mut got).unwrap();
     let mut want = Vec::new();
     HashScheme::KeyGroupV1
         .partitions(&[b.column(0).as_ref()], 8, &mut want)
@@ -57,7 +57,7 @@ fn hash_routing_is_the_plans_routing_hash() {
         keys: vec![0],
         scheme: HashScheme::Unpinned,
     };
-    assert!(route(&unpinned, &b, 8, &mut got).is_err());
+    assert!(route(&unpinned, &b, 0, 8, &mut got).is_err());
 }
 
 #[test]
@@ -66,13 +66,14 @@ fn round_robin_routes_by_the_whole_row_whatever_the_batches() {
     // into batches (driver interleaving), so a retried task matches.
     let b = batch(300);
     let mut whole = Vec::new();
-    route(&Partitioning::RoundRobin, &b, 4, &mut whole).unwrap();
+    route(&Partitioning::RoundRobin, &b, 0, 4, &mut whole).unwrap();
     let mut pieces = Vec::new();
     for (start, len) in [(0, 7), (7, 200), (207, 93)] {
         let mut part = Vec::new();
         route(
             &Partitioning::RoundRobin,
             &b.slice(start, len),
+            0,
             4,
             &mut part,
         )
@@ -102,8 +103,8 @@ fn round_robin_places_rows_with_nested_columns_by_the_others() {
     columns.push(Arc::clone(&lists));
     let wide = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
     let (mut flat, mut nested) = (Vec::new(), Vec::new());
-    route(&Partitioning::RoundRobin, &b, 4, &mut flat).unwrap();
-    route(&Partitioning::RoundRobin, &wide, 4, &mut nested).unwrap();
+    route(&Partitioning::RoundRobin, &b, 0, 4, &mut flat).unwrap();
+    route(&Partitioning::RoundRobin, &wide, 0, 4, &mut nested).unwrap();
     assert_eq!(nested, flat);
     let only = RecordBatch::try_new(
         Arc::new(Schema::new(vec![Field::new(
@@ -116,7 +117,7 @@ fn round_robin_places_rows_with_nested_columns_by_the_others() {
     .unwrap();
     // Nothing routable: the rows are spread by position.
     let mut out = Vec::new();
-    route(&Partitioning::RoundRobin, &only, 4, &mut out).unwrap();
+    route(&Partitioning::RoundRobin, &only, 0, 4, &mut out).unwrap();
     assert_eq!(out, (0..300u32).map(|i| i % 4).collect::<Vec<_>>());
 }
 
@@ -130,10 +131,10 @@ fn rows_without_columns_are_routed_not_dropped() {
     .unwrap();
     // A round-robin spreads them by position; a hash on no key sends them to 0.
     let mut out = Vec::new();
-    route(&Partitioning::RoundRobin, &b, 4, &mut out).unwrap();
+    route(&Partitioning::RoundRobin, &b, 0, 4, &mut out).unwrap();
     assert_eq!(out, vec![0, 1, 2, 3, 0]);
     let mut out = Vec::new();
-    route(&hash(vec![]), &b, 4, &mut out).unwrap();
+    route(&hash(vec![]), &b, 0, 4, &mut out).unwrap();
     assert_eq!(out, vec![0; 5]);
 }
 
@@ -145,16 +146,32 @@ fn gathers_broadcasts_and_ranges_write_partition_zero() {
     };
     for p in [Partitioning::Single, Partitioning::Broadcast, range] {
         let mut out = vec![9];
-        route(&p, &b, 1, &mut out).unwrap();
+        route(&p, &b, 0, 1, &mut out).unwrap();
         assert_eq!(out, vec![0; 50]);
-        assert_eq!(reduce_partitions(&p, 8), 1);
+        assert_eq!(reduce_partitions(&p, 8, 8), 1);
     }
     // One reduce partition: everything to it, even for a hash exchange.
     let mut out = Vec::new();
-    route(&hash(vec![0]), &b, 1, &mut out).unwrap();
+    route(&hash(vec![0]), &b, 0, 1, &mut out).unwrap();
     assert_eq!(out, vec![0; 50]);
-    assert_eq!(reduce_partitions(&hash(vec![0]), 8), 8);
-    assert_eq!(reduce_partitions(&Partitioning::RoundRobin, 0), 1);
+    assert_eq!(reduce_partitions(&hash(vec![0]), 3, 8), 8);
+    assert_eq!(reduce_partitions(&Partitioning::RoundRobin, 3, 0), 1);
+}
+
+/// A kept exchange has one partition per map task, whatever its readers run.
+#[test]
+fn a_kept_exchange_sends_each_map_task_to_its_own_partition() {
+    let b = batch(50);
+    for map in 0..3 {
+        let mut out = vec![9];
+        route(&Partitioning::Kept, &b, map, 3, &mut out).unwrap();
+        assert_eq!(out, vec![map; 50]);
+    }
+    assert!(route(&Partitioning::Kept, &b, 3, 3, &mut Vec::new()).is_err());
+    // Not even one partition takes another map task's rows.
+    assert!(route(&Partitioning::Kept, &b, 1, 1, &mut Vec::new()).is_err());
+    assert_eq!(reduce_partitions(&Partitioning::Kept, 3, 8), 3);
+    assert_eq!(reduce_partitions(&Partitioning::Kept, 0, 8), 1);
 }
 
 #[test]
@@ -326,6 +343,42 @@ fn sink_of(recorded: &Arc<Recorded>, b: &RecordBatch) -> super::ExchangeSink {
         b.schema(),
     )
     .unwrap()
+}
+
+#[test]
+fn a_kept_sink_writes_only_its_map_partition() {
+    use crate::operator::Sink as _;
+    use futures::FutureExt as _;
+    let (_root, ctx) = sink_ctx(None);
+    let recorded = Arc::new(Recorded::default());
+    let b = batch(1000);
+    let sink = |map: u32, partitions: u32| {
+        super::ExchangeSink::new(
+            Arc::new(RecordingExchange(Arc::clone(&recorded))),
+            super::MapOutputId {
+                exchange: crate::physical::ExchangeId(1),
+                stage_attempt: 0,
+                map,
+                attempt: 0,
+            },
+            Partitioning::Kept,
+            partitions,
+            b.schema(),
+        )
+    };
+    assert!(sink(3, 3).is_err());
+    assert!(sink(0, 0).is_err());
+    let sink = sink(2, 3).unwrap();
+    let global = sink.global_state(&ctx).unwrap();
+    let mut local = sink.local_state(&ctx, &global).unwrap();
+    let input = krishiv_types::batch::Batch::new(b.clone());
+    sink.sink(input, &mut local, &global).unwrap();
+    sink.combine(local, &global).unwrap();
+    sink.finalize(&global, &ctx)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(*recorded.writes.lock().unwrap(), vec![(2, 1000)]);
 }
 
 #[test]

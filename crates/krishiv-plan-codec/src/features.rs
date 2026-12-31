@@ -140,6 +140,7 @@ registry! {
     (distinct_map_order, DistinctMapOrder, POST_MIGRATION_READER_VERSION, Semantic, "The map-order boundary of a `DISTINCT` aggregate's phases (`AggregatePlan.unsorted_map_keys_from`): the distinct arguments keep their map entry order, so `map('a',1,'b',2)` and `map('b',2,'a',1)` are two values. A reader without it would sort them and count one."),
     (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml`, or a scan of JSON or CSV files or of a catalog table, under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
+    (exchange_kept, ExchangeKept, POST_MIGRATION_READER_VERSION, Semantic, "An exchange that keeps its producers' partitions (`Partitioning::Kept`): the rows of map task `m` are partition `m`, and several stages may read it (distributed stages). A reader without it could not tell where the rows are."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
     (expand, Expand, 5, Semantic, "The `Expand` node and its `NullOf` project item (ROLLUP, CUBE, GROUPING SETS)."),
@@ -710,6 +711,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | Partitioning::Broadcast
             | Partitioning::RoundRobin
             | Partitioning::Range { .. } => None,
+            Partitioning::Kept => Some(Feature::ExchangeKept),
         },
         // Every window function came with the `Window` node.
         Construct::Window(w) => match w {

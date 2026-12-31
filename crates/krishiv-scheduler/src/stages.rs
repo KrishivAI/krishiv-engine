@@ -19,9 +19,13 @@
 //! ([`Stage::single`]), or that both scans and reads a hash exchange, runs
 //! one task, which reads every reduce partition. An exchange writes as many
 //! reduce partitions as the stage reading it runs tasks (one for a gather or
-//! broadcast, design Q3); task `t` reads reduce partition `t`.
+//! broadcast, design Q3); task `t` reads reduce partition `t`. So such an
+//! exchange has one reader: a second is refused, except of a broadcast. A
+//! kept exchange ([`Partitioning::Kept`]) writes one partition per task of
+//! the stage that writes it, and any number of stages read it, each in one
+//! task that reads every partition.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -180,8 +184,8 @@ impl StageRunner {
 /// leaf stages.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` for no partitions or an exchange no stage reads;
-/// `splits`' errors.
+/// `INTERNAL_ERROR` for no partitions, an exchange no stage reads, or one
+/// read twice that is neither kept nor a broadcast; `splits`' errors.
 pub fn stage_tasks(
     stages: &[Stage],
     partitions: u32,
@@ -202,6 +206,7 @@ pub fn stage_tasks(
 
 /// The task count, written partitions and splits of each stage.
 fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) -> Result<Vec<Plan>> {
+    one_reader_each(stages)?;
     let mut plans: Vec<Option<Plan>> = vec![None; stages.len()];
     // Readers come after what they read: decide from the root down.
     for stage in stages.iter().rev() {
@@ -214,43 +219,50 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                     Partitioning::Hash { .. } | Partitioning::RoundRobin
                 )
         });
-        let (tasks, splits) =
-            if stage.output.is_none() || stage.single || (reads_hash && stage.scans) {
-                (1, Vec::new())
-            } else if reads_hash {
-                (partitions, Vec::new())
-            } else if stage.scans
-                && let Some(splits) = splits
-                && let Some(dealt) = splits.splits(&stage.plan, partitions)?
-                && !dealt.is_empty()
+        // Its partitions are not dealt to tasks: several would each read
+        // all of them.
+        let reads_kept = stage
+            .inputs
+            .iter()
+            .any(|i| !i.subquery && i.partitioning == Partitioning::Kept);
+        let whole =
+            stage.output.is_none() || stage.single || reads_kept || (reads_hash && stage.scans);
+        let (tasks, splits) = if whole {
+            (1, Vec::new())
+        } else if reads_hash {
+            (partitions, Vec::new())
+        } else if stage.scans
+            && let Some(splits) = splits
+            && let Some(dealt) = splits.splits(&stage.plan, partitions)?
+            && !dealt.is_empty()
+        {
+            if let Some(scan) = dealt
+                .iter()
+                .flat_map(BTreeMap::keys)
+                .find(|id| !stage.dealable.contains(id))
             {
-                if let Some(scan) = dealt
-                    .iter()
-                    .flat_map(BTreeMap::keys)
-                    .find(|id| !stage.dealable.contains(id))
-                {
-                    return Err(internal(format!(
-                        "stage {}: splits dealt for scan {}, which every task reads whole",
-                        stage.id, scan.0
-                    )));
-                }
-                // A task without an entry would read the scan whole, so its rows
-                // would come back more than once.
-                if let Some((task, scan)) = dealt.iter().enumerate().find_map(|(t, scans)| {
-                    let missing = stage.dealable.iter().find(|id| !scans.contains_key(id))?;
-                    Some((t, missing))
-                }) {
-                    return Err(internal(format!(
-                        "stage {}: no splits dealt to task {task} for scan {}",
-                        stage.id, scan.0
-                    )));
-                }
-                let tasks = u32::try_from(dealt.len())
-                    .map_err(|_| internal(format!("{} tasks", dealt.len())))?;
-                (tasks, dealt)
-            } else {
-                (1, Vec::new())
-            };
+                return Err(internal(format!(
+                    "stage {}: splits dealt for scan {}, which every task reads whole",
+                    stage.id, scan.0
+                )));
+            }
+            // A task without an entry would read the scan whole, so its rows
+            // would come back more than once.
+            if let Some((task, scan)) = dealt.iter().enumerate().find_map(|(t, scans)| {
+                let missing = stage.dealable.iter().find(|id| !scans.contains_key(id))?;
+                Some((t, missing))
+            }) {
+                return Err(internal(format!(
+                    "stage {}: no splits dealt to task {task} for scan {}",
+                    stage.id, scan.0
+                )));
+            }
+            let tasks = u32::try_from(dealt.len())
+                .map_err(|_| internal(format!("{} tasks", dealt.len())))?;
+            (tasks, dealt)
+        } else {
+            (1, Vec::new())
+        };
         let writes = match &stage.output {
             None => 0,
             Some((exchange, partitioning)) => {
@@ -261,7 +273,7 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                     .ok_or_else(|| {
                         internal(format!("exchange {} has no reading stage", exchange.0))
                     })?;
-                reduce_partitions(partitioning, reader.tasks)
+                reduce_partitions(partitioning, tasks, reader.tasks)
             }
         };
         if let Some(slot) = plans.get_mut(stage.id) {
@@ -278,6 +290,27 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
         .collect()
 }
 
+/// Refuses an exchange read more than once, unless every reader reads all of
+/// it (a broadcast) or its writers decide its partitions (a kept exchange):
+/// the others are cut into as many partitions as their one reading stage runs
+/// tasks, so a second reader would silently get the first one's number.
+fn one_reader_each(stages: &[Stage]) -> Result<()> {
+    let mut read = HashSet::new();
+    for input in stages.iter().flat_map(|s| &s.inputs) {
+        let several = matches!(
+            input.partitioning,
+            Partitioning::Kept | Partitioning::Broadcast
+        );
+        if !read.insert(input.exchange) && !several {
+            return Err(internal(format!(
+                "exchange {} of {:?} has more than one reader",
+                input.exchange.0, input.partitioning
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Task `partition`'s spec of `stage`.
 fn spec(stage: &Stage, plans: &[Plan], partition: u32) -> Result<TaskSpec> {
     let plan = plans
@@ -288,7 +321,8 @@ fn spec(stage: &Stage, plans: &[Plan], partition: u32) -> Result<TaskSpec> {
         let writer = plans
             .get(input.stage)
             .ok_or_else(|| internal("an input stage without a plan".to_owned()))?;
-        let reduce = if writer.writes > 1 && plan.tasks > 1 && !input.subquery {
+        let whole = input.subquery || input.partitioning == Partitioning::Kept;
+        let reduce = if writer.writes > 1 && plan.tasks > 1 && !whole {
             vec![partition]
         } else {
             (0..writer.writes).collect()

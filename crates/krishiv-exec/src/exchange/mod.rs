@@ -22,7 +22,8 @@
 //!   rows go to the same partitions whatever the driver interleaving; the
 //!   columns the hash covers, so a nested column never fails the row),
 //!   `Single`, `Broadcast` and `Range` (run as a gather, design Q3) all to
-//!   partition 0, which every task reading a broadcast reads.
+//!   partition 0, which every task reading a broadcast reads. `Kept` sends
+//!   every row of map partition `m` to reduce partition `m`.
 //! - **Memory (I11).** Rows waiting for a frame are charged to the writing
 //!   driver's consumer and spillable: a spill hands them to the writer as
 //!   frames, whose storage is the implementation's.
@@ -150,21 +151,35 @@ pub trait ExchangeReader: Send {
     fn next(&mut self) -> BoxFuture<'_, Result<ExchangeFrame>>;
 }
 
-/// The reduce partition of each row of `batch` among `partitions`, as
-/// `partitioning` places it (see the module docs), written to `out`.
+/// The reduce partition of each row of `batch`, written by map partition
+/// `map`, among `partitions`, as `partitioning` places it (see the module
+/// docs), written to `out`. Only [`Partitioning::Kept`] looks at `map`.
 ///
 /// # Errors
+/// A kept exchange of fewer partitions than map partitions;
 /// An exchange without a routing function ([`HashScheme::Unpinned`]); a
 /// key type the routing hash does not cover. Round-robin hashes only the
 /// row's columns of types it covers (rows with none go to partition 0).
 pub fn route(
     partitioning: &Partitioning,
     batch: &RecordBatch,
+    map: u32,
     partitions: u32,
     out: &mut Vec<u32>,
 ) -> Result<()> {
     out.clear();
     let columns: Vec<&dyn arrow_array::Array> = match partitioning {
+        // Before the shortcut for one partition: a second map task's rows
+        // must not land in the first one's.
+        Partitioning::Kept => {
+            if map >= partitions {
+                return Err(internal(format!(
+                    "map partition {map} of a kept exchange of {partitions} partitions"
+                )));
+            }
+            out.resize(batch.num_rows(), map);
+            return Ok(());
+        }
         _ if partitions <= 1 => {
             out.resize(batch.num_rows(), 0);
             return Ok(());
@@ -214,11 +229,13 @@ pub fn route(
 }
 
 /// The number of reduce partitions an exchange of `partitioning` writes
-/// when its readers run `tasks` tasks: one for a gather or a broadcast.
+/// when `maps` tasks write it and its readers run `readers` tasks: one for a
+/// gather or a broadcast, the writers' number for a kept exchange.
 #[must_use]
-pub fn reduce_partitions(partitioning: &Partitioning, tasks: u32) -> u32 {
+pub fn reduce_partitions(partitioning: &Partitioning, maps: u32, readers: u32) -> u32 {
     match partitioning {
-        Partitioning::Hash { .. } | Partitioning::RoundRobin => tasks.max(1),
+        Partitioning::Hash { .. } | Partitioning::RoundRobin => readers.max(1),
+        Partitioning::Kept => maps.max(1),
         Partitioning::Single | Partitioning::Broadcast | Partitioning::Range { .. } => 1,
     }
 }
@@ -289,8 +306,9 @@ impl ExchangeSink {
     /// `exchange`.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for no reduce partitions, or several for a
-    /// partitioning that writes one.
+    /// `INTERNAL_ERROR` for no reduce partitions, several for a
+    /// partitioning that writes one, or a kept exchange without a partition
+    /// for this map task.
     pub fn new(
         exchange: Arc<dyn Exchange>,
         output: MapOutputId,
@@ -298,10 +316,14 @@ impl ExchangeSink {
         partitions: u32,
         schema: SchemaRef,
     ) -> Result<Self> {
-        if partitions == 0 || (partitions > 1 && reduce_partitions(&partitioning, 2) == 1) {
+        let kept_out = partitioning == Partitioning::Kept && output.map >= partitions;
+        if partitions == 0
+            || kept_out
+            || (partitions > 1 && reduce_partitions(&partitioning, 2, 2) == 1)
+        {
             return Err(internal(format!(
-                "exchange {} of {partitioning:?} over {partitions} partitions",
-                output.exchange.0
+                "exchange {} of {partitioning:?} over {partitions} partitions, map partition {}",
+                output.exchange.0, output.map
             )));
         }
         Ok(Self {
@@ -482,7 +504,13 @@ impl Sink for ExchangeSink {
             self.collect(l, data)?;
         }
         let mut routes = std::mem::take(&mut l.routes);
-        route(&self.partitioning, data, self.partitions, &mut routes)?;
+        route(
+            &self.partitioning,
+            data,
+            self.output.map,
+            self.partitions,
+            &mut routes,
+        )?;
         let parts = split(data, &routes)?;
         l.routes = routes;
         // The partitions' rows replace the input in memory: charge what

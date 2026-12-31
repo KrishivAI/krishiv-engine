@@ -1851,6 +1851,9 @@ message Partitioning {
     Empty broadcast = 3;
     Empty round_robin = 4;
     RangePartitioning range = 5;
+    // feature: exchange_kept
+    // Map task `m`'s rows are partition `m`.
+    Empty kept = 6;
   }
 }
 

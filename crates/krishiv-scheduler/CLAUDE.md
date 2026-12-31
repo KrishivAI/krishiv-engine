@@ -35,6 +35,9 @@ Paths are relative to this crate.
   `krishiv.exec.join.sharedBroadcastBytes`); a build past it falls back to one build per task (`broadcast_fallbacks`
   counts those). A map task's metrics end with it, so the runner sums its spill bytes (`task_spill_bytes`) and its
   operators' named counters (`task_counter`, e.g. `broadcast_shared` / `broadcast_fallback`, `spilled_partitions`).
+  An exchange has one reader (`one_reader_each`; a second is an internal error), except a broadcast and a kept exchange
+  (`Partitioning::Kept`, codec feature `exchange_kept`: one partition per writing task). A stage reading a kept exchange
+  runs one task, which reads all of it. No plan has a kept exchange yet.
 - `src/workload/` `SlotShares`: divides the slots of a cluster between resource groups. Pure: number of slots, demand and
   clock in, the group for the next free slot out (`next_grant`). `mod.rs` counters and API; `entitle.rs` the slots each
   group should hold now; `pick.rs` which slots are open to a group and who is next; `amount.rs` slots in units of 10^-12,

@@ -136,7 +136,7 @@ plan, and a deterministic one (the optimizer's `ShareCte`) only in a second pass
 `exchange/stream/writer.rs` (0.4 S1) `StreamExchangeWriter`: one task's side of a `PhysNode::StreamExchange` (`StreamExchangePlan`: edge, keys, schema), a sender per next-stage task over any `StreamChannel`; rows by `route`, control frames to every task in task order. `PhysNode::StreamExchange`/`StreamExchangeSource` are stream-only: batch `instantiate` refuses them with `INTERNAL_ERROR` (S0 §1.4).
 `exchange/` (P2-T176 unit 1) the spec 13 §6 traits `Exchange`/`ExchangeWriter`/`ExchangeReader` (blocking mode,
 commit before read, first committed attempt wins), `route` (hash by the plan's `HashScheme`, round-robin by the routing
-hash of the whole row's columns it covers (a nested column never fails a row), gathers/broadcasts/ranges to partition 0), `ExchangeSink` (a map task's root: rows routed and
+hash of the whole row's columns it covers (a nested column never fails a row), gathers/broadcasts/ranges to partition 0, `Partitioning::Kept` every row of map task `m` to partition `m`, so its writers and not its readers set the number of partitions: `reduce_partitions`), `ExchangeSink` (a map task's root: rows routed and
 buffered per reduce partition under the driver's consumer, a spill hands them to the writer as frames, commit at
 finalize) and `ExchangeRead` (a reduce task's `PhysNode::ExchangeSource`: `(map, reduce)` pairs as morsels, one driver
 in map order for a gather). `instantiate_task` writes a root exchange when `TaskSpec::output` is set and reads each

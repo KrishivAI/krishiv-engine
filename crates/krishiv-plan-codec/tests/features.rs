@@ -2214,6 +2214,40 @@ fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
     assert_eq!(Feature::KeyGroupHashV2.kind(), FeatureKind::Semantic);
 }
 
+/// A reader that does not know kept exchanges refuses one by name, and reads every other exchange
+/// as before.
+#[test]
+fn a_reader_without_exchange_kept_refuses_a_kept_exchange() {
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::ExchangeKept),
+    );
+    let mut others = 0;
+    for (name, plan) in cases() {
+        if !name.starts_with("exchange_") {
+            continue;
+        }
+        let bytes = encode(&plan).unwrap();
+        let read = decode_with(&bytes, &Limits::default(), &older);
+        if name == "exchange_kept" {
+            assert_eq!(
+                read.unwrap_err(),
+                CodecError::UnsupportedFeatures {
+                    missing: vec!["exchange_kept".to_owned()]
+                }
+            );
+            assert_eq!(decode(&bytes).unwrap(), plan);
+        } else {
+            assert_eq!(read.unwrap(), plan, "{name}");
+            others += 1;
+        }
+    }
+    assert!(others >= 5, "{others} other exchanges");
+    assert_eq!(Feature::ExchangeKept.kind(), FeatureKind::Semantic);
+}
+
 /// A `Subquery` expression's `IN` values are entered when scanning for UDF
 /// calls, so a UDF hiding there still needs the feature.
 #[test]

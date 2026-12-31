@@ -38,6 +38,7 @@ plan_data!(enum Partitioning {
     Broadcast,
     RoundRobin,
     Range { keys },
+    Kept,
 });
 plan_data!(struct ExchangePlan { id, input, partitioning, filters, schema });
 plan_data!(struct StreamExchangePlan { edge, input, keys, schema });

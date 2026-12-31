@@ -1220,6 +1220,7 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
             Partitioning::Range { keys } => Kind::Range(pb::RangePartitioning {
                 keys: keys.iter().map(sort_key).collect(),
             }),
+            Partitioning::Kept => Kind::Kept(pb::Empty {}),
         }),
     }
 }

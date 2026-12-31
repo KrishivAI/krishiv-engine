@@ -241,6 +241,11 @@ pub enum Partitioning {
         /// The sort keys.
         keys: Vec<SortKey>,
     },
+    /// The partitions of the producing tasks: task `m`'s rows are partition
+    /// `m`, in the order the task produced them. The producers decide how
+    /// many partitions there are, so several stages may read one such
+    /// exchange, each with its own number of tasks.
+    Kept,
 }
 
 /// The function a [`Partitioning::Hash`] exchange routes rows by. It is

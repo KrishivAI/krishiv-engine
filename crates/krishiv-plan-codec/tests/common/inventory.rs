@@ -2820,6 +2820,16 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            "exchange_kept",
+            PhysNode::Exchange(ExchangePlan {
+                schema: None,
+                id: ExchangeId(20),
+                input: boxed(scan()),
+                partitioning: Partitioning::Kept,
+                filters: Vec::new(),
+            }),
+        ),
+        (
             "exchange_filters",
             PhysNode::Exchange(ExchangePlan {
                 schema: None,

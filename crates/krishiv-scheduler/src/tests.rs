@@ -256,6 +256,56 @@ fn hash_exchanges_on_keys_the_routing_hash_cannot_hash_are_refused() {
     assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
 }
 
+/// The partitions of a hash exchange are as many as its reader's tasks, so it
+/// has one reader. Every reader of a broadcast reads all of it.
+#[test]
+fn a_second_reader_of_an_exchange_is_refused_unless_it_reads_all() {
+    let twice = |p: Partitioning| {
+        let root = PhysNode::Union {
+            inputs: vec![
+                exchange(1, range(), p.clone()),
+                exchange(2, exchange(1, range(), p), hash()),
+            ],
+        };
+        let stages = fragment(&plan(root), &schemas(&[1, 2])).unwrap();
+        crate::stage_tasks(&stages, 4, None)
+    };
+    for p in [hash(), Partitioning::RoundRobin, Partitioning::Single] {
+        let e = twice(p).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::InternalError);
+        assert!(
+            e.to_string().contains("exchange 1") && e.to_string().contains("more than one reader"),
+            "{e}"
+        );
+    }
+    twice(Partitioning::Broadcast).unwrap();
+    twice(Partitioning::Kept).unwrap();
+}
+
+/// A kept exchange has one partition per task that writes it, and its reader
+/// reads them all, whatever number of tasks a hash exchange would get.
+#[test]
+fn a_kept_exchange_takes_its_partitions_from_its_writers() {
+    // Hash exchange 1 -> 4 tasks writing kept exchange 2 -> a stage that also
+    // reads hash exchange 3 and writes 4.
+    let kept = exchange(2, exchange(1, range(), hash()), Partitioning::Kept);
+    let reader = PhysNode::Union {
+        inputs: vec![kept, exchange(3, range(), hash())],
+    };
+    let stages = fragment(&plan(exchange(4, reader, hash())), &schemas(&[1, 2, 3, 4])).unwrap();
+    let tasks = crate::stage_tasks(&stages, 4, None).unwrap();
+    let of = |id: u64| {
+        let stage = stages.iter().find(|s| output(s) == Some(id)).unwrap();
+        &tasks[stage.id]
+    };
+    assert_eq!(of(2).len(), 4);
+    assert!(of(2).iter().all(|t| t.output == Some(4)));
+    assert_eq!(of(4).len(), 1);
+    let read = &of(4)[0].exchanges[&ExchangeId(2)];
+    assert_eq!((read.maps, &read.reduce), (4, &vec![0, 1, 2, 3]));
+    assert_eq!(of(4)[0].exchanges[&ExchangeId(3)].reduce, vec![0]);
+}
+
 fn shared(id: u64, deterministic: bool) -> SharedPlan {
     SharedPlan {
         id: SharedId(id),

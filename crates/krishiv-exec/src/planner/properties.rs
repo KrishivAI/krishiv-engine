@@ -504,6 +504,11 @@ fn describe(
             "RoundRobinPartitioning".to_owned(),
             Placement::Unknown,
         ),
+        Partitioning::Kept => (
+            "Exchange",
+            "KeptPartitioning".to_owned(),
+            Placement::Unknown,
+        ),
         Partitioning::Range { keys } => {
             let names = keys
                 .iter()
@@ -717,6 +722,14 @@ mod tests {
             (
                 "Exchange",
                 "RoundRobinPartitioning".to_owned(),
+                Placement::Unknown
+            )
+        );
+        assert_eq!(
+            d(&Partitioning::Kept),
+            (
+                "Exchange",
+                "KeptPartitioning".to_owned(),
                 Placement::Unknown
             )
         );
