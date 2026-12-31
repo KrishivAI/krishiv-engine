@@ -28,6 +28,9 @@ pub struct PythonStatefulPlan {
     pub output_mode: OutputMode,
     /// The API the UDF is written for.
     pub kind: StatefulKind,
+    /// The column of `input` with the event time of a streaming query, a timestamp; `None` when its input has no
+    /// watermark.
+    pub event_time: Option<usize>,
 }
 
 /// Where a [`PythonStatefulPlan`] reads its initial state.

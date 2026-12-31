@@ -2465,8 +2465,26 @@ class DataFrame:
         return DataStreamWriter(self)
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("DataFrame.withWatermark (streaming)")
+        """Defines an event time watermark for this :class:`DataFrame`: the point in time before which
+        no more late rows are expected, as ``pyspark.sql.DataFrame.withWatermark``.
+
+        Parameters
+        ----------
+        eventTime : str
+            the name of the column that holds the event time of the row.
+        delayThreshold : str
+            how late a row may arrive, relative to the latest event time seen, as an interval
+            (``"1 minute"``, ``"5 hours"``).
+
+        Notes
+        -----
+        Only a streaming query uses the watermark; on a batch :class:`DataFrame` it changes nothing.
+        """
+        if not eventTime or type(eventTime) is not str:
+            raise not_expected_type("eventTime", "str", eventTime)
+        if not delayThreshold or type(delayThreshold) is not str:
+            raise not_expected_type("delayThreshold", "str", delayThreshold)
+        return self._new(self._df.with_watermark(eventTime, delayThreshold))
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
         """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""

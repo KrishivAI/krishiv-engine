@@ -284,7 +284,9 @@ pub enum SplitEvent {
     Data(Batch),
     /// A watermark hint from the source, microseconds.
     Watermark(i64),
-    /// Nothing available now.
+    /// Nothing available now, from a source that can only be polled: the task asks again after its
+    /// backoff. A reader that can wait for data waits inside [`SplitReader::next`] instead, so
+    /// rows are read as they arrive and not at the next poll.
     Idle,
     /// The unit is finished.
     End,

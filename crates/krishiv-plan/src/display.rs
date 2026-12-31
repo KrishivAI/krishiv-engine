@@ -498,6 +498,13 @@ impl Display for NodeLine<'_> {
                 }
             },
             PlanNode::Repartition { exprs, .. } => write!(f, "Repartition ({})", List(exprs)),
+            PlanNode::EventTimeWatermark {
+                column, delay_ms, ..
+            } => write!(
+                f,
+                "EventTimeWatermark {}, delay {delay_ms} ms",
+                List(std::slice::from_ref(column))
+            ),
             PlanNode::CollectMetrics { name, metrics, .. } => {
                 write!(
                     f,

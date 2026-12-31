@@ -535,6 +535,33 @@ fn apply_in_pandas_with_state_follows_the_modes_and_the_aggregates() {
     );
 }
 
+/// The same checker, L73-84 and L467-478 of 4.2.0: an event-time timeout needs a watermark on a column of the input,
+/// and in every mode no stateful operator may follow.
+#[test]
+fn an_event_time_timeout_reads_the_watermark_of_its_input() {
+    use OutputMode::{Append, Update};
+    let timed = || {
+        let PlanNode::StreamScan(mut scan) = rate().node else {
+            unreachable!("rate() is a stream scan")
+        };
+        scan.output[0].data_type = DataType::Timestamp;
+        LogicalPlan::new(PlanNode::EventTimeWatermark {
+            input: Arc::new(LogicalPlan::new(PlanNode::StreamScan(scan))),
+            column: Arc::new(c("value")),
+            delay_ms: 10_000,
+        })
+    };
+    let one = |own| group_state(timed(), own, GroupStateTimeout::EventTime);
+    starts(one(Append), Append, None);
+    starts(one(Update), Update, None);
+    let late = Some("possible 'correctness' issue");
+    starts(transform(one(Append), Append), Append, late);
+    starts(transform(one(Update), Update), Update, late);
+    // Without the event-time timeout its rows are not late.
+    let never = group_state(timed(), Append, GroupStateTimeout::None);
+    starts(transform(never, Append), Append, None);
+}
+
 #[test]
 fn transform_with_state_runs_in_every_mode_but_complete() {
     use OutputMode::{Append, Complete, Update};

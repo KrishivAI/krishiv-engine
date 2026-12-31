@@ -2,16 +2,16 @@
 //! Relation nodes, unresolved and resolved, and the versioned [`Plan`].
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 
-use crate::dag::{self, Memo};
+use crate::dag::Memo;
 use crate::walk::{self, Node};
 use crate::{BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
+mod compare;
 mod generator;
 mod join;
 mod stateful;
@@ -427,6 +427,20 @@ pub enum PlanNode {
         name: String,
         /// The metric expressions (aliased once resolved).
         metrics: Vec<Arc<Expr>>,
+    },
+    /// `Dataset.withWatermark(column, delay)` (Spark's
+    /// `EventTimeWatermark`): `column` is the event time of a streaming
+    /// input and its watermark trails the greatest value seen by
+    /// `delay_ms`. Rows and attributes are the input's. Which columns above
+    /// the node carry the watermark: [`crate::event_time`]. Resolution drops
+    /// the node over a batch input.
+    EventTimeWatermark {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The event-time column: a bare column once resolved.
+        column: Arc<Expr>,
+        /// The delay in milliseconds, never negative.
+        delay_ms: i64,
     },
     /// A join strategy hint on a relation (Spark's `ResolvedHint`): a join
     /// this relation is a side of prefers `strategy`. Rows pass through.
@@ -1127,6 +1141,7 @@ impl LogicalPlan {
             | PlanNode::PipeOperator { input }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1206,6 +1221,7 @@ impl LogicalPlan {
             | PlanNode::PipeOperator { input }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1283,6 +1299,7 @@ impl LogicalPlan {
             } => {
                 params.iter().for_each(f);
             }
+            PlanNode::EventTimeWatermark { column, .. } => f(column),
             PlanNode::ColumnNames { op, .. } => match op {
                 ColumnNamesOp::FillNa { values, .. } => values.iter().for_each(f),
                 ColumnNamesOp::Replace { pairs, .. } => pairs.iter().for_each(f),
@@ -1412,6 +1429,7 @@ impl LogicalPlan {
             } => {
                 params.iter_mut().for_each(f);
             }
+            PlanNode::EventTimeWatermark { column, .. } => f(column),
             PlanNode::ColumnNames { op, .. } => match op {
                 ColumnNamesOp::FillNa { values, .. } => values.iter_mut().for_each(f),
                 ColumnNamesOp::Replace { pairs, .. } => pairs.iter_mut().for_each(f),
@@ -1547,6 +1565,7 @@ impl LogicalPlan {
                 | PlanNode::Repartition { input, .. }
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
+                | PlanNode::EventTimeWatermark { input, .. }
                 | PlanNode::Distinct { input }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
                 PlanNode::SetOp {
@@ -1818,44 +1837,6 @@ impl LogicalPlan {
         let out = f(Arc::clone(&self))?.map_children(|c| c.down(f, done))?;
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
-    }
-}
-
-impl PartialEq for LogicalPlan {
-    fn eq(&self, other: &Self) -> bool {
-        dag::eq(Node::Plan(self), Node::Plan(other), || {
-            self.origin == other.origin
-                && std::mem::discriminant(&self.node) == std::mem::discriminant(&other.node)
-                && children_eq(self, other)
-                && self.node == other.node
-        })
-    }
-}
-
-/// Whether the children of two nodes of one kind are equal, pair by pair.
-/// Compared before the nodes' fields, so the derived `PlanNode` comparison
-/// (a large frame in an unoptimised build) finds each child pair already
-/// equal in the walk's memo instead of recursing: a chain of
-/// [`MAX_DEPTH`](crate::MAX_DEPTH) nodes needs only this small frame per
-/// level.
-fn children_eq(a: &LogicalPlan, b: &LogicalPlan) -> bool {
-    let mut left = Vec::new();
-    a.for_each_child(&mut |c| left.push(c));
-    let mut right = Vec::new();
-    b.for_each_child(&mut |c| right.push(c));
-    left.len() == right.len() && left.iter().zip(&right).all(|(l, r)| l == r)
-}
-
-impl Eq for LogicalPlan {}
-
-impl fmt::Debug for LogicalPlan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        dag::debug(Node::Plan(self), f, "LogicalPlan", |f, name| {
-            f.debug_struct(name)
-                .field("node", &self.node)
-                .field("origin", &self.origin)
-                .finish()
-        })
     }
 }
 

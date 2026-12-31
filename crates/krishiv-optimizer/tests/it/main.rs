@@ -17,6 +17,7 @@ mod derived_keys;
 mod dpp;
 mod eager_correlated;
 mod eager_null_filter;
+mod event_time_watermark;
 mod group_code;
 mod ivm_classify;
 mod ivm_rewrite;

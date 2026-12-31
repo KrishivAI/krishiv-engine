@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use krishiv_common::error::LegacyErrorTemp3176;
+use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{BoundColumn, Expr, LogicalPlan, PythonUdfKind, StatefulKind, StatefulMap};
+use krishiv_types::DataType;
 
 use super::build::{Planned, Planner, unsupported};
 use super::explain::ExplainNode;
@@ -65,7 +67,7 @@ impl Planner<'_> {
         let explain = detail(map, &names);
         Ok(relation(
             input,
-            |input| node(map, input, keys, initial_state, sides),
+            |input| node(map, input, keys, initial_state, sides, None),
             &map.output,
             (NAME, explain),
         ))
@@ -73,6 +75,7 @@ impl Planner<'_> {
 
     fn streaming_stateful_map(&mut self, map: &StatefulMap) -> Result<Planned> {
         let (input, keys, side) = self.keyed_input(&map.input, &map.keys)?;
+        let event_time = event_time(&map.input, &input)?;
         let explain = detail(map, &format!("[{}]", key_names(&input, &keys)));
         let mut sides = vec![side];
         let mut explained = vec![input.explain];
@@ -87,7 +90,7 @@ impl Planner<'_> {
             });
         }
         Ok(Planned {
-            node: node(map, Box::new(input.node), keys, apart, sides),
+            node: node(map, Box::new(input.node), keys, apart, sides, event_time),
             schema: output_schema(&map.output),
             layout: map.output.iter().map(|c| c.id).collect(),
             explain: ExplainNode::new(NAME, explain, explained),
@@ -124,6 +127,7 @@ fn node(
     keys: Vec<usize>,
     initial_state: Option<PythonInitialState>,
     sides: Vec<PythonFrameSide>,
+    event_time: Option<usize>,
 ) -> PhysNode {
     PhysNode::PythonStateful(Box::new(PythonStatefulPlan {
         input,
@@ -136,7 +140,25 @@ fn node(
         },
         output_mode: map.output_mode,
         kind: map.kind.clone(),
+        event_time,
     }))
+}
+
+/// The column of `planned`, the plan of `input`, that carries the watermark of a stream.
+fn event_time(input: &LogicalPlan, planned: &Planned) -> Result<Option<usize>> {
+    let times = EventTimes::of(input);
+    let Some(column) = columns_of(input)?
+        .into_iter()
+        .find(|c| times.delay_ms(input, c.id).is_some())
+    else {
+        return Ok(None);
+    };
+    match column.data_type {
+        DataType::Timestamp | DataType::TimestampNtz => planned.column(column.id).map(Some),
+        _ => Err(unsupported(
+            "stateful Python over an event time that is a window",
+        )),
+    }
 }
 
 /// `keys`, then the call, as `EXPLAIN` shows them.

@@ -16,6 +16,7 @@
 //! - [`Memo`] makes `transform_up` / `transform_down` rewrite a shared node
 //!   once and share the result.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Formatter};
@@ -121,19 +122,36 @@ pub(crate) fn debug(
     name: &str,
     body: impl FnOnce(&mut Formatter<'_>, &str) -> fmt::Result,
 ) -> fmt::Result {
-    let (label, again, _reset) = shown(node, name);
-    let name = label.as_deref().unwrap_or(name);
-    if again {
-        return f.write_str(name);
+    let (_reset, label) = label_of(node);
+    match label {
+        Some((id, false)) => back_reference(f, name, id),
+        label => body(f, &labelled(name, label.map(|(id, _)| id))),
     }
-    body(f, name)
 }
 
-/// What [`debug`] prints for `node`: its labelled name when it is shared, and
-/// whether that is all (it was printed above). The outermost call also gets
-/// the guard that clears the labels.
+/// `name`, with its label when the node is shared. Out of [`debug`]'s frame
+/// for the same reason as [`label_of`].
 #[inline(never)]
-fn shown(node: Node<'_>, name: &str) -> (Option<String>, bool, Option<Reset<Labels>>) {
+fn labelled(name: &str, id: Option<usize>) -> Cow<'_, str> {
+    match id {
+        None => Cow::Borrowed(name),
+        Some(id) => Cow::Owned(format!("{name} #{id}")),
+    }
+}
+
+/// Prints a shared node that was printed before. Out of [`debug`]'s frame
+/// for the same reason as [`label_of`].
+#[inline(never)]
+fn back_reference(f: &mut Formatter<'_>, name: &str, id: usize) -> fmt::Result {
+    write!(f, "{name} #{id} (shared, printed above)")
+}
+
+/// The label of `node` in the running print and whether this is its first
+/// place; the outermost call finds the labels and gets the guard that drops
+/// them. Its own function, never inlined: [`debug`] is on the stack once per
+/// level of the plan, and this work must not widen that frame.
+#[inline(never)]
+fn label_of(node: Node<'_>) -> (Option<Reset<Labels>>, Option<(usize, bool)>) {
     let outermost = SHOWN.with_borrow_mut(|s| {
         let start = s.is_none();
         if start {
@@ -147,13 +165,5 @@ fn shown(node: Node<'_>, name: &str) -> (Option<String>, bool, Option<Reset<Labe
         let id = *labels.ids.get(&node.key())?;
         Some((id, labels.printed.insert(node.key())))
     });
-    match label {
-        None => (None, false, reset),
-        Some((id, true)) => (Some(format!("{name} #{id}")), false, reset),
-        Some((id, false)) => (
-            Some(format!("{name} #{id} (shared, printed above)")),
-            true,
-            reset,
-        ),
-    }
+    (reset, label)
 }

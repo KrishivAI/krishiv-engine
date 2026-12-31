@@ -68,6 +68,14 @@ impl Encoder {
             udf: Some(self.python_relation(&p.udf)?),
             output_mode: output_mode.into(),
             api: Some(api),
+            event_time: p
+                .event_time
+                .map(|c| {
+                    u64::try_from(c).map_err(|_| {
+                        CodecError::Unsupported("an event-time column out of range".to_owned())
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -127,6 +135,7 @@ impl Decoder {
             udf,
             output_mode,
             kind,
+            event_time: p.event_time.map(usize_of).transpose()?,
         })
     }
 }

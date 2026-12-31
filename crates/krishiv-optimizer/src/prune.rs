@@ -137,6 +137,8 @@ impl Graph {
             // The metrics read their columns whatever is read above: a
             // `count` action prunes everything else, not these.
             | PlanNode::CollectMetrics { input, .. }
+            // The watermark is the largest event time of every row, read above or not.
+            | PlanNode::EventTimeWatermark { input, .. }
             | PlanNode::Generate { input, .. }
             // Spark prunes columns below a sample; its rows stay.
             | PlanNode::Sample { input, .. }

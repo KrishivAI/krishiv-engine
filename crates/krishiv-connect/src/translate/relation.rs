@@ -13,10 +13,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
+use krishiv_plan::event_time::watermark_delay_ms;
 use krishiv_plan::{
-    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, Expr, ExprNode,
-    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId, PlanNode,
-    ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, ColumnRef, Expr,
+    ExprNode, Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId,
+    PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
 };
 
 use super::data_source::DataSourceRead;
@@ -214,6 +215,16 @@ impl Translator<'_> {
                 input: self.input("Hint", h.input.as_deref())?,
                 name: h.name.clone(),
                 params: self.expressions(&h.parameters)?,
+            },
+            // Spark translates the input, then `Dataset.withWatermark` reads the delay before the column.
+            RelType::WithWatermark(w) => PlanNode::EventTimeWatermark {
+                input: self.input("WithWatermark", w.input.as_deref())?,
+                delay_ms: watermark_delay_ms(&w.delay_threshold)?,
+                column: Arc::new(Expr::new(ExprNode::Column(ColumnRef {
+                    name: parse_attribute_name(&w.event_time)?,
+                    plan_id: None,
+                    by_identifier: false,
+                }))),
             },
             RelType::Cov(c) => {
                 self.stat_pair("StatCov", c.input.as_deref(), &c.col1, &c.col2, "cov")?

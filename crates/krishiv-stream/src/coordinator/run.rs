@@ -47,6 +47,7 @@ use krishiv_types::stream::{
     WatermarkId,
 };
 
+use super::commit_retry::GroupCommit;
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
 use super::data_time::DataTime;
 use super::epoch::EpochPhase;
@@ -107,6 +108,9 @@ pub struct LoopConfig {
     pub start_header: EntryHeader,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
+    /// The source each of them reads: a split goes only to a task of its source. A task without an
+    /// entry takes splits of any source.
+    pub task_sources: BTreeMap<TaskId, SourceId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
     /// barriers come in band, and those that hold state read `released`.
@@ -119,6 +123,9 @@ pub struct LoopConfig {
     pub commit_every: u32,
     /// `krishiv.stream.recovery.closeTimeout`: the longest wait for the tasks' `Closed` (R16 (a)).
     pub close_timeout: Duration,
+    /// `krishiv.stream.sinkCommitRetryTimeout`: how long a failed sink commit is repeated (zero:
+    /// never).
+    pub commit_retry: Duration,
     /// The previous generation, whose `Closed` the first manifest waits for (R16 (a)); `None` for
     /// a new query.
     pub previous: Option<PreviousGeneration>,
@@ -516,6 +523,11 @@ impl<'a> EpochBatchedLoop<'a> {
                 durable.0
             )));
         }
+        // A split the durable record read is known, also when the record that resolved its start is
+        // not loaded: its start is not asked for again, and no epoch runs for it alone (R2, R9).
+        for (split, end) in previous_end.iter().flatten() {
+            resolved.entry(split.clone()).or_insert_with(|| end.clone());
+        }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
         }
@@ -768,8 +780,11 @@ impl<'a> EpochBatchedLoop<'a> {
     async fn commit_group(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         self.open_in_group = 0;
         let io = self.core.io;
-        // The sinks' commit is not cut short by an event (R12): it is waited for.
-        let Some(()) = self.core.race(io.writer().commit(epoch), true).await? else {
+        let mut commit = GroupCommit::new(io, epoch, self.core.config.commit_retry);
+        let outcome = self.core.race(Box::pin(commit.outcome())).await;
+        // A commit in flight is not cut short by an event (R12): it is waited for.
+        commit.finish().await;
+        let Some(()) = outcome? else {
             return Ok(None);
         };
         // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
@@ -953,7 +968,8 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        self.core.push_manifest(epoch)?;
+        self.core
+            .push_manifest(epoch, self.watermarks.manifest_values())?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };

@@ -245,6 +245,8 @@ message Node {
     StreamSourceNode stream_source = 51;
     // feature: stateful_python
     PythonStatefulNode python_stateful = 52;
+    // feature: stream_watermark_v1
+    StreamWatermarkNode stream_watermark = 53;
   }
 }
 
@@ -628,6 +630,18 @@ message StreamLimitNode {
   uint64 limit = 3;
 }
 
+// feature: stream_watermark_v1
+// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged.
+message StreamWatermarkNode {
+  // Which of the query's watermarks it is, from 0.
+  uint32 id = 1;
+  uint32 input = 2;
+  // The event-time column's position in the input: a timestamp or a window.
+  uint64 column = 3;
+  // How far the watermark stays behind the greatest event time, in microseconds; never negative.
+  int64 delay_us = 4;
+}
+
 // feature: stream_topn_v1
 // What a stream top-N emits at a barrier.
 enum StreamTopNOutput {
@@ -823,6 +837,8 @@ message PythonStatefulNode {
     // `applyInPandasWithState`.
     PythonGroupState group_state = 7;
   }
+  // The input's event-time column, a timestamp. Absent: the input has no watermark.
+  optional uint64 event_time = 8;
 }
 
 // feature: stateful_python

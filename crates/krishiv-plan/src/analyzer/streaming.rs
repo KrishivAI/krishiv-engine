@@ -15,10 +15,8 @@
 //!
 //! Known differences:
 //!
-//! - The plan has no watermark yet, so a streaming aggregate in append mode and an outer or semi join of two streams
-//!   are always refused, as Spark refuses them without `withWatermark`.
-//! - For the same reason `applyInPandasWithState` with an event-time timeout is always refused. Spark also refuses, in
-//!   every mode, a stateful operator above one; that needs a rule here once the plan has a watermark.
+//! - An outer or semi join of two streams is always refused, as Spark refuses it without `withWatermark`: the join
+//!   rules do not read the watermark yet.
 //! - `DataFrame.distinct()` and `dropDuplicates` are Spark's `Deduplicate`, which appends without a watermark. Here
 //!   they are [`PlanNode::Distinct`] or an aggregate, which follow the rules of SQL's `SELECT DISTINCT` until streaming
 //!   deduplication has its own node.
@@ -36,10 +34,12 @@ use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
 use super::AnalysisError;
 use super::bind::unsupported;
 use super::exprs::{builtin_name, pretty};
+use crate::event_time::EventTimes;
 use crate::walk::{Node, PtrMap, visit_distinct};
 use crate::{
-    BoundColumn, Expr, ExprNode, GroupStateTimeout, JoinKind, LogicalPlan, Origin, PlanNode,
-    ReadSource, ResolvedExpr, Scan, SetOperation, StatefulKind, StreamScan, WindowSpecRef,
+    BoundColumn, Expr, ExprNode, GroupStateTimeout, Grouping, JoinKind, LogicalPlan, Origin,
+    PlanNode, ReadSource, ResolvedExpr, Scan, SetOperation, StatefulKind, StreamScan,
+    WindowSpecRef,
 };
 
 /// How a streaming query writes its result to the sink (Spark's `OutputMode`).
@@ -161,7 +161,7 @@ pub fn check_streaming(
     for node in &facts.bottom_up {
         if rules.unsupported_operations {
             facts.check_node(node, mode)?;
-            facts.check_group_state(node, facts.get(plan).grouped, mode)?;
+            facts.check_group_state(plan, node, mode)?;
             check_row_ids(node)?;
         }
         facts.check_allowed(node)?;
@@ -217,6 +217,8 @@ struct Fact {
     grouped: bool,
     /// How many `applyInPandasWithState`s over a stream, a shared one once per use.
     group_states: u32,
+    /// An `applyInPandasWithState` over a stream with an event-time timeout.
+    event_timeout: bool,
 }
 
 /// The facts of every relation of a plan, and the order Spark checks them in.
@@ -255,6 +257,7 @@ impl<'a> Facts<'a> {
                 fact.stream |= child.stream;
                 fact.aggregate |= child.aggregate;
                 fact.grouped |= child.grouped;
+                fact.event_timeout |= child.event_timeout;
                 fact.group_states = fact.group_states.saturating_add(child.group_states);
             });
             match &p.node {
@@ -275,10 +278,11 @@ impl<'a> Facts<'a> {
                     fact.grouped = true;
                 }
                 PlanNode::Distinct { .. } if fact.stream => fact.grouped = true,
-                PlanNode::StatefulMap(m)
-                    if fact.stream && matches!(m.kind, StatefulKind::GroupState { .. }) =>
-                {
-                    fact.group_states = fact.group_states.saturating_add(1);
+                PlanNode::StatefulMap(m) if fact.stream => {
+                    if let StatefulKind::GroupState { timeout, .. } = &m.kind {
+                        fact.group_states = fact.group_states.saturating_add(1);
+                        fact.event_timeout |= *timeout == GroupStateTimeout::EventTime;
+                    }
                 }
                 _ => {}
             }
@@ -343,7 +347,9 @@ impl<'a> Facts<'a> {
                 )
         });
         let operation = match (mode, top) {
-            (OutputMode::Append, Some(_)) => "streaming aggregations without watermark",
+            (OutputMode::Append, Some(p)) if !appends(root, p) => {
+                "streaming aggregations without watermark"
+            }
             (OutputMode::Complete, None) => "no streaming aggregations",
             (OutputMode::Update, Some(p)) if groups_sessions(p) => {
                 "session window streaming aggregations"
@@ -416,11 +422,11 @@ impl<'a> Facts<'a> {
     }
 
     /// Spark's rules for `applyInPandasWithState`: its own output mode against the query's and its aggregates
-    /// (`aggregated`: the query has one over a stream), then its timeout.
+    /// over a stream, then its timeout. `root` is the query.
     fn check_group_state(
         &self,
+        root: &LogicalPlan,
         p: &LogicalPlan,
-        aggregated: bool,
         mode: OutputMode,
     ) -> Result<(), AnalysisError> {
         let PlanNode::StatefulMap(m) = &p.node else {
@@ -433,6 +439,7 @@ impl<'a> Facts<'a> {
             return Ok(());
         }
         let own = m.output_mode;
+        let aggregated = self.get(root).grouped;
         let msg = if !aggregated && own != mode && own != OutputMode::Complete {
             format!(
                 "applyInPandasWithState in {} mode is not supported with {mode} output mode on a streaming \
@@ -445,8 +452,7 @@ impl<'a> Facts<'a> {
         } else if self.get(p).grouped {
             "applyInPandasWithState in append mode is not supported after aggregation on a streaming DataFrame/Dataset"
                 .to_owned()
-        } else if *timeout == GroupStateTimeout::EventTime {
-            // There is no watermark in the plan yet.
+        } else if *timeout == GroupStateTimeout::EventTime && !has_watermark(root, &m.input) {
             "Watermark must be specified in the query using '[Dataset/DataFrame].withWatermark()' for using event-time \
              timeout in a applyInPandasWithState. Event-time timeout not supported without watermark."
                 .to_owned()
@@ -476,8 +482,8 @@ impl<'a> Facts<'a> {
         Ok(())
     }
 
-    /// Spark's `checkStreamingQueryGlobalWatermarkLimit`: a stateful operator above an aggregate that emits rows
-    /// older than the watermark.
+    /// Spark's `checkStreamingQueryGlobalWatermarkLimit`: a stateful operator above one that emits rows older than
+    /// the watermark: an aggregate outside append mode, or an `applyInPandasWithState` with an event-time timeout.
     fn check_correctness(
         &self,
         root: &LogicalPlan,
@@ -490,12 +496,13 @@ impl<'a> Facts<'a> {
              the programming guide doc for more details. If you understand the possible risk of correctness issue and \
              still need to run the query, you can disable this check by setting the config \
              `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.";
-        if mode == OutputMode::Append {
-            return Ok(());
-        }
+        let late = |c: &LogicalPlan| {
+            let fact = self.get(c);
+            fact.event_timeout || (fact.grouped && mode != OutputMode::Append)
+        };
         let found = first(root, &|p| {
             let mut below = false;
-            p.for_each_child(&mut |c| below = below || self.get(c).grouped);
+            p.for_each_child(&mut |c| below = below || late(c));
             below && self.stateful(p).is_some()
         });
         match found {
@@ -528,6 +535,31 @@ fn first<'a>(
         stack[at..].reverse();
     }
     None
+}
+
+/// Whether a column of `p`, a relation of `root`, carries a watermark.
+fn has_watermark(root: &LogicalPlan, p: &LogicalPlan) -> bool {
+    let times = EventTimes::of(root);
+    p.resolved_output()
+        .unwrap_or_default()
+        .iter()
+        .any(|c| times.delay_ms(p, c.id).is_some())
+}
+
+/// Whether the aggregate or `DISTINCT` `p` of `root` can append its groups: a grouping key carries a watermark, so a
+/// group is final once the watermark passes it.
+fn appends(root: &LogicalPlan, p: &LogicalPlan) -> bool {
+    let times = EventTimes::of(root);
+    match &p.node {
+        PlanNode::Aggregate {
+            input, grouping, ..
+        } => match grouping {
+            Grouping::GroupBy(keys) => keys.iter().any(|k| times.marks_expr(input, k)),
+            Grouping::Rollup(_) | Grouping::Cube(_) | Grouping::GroupingSets { .. } => false,
+        },
+        PlanNode::Distinct { input } => has_watermark(root, input),
+        _ => false,
+    }
 }
 
 /// Spark's rules for a join, in Spark's order: the output mode of a join of two streams, then the join type.
@@ -875,6 +907,7 @@ fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {
         | PlanNode::ColumnNames { .. }
         | PlanNode::PipeOperator { .. }
         | PlanNode::Repartition { .. }
+        | PlanNode::EventTimeWatermark { .. }
         | PlanNode::CollectMetrics { .. }
         | PlanNode::JoinHint { .. }
         | PlanNode::SecurityBarrier { .. }

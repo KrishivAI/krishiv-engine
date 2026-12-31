@@ -659,6 +659,11 @@ impl Gen<'_> {
                 name: self.name(),
                 metrics: self.exprs(),
             },
+            39 => PlanNode::EventTimeWatermark {
+                input: self.input(d),
+                column: Arc::new(self.expr(1)),
+                delay_ms: i64::from(self.pick(9)),
+            },
             35 => PlanNode::MetricViewRead {
                 input: self.input(d),
                 name: self.many(1, 3, Gen::name),
@@ -1621,6 +1626,14 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             metrics,
         } => m_string(name, w) || m_exprs(metrics, w) || m_plan(input, w),
+        PlanNode::EventTimeWatermark {
+            input,
+            column,
+            delay_ms,
+        } => {
+            site!(w, *delay_ms += 1);
+            m_expr(column, w) || m_plan(input, w)
+        }
         PlanNode::MetricViewRead {
             input,
             name,

@@ -466,6 +466,7 @@ impl<'a> Walker<'a> {
             // Kept over a stream only.
             | PlanNode::Distinct { input }
             // `observe` passes its rows through; its metrics are reported apart, not as columns of the output.
+            | PlanNode::EventTimeWatermark { input, .. }
             | PlanNode::CollectMetrics { input, .. } => Ok(Rule::Same(self.plan(input, offset)?)),
             PlanNode::SubqueryAlias { input, alias, .. } => self.alias(p, input, alias, offset),
             PlanNode::WithCte { input, ctes } => {

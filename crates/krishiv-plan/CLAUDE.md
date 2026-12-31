@@ -19,8 +19,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
+- `src/event_time.rs` the event time of a plan: `watermark_delay_ms`, `EventTimes`; `src/analyzer/event_time.rs` resolves `PlanNode::EventTimeWatermark`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/stateful.rs` `StatefulMap`: Python `transformWithState` and `applyInPandasWithState`
+- `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/plan/join.rs` `JoinKind`, `JoinCondition`, `JoinStrategy`
@@ -53,6 +55,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
 - `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
+- `src/cache/definition.rs` `DefinitionHasher`, the encoding of the operator hashes in a streaming checkpoint
 - `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
 - `src/tests/inventory.rs` node inventory checked by the tests
 

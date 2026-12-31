@@ -26,7 +26,7 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1153,6 +1153,16 @@ pub(crate) fn stream_limit() -> StreamLimitPlan {
     }
 }
 
+/// A stream's watermark, the second of its query.
+pub(crate) fn stream_watermark() -> StreamWatermarkPlan {
+    StreamWatermarkPlan {
+        id: krishiv_types::stream::WatermarkId(1),
+        input: boxed(scan()),
+        column: 2,
+        delay_us: 10_000_000,
+    }
+}
+
 /// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
 pub(crate) fn stream_topn() -> StreamTopNPlan {
     let dedup = stream_dedup();
@@ -1892,6 +1902,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::StreamDedup(stream_dedup_unbounded()),
         ),
         ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        (
+            "stream_watermark",
+            PhysNode::StreamWatermark(stream_watermark()),
+        ),
         ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
         (
             "stream_topn_append",
@@ -3316,8 +3330,22 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
             udf: python_relation(eval_type, sides),
             output_mode: krishiv_plan::analyzer::OutputMode::Update,
             kind,
+            event_time: None,
         }))
     };
+    let mut event_time = stateful(
+        T::GroupedMapPandasWithState,
+        None,
+        StatefulKind::GroupState {
+            state: DataType::Struct(krishiv_types::StructType::new([
+                krishiv_types::StructField::new("n", DataType::Long, true),
+            ])),
+            timeout: GroupStateTimeout::EventTime,
+        },
+    );
+    if let PhysNode::PythonStateful(p) = &mut event_time {
+        p.event_time = Some(1);
+    }
     let call = |eval_type: T| {
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
             ResolvedFunction {
@@ -3394,6 +3422,7 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
                 StatefulKind::TransformWithState(TimeMode::ProcessingTime),
             ),
         ),
+        ("stateful_python_event_time", event_time),
         (
             "stateful_python_group_state",
             stateful(

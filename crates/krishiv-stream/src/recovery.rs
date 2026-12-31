@@ -33,8 +33,8 @@ pub use start::{
     start_named,
 };
 pub use state::{
-    CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
-    StatePlan, StateStart, instance_budget,
+    AssignedState, CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState,
+    StateAssignment, StateClaim, StatePlan, StateStart, instance_budget,
 };
 pub use token::{FormatVersions, NamedOutcome, StartReport, StateFormatUpgrade, WriterClaim};
 

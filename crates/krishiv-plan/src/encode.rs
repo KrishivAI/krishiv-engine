@@ -1027,6 +1027,12 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.str(name);
                 self.exprs(metrics);
             }
+            PlanNode::EventTimeWatermark {
+                column, delay_ms, ..
+            } => {
+                self.i64(*delay_ms);
+                self.exprs(std::slice::from_ref(column));
+            }
             PlanNode::MetricViewRead {
                 name,
                 dimensions,

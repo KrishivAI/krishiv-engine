@@ -20,11 +20,12 @@ use krishiv_types::batch::Batch;
 use super::compile::{Values, filter_op, project_op};
 use super::finalize::finalize_state;
 use super::{EvalEnv, WorkerContext};
+use crate::aggregate::{MomentRules, UdafEnv};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
 use crate::operators::local_mut;
-use crate::physical::{PhysNode, PhysicalPlan, ProjectItemPlan, SubqueryPlan};
+use crate::physical::{ExprEnv, PhysNode, PhysicalPlan, ProjectItemPlan, SubqueryPlan};
 
 /// The operators of a streaming plan above its source.
 pub struct StreamOperators<'a> {
@@ -45,6 +46,21 @@ impl fmt::Debug for StreamOperators<'_> {
     }
 }
 
+/// What the aggregates of `plan` read of its session: the moment rules and the
+/// environment of its user-defined aggregates, as a batch aggregate gets them.
+#[must_use]
+pub fn stream_aggregate_rules(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+) -> (MomentRules, Option<UdafEnv>) {
+    let mut env = EvalEnv::from_plan(plan.env());
+    env.udfs.clone_from(&worker.udfs);
+    (
+        MomentRules::of(&env),
+        UdafEnv::of(env.udfs.as_ref(), env.zone),
+    )
+}
+
 /// The filters and projections of `plan`, from its root down to the first
 /// other node. `input_schema` answers that node's columns, and refuses it
 /// when it is not a source a stream can read.
@@ -58,8 +74,21 @@ pub fn stream_operators<'a>(
     worker: &WorkerContext,
     input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
 ) -> Result<StreamOperators<'a>> {
+    stream_operators_over(plan.root(), plan.env(), worker, input_schema)
+}
+
+/// [`stream_operators`] of the part of a plan that ends with `node`: one fragment of a query cut at its
+/// exchanges. `env` is the plan's.
+///
+/// # Errors
+/// Those of [`stream_operators`].
+pub fn stream_operators_over<'a>(
+    mut node: &'a PhysNode,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+    input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
+) -> Result<StreamOperators<'a>> {
     let mut steps = Vec::new();
-    let mut node = plan.root();
     loop {
         node = match node {
             PhysNode::Filter {
@@ -101,7 +130,7 @@ pub fn stream_operators<'a>(
         };
     }
     let mut schema = input_schema(node)?;
-    let mut env = EvalEnv::from_plan(plan.env());
+    let mut env = EvalEnv::from_plan(env);
     env.udfs.clone_from(&worker.udfs);
     let mut operators: Vec<Arc<dyn Operator>> = Vec::with_capacity(steps.len());
     for step in steps.into_iter().rev() {

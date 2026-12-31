@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
-use krishiv_state::StateSnapshot;
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
+use krishiv_state::{StateOperatorId, StateSnapshot};
+use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit, WatermarkId};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -27,16 +27,18 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
-use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
-use crate::plan_check::{Matching, OnDefinitionChange, check_manifest_operators};
+use crate::plan_check::{
+    LINEAGE_VERSION, Matching, OnDefinitionChange, StoredOperator, check_manifest_operators,
+};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    self, Replay, StartChecks, StartConfig, Started, VerifyError, check_sources,
-    left_staged_warning, source_warning, start,
+    self, Replay, StartChecks, StartConfig, Started, StateAssignment, StateClaim, StateStart,
+    VerifyError, check_sources, left_staged_warning, source_warning, start,
 };
 use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
@@ -81,6 +83,42 @@ impl StartChecks for Stateless {
         _depth: VerifyDepth,
     ) -> Result<(), VerifyError> {
         Ok(())
+    }
+}
+
+/// The start checks of a run, and where the state its operators open comes from.
+pub trait RunState: StartChecks {
+    /// What each operator opens its state from. The run holds the claim until its tasks closed.
+    ///
+    /// # Errors
+    ///
+    /// The plan's operators do not fit the checkpoint, or their state exceeds a limit.
+    fn assign(&self, _started: &Started) -> Result<StateAssignment, KrishivError> {
+        Ok(StateAssignment::stateless())
+    }
+
+    /// The WARN of a start whose plan defines a restored operator otherwise than the checkpoint.
+    fn definition_warning(&self, _started: &Started) -> Option<String> {
+        None
+    }
+
+    /// Takes back the claim of a run that ended, for the next start.
+    fn give_back(&self, _claim: Option<StateClaim>) {}
+}
+
+impl RunState for Stateless {}
+
+impl RunState for StateStart {
+    fn assign(&self, started: &Started) -> Result<StateAssignment, KrishivError> {
+        StateStart::assign(self, started)
+    }
+
+    fn definition_warning(&self, started: &Started) -> Option<String> {
+        StateStart::definition_warning(self, started)
+    }
+
+    fn give_back(&self, claim: Option<StateClaim>) {
+        StateStart::give_back(self, claim);
     }
 }
 
@@ -141,8 +179,9 @@ impl std::fmt::Debug for QueryRun {
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
-/// source that refuses it, or a start that would fall back past a damaged checkpoint.
-pub async fn run_query<C: StartChecks + Sync>(
+/// source that refuses it, a start that would fall back past a damaged checkpoint, or state in more
+/// than one task or partition.
+pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
     checks: &C,
     env: &dyn DriverEnv,
@@ -169,14 +208,32 @@ pub async fn run_query<C: StartChecks + Sync>(
     let metadata = log.open_metadata(run.metadata).await?;
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, checks).await?;
-    let result = run_generation(&run, &log, metadata, &started, profile, env, on_started).await;
+    let mut stateful = false;
+    let result = match checks.assign(&started) {
+        Ok(mut assignment) => {
+            stateful = !assignment.operators.is_empty();
+            let claim = assignment.claim.take();
+            if let Some(warning) = checks.definition_warning(&started) {
+                env.warn(&warning);
+            }
+            let generation = Generation {
+                metadata,
+                started: &started,
+                assignment: &assignment,
+            };
+            let result = run_generation(&run, &log, generation, profile, env, on_started).await;
+            checks.give_back(claim);
+            result
+        }
+        Err(e) => Err(e),
+    };
     let reason = match &result {
         Ok(_) => EndReason::Graceful,
         Err(e) => EndReason::Failed {
             error_class: e.error_class().name().to_owned(),
         },
     };
-    let written = write_end(&log, &started, reason).await;
+    let written = write_end(&log, &started, reason, !stateful).await;
     match (result, written) {
         (Ok(end), Ok(())) => Ok(end),
         (Ok(_), Err(e)) | (Err(e), Ok(())) => Err(e),
@@ -190,22 +247,36 @@ pub async fn run_query<C: StartChecks + Sync>(
     }
 }
 
+/// The generation a run took, and what it goes on from.
+struct Generation<'a> {
+    metadata: CheckpointMetadata,
+    started: &'a Started,
+    assignment: &'a StateAssignment,
+}
+
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
 async fn run_generation(
     run: &QueryRun,
     log: &CheckpointLog,
-    metadata: CheckpointMetadata,
-    started: &Started,
+    generation: Generation<'_>,
     profile: Profile,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
+    let Generation {
+        metadata,
+        started,
+        assignment,
+    } = generation;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
     }
     let restored = started.restored.as_ref();
-    if restored.is_some_and(|m| !m.state.is_empty()) {
-        return Err(unsupported("restoring operator state"));
+    if let Some(kept) = &assignment.partitions_kept {
+        env.warn(&format!(
+            "the checkpoint has {} state partitions, so the configured {} is not used",
+            kept.checkpointed, kept.configured
+        ));
     }
     // The source was built, with its id, before the start read the checkpoint.
     if !matches!(started.sources.as_slice(), [s] if s.id == run.source.id) {
@@ -273,10 +344,20 @@ async fn run_generation(
             released: released.clone(),
         },
         run.parallelism,
-    );
-    let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
+        assignment,
+    )?;
+    let mut task_sources = BTreeMap::new();
+    let mut aligned_tasks = Vec::new();
+    for task in &tasks {
+        match &task.input {
+            LocalInput::Source(source) => {
+                task_sources.insert(task.ctx.task, *source);
+            }
+            LocalInput::Edges(_) => aligned_tasks.push(task.ctx.task),
+        }
+    }
     let mut io = LocalQuery {
-        source: Arc::clone(run.lowered.source()),
+        sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
         tasks,
@@ -289,8 +370,15 @@ async fn run_generation(
             generation: started.generation,
             key_group_hash: run.start.key_group_hash,
             key_groups: run.start.key_groups,
-            key_group_ranges: run.key_group_ranges,
-            next_operator_id: restored.map_or(0, |m| m.next_operator_id),
+            key_group_ranges: if assignment.operators.is_empty() {
+                run.key_group_ranges
+            } else {
+                assignment.partitions
+            },
+            next_operator_id: restored
+                .map_or(0, |m| m.next_operator_id)
+                .max(assignment.next_operator_id),
+            operators: stored_operators(assignment)?,
             plan_features: run.plan_features.clone(),
         },
         start,
@@ -314,12 +402,14 @@ async fn run_generation(
             start_header: started.start_header.clone(),
             writer: log.writer(),
             sources: started.sources.clone(),
-            tasks: task_ids,
+            tasks: task_sources.keys().copied().collect(),
+            task_sources,
             limit: run.limit.clone(),
             conf,
             commit_every: cadence.commit_every,
             close_timeout: cadence.close_timeout,
-            aligned_tasks: Vec::new(),
+            commit_retry: cadence.commit_retry,
+            aligned_tasks,
             previous: None,
             destructive_hold_back: true,
             released,
@@ -329,7 +419,12 @@ async fn run_generation(
             &io,
             &io,
             config,
-            watermarks(&settings, stored.newest())?,
+            watermarks(
+                &settings,
+                run.lowered.delays_ms(),
+                stored.newest(),
+                restored,
+            )?,
             NoDataRule::new(
                 no_data_batches(&settings),
                 profile == Profile::Triggered(TriggeredKind::Once),
@@ -347,9 +442,32 @@ async fn run_generation(
         result
     }
     .await;
-    // On every way out: a task inside the user's `foreach` writer would write next to a new start.
+    // On every way out: a task inside the user's `foreach` writer would write next to a new start,
+    // and one with state would still hold it when the claim on the state goes back.
     io.stop_tasks().await;
     result
+}
+
+/// The manifest's entries of the operators that keep state.
+pub(crate) fn stored_operators(
+    assignment: &StateAssignment,
+) -> Result<BTreeMap<StateOperatorId, StoredOperator>, KrishivError> {
+    let mut stored = BTreeMap::new();
+    for (index, operator) in assignment.operators.iter().enumerate() {
+        let ordinal = u32::try_from(index).map_err(|_| InternalError {
+            message: format!("operator {index} has no ordinal"),
+        })?;
+        stored.insert(
+            operator.id,
+            StoredOperator {
+                ordinal,
+                lineage_version: LINEAGE_VERSION,
+                descriptor: operator.descriptor.clone(),
+                ttl: None,
+            },
+        );
+    }
+    Ok(stored)
 }
 
 /// Closes the restored group, drives the epochs and ends the tasks.
@@ -409,17 +527,17 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
 }
 
 /// The checkpoint files a restart continues from.
-struct Stored {
+pub(crate) struct Stored {
     /// The records from the open group on, oldest first, with their file bytes.
     records: Vec<(EpochRecord, Vec<u8>)>,
     /// The newest closed group.
-    committed: Option<EpochId>,
+    pub(crate) committed: Option<EpochId>,
     /// The groups above it whose marker file is damaged: committed again, their files left as they are.
     damaged: Vec<EpochId>,
 }
 
 impl Stored {
-    async fn read(
+    pub(crate) async fn read(
         store: &dyn CheckpointStore,
         durable: Option<EpochId>,
         chain: &[EpochId],
@@ -475,13 +593,13 @@ impl Stored {
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
-    fn newest(&self) -> Option<&EpochRecord> {
+    pub(crate) fn newest(&self) -> Option<&EpochRecord> {
         self.records.last().map(|(record, _)| record)
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
     /// lacks takes the session's.
-    fn conf(
+    pub(crate) fn conf(
         &self,
         pinned: Option<&EpochRecord>,
         line: &str,
@@ -496,7 +614,7 @@ impl Stored {
 
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
-    async fn resume(
+    pub(crate) async fn resume(
         self,
         io: &LocalIo,
         restored: Option<&Manifest>,
@@ -567,7 +685,7 @@ async fn newest_marker(
     Ok((None, damaged))
 }
 
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
@@ -594,10 +712,13 @@ fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {
         .collect()
 }
 
-/// The tracker of a query without watermark operators, at the newest record's watermark.
-fn watermarks(
+/// The tracker of a query whose watermarks have these delays, at the later of the newest record's
+/// watermark and the restored manifest's: the record was written before its epoch's rows were seen.
+pub(crate) fn watermarks(
     settings: &BTreeMap<String, String>,
+    delays_ms: &BTreeMap<WatermarkId, i64>,
     newest: Option<&EpochRecord>,
+    restored: Option<&Manifest>,
 ) -> Result<WatermarkTracker, KrishivError> {
     let name = settings
         .get("spark.sql.streaming.multipleWatermarkPolicy")
@@ -605,21 +726,24 @@ fn watermarks(
     let policy = MultipleWatermarkPolicy::from_conf(name).ok_or_else(|| InternalError {
         message: format!("the watermark policy '{name}' passed the settings check"),
     })?;
-    let mut tracker = WatermarkTracker::epoch_batched(policy, BTreeMap::new());
+    let mut tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
     if let Some(record) = newest {
-        tracker.restore(record.context.watermark, i64::MIN);
+        let global_ms = restored
+            .and_then(|m| m.watermarks.values().max())
+            .map_or(i64::MIN, |us| us.div_euclid(1000));
+        tracker.restore(record.context.watermark, global_ms);
     }
     Ok(tracker)
 }
 
-fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
+pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
     settings
         .get("spark.sql.streaming.noDataMicroBatches.enabled")
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
 /// The retained manifests, from the ones found in the checkpoint.
-async fn retention(
+pub(crate) async fn retention(
     log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
 ) -> Result<Retention, KrishivError> {
@@ -663,11 +787,13 @@ async fn check_source(
     Ok(())
 }
 
-/// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind.
-async fn write_end(
+/// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind;
+/// `state_removed` is false for one that did, whose state stays for the sweep.
+pub(crate) async fn write_end(
     log: &CheckpointLog,
     started: &Started,
     reason: EndReason,
+    state_removed: bool,
 ) -> Result<(), KrishivError> {
     let restored = started.restored.as_ref().map(|m| m.epoch.0);
     let last_manifest = log
@@ -681,7 +807,7 @@ async fn write_end(
         &GenerationEnd {
             reason,
             verify: started.end_verify(false),
-            state_removed: true,
+            state_removed,
             last_manifest,
         },
     )

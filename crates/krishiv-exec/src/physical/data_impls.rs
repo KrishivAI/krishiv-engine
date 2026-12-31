@@ -162,6 +162,7 @@ plan_data!(enum PhysNode {
     StreamRecomputeGroups(plan),
     StreamLookupJoin(plan),
     StreamSource(plan),
+    StreamWatermark(plan),
     StreamExchangeSource { edge, keys, schema },
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
@@ -169,7 +170,7 @@ plan_data!(enum PhysNode {
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
-plan_data!(struct PythonStatefulPlan { input, keys, initial_state, udf, output_mode, kind });
+plan_data!(struct PythonStatefulPlan { input, keys, initial_state, udf, output_mode, kind, event_time });
 plan_data!(
     enum PythonInitialState {
         Merged { side },
