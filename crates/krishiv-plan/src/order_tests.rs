@@ -28,6 +28,7 @@ fn function(id: FunctionId, args: Vec<Expr>, t: DataType) -> ResolvedFunction {
         data_type: t,
         nullable: true,
         deterministic: true,
+        ansi: None,
     }
 }
 

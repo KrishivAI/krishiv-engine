@@ -29,6 +29,10 @@
 //! the end of a call.
 
 mod build;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the commit loop does not use `CatalogLog` yet")
+)]
 mod catalog;
 mod gate;
 mod outcome;
@@ -38,8 +42,9 @@ mod store;
 mod tests;
 
 pub(super) use build::{Stamp, build};
+#[cfg(test)]
 pub(super) use catalog::CatalogLog;
 pub use catalog::{Answer, CatalogCommitter, RatifiedCommit, Reply};
 pub(crate) use gate::{check_writable, in_use, kernel_refuses, plannable};
-pub(super) use outcome::{End, Failed, OnConflict, Path, Puts};
+pub(super) use outcome::{End, OnConflict, Path, Puts};
 pub(super) use store::{LogStore, OwnPut, Put, Sent, TableLog, commit_bytes};

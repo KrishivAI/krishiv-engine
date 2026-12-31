@@ -236,7 +236,10 @@ fn of_two_writers_of_a_version_one_wins() {
     let env = Env::of("partitioned");
     let v = env.latest() + 1;
     let catalog = Catalog::at(v - 1, []);
-    assert!(matches!(env.send(&catalog, v, "a"), Ok(Sent::Landed)));
+    assert!(matches!(
+        env.send(&catalog, v, "a"),
+        Ok(Sent::Landed { .. })
+    ));
     assert!(matches!(env.send(&catalog, v, "b"), Ok(Sent::Lost)));
     assert_eq!(env.logged(v).unwrap(), commit("a"));
 }
@@ -246,7 +249,10 @@ fn a_lost_answer_is_settled_by_the_catalog_s_list() {
     let env = Env::of("partitioned");
     let v = env.latest() + 1;
     let catalog = Catalog::at(v - 1, [Step::LostAfter]);
-    assert!(matches!(env.send(&catalog, v, "w"), Ok(Sent::Landed)));
+    assert!(matches!(
+        env.send(&catalog, v, "w"),
+        Ok(Sent::Landed { .. })
+    ));
     assert!(env.logged(v).is_none(), "nobody published it yet");
 }
 
@@ -261,7 +267,7 @@ fn a_resend_uses_the_same_staged_file() {
         (put.send(log), put.send(log))
     });
     assert!(matches!(first, Ok(Sent::Unresolved(_))), "{first:?}");
-    assert!(matches!(second, Ok(Sent::Landed)), "{second:?}");
+    assert!(matches!(second, Ok(Sent::Landed { .. })), "{second:?}");
     let names = catalog.names();
     assert_eq!(names.len(), 2);
     assert_eq!(names[0], names[1]);

@@ -66,6 +66,7 @@ fn rand() -> Arc<Expr> {
         data_type: SparkType::Double,
         nullable: false,
         deterministic: false,
+        ansi: None,
     };
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))))
 }

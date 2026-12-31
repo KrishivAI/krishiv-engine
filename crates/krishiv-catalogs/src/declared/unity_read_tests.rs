@@ -148,7 +148,7 @@ fn a_catalog_managed_delta_table_is_refused() {
 
 /// A session over a server whose `db.t` is a `MANAGED` Delta table at `dir`; UC's Delta API answers with
 /// `commits` and `latest`.
-fn managed_session(dir: &Path, commits: serde_json::Value, latest: i64) -> (Server, Session) {
+fn managed_session(dir: &Path, commits: &serde_json::Value, latest: i64) -> (Server, Session) {
     let location = url(dir);
     let managed = serde_json::json!({
         "metadata": {
@@ -197,7 +197,7 @@ fn a_managed_delta_table_is_read_at_the_catalog_s_version() {
     let dir = tmp.path().join("t");
     let file = write_rows(&dir);
     write_log(&dir, &file, MANAGED, TIMESTAMPS);
-    let (_server, s) = managed_session(&dir, serde_json::json!([]), 0);
+    let (_server, s) = managed_session(&dir, &serde_json::json!([]), 0);
     assert_eq!(rows(&s, QUERY), pairs(&[(1, "a"), (2, "b")]));
 
     // Version 1, which removes the file, is known to the catalog only.
@@ -211,11 +211,11 @@ fn a_managed_delta_table_is_read_at_the_catalog_s_version() {
     std::fs::write(dir.join("_delta_log/_staged_commits").join(staged), &text).unwrap();
     let commits = serde_json::json!([{"version": 1, "timestamp": 2, "file-name": staged,
         "file-size": text.len(), "file-modification-timestamp": 2}]);
-    let (_server, s) = managed_session(&dir, commits, 1);
+    let (_server, s) = managed_session(&dir, &commits, 1);
     assert_eq!(rows(&s, QUERY), pairs(&[]));
 
     // The catalog is ahead of everything found.
-    let (_server, s) = managed_session(&dir, serde_json::json!([]), 1);
+    let (_server, s) = managed_session(&dir, &serde_json::json!([]), 1);
     let (class, text) = refusal(&s);
     assert_eq!(
         class,
@@ -253,7 +253,7 @@ fn a_managed_table_that_is_not_catalog_managed_is_read_from_its_log() {
     let dir = tmp.path().join("t");
     let file = write_rows(&dir);
     write_log(&dir, &file, PLAIN, "{}");
-    let (_server, s) = managed_session(&dir, serde_json::json!([]), 0);
+    let (_server, s) = managed_session(&dir, &serde_json::json!([]), 0);
     assert_eq!(rows(&s, QUERY), pairs(&[(1, "a"), (2, "b")]));
 }
 

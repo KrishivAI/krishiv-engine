@@ -274,7 +274,7 @@ impl UnityClient {
             "file-modification-timestamp": commit.file_modified_ms,
         }})];
         updates.extend(published.map(backfilled));
-        match self.update(caller, schema, table, table_id, updates) {
+        match self.update(caller, schema, table, table_id, &updates) {
             Ok(()) => UcCommitAnswer::Accepted,
             Err(failure) => self.commit_answer(failure, &self.table_relation(schema, table)),
         }
@@ -293,7 +293,7 @@ impl UnityClient {
         table_id: &str,
         published: i64,
     ) -> Result<(), UcWriteError> {
-        self.update(caller, schema, table, table_id, vec![backfilled(published)])
+        self.update(caller, schema, table, table_id, &[backfilled(published)])
             .map_err(|e| self.write_failure(e, &self.table_relation(schema, table), "TABLE"))
     }
 
@@ -303,7 +303,7 @@ impl UnityClient {
         schema: &str,
         table: &str,
         table_id: &str,
-        updates: Vec<Value>,
+        updates: &[Value],
     ) -> Result<(), WriteFailure> {
         if !is_id(table_id) {
             return Err(protocol("a table id that cannot be sent").into());

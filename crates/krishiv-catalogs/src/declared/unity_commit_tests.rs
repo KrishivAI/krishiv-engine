@@ -2,6 +2,8 @@
 //! `ManagedCommitter` against a fake Unity Catalog: what is sent, how each answer reaches the Delta connector, and the
 //! table id every call is bound to.
 
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
 use std::sync::Arc;
 
 use krishiv_connectors_delta::commit::{CatalogAnswer, CatalogCommitter as _, RatifiedCommit};
