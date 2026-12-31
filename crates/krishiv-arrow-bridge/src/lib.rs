@@ -49,6 +49,8 @@ mod unsafe_move;
 use std::sync::Arc;
 
 use arrow_array::{Array, RecordBatch, RecordBatchOptions};
+#[cfg(feature = "arrow-59")]
+use arrow_schema::DataType;
 use arrow_schema::Schema;
 use krishiv_common::error::{InternalError, KrishivError};
 
@@ -186,6 +188,25 @@ pub fn struct_59_to_60(array: &arrow_array_59::ArrayRef) -> Result<RecordBatch> 
     record_batch_59_to_60(&batch)
 }
 
+#[cfg(feature = "arrow-59")]
+fn has_empty_time_zone(data_type: &DataType) -> bool {
+    use DataType as T;
+    match data_type {
+        T::Timestamp(_, Some(zone)) => zone.is_empty(),
+        T::List(f) | T::LargeList(f) | T::ListView(f) | T::LargeListView(f) => {
+            has_empty_time_zone(f.data_type())
+        }
+        T::FixedSizeList(f, _) | T::Map(f, _) => has_empty_time_zone(f.data_type()),
+        T::Struct(fields) => fields.iter().any(|f| has_empty_time_zone(f.data_type())),
+        T::Union(fields, _) => fields
+            .iter()
+            .any(|(_, f)| has_empty_time_zone(f.data_type())),
+        T::Dictionary(key, value) => has_empty_time_zone(key) || has_empty_time_zone(value),
+        T::RunEndEncoded(_, values) => has_empty_time_zone(values.data_type()),
+        _ => false,
+    }
+}
+
 /// Moves an Arrow 60 schema to Arrow 59, unchanged. Only
 /// `krishiv-connectors-lance` may call it.
 ///
@@ -195,6 +216,18 @@ pub fn struct_59_to_60(array: &arrow_array_59::ArrayRef) -> Result<RecordBatch> 
 #[cfg(feature = "arrow-59")]
 pub fn schema_60_to_59(schema: &Schema) -> Result<arrow_schema_59::Schema> {
     const LABEL: &str = "60 to 59";
+    // The C Data Interface writes an empty time zone as no time zone.
+    if schema
+        .fields()
+        .iter()
+        .any(|f| has_empty_time_zone(f.data_type()))
+    {
+        return Err(arrow_error(
+            LABEL,
+            "export schema",
+            "a timestamp with an empty time zone",
+        ));
+    }
     let exported = arrow_schema::ffi::FFI_ArrowSchema::try_from(schema)
         .map_err(|e| arrow_error(LABEL, "export schema", e))?;
     let moved = unsafe_move::to_59::schema(exported);

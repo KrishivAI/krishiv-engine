@@ -16,11 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use arrow_array::RecordBatch;
+use arrow_array::{Array, RecordBatch};
 use arrow_schema::{Field, Schema};
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::{FutureExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 use krishiv_arrow_bridge::arrow59::SchemaRef as StoredSchema;
 use krishiv_arrow_bridge::{record_batch_60_to_59, schema_59_to_60, schema_60_to_59};
 use krishiv_common::error::UnsupportedDataTypeForDatasource;
@@ -34,7 +35,12 @@ use vortex_btrblocks::BtrBlocksCompressorBuilder;
 use vortex_error::VortexResult;
 use vortex_file::{WriteOptionsSessionExt, WriteStrategyBuilder, WriteSummary};
 use vortex_io::{IoBuf, VortexWrite};
-use vortex_layout::{BufferedBytesTracker, LayoutStrategy};
+use vortex_layout::layouts::flat::writer::FlatLayoutStrategy;
+use vortex_layout::segments::SegmentSinkRef;
+use vortex_layout::sequence::{
+    SendableSequentialStream, SequencePointer, SequentialStreamAdapter, SequentialStreamExt,
+};
+use vortex_layout::{BufferedBytesTracker, LayoutRef, LayoutStrategy, LayoutWriterContext};
 use vortex_session::VortexSession;
 
 use crate::contain::caught;
@@ -103,11 +109,62 @@ const BOOLEAN_BLOCK_BYTES: u64 = 128 << 10;
 /// eight million for one of bits, all kept in memory for every column.
 ///
 /// `compact` picks Zstd and Pco where they are smaller, as vortex-spark's option does.
+/// The leaf layout, counting the segment it holds until it is written: Vortex
+/// 0.93 does not count a compressed segment that waits for its turn in the file.
+struct CountedLeaf(FlatLayoutStrategy);
+
+#[async_trait]
+impl LayoutStrategy for CountedLeaf {
+    async fn write_stream(
+        &self,
+        ctx: LayoutWriterContext,
+        segment_sink: SegmentSinkRef,
+        stream: SendableSequentialStream,
+        eof: SequencePointer,
+        session: &VortexSession,
+    ) -> VortexResult<LayoutRef> {
+        let tracker = ctx.buffered_bytes_tracker().clone();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let reservations = Arc::clone(&held);
+        let dtype = stream.dtype().clone();
+        let stream = stream.inspect(move |chunk| {
+            if let Ok((_, chunk)) = chunk {
+                locked(&reservations).push(tracker.reserve(chunk.nbytes()));
+            }
+        });
+        let stream = SequentialStreamAdapter::new(dtype, stream).sendable();
+        let layout = self
+            .0
+            .write_stream(ctx, segment_sink, stream, eof, session)
+            .await;
+        drop(held);
+        layout
+    }
+}
+
+/// An upper bound on the bytes of input the repartition layouts hold, which
+/// Vortex 0.93 does not count: two of them in each column, each up to a row
+/// block (8192 rows) or a data block (1 MiB).
+pub(crate) fn repartitioned(leaves: u64, rows: u64, bytes: u64) -> u64 {
+    let row_blocks = bytes
+        .checked_div(rows)
+        .unwrap_or(0)
+        .saturating_mul(2 * 8192);
+    bytes.min(row_blocks.saturating_add(leaves.saturating_mul(2 << 20)))
+}
+
+fn leaf_columns(dtype: &DType) -> u64 {
+    dtype.as_struct_fields_opt().map_or(1, |columns| {
+        columns.fields().map(|f| leaf_columns(&f)).sum()
+    })
+}
+
 fn strategy(session: &VortexSession, dtype: &DType, compact: bool) -> Arc<dyn LayoutStrategy> {
     let mut paths = Vec::new();
     boolean_columns(dtype, &FieldPath::root(), &mut paths);
     let builder = || {
-        let layout = WriteStrategyBuilder::from_session(session);
+        let layout = WriteStrategyBuilder::from_session(session)
+            .with_flat_strategy(Arc::new(CountedLeaf(FlatLayoutStrategy::default())));
         if compact {
             let compressor = BtrBlocksCompressorBuilder::from_session(session).with_compact();
             layout.with_btrblocks_builder(compressor)
@@ -148,6 +205,8 @@ pub(crate) struct VortexEncoder {
     sink: Sink,
     /// Vortex's count of the bytes its layouts hold.
     counted: BufferedBytesTracker,
+    /// Leaf columns, rows and bytes of the input, for [`repartitioned`].
+    input_size: (u64, u64, u64),
     /// Vortex's writer, until it ends or fails.
     writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
     runner: Runner,
@@ -167,6 +226,7 @@ impl VortexEncoder {
         // Vortex panics on two columns of one name.
         let layout = caught(|| strategy(&session, &dtype, compact)).map_err(failed)?;
         let options = session.write_options().with_strategy(layout);
+        let leaves = leaf_columns(&dtype);
         let counted = options.buffered_bytes_tracker();
         let chunks = Arc::clone(&input);
         let chunks = stream::poll_fn(move |cx| locked(&chunks).poll_next(cx));
@@ -179,6 +239,7 @@ impl VortexEncoder {
             input,
             sink,
             counted,
+            input_size: (leaves, 0, 0),
             writer: Some(writer),
             runner: Runner::new(tasks),
             dead: None,
@@ -264,6 +325,15 @@ impl Encoder for VortexEncoder {
         if batch.num_rows() == 0 {
             return Ok(());
         }
+        let bytes = batch.columns().iter().map(|c| {
+            let slice = c.to_data().get_slice_memory_size();
+            slice.unwrap_or_else(|_| c.get_array_memory_size())
+        });
+        self.input_size.1 = self.input_size.1.saturating_add(batch.num_rows() as u64);
+        self.input_size.2 = self
+            .input_size
+            .2
+            .saturating_add(bytes.sum::<usize>() as u64);
         let pushed = self.push(batch);
         self.or_dead(pushed)
     }
@@ -283,7 +353,12 @@ impl Encoder for VortexEncoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        usize::try_from(self.counted.buffered_bytes())
+        let (leaves, rows, bytes) = self.input_size;
+        let held = self
+            .counted
+            .buffered_bytes()
+            .saturating_add(repartitioned(leaves, rows, bytes));
+        usize::try_from(held)
             .unwrap_or(usize::MAX)
             .saturating_add(locked(&self.sink.0).capacity())
     }

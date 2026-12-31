@@ -471,3 +471,22 @@ refuses_and_releases!(
     record_batch_60_to_59,
     "60 to 59"
 );
+
+/// A slice of no rows that starts inside its values crosses, and so does a
+/// timestamp's refusal: an empty time zone would arrive as none.
+#[test]
+fn an_empty_slice_crosses_and_an_empty_time_zone_is_refused() {
+    use arrow_array::{RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema, TimeUnit};
+
+    let text = StringArray::from(vec!["abc"]).slice(1, 0);
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(text) as _)]).unwrap();
+    let moved = record_batch_60_to_59(&batch).unwrap();
+    assert_eq!(record_batch_59_to_60(&moved).unwrap().num_rows(), 0);
+
+    let zoned = DataType::Timestamp(TimeUnit::Microsecond, Some("".into()));
+    let nested = DataType::Struct(vec![Field::new("t", zoned, true)].into());
+    let schema = Schema::new(vec![Field::new("c", nested, true)]);
+    let e = schema_60_to_59(&schema).unwrap_err().to_string();
+    assert!(e.contains("empty time zone"), "{e}");
+}

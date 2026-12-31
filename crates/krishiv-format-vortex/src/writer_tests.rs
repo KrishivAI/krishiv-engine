@@ -22,7 +22,7 @@ use krishiv_types::DataType as SparkType;
 use crate::VortexFormat;
 use crate::reader_tests::Opened;
 use crate::tests::batch;
-use crate::writer::VortexEncoder;
+use crate::writer::{VortexEncoder, repartitioned};
 
 /// A finished file: its bytes, what `finish` returned and the most the
 /// encoder held.
@@ -148,6 +148,30 @@ fn between_calls_the_encoder_is_idle_and_accounts_for_its_rows() {
     }
 }
 
+/// What `buffered_bytes` adds for the rows in the repartition layouts.
+fn allowance(leaves: u64, rows: u64, batches: &[RecordBatch]) -> usize {
+    let bytes = batches.iter().flat_map(RecordBatch::columns);
+    let bytes = bytes.map(|c| c.to_data().get_slice_memory_size().unwrap());
+    usize::try_from(repartitioned(leaves, rows, bytes.sum::<usize>() as u64)).unwrap()
+}
+
+/// Rows too few to leave the first layout are counted all the same.
+#[test]
+fn rows_still_being_gathered_count_as_held() {
+    let rows = batch(100);
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
+    e.write(&rows).unwrap();
+    let columns = rows.columns().iter();
+    let input: usize = columns
+        .map(|c| c.to_data().get_slice_memory_size().unwrap())
+        .sum();
+    assert!(
+        e.buffered_bytes() >= input,
+        "{} < {input}",
+        e.buffered_bytes()
+    );
+}
+
 /// A column of few values stays in one dictionary, whose values Vortex writes
 /// last; everything after them in the file would wait in memory (design note
 /// §6a). The other column makes the file large.
@@ -175,7 +199,10 @@ fn a_dictionary_column_does_not_hold_the_file_in_memory() {
     let file = encode(&batches[0].schema(), &batches).unwrap();
     let size = file.bytes.len();
     assert!(size > 30 << 20, "{size}");
-    assert!(file.peak < size / 2, "held {} of {size}", file.peak);
+    // Less the allowance for the rows Vortex does not count: two columns.
+    let rows = (ROWS as u64) * BATCHES;
+    let held = file.peak - allowance(2, rows, &batches);
+    assert!(held < size / 2, "held {held} of {size}");
 }
 
 /// A block of booleans at Vortex's default size is eight million rows, and it
@@ -203,11 +230,13 @@ fn boolean_columns_do_not_hold_the_file_in_memory() {
         ("nested", Arc::new(nested)),
         ("noise", Arc::new(Int8Array::from(noise))),
     ]);
-    let file = encode(&rows.schema(), &vec![rows; BATCHES]).unwrap();
+    let batches = vec![rows; BATCHES];
+    let file = encode(&batches[0].schema(), &batches).unwrap();
     let size = file.bytes.len();
     assert!(size > 20 << 20, "{size}");
     // What the buffers of three columns hold; at the default, 8 MB more.
-    assert!(file.peak < 12 << 20, "held {} of {size}", file.peak);
+    let held = file.peak - allowance(3, (ROWS * BATCHES) as u64, &batches);
+    assert!(held < 12 << 20, "held {held} of {size}");
 }
 
 #[test]
