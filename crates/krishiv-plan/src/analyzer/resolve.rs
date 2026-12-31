@@ -7,6 +7,8 @@ use std::sync::Arc;
 use krishiv_common::error::{FailedToParseTooComplex, TableOrViewNotFound};
 use krishiv_common::stack::on_big_stack;
 
+mod construct;
+
 use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::exprs::{Bound, Cx};
@@ -268,6 +270,9 @@ pub(super) struct Resolver<'a> {
     /// outermost expression finishes. `secret_scope` is set while a secret
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
+    /// Calls bound again with a bound first argument: the argument's address to the argument
+    /// (kept alive, the key is its address) and the form it is shown in.
+    pub(super) rebound: std::collections::HashMap<usize, (Arc<Expr>, Arc<Expr>)>,
     pub(super) secret_scope: bool,
     /// The expression being bound sits under a conditional (see `Ctx::cond`).
     pub(super) in_cond: bool,
@@ -1809,63 +1814,6 @@ impl Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
-    /// A resolver that has read nothing; `flipped` is `ctx` with the other ANSI mode.
-    pub(super) fn new(
-        ctx: &'a AnalysisContext,
-        flipped: &'a AnalysisContext,
-        b: &'a Bindings,
-    ) -> Self {
-        Self {
-            ctx,
-            flipped,
-            b,
-            next_id: 0,
-            next_env: 0,
-            loops: Vec::new(),
-            memo: HashMap::new(),
-            closed: HashMap::new(),
-            canon: HashMap::new(),
-            observed: HashMap::new(),
-            observing: false,
-            keys: HashMap::new(),
-            uncacheable: false,
-            warm_started: false,
-            read_tables: Vec::new(),
-            pass_exprs: HashMap::new(),
-            columns: vec![BTreeSet::new(); b.securables.len()],
-            depth: 0,
-            expr_depth: 0,
-            implicit_casts: std::cell::Cell::new(0),
-            secret: std::collections::HashSet::new(),
-            secret_scope: false,
-            in_cond: false,
-            op_outer: None,
-            root_env: None,
-            folds: std::cell::RefCell::default(),
-            lambdas: Vec::new(),
-            frame: None,
-            fn_path: Vec::new(),
-            view_nodes: HashSet::new(),
-            view_collation_nodes: HashMap::new(),
-            collation_scopes: None,
-            default_collation: ctx.conf.default_collation,
-            in_stored_view: false,
-            in_policy: false,
-            sql_calls: 0,
-            inlined_calls: Vec::new(),
-            pending_nondeterministic: None,
-            built_ids: std::collections::HashSet::new(),
-            folded_limits: Vec::new(),
-            declared: HashMap::new(),
-            comments: HashMap::new(),
-            session_ranges: std::collections::HashSet::new(),
-            window_columns: std::collections::HashSet::new(),
-            saw_hint: false,
-            saw_stream: false,
-            streaming_ctes: std::collections::HashSet::new(),
-        }
-    }
-
     /// The session variables a name may read where resolution is: none in a permanent view's text
     /// or an access policy's expression.
     pub(super) fn variables(&self) -> &'a super::VariableSnapshot {

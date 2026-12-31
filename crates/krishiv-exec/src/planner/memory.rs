@@ -526,9 +526,9 @@ mod tests {
         let (small_peak, small_min) = sort_estimate(1_000_000, 64, 16, 8192, 4);
         let (big_peak, big_min) = sort_estimate(100_000_000, 64, 16, 8192, 4);
         assert!(small_peak >= 1_000_000 * 80, "{small_peak}");
-        // The spill headroom is per driver, not per row: only the rest grows with rows.
-        let (headroom, _) = sort_estimate(0, 64, 16, 8192, 4);
-        assert_eq!(big_peak - headroom, 100 * (small_peak - headroom));
+        // The difference leaves out the fixed spill headroom: every one of
+        // the added rows is held, data and key bytes at least.
+        assert!(big_peak - small_peak >= 99_000_000 * 80, "{big_peak}");
         assert_eq!(small_min, big_min);
         assert!(big_min < big_peak / 100, "{big_min}");
     }

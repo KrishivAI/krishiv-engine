@@ -354,23 +354,14 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a, monotonically_increasing_id() FROM t",
         "full: non_deterministic_expression",
     ),
-    // Joins with no incremental rule.
-    (
-        "SELECT * FROM t LEFT JOIN u ON t.a = u.a",
-        "full: non_incremental_operator(outer_join)",
-    ),
+    // Match-count joins: outer, semi and anti, with or without an equality.
+    ("SELECT * FROM t LEFT JOIN u ON t.a = u.a", INCREMENTAL),
     (
         "SELECT * FROM t FULL OUTER JOIN u ON t.a = u.a",
-        "full: non_incremental_operator(outer_join)",
+        INCREMENTAL,
     ),
-    (
-        "SELECT * FROM t LEFT SEMI JOIN u ON t.a = u.a",
-        "full: non_incremental_operator(semi_join)",
-    ),
-    (
-        "SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a",
-        "full: non_incremental_operator(anti_join)",
-    ),
+    ("SELECT * FROM t LEFT SEMI JOIN u ON t.a = u.a", INCREMENTAL),
+    ("SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a", INCREMENTAL),
     ("SELECT * FROM t JOIN u ON t.a < u.a", INCREMENTAL),
     ("SELECT * FROM t CROSS JOIN u", INCREMENTAL),
     ("SELECT * FROM t, u", INCREMENTAL),
@@ -413,22 +404,33 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     // Subqueries: their decorrelated joins.
     (
-        "SELECT a FROM t WHERE a IN (SELECT a FROM u)",
+        "SELECT a FROM t WHERE a NOT IN (SELECT a FROM u)",
+        INCREMENTAL,
+    ),
+    // Raises on a second match, so it is no match count.
+    (
+        "SELECT a, (SELECT d FROM u WHERE u.a = t.a) FROM t",
+        "full: non_incremental_operator(outer_join)",
+    ),
+    // No column to join on: left in the predicate.
+    (
+        "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u)",
         "full: non_incremental_operator(semi_join)",
     ),
+    ("SELECT a FROM t WHERE a IN (SELECT a FROM u)", INCREMENTAL),
     (
         "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
-        "full: non_incremental_operator(anti_join)",
+        INCREMENTAL,
     ),
     // A subquery inside a larger predicate: the analyzer's existence join (a semi join that
     // outputs a flag).
     (
         "SELECT a FROM t WHERE NOT (a IN (SELECT a FROM u) AND c > 0)",
-        "full: non_incremental_operator(semi_join)",
+        INCREMENTAL,
     ),
     (
         "SELECT a FROM t WHERE c > (SELECT count(*) FROM u WHERE u.a = t.a)",
-        "full: non_incremental_operator(outer_join)",
+        INCREMENTAL,
     ),
     ("SELECT a, (SELECT count(*) FROM u) FROM t", INCREMENTAL),
     (
@@ -444,14 +446,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a, (SELECT max(d) FROM u GROUP BY a) FROM t",
         "full: non_incremental_operator(cross_join)",
     ),
-    (
-        "SELECT a FROM t INTERSECT SELECT a FROM u",
-        "full: non_incremental_operator(semi_join)",
-    ),
-    (
-        "SELECT a FROM t EXCEPT SELECT a FROM u",
-        "full: non_incremental_operator(anti_join)",
-    ),
+    ("SELECT a FROM t INTERSECT SELECT a FROM u", INCREMENTAL),
+    ("SELECT a FROM t EXCEPT SELECT a FROM u", INCREMENTAL),
     // Limits, windows.
     (
         "SELECT a FROM t LIMIT 3",
@@ -502,8 +498,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     // Precedence: an operator outranks a nondeterministic expression.
     (
-        "SELECT rand() FROM t LEFT JOIN u ON t.a = u.a",
-        "full: non_incremental_operator(outer_join)",
+        "SELECT rand(), (SELECT d FROM u) FROM t",
+        "full: non_incremental_operator(cross_join)",
     ),
 ];
 
@@ -657,19 +653,16 @@ fn a_written_cross_pair_is_incremental_before_and_after_join_ordering() {
 }
 
 /// The default rules are not the subset: restriction turns the join over an aggregate into a
-/// semi join, which the rule table refreshes in full.
+/// semi join, which the rule table still refreshes incrementally.
 #[test]
-fn the_default_rules_make_a_join_over_an_aggregate_full() {
+fn the_default_rules_keep_a_join_over_an_aggregate_incremental() {
     let sql = "SELECT n_name, s FROM nation JOIN \
                (SELECT c_nationkey, count(*) AS s FROM customer GROUP BY c_nationkey) g \
                ON n_nationkey = c_nationkey WHERE n_name = 'PERU'";
     let plan = crate::as_of::resolve(sql);
     let optimized = optimize_with_udfs(&plan, &Rows, &UdfLibrary::new(), &Config::new())
         .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
-    assert_eq!(
-        class_of(&optimized, sql),
-        "full: non_incremental_operator(semi_join)"
-    );
+    assert_eq!(class_of(&optimized, sql), INCREMENTAL);
 }
 
 /// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
@@ -677,28 +670,8 @@ fn the_default_rules_make_a_join_over_an_aggregate_full() {
 /// query the rule table takes as resolved stays incremental; q8, q9 (joins ordered), q2 and q17
 /// (their decorrelated outer join turned inner) become incremental.
 const TPCH_AFTER_SUBSET: [&str; 22] = [
-    "I",
-    "R",
-    "I",
-    "semi_join",
-    "I",
-    "I",
-    "I",
-    "I",
-    "I",
-    "I",
-    "I",
-    "I",
-    "outer_join",
-    "I",
-    "R",
-    "anti_join",
-    "I",
-    "semi_join",
-    "I",
-    "semi_join",
-    "semi_join",
-    "anti_join",
+    "I", "R", "I", "I", "I", "I", "I", "I", "I", "I", "I", "I", "I", "I", "R", "I", "I", "I", "I",
+    "I", "I", "I",
 ];
 
 #[test]

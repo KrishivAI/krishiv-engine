@@ -1830,6 +1830,7 @@ Krishiv raises.
 | [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
 | [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
 | [`KRISHIV_CONNECTOR_UNAVAILABLE`](krishiv.md#krishiv_connector_unavailable) | `0A000` |
+| [`KRISHIV_COORDINATOR_START_REFUSED`](krishiv.md#krishiv_coordinator_start_refused) | `55000` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
 | [`KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_delta_commit_state_unknown) | `40003` |
 | [`KRISHIV_DELTA_VACUUM_PATH_UNREADABLE`](krishiv.md#krishiv_delta_vacuum_path_unreadable) | `22000` |
@@ -1901,9 +1902,12 @@ Krishiv raises.
 | [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
 | [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
+| [`KRISHIV_LOOKUP_FAILED`](krishiv.md#krishiv_lookup_failed) | `58030` |
+| [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT`](krishiv.md#krishiv_lookup_join_unsupportedcheckpoint_timeout) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
+| [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.OUTPUT_MODE`](krishiv.md#krishiv_lookup_join_unsupportedoutput_mode) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
 | [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |

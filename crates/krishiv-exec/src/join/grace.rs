@@ -273,7 +273,9 @@ const FILE_FLOOR_MAX: usize = 8 << 20;
 /// partition into a file of its own (UAT-EM-18). Every driver may keep
 /// `fanout` spilled partitions just below it, so together they hold at most
 /// a quarter of the memory limit, which stays for the partitions still in
-/// memory. Between [`SPILL_MIN`] and [`FILE_FLOOR_MAX`].
+/// memory. Between [`SPILL_MIN`] and [`FILE_FLOOR_MAX`], and 0 (no floor)
+/// under a limit whose quarter cannot give each of them [`SPILL_MIN`]: there,
+/// passing over the spilled partitions for a larger one only spills more.
 pub(crate) fn file_floor(ctx: &TaskContext, fanout: usize) -> usize {
     let limit = ctx.query().pool().effective_limit().unwrap_or(0);
     floor_of(limit, ctx.executor().parallelism(), fanout)
@@ -281,7 +283,11 @@ pub(crate) fn file_floor(ctx: &TaskContext, fanout: usize) -> usize {
 
 fn floor_of(limit: usize, drivers: usize, fanout: usize) -> usize {
     let holders = drivers.saturating_mul(fanout).saturating_mul(4).max(1);
-    (limit / holders).clamp(SPILL_MIN, FILE_FLOOR_MAX)
+    let share = limit / holders;
+    if limit > 0 && share < SPILL_MIN {
+        return 0;
+    }
+    share.clamp(SPILL_MIN, FILE_FLOOR_MAX)
 }
 
 /// The partitions to spill for `target` bytes (at least [`SPILL_MIN`]):
