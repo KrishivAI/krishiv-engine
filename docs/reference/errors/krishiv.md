@@ -1924,6 +1924,14 @@ SQLSTATE `55000`.
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
 ~~~
 
+## KRISHIV_STREAM_SINK_CHANGED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming query refused to start: checkpoint epoch <epoch> holds rows for <staged>, and whether they are committed there is not known. The query now writes to <now>, where they could be lost or stored twice. Start the query once with its old sink, which commits them, and change the sink after that; or use a new checkpoint location.
+~~~
+
 ## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.

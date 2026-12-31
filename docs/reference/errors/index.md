@@ -2049,6 +2049,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
+| [`KRISHIV_STREAM_SINK_CHANGED`](krishiv.md#krishiv_stream_sink_changed) | `55000` |
 | [`KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`](krishiv.md#krishiv_stream_sink_key_not_unique) | `55000` |
 | [`KRISHIV_STREAM_SINK_KEY_UNPROVEN`](krishiv.md#krishiv_stream_sink_key_unproven) | `55000` |
 | [`KRISHIV_STREAM_SINK_MARK_TABLE`](krishiv.md#krishiv_stream_sink_mark_table) | `55000` |
