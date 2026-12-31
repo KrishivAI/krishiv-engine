@@ -24,6 +24,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 from . import io_clickbench, io_data, io_formats, io_objects, io_tables
 from .abba import bench_lock
@@ -38,6 +39,17 @@ ENGINES = (*SPARK_ENGINES, "duckdb", "polars")
 
 
 NOT_MEASURED = "Hudi (its connector is not merged), Paimon and Lance (no connector)"
+
+
+def check_owns(container: str, remote: str) -> None:
+    """A ``RuntimeError`` unless ``container`` serves the port of ``remote``, which the probes and the kill act on."""
+    command = ["docker", "port", container, "15002/tcp"]
+    published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
+    server = urlsplit(remote)
+    host = "127.0.0.1" if server.hostname == "localhost" else server.hostname
+    # A port published on 0.0.0.0 is reachable at every address of this host; another address is another server.
+    if not {f"{host}:{server.port}", f"0.0.0.0:{server.port}"} & set(published):
+        raise RuntimeError(f"{container} does not serve {remote}: it is another server's")
 
 
 class Unsupported(Exception):
@@ -112,6 +124,8 @@ class SparkDriver(Driver):
     read-only at its mount, so it writes to a directory of its own inside the container."""
 
     def setup(self, root: Path) -> None:
+        if self.engine.container:  # ``SPARK_CONNECT_PORT`` may select a server that the container does not run
+            check_owns(self.engine.container, self.engine.remote)
         super().setup(root)
         self.scratch = f"/tmp/krishiv-io-bench-{io_tables.RUN}-{self.name}" if self.engine.container else None
 
@@ -164,7 +178,8 @@ class SparkDriver(Driver):
         return io_data.normalise(tuple(row))
 
     def write(self, fmt: str, source: str, target: str) -> None:
-        if fmt == "excel":  # read only, on the one engine that reads it
+        # Excel is read only, on the one engine that reads it; Krishiv has no ORC writer.
+        if fmt == "excel" or (fmt == "orc" and self.name == "krishiv-connect"):
             raise Unsupported
         frame = self.engine.spark.read.parquet(source)
         if fmt == "text":
@@ -430,6 +445,7 @@ def combine(samples: list[dict[str, Any]], rows: int, expected: list, warmup: in
         return statistics.median(values) if values else None
 
     seconds = median("seconds")
+    peaks = [s["peak_rss_bytes"] for s in samples if s["peak_rss_bytes"] is not None]
     size = median("bytes")
     return {
         "status": "ok",
@@ -440,7 +456,7 @@ def combine(samples: list[dict[str, Any]], rows: int, expected: list, warmup: in
         "mb_per_s": size / 1e6 / seconds if size is not None else None,
         "bytes": size,
         "cpu_seconds": median("cpu_seconds"),
-        "peak_rss_bytes": median("peak_rss_bytes"),
+        "peak_rss_bytes": max(peaks, default=None),  # the harness's meaning: over all timed samples
     }
 
 

@@ -65,6 +65,9 @@ TEXT_SUMMARY_SQL = (
     "sum(length(value))",
     # The number each line ends with: the same lengths and words may carry other numbers.
     "sum(cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT))",
+    # The squares tell a lost line and a second copy of another from the two lines: 10 and 12 are not 11 and 11.
+    "sum((cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT) % 100003)"
+    " * (cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT) % 100003))",
     "min(value)",
     "max(value)",
     *(f"count(CASE WHEN value LIKE '{w} %' THEN 1 END)" for w in WORDS),

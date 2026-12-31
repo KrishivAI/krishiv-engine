@@ -389,6 +389,7 @@ def test_apache_spark_has_no_excel(monkeypatch):
 def test_a_containers_spark_writes_to_a_directory_of_this_run(monkeypatch):
     commands = []
     monkeypatch.setattr(io_bench.subprocess, "run", lambda cmd, check: commands.append(cmd))
+    monkeypatch.setattr(io_bench, "check_owns", lambda *_: None)
     driver = spark_driver(monkeypatch, FakeEngine(container="spark"), "spark-connect")
     path, host = driver.target("csv")
     assert host is None
@@ -397,6 +398,35 @@ def test_a_containers_spark_writes_to_a_directory_of_this_run(monkeypatch):
     assert driver.object_path("p").startswith("s3a://")
     driver.teardown()
     assert [c[3:5] for c in commands] == [["rm", "-rf"]] * 2
+
+
+def test_a_port_that_the_container_does_not_publish_is_refused_before_the_start(monkeypatch):
+    published = SimpleNamespace(stdout="0.0.0.0:15002\n")
+    monkeypatch.setattr(io_bench.subprocess, "run", lambda *a, **k: published)
+    monkeypatch.setenv("SPARK_CONNECT_PORT", "15999")
+    engine = FakeEngine(container="spark")
+    with pytest.raises(RuntimeError, match=r"does not serve sc://127\.0\.0\.1:15999"):
+        spark_driver(monkeypatch, engine, "spark-connect")
+
+
+def test_krishiv_writes_no_orc(monkeypatch):
+    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark()))
+    with pytest.raises(io_bench.Unsupported):
+        driver.write("orc", "in", "out")
+    driver.teardown()
+
+
+def test_the_peak_of_the_timed_samples_is_their_maximum():
+    sample = {"status": "ok", "seconds": 1.0, "bytes": 1, "cpu_seconds": 1.0, "peak_rss_bytes": 9, "answer": [1]}
+    samples = [sample | {"peak_rss_bytes": peak} for peak in (9, 2, 5, 3)]
+    assert io_bench.combine(samples, 10, [1], warmup=1)["peak_rss_bytes"] == 5
+
+
+def test_a_lost_line_and_a_second_copy_of_another_change_the_text_summary():
+    lines = ["alpha 10", "alpha 11", "alpha 12"]
+    twice = ["alpha 11", "alpha 11", "alpha 11"]
+    want, got = (io_data.table_summary("text", pa.table({"value": v})) for v in (lines, twice))
+    assert want != got
 
 
 def test_two_drivers_of_one_process_have_their_own_directories(monkeypatch):

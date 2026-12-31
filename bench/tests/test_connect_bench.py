@@ -197,6 +197,14 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
     assert "Kafka is read from Rust only" in text
 
 
+@pytest.mark.parametrize(("offsets", "status"), [((1, 1), "wrong"), ((1, 3), "ok")])
+def test_a_producer_that_stalls_after_its_first_batch_is_not_a_delay(servers, monkeypatch, offsets, status):
+    read = iter(offsets)
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    assert connect_bench.kafka_case(driver(), "delay", 20, 10, 2.0, "s")["status"] == status
+
+
 @pytest.mark.parametrize(
     ("spark", "status"),
     [

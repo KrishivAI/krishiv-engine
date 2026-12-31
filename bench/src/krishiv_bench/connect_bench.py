@@ -28,11 +28,10 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from . import io_data
 from .abba import bench_lock
-from .io_bench import SparkDriver, _failed, _list, _timed, combine, make_driver
+from .io_bench import SparkDriver, _failed, _list, _timed, check_owns, combine, make_driver
 from .paths import data_root, results_dir
 
 ENGINES = ("krishiv-connect", "spark-connect")
@@ -234,17 +233,6 @@ def written_after(spark: Any, sink: str, since: float) -> float | None:
     return None if first is None else first / 1e6
 
 
-def check_owns(container: str, remote: str) -> None:
-    """A ``RuntimeError`` unless ``container`` serves the port of ``remote``: the kill must hit that server."""
-    command = ["docker", "port", container, "15002/tcp"]
-    published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
-    server = urlsplit(remote)
-    host = "127.0.0.1" if server.hostname == "localhost" else server.hostname
-    # A port published on 0.0.0.0 is reachable at every address of this host; another address is another server.
-    if not {f"{host}:{server.port}", f"0.0.0.0:{server.port}"} & set(published):
-        raise RuntimeError(f"{container} does not serve {remote}: recovery would kill another server")
-
-
 def kill_and_restart(driver: SparkDriver) -> float:
     """Kills the engine's container, starts it again and opens a new session. Returns when the kill was done."""
     name = driver.engine.container
@@ -316,6 +304,7 @@ def stream_case(
     extra: dict[str, Any] = {}
     began = time.monotonic()
     wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
+    first = produced(queries[0], rate)
     time.sleep(seconds)
     check_running(queries)
     resumed = True
@@ -348,6 +337,8 @@ def stream_case(
     once = op == "recovery" or answer[0] == want[0] == answer[1]
     ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
+    # A producer that stalls stays active: the delay is of a stream only when rows came for half the window at least.
+    ok = ok and (op != "delay" or completed - first >= int(seconds) // 2 * rate)
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
