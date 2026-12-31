@@ -279,24 +279,81 @@ fn peak_from_now() -> Option<(usize, impl Fn() -> Option<usize>)> {
     Some((peak()?, peak))
 }
 
+/// Asserts that `work` raises the process's peak by at most `limit` bytes and an eighth, and returns its result.
+fn within<T>(limit: usize, what: &str, work: impl FnOnce() -> T) -> T {
+    let Some((before, peak)) = peak_from_now() else {
+        return work();
+    };
+    let out = work();
+    let grown = peak().expect("a peak").saturating_sub(before);
+    assert!(grown <= limit + limit / 8, "{what}: {grown} of {limit}");
+    out
+}
+
+/// One sketch of 64 MB of counters, as a global aggregate's one group.
+fn large() -> CountMinAcc {
+    let mut acc = acc_of(1, 8_000_000, 1);
+    acc.resize(1);
+    acc
+}
+
 #[test]
 fn the_output_of_an_empty_group_stays_within_its_charge() {
-    // 128 MB of counters in one sketch.
-    let mut acc = acc_of(1, 16_000_000, 1);
-    acc.resize(1);
+    let acc = large();
     let charge = acc.size();
-    let Some((before, peak)) = peak_from_now() else {
-        return;
-    };
-    let result = acc.evaluate(&[0]).expect("result");
-    let grown = peak().expect("a peak").saturating_sub(before);
-    assert!(grown < charge + charge / 4, "{grown} of {charge}");
-    drop(result);
-    let Some((before, peak)) = peak_from_now() else {
-        return;
-    };
-    let state = acc.state(&[0]).expect("state");
-    let grown = peak().expect("a peak").saturating_sub(before);
-    assert!(grown < charge + charge / 4, "{grown} of {charge}");
-    drop(state);
+    drop(within(charge, "result", || {
+        acc.evaluate(&[0]).expect("result")
+    }));
+    drop(within(charge, "state", || acc.state(&[0]).expect("state")));
+}
+
+#[test]
+fn an_empty_state_merges_without_counters() {
+    let partial = large().state(&[0]).expect("state");
+    let partial = partial[0].as_binary::<i32>();
+    let mut acc = large();
+    // The final phase as a whole takes one matrix: the output's.
+    let one = acc.size();
+    let result = within(one, "merge and result", || {
+        acc.merge(&[0], partial).expect("merge");
+        acc.evaluate(&[0]).expect("result")
+    });
+    assert_eq!(acc.counters.capacity(), 0);
+    assert_eq!(result.as_binary_view().value(0), partial.value(0));
+    // It is still checked: an empty sketch of another shape, or for a group that does not exist, is an error.
+    let mut other = acc_of(1, 4, 1);
+    other.resize(1);
+    let foreign = other.state(&[0]).expect("state");
+    for e in [
+        acc.merge(&[0], foreign[0].as_binary::<i32>())
+            .expect_err("shape"),
+        acc.merge(&[1], partial).expect_err("group"),
+    ] {
+        assert_eq!(class(&e), "INTERNAL_ERROR", "{e}");
+    }
+}
+
+#[test]
+fn a_counted_group_and_its_output_stay_within_the_charge() {
+    let arg = column(Int32Array::from(vec![1, 2]));
+    let charge = large().projected(0);
+    assert!(charge >= 2 * 8_000_000 * 8, "{charge}");
+    // Raw values, then the partial state they give.
+    let state = within(charge, "update and state", || {
+        let mut acc = large();
+        acc.reserve(0);
+        acc.update(&[0, 0], &arg, |_| true).expect("update");
+        assert!(acc.size() <= charge);
+        acc.state(&[0]).expect("state")
+    });
+    // That state merged, then the result.
+    let state = state[0].as_binary::<i32>();
+    let result = within(charge, "merge and result", || {
+        let mut acc = large();
+        acc.reserve(0);
+        acc.merge(&[0], state).expect("merge");
+        assert!(acc.size() <= charge);
+        acc.evaluate(&[0]).expect("result")
+    });
+    assert_eq!(result.as_binary_view().value(0), state.value(0));
 }

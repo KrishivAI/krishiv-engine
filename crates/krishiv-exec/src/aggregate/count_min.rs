@@ -86,15 +86,23 @@ impl CountMinAcc {
         self.shape.depth().saturating_mul(size_of::<i64>())
     }
 
-    /// Bytes to charge: those held, and every group's whole matrix. A group that no value reaches (empty or all-NULL
-    /// input) has no counters, but its output is as large as they would be, and is written once: so it is reserved
-    /// like any other group's.
+    /// Bytes to charge: those held, and the output of every group. The output is a second copy of the counters,
+    /// written while they are still held; a group that no value reaches (empty or all-NULL input) holds no counters,
+    /// but its output is as large as any other's.
     pub(crate) fn size(&self) -> usize {
-        let matrices = self.groups.saturating_mul(self.shape.cells());
-        self.totals
-            .capacity()
-            .saturating_add(self.counters.capacity().max(matrices))
+        self.charge(
+            self.totals.capacity(),
+            self.counters.capacity(),
+            self.groups,
+        )
+    }
+
+    /// The bytes of vectors of `totals` and `counters` values beside the output of `groups` groups.
+    fn charge(&self, totals: usize, counters: usize, groups: usize) -> usize {
+        totals
+            .saturating_add(counters)
             .saturating_mul(size_of::<i64>())
+            .saturating_add(groups.saturating_mul(self.state_bound()))
             .saturating_add(self.coefficient_bytes())
     }
 
@@ -111,15 +119,13 @@ impl CountMinAcc {
             }
         };
         let totals = self.totals.len().saturating_add(new);
-        let counters = self
-            .groups
-            .saturating_add(new)
-            .saturating_mul(self.shape.cells());
-        let after = grown(totals, self.totals.capacity())
-            .saturating_add(grown(counters, self.counters.capacity()))
-            .saturating_mul(size_of::<i64>())
-            .saturating_add(self.coefficient_bytes());
-        self.size().max(after)
+        let groups = self.groups.saturating_add(new);
+        let counters = groups.saturating_mul(self.shape.cells());
+        self.charge(
+            grown(totals, self.totals.capacity()),
+            grown(counters, self.counters.capacity()),
+            groups,
+        )
     }
 
     /// An upper bound of the serialized partial state of one group.
@@ -225,7 +231,8 @@ impl CountMinAcc {
         }
     }
 
-    /// Merges the partial-state sketches into `groups`.
+    /// Merges the partial-state sketches into `groups`. The state of a partition without a value gives its group no
+    /// counters.
     pub(crate) fn merge(&mut self, groups: &[u32], states: &BinaryArray) -> Result<()> {
         if states.len() != groups.len() {
             return Err(internal(
@@ -236,12 +243,16 @@ impl CountMinAcc {
             if states.is_null(row) {
                 continue;
             }
-            let (shape, total, counters) = self.group(g as usize)?;
-            if !shape.merge(total, counters, states.value(row)) {
+            let Some(state) = self.shape.read(states.value(row)) else {
                 return Err(internal(
                     "a count-min state of another shape than its aggregate".to_owned(),
                 ));
+            };
+            if state.is_empty() && (g as usize) < self.groups {
+                continue;
             }
+            let (_, total, counters) = self.group(g as usize)?;
+            state.add_to(total, counters);
         }
         Ok(())
     }

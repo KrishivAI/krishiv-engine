@@ -76,16 +76,33 @@ fn a_merge_adds_a_sketch_of_the_same_shape_only() {
     shape.add_long(&mut counters, -3);
     let bytes = serialized(&shape, 2, &counters);
     let (mut total, mut into) = (2, counters.clone());
-    assert!(shape.merge(&mut total, &mut into, &bytes));
+    let sketch = shape.read(&bytes).expect("a sketch of this shape");
+    assert!(!sketch.is_empty());
+    sketch.add_to(&mut total, &mut into);
     assert_eq!(total, 4);
     assert!(into.iter().zip(&counters).all(|(a, b)| *a == 2 * b));
     for other in [mk_shape(2, 5, 8), mk_shape(1, 10, 7), mk_shape(2, 4, 7)] {
         let foreign = serialized(&other, 1, &vec![0; other.cells()]);
-        let (mut total, mut into) = (4, counters.clone());
-        assert!(!shape.merge(&mut total, &mut into, &foreign));
-        assert_eq!((total, &into), (4, &counters));
+        assert!(shape.read(&foreign).is_none());
     }
-    assert!(!shape.merge(&mut total, &mut into, &bytes[..bytes.len() - 1]));
+    assert!(shape.read(&bytes[..bytes.len() - 1]).is_none());
+    assert!(shape.read(&[]).is_none());
+}
+
+#[test]
+fn only_a_sketch_of_zeros_is_empty() {
+    let shape = mk_shape(2, 5, 7);
+    let zeros = vec![0; shape.cells()];
+    let empty = |total: i64, counters: &[i64]| {
+        let bytes = serialized(&shape, total, counters);
+        shape.read(&bytes).expect("a sketch").is_empty()
+    };
+    assert!(empty(0, &zeros));
+    assert!(!empty(1, &zeros));
+    // A total that wrapped to zero does not hide the counters.
+    let mut last = zeros;
+    last[9] = 1;
+    assert!(!empty(0, &last));
 }
 
 #[test]

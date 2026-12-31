@@ -189,6 +189,7 @@ impl FinalizeProject {
             .map_err(|_| internal("a batch of more than 2^32 rows".to_owned()))?)
             .collect();
         let mut columns = Vec::with_capacity(self.items.len());
+        let mut held = state_bytes;
         for (item, cols) in self.items.iter().zip(states) {
             columns.push(match (item, cols) {
                 (FinalizeItem::Plain(ProjectItem::Column { index, .. }), _) => data
@@ -202,17 +203,26 @@ impl FinalizeProject {
                 (FinalizeItem::Finalize(call), Some(cols)) => {
                     let mut acc = call.accumulator()?;
                     acc.resize(rows);
-                    acc.merge(&ids, &cols)?;
-                    // Settle: the states and the merged accumulator.
-                    let want = state_bytes.saturating_add(acc.size());
-                    if want > reservation.size()
-                        && reservation.try_grow(want - reservation.size()).is_err()
-                    {
-                        // Retried whole once the driver holds it all.
-                        reservation.shrink(reservation.size());
-                        return Ok(Err(want));
+                    // The room of those groups, so that a merge of large sketches allocates none itself.
+                    acc.reserve(0);
+                    // The groups before the merge fills them, then the merged accumulator, each beside the states
+                    // and the columns built so far.
+                    for merge in [false, true] {
+                        if merge {
+                            acc.merge(&ids, &cols)?;
+                        }
+                        let want = held.saturating_add(acc.size());
+                        if want > reservation.size()
+                            && reservation.try_grow(want - reservation.size()).is_err()
+                        {
+                            // Retried whole once the driver holds it all.
+                            reservation.shrink(reservation.size());
+                            return Ok(Err(want));
+                        }
                     }
-                    acc.evaluate(&ids)?
+                    let column = acc.evaluate(&ids)?;
+                    held = held.saturating_add(column.get_array_memory_size());
+                    column
                 }
                 (FinalizeItem::Finalize(_), None) => {
                     return Err(internal("a finalisation without its states".to_owned()));
