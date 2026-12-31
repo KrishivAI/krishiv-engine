@@ -160,6 +160,7 @@ impl World {
         let sizes = Sizes {
             batch: 3_000,
             inputs: 12_000,
+            cuts: 2_000,
         };
         Self::with(RESERVED + 60_000, sizes, 2)
     }
@@ -318,6 +319,14 @@ impl World {
                 version.files.insert(0, Arc::new(entry));
             }
             version.cuts = version.cuts.iter().cloned().chain(limited(false)).collect();
+            // The last epoch that can get no more cuts.
+            version.epoch = EpochId(if ends_epoch {
+                self.epoch
+            } else {
+                self.epoch - 1
+            });
+            // Every seal asks, and the store learns which slots have windows.
+            self.data.behind(version);
         }
         if ends_epoch {
             self.epoch += 1;
@@ -390,7 +399,7 @@ impl World {
                     ..cut.clone()
                 });
                 let version = Version {
-                    epoch: EpochId(self.epoch),
+                    epoch: EpochId(self.epoch - 1),
                     files: own,
                     cuts: cuts.filter(|cut| !cut.groups.is_empty()).collect(),
                 };
@@ -501,7 +510,7 @@ proptest! {
 fn picked_merges_keep_the_files_few() {
     let mut world = World::new();
     let users = users().len();
-    let mut most = 0;
+    let (mut most, mut waits) = (0, 0);
     for i in 0..600usize {
         let rows = (0..6).map(|j| {
             let n = i * 31 + j * 17;
@@ -522,6 +531,7 @@ fn picked_merges_keep_the_files_few() {
         let worker = &mut world.workers[0];
         worker.running = world.data.pick(&worker.version, &HashSet::new());
         world.finish();
+        waits += usize::from(world.data.behind(&world.workers[0].version));
         most = most.max(world.workers[0].version.files.len());
         if i % 20 == 0 {
             world.check();
@@ -530,5 +540,7 @@ fn picked_merges_keep_the_files_few() {
     world.check();
     world.check_files();
     assert!(world.merges > 60, "{}", world.merges);
-    assert!(most < 50, "{most}");
+    // Up to 64 of windows wait, each epoch has one more file, and some have cuts.
+    assert!(most < 130, "{most}");
+    assert_eq!(waits, 0);
 }

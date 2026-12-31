@@ -24,7 +24,8 @@ const MERGE_BYTES: usize = 32 << 20;
 #[cfg(test)]
 pub(super) const RESERVED: usize = NARROW_BYTES + MERGE_BYTES;
 
-/// Cuts of one read that are not asked for, so that a full pool stops no read with few cuts.
+/// Cuts of one read that are not asked for, so that a full pool stops no read with few cuts. This and [`FREE_ROW`]
+/// count for each read that is running (a lookup, an open scan, a merge), not for each handle.
 const FREE_CUTS: usize = 256 << 10;
 
 /// What the row that a scan hands out may take without asking: a small value under the longest key, whose block is
@@ -38,6 +39,8 @@ pub(super) struct Sizes {
     pub(super) batch: usize,
     /// What the open files and the read-ahead of a merge may take. The rest of its 8 MiB is for block buffers.
     pub(super) inputs: usize,
+    /// The cuts of one span of keys, for a merge that gets no memory for all of them.
+    pub(super) cuts: usize,
 }
 
 impl Default for Sizes {
@@ -45,6 +48,7 @@ impl Default for Sizes {
         Self {
             batch: 4 << 20,
             inputs: 6 << 20,
+            cuts: 4 << 20,
         }
     }
 }

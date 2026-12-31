@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds one data file in memory. The file is created with one request that holds all of its bytes,
-//! so they are kept in chunks: a file grows without copying what is there already.
+//! so they are kept in chunks: a file grows without copying what is there already. Only a merge with very large rows
+//! takes its bytes away while it grows ([`FileWriter::part`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,7 +34,9 @@ const INDEX_ENTRY_BYTES: usize = 64;
 struct Chunks {
     done: Vec<Bytes>,
     open: Vec<u8>,
+    /// All bytes of the file so far, and those of them that were taken away.
     len: u64,
+    taken: u64,
 }
 
 impl Chunks {
@@ -56,18 +59,43 @@ impl Chunks {
             self.done.push(Bytes::from(std::mem::take(&mut self.open)));
         }
     }
+
+    /// Takes away the first `bytes` bytes that are left, if there are so many.
+    fn part(&mut self, bytes: u64) -> Option<Vec<Bytes>> {
+        if self.len - self.taken < bytes {
+            return None;
+        }
+        self.end_chunk();
+        self.taken += bytes;
+        let (mut left, mut whole) = (bytes, 0);
+        for chunk in &self.done {
+            match left.checked_sub(chunk.len() as u64) {
+                Some(rest) => left = rest,
+                None => break,
+            }
+            whole += 1;
+        }
+        let mut part: Vec<Bytes> = self.done.drain(..whole).collect();
+        if let (Some(chunk), Ok(left)) = (self.done.first_mut(), usize::try_from(left))
+            && left > 0
+        {
+            part.push(chunk.split_to(left));
+        }
+        Some(part)
+    }
 }
 
 /// A finished file and what its entry says, without an age.
 #[derive(Debug)]
 pub(crate) struct BuiltFile {
-    /// All bytes, in order.
+    /// All bytes that no [`part`](FileWriter::part) took, in order.
     pub(crate) chunks: Vec<Bytes>,
     size: u64,
     footer_crc: u32,
     first: Bytes,
     last: KeyEnd,
     footer: Footer,
+    cut_bytes: u64,
     slots: Arc<[SlotBounds]>,
 }
 
@@ -90,7 +118,7 @@ impl BuiltFile {
             largest_block: self.footer.largest_block,
             valid: Valid::All,
             cuts_applied: EpochId(0),
-            cut_bytes: 0,
+            cut_bytes: self.cut_bytes,
         }
     }
 }
@@ -153,15 +181,19 @@ impl FileWriter {
         self.cuts.add(cut);
     }
 
-    /// Adds a row; its full key must be above the last one. A large value is kept as it is, not copied.
-    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&Bytes>) -> Result<(), FormatError> {
+    /// Takes the first `bytes` bytes of the file that no one took yet, if it has so many. They never change.
+    pub(crate) fn part(&mut self, bytes: u64) -> Option<Vec<Bytes>> {
+        self.out.part(bytes)
+    }
+
+    /// Makes room for a row of `key` in the open block or starts one, and notes all but the value.
+    fn start_row(&mut self, key: &[u8], row: usize) -> Result<(), FormatError> {
         let (Some(slot), Some(user)) = (slot_of(key), key.get(KEY_HEAD_BYTES..)) else {
             return Err(FormatError::Unsorted("a key without key group and slot"));
         };
         if self.rows > 0 && key <= &self.last_key[..] {
             return Err(FormatError::Unsorted("keys that do not ascend"));
         }
-        let row = key.len() + value.map_or(0, Bytes::len);
         if !self.block.is_empty() && self.block.body_bytes() + row > BLOCK_BYTES {
             self.end_block()?;
         }
@@ -175,6 +207,20 @@ impl FileWriter {
             });
         }
         self.hashes.push(filter::key_hash(key));
+        self.rows += 1;
+        self.last_key.clear();
+        self.last_key.extend_from_slice(key);
+
+        let (min, max) = (prefix(user, 0x00), prefix(user, 0xFF));
+        let bounds = self.bounds.entry(slot).or_insert((min, max));
+        *bounds = (bounds.0.min(min), bounds.1.max(max));
+        Ok(())
+    }
+
+    /// Adds a row; its full key must be above the last one. A large value is kept as it is, not copied.
+    pub(crate) fn add_row(&mut self, key: &[u8], value: Option<&Bytes>) -> Result<(), FormatError> {
+        self.start_row(key, key.len() + value.map_or(0, Bytes::len))?;
+        self.deletes += u64::from(value.is_none());
         match value.filter(|v| v.len() > MAX_COMPRESSED_BODY) {
             Some(value) => {
                 let (before, behind, body) = block::around(key, value)?;
@@ -187,15 +233,25 @@ impl FileWriter {
             }
             None => self.block.add(key, value.map(|v| &v[..]))?,
         }
-        self.rows += 1;
-        self.deletes += u64::from(value.is_none());
-        self.last_key.clear();
-        self.last_key.extend_from_slice(key);
-
-        let (min, max) = (prefix(user, 0x00), prefix(user, 0xFF));
-        let bounds = self.bounds.entry(slot).or_insert((min, max));
-        *bounds = (bounds.0.min(min), bounds.1.max(max));
         Ok(())
+    }
+
+    /// Starts a row that has a value and a block of its own, whose stored bytes, `stored` of them, follow with
+    /// [`copy`](Self::copy). Returns what [`end_copy`](Self::end_copy) asks for.
+    pub(crate) fn start_copy(&mut self, key: &[u8], stored: u64) -> Result<u64, FormatError> {
+        self.start_row(key, usize::try_from(stored).unwrap_or(usize::MAX))?;
+        Ok(self.out.len)
+    }
+
+    /// Adds the next stored bytes of the row at hand.
+    pub(crate) fn copy(&mut self, piece: Bytes) {
+        self.out.push(piece);
+    }
+
+    /// Ends the row whose block starts at `from` and has a body of `body` bytes; `last` are its last bytes.
+    pub(crate) fn end_copy(&mut self, from: u64, body: u32, last: &[u8]) {
+        self.sums.blocks = add_crc(self.sums.blocks, last);
+        self.block_added(from, body);
     }
 
     fn end_block(&mut self) -> Result<(), FormatError> {
@@ -252,7 +308,7 @@ impl FileWriter {
                 at: from..self.out.len,
             });
         }
-        let cuts = self.cuts.cuts();
+        let (cuts, cut_bytes) = (self.cuts.cuts(), self.cuts.charged());
         for piece in std::mem::take(&mut self.cuts).finish() {
             let from = self.out.len;
             self.sums.sides = add_crc(self.sums.sides, &piece.stored);
@@ -288,6 +344,7 @@ impl FileWriter {
         let first = self.index.blocks.first().map(|b| &b.first_key[..]);
         Ok(BuiltFile {
             size: self.out.len,
+            cut_bytes,
             footer_crc,
             first: shortened(first.unwrap_or_default()),
             last: KeyEnd {

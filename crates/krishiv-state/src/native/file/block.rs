@@ -124,6 +124,78 @@ pub(super) fn around(key: &[u8], value: &[u8]) -> Result<(Vec<u8>, Vec<u8>, u32)
     Ok((before, behind, body))
 }
 
+/// The bytes behind the value in a plain block with one row: its restart, their number and the trailer.
+pub(super) const TAIL_OF_ONE: usize = 8 + TRAILER_BYTES;
+
+/// Checks a plain block with one row while its stored bytes come in pieces, so that it is never held whole.
+#[derive(Debug)]
+pub(crate) struct OneRow {
+    /// The stored bytes of the block.
+    stored: u64,
+    seen: u64,
+    crc: u32,
+}
+
+impl OneRow {
+    /// `stored` is the length of the block in the file.
+    pub(super) const fn new(stored: u64) -> Self {
+        Self {
+            stored,
+            seen: 0,
+            crc: 0,
+        }
+    }
+
+    /// Checks the next piece. The first one has all before the value, which must be a row of `key`.
+    pub(super) fn piece(&mut self, piece: &[u8], key: &[u8]) -> Result<(), FormatError> {
+        if self.seen == 0 {
+            let mut input = Input::new(piece, WHAT);
+            let (shared, own, value) = (input.len()?, input.len()?, input.len()?);
+            if shared != 0 || own != key.len() || input.take(own)? != key {
+                return Err(input.damaged("its first key is not the one in the index"));
+            }
+            let head = piece.len() - input.remaining();
+            let expected = (head + TAIL_OF_ONE) as u64 + (value as u64).saturating_sub(1);
+            if value == 0 || expected != self.stored {
+                return Err(input.damaged("it is not the one row the index says"));
+            }
+        }
+        self.seen += piece.len() as u64;
+        // The checksum does not cover itself.
+        let rest = usize::try_from((self.seen + 4).saturating_sub(self.stored)).unwrap_or(0);
+        let covered = piece.get(..piece.len().saturating_sub(rest));
+        self.crc = krishiv_common::checksum::crc32c_append(self.crc, covered.unwrap_or_default());
+        Ok(())
+    }
+
+    /// Checks the end of the block, which the last piece, `last`, has whole. Returns the length of the body, which is
+    /// at most `largest`.
+    pub(super) fn finish(self, last: &[u8], largest: u32) -> Result<u32, FormatError> {
+        let damaged = |why: &str| FormatError::damaged(WHAT, why);
+        let tail = last
+            .last_chunk::<TAIL_OF_ONE>()
+            .filter(|_| self.seen == self.stored)
+            .ok_or_else(|| damaged("it is too short"))?;
+        let mut input = Input::new(tail, WHAT);
+        let (at, restarts) = (input.u32()?, input.u32()?);
+        let codec = input.take(1)?;
+        let (body, crc) = (input.u32()?, input.u32()?);
+        if crc != self.crc {
+            return Err(damaged("its checksum does not match"));
+        }
+        if codec != [PLAIN] || u64::from(body) + TRAILER_BYTES as u64 != self.stored {
+            return Err(damaged("its length is wrong"));
+        }
+        if (at, restarts) != (0, 1) {
+            return Err(damaged("its restarts do not fit"));
+        }
+        if body > largest {
+            return Err(damaged("it is larger than the largest block of its file"));
+        }
+        Ok(body)
+    }
+}
+
 /// A decoded block.
 #[derive(Debug, Clone)]
 pub(crate) struct Block {

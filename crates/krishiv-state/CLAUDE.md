@@ -52,8 +52,13 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
   two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
-  `merge.rs`: which files to merge, whether a finished merge may still go in, and the merge, which without memory gives its
-  inputs back a level higher, under their names; `cuts.rs`: which
+  `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
+  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve;
+  `merge/pick.rs`: which runs to merge (a run = the files of one stamp whose valid parts meet; a job takes whole runs) and
+  whether a seal must wait (`behind`); `merge/join.rs`: files with only cuts, in jobs of their own; `merge/windowed.rs`: the
+  slots with windows, learnt from their cuts, whose rows get files of their own that wait 64 epochs for a merge. A row over
+  1 MiB is copied in pieces, and a file too large for the reserve is uploaded in parts of 8 MiB. `merge/tests/limits.rs`: the
+  limits of the design (`KRISHIV_STATE_FULL=1` for the full sizes); `cuts.rs`: which
   rows the range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so
   the cuts of a file are cached without it. Its footer holds its own name and a sum of the checksums of all its parts: a file in the
   place of another is damage. `verify.rs`: the check of all files before a start, and `Pins`, the files in
