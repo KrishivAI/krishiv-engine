@@ -34,7 +34,7 @@ def _fake_session(monkeypatch, seen):
     import types
 
     spark = types.SimpleNamespace(read=_Reader(seen))
-    builder = types.SimpleNamespace(remote=lambda _r: types.SimpleNamespace(getOrCreate=lambda: spark))
+    builder = types.SimpleNamespace(remote=lambda _r: types.SimpleNamespace(create=lambda: spark))
     mod = types.SimpleNamespace(SparkSession=types.SimpleNamespace(builder=builder))
     monkeypatch.setitem(sys.modules, "pyspark.sql", mod)
 

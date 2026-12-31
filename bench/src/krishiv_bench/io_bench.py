@@ -315,7 +315,7 @@ def run_table_cases(
                     for done in samples[driver.name].values():
                         done.append({"status": "unsupported"})
                     continue
-                target, _ = driver.target(table)
+                target, _ = driver.target(f"{table}-{i}")  # a new path: Spark keeps a path table it has seen
                 life = io_tables.lifecycle(driver, driver.source(source), target, rows, want)
                 for step, sample in life.items():
                     samples[driver.name][step].append(sample)

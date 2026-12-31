@@ -45,7 +45,9 @@ class SparkConnectEngine(Engine):
         if self.spark is None:
             from pyspark.sql import SparkSession
 
-            self.spark = SparkSession.builder.remote(self.remote).getOrCreate()
+            self.spark = SparkSession.builder.remote(
+                self.remote
+            ).create()  # not getOrCreate: it hands a second engine the first one's session
         return self.spark.version
 
     def config(self) -> dict:
@@ -60,7 +62,9 @@ class SparkConnectEngine(Engine):
     def setup(self, dataset: Dataset) -> None:
         from pyspark.sql import SparkSession
 
-        self.spark = SparkSession.builder.remote(self.remote).getOrCreate()
+        self.spark = SparkSession.builder.remote(
+            self.remote
+        ).create()  # not getOrCreate: it hands a second engine the first one's session
         host_root = str(self.host_data_root or dataset.root.parents[1])
         for t in dataset.tables:
             p = str(dataset.root / f"{t}.parquet")
