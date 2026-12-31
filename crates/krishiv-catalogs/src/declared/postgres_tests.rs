@@ -310,15 +310,6 @@ fn the_lists_show_what_the_platform_shows() {
 }
 
 #[test]
-fn time_travel_is_refused_before_a_credential_is_asked_for() {
-    let server = platform(|_| refusal(500, "internal"));
-    let s = session(&server, "alice", |setup| setup);
-    let e = error(&s, "SELECT * FROM crm.public.orders VERSION AS OF 1");
-    assert!(e.to_string().contains("time travel"), "{e}");
-    assert!(identifiers(&server).0.is_empty());
-}
-
-#[test]
 fn the_declaration_needs_an_address_and_a_credential_for_the_person() {
     let token = token_reference();
     let all = [

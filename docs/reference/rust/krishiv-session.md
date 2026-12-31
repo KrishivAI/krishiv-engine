@@ -1373,7 +1373,7 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory | postgres
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
@@ -1406,6 +1406,13 @@ krishiv.catalog.<name>.option.lock-enabled = true                              (
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 krishiv.catalog.default                = <name>
 ```
+
+`type = postgres` is a PostgreSQL database read through a platform: the `uri` is the platform's
+address for foreign databases (`http` only on this machine), the `warehouse` names the
+database's catalog there (`<workspace>/<catalog>`), and the platform hands out the database's
+address and password for each read. The platform decides who sees a table, so it must learn who
+asks: `auth = token` with `option.actAsUser = true`, or `auth = delegated`. It is read only and
+holds no files, so it takes no `storage` and no `allowConfigKeys`.
 
 `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
@@ -1560,6 +1567,7 @@ pub enum CatalogType {
     Glue,
     Sqlite,
     Memory,
+    Postgres,
 }
 ```
 
@@ -1589,6 +1597,10 @@ Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog
 ###### `Memory`
 
 An in-memory catalog.
+
+###### `Postgres`
+
+A PostgreSQL database whose names and passwords a platform hands out (read only).
 
 ##### Implementations
 
@@ -2922,6 +2934,7 @@ pub struct ScanInputs {
     pub config: std::sync::Arc<krishiv_common::config::Config>,
     pub worker_slots: u64,
     pub stores: ScopedStores,
+    pub profile: krishiv_plan::analyzer::SparkProfile,
 }
 ```
 
@@ -2934,6 +2947,7 @@ pub struct ScanInputs {
 | `config` | `std::sync::Arc<krishiv_common::config::Config>` | The query's configuration. |
 | `worker_slots` | `u64` | The drivers splits are planned for. |
 | `stores` | `ScopedStores` | What a table read with credentials of its own builds its stores from (vended). |
+| `profile` | `krishiv_plan::analyzer::SparkProfile` | The Spark version the session follows. |
 
 ##### Implementations
 
@@ -2943,6 +2957,11 @@ pub struct ScanInputs {
   pub fn new(io: IoContext, paths: Arc<dyn PathLocator>, config: Arc<Config>, worker_slots: u64, stores: ScopedStores) -> Self { /* ... */ }
   ```
   The inputs of one query.
+
+- ```rust
+  pub fn with_profile(self: Self, profile: SparkProfile) -> Self { /* ... */ }
+  ```
+  These inputs for a session that follows `profile`.
 
 ###### Trait Implementations
 

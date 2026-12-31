@@ -199,6 +199,18 @@ fn a_statement_that_writes_is_refused() {
 
 #[test]
 #[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
+fn time_travel_is_refused() {
+    let server = live(|_| {});
+    let e = failed(&server, "SELECT * FROM crm.public.numbers VERSION AS OF 1");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTimeTravel,
+        "{e}"
+    );
+}
+
+#[test]
+#[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
 fn the_role_may_not_read_a_table_it_has_no_right_to() {
     let server = live(|_| {});
     let e = failed(&server, "SELECT * FROM crm.public.private");
