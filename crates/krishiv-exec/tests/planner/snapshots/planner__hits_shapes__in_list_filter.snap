@@ -1,0 +1,12 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Sort [EventDate#3 ASC NULLS FIRST]
++- Exchange rangepartitioning(EventDate#3 ASC NULLS FIRST)
+   +- Project [EventDate#3, count(1)#4611686018427387919 AS n#18]
+      +- HashAggregate keys=[EventDate#3], functions=[count(1)], sorted runs candidate: [EventDate#3]
+         +- Exchange hashpartitioning(EventDate#3)
+            +- PartialHashAggregate keys=[EventDate#3], functions=[count(1)]
+               +- Project [EventDate#3]
+                  +- Scan spark_catalog.default.hits [EventDate#3, CounterID#4, SearchEngineID#12], PushedFilters: [((CounterID#4 == 4242) and (CAST(SearchEngineID#12 AS INT) IN (2, 5)))]

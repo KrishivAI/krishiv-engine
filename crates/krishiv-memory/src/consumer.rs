@@ -268,6 +268,25 @@ impl ConsumerHandle {
         self.credit.bytes.fetch_add(bytes, Ordering::AcqRel);
     }
 
+    /// Parks as many of `bytes` as keep the credit at or below `cap`
+    /// (bytes this consumer holds in the pool) and returns how many; the
+    /// caller releases the rest.
+    pub(crate) fn add_credit_up_to(&self, bytes: usize, cap: usize) -> usize {
+        let mut now = self.credit.bytes.load(Ordering::Acquire);
+        loop {
+            let parked = bytes.min(cap.saturating_sub(now));
+            match self.credit.bytes.compare_exchange_weak(
+                now,
+                now + parked,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return parked,
+                Err(changed) => now = changed,
+            }
+        }
+    }
+
     /// Unused grant credit.
     pub fn credit(&self) -> usize {
         self.credit.bytes()
