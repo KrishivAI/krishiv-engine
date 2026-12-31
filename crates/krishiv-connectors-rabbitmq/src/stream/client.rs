@@ -336,12 +336,15 @@ pub(crate) async fn bounds(
     })
 }
 
-/// The offset of the first message that the broker wrote at `time` (milliseconds since 1970) or later.
+/// The offset of the first message that the broker wrote at `time` (milliseconds since 1970) or later. Without such a
+/// message it is the end, taken from a broker that has the stream at least up to `reach`: a replica that is behind
+/// gets the time to connect again, then the call fails.
 pub(crate) async fn at_time(
     broker: &Broker,
     advertised: bool,
     stream: &str,
     time: i64,
+    reach: u64,
 ) -> Result<u64, RabbitError> {
     let offset = |chunk: Chunk| {
         if chunk.time >= time {
@@ -350,14 +353,33 @@ pub(crate) async fn at_time(
             chunk.next
         }
     };
-    if let Some(chunk) = peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
+    // A message of the time or later settles it, and so does an offset at `reach` or later.
+    let settled = |chunk: &Chunk| chunk.time >= time || chunk.next >= reach;
+    if let Some(chunk) = peek(broker, advertised, stream, Begin::Time(time)).await?.0
+        && settled(&chunk)
+    {
         return Ok(offset(chunk));
     }
-    // Messages can be written between two requests. So the end is read and the time looked up again: a message
-    // from `time` on is then found, and without one, every message before the end is older.
-    let end = bounds(broker, advertised, stream).await?.1;
-    let found = peek(broker, advertised, stream, Begin::Time(time)).await?.0;
-    Ok(found.map_or(end, offset))
+    let deadline = Instant::now() + broker.settings.reconnect;
+    let mut attempt = 0;
+    loop {
+        // Messages can be written between two requests. So the end is read and the time looked up again: a message
+        // from `time` on is then found, and without one, every message before the end is older.
+        let end = bounds(broker, advertised, stream).await?.1;
+        match peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
+            Some(chunk) if settled(&chunk) => return Ok(offset(chunk)),
+            None if end >= reach => return Ok(end),
+            _ => {}
+        }
+        if Instant::now() + pause(attempt) >= deadline {
+            return Err(RabbitError::Client {
+                reason: "no broker reached has the stream up to the end of the read",
+                detail: String::new(),
+            });
+        }
+        sleep_until(Instant::now() + pause(attempt)).await;
+        attempt = attempt.saturating_add(1);
+    }
 }
 
 /// The first chunk from `begin` on, when there is one now, and what the stream holds.

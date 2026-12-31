@@ -27,7 +27,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SplitId;
 
 use crate::broker::Broker;
-use crate::offset::unit;
+use crate::offset::{Position, unit};
 use crate::options::{Start, Starting, StreamOptions, client_error, internal};
 use crate::reader::StreamReader;
 use crate::source::{PARALLEL, Shared, schema};
@@ -85,12 +85,19 @@ async fn bounds(shared: &Shared, split: &str, ending: &Starting) -> Result<Optio
     {
         return Ok(None);
     }
-    // The end first: a message written while the start is looked up, older than `startingTimestamp`, is past it.
-    let to = match end {
-        Start::Earliest => return Err(internal("a RabbitMQ read cannot end at `earliest`")),
-        end => shared.resolve("endingOffsets", split, end).await?,
+    if matches!(end, Start::Earliest) {
+        return Err(internal("a RabbitMQ read cannot end at `earliest`"));
+    }
+    let (from, to) = if let Start::Time(ms) = start {
+        // The end first: a message written while the time is looked up, older than it, is then past the end. A
+        // replica that does not reach the end cannot say where the time is.
+        let to = shared.resolve("endingOffsets", split, end).await?;
+        (Position(shared.at_time(split, ms, to.0).await?), to)
+    } else {
+        // The start first: messages removed between the two lookups stay in the range, so the reader reports them.
+        let from = shared.resolve("startingOffsets", split, start).await?;
+        (from, shared.resolve("endingOffsets", split, end).await?)
     };
-    let from = shared.resolve("startingOffsets", split, start).await?;
     unit(SplitId::new(split), &from.encode(), Some(&to.encode()))
 }
 

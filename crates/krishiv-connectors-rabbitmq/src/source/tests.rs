@@ -442,6 +442,34 @@ async fn an_accepted_loss_leaves_no_time_that_has_run_out() {
 }
 
 #[tokio::test]
+async fn retention_that_leaves_no_message_is_not_a_new_stream() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a"]);
+    let source = source(&fake, &[ORDERS]);
+    assert_eq!(of(&cut(&source, &at(0)).await, "orders"), 1);
+    fake.track("orders", 2);
+    fake.trim("orders", 1);
+    assert_eq!(of(&cut(&source, &at(1)).await, "orders"), 1);
+    assert!(!source.data_lost());
+}
+
+#[tokio::test]
+async fn a_time_is_not_looked_up_on_a_broker_that_is_behind_the_end() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a"]);
+    let source = source(&fake, &[ORDERS, ("reconnectTimeoutMs", "2000")]);
+    // Without a message of the time, the end answers, when it reaches what the read needs.
+    assert_eq!(source.shared.at_time("orders", 100, 1).await.unwrap(), 1);
+    let lookup = source.shared.at_time("orders", 100, 3);
+    let catch_up = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        add(&fake, "orders", 2, &["b", "c"]);
+    };
+    assert_eq!(tokio::join!(lookup, catch_up).0.unwrap(), 3);
+    assert!(source.shared.at_time("orders", 100, 9).await.is_err());
+}
+
+#[tokio::test]
 async fn a_broken_connection_repeats_and_loses_nothing() {
     let fake = orders().await;
     let source = source(&fake, &[ORDERS]);

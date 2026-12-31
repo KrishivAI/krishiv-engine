@@ -154,9 +154,7 @@ impl Shared {
         Ok(Position(match start {
             Start::Earliest => self.bounds(split).await?.0,
             Start::Latest => self.bounds(split).await?.1,
-            Start::Time(ms) => at_time(&self.broker, self.options.advertised, split, ms)
-                .await
-                .map_err(|e| client_error("find the offset of a time", &e))?,
+            Start::Time(ms) => self.at_time(split, ms, 0).await?,
             Start::At(offset) => {
                 let end = self.bounds(split).await?.1;
                 if offset > end {
@@ -166,6 +164,14 @@ impl Shared {
                 offset
             }
         }))
+    }
+
+    /// The offset of the first message of `split` from `time` on. Without one it is the end of a broker that has the
+    /// stream at least up to `reach`.
+    pub(crate) async fn at_time(&self, split: &str, time: i64, reach: u64) -> Result<u64> {
+        at_time(&self.broker, self.options.advertised, split, time, reach)
+            .await
+            .map_err(|e| client_error("find the offset of a time", &e))
     }
 
     /// The end of the stream `split`, of which the query has read up to `from`.
@@ -235,7 +241,7 @@ impl Shared {
         let Some(last) = end.checked_sub(1) else {
             return Ok(Some(false));
         };
-        let (chunk, _) = peek(
+        let (chunk, stats) = peek(
             &self.broker,
             self.options.advertised,
             split,
@@ -243,8 +249,12 @@ impl Shared {
         )
         .await
         .map_err(|e| client_error("look at a message of a stream", &e))?;
-        // A chunk that begins after `last` says nothing: the broker may have removed the old one.
-        Ok(chunk.map(|c| c.first <= last && (c.next != end || c.time != time)))
+        // A chunk that begins after `last`, or a stream that begins after it with no message left, says nothing: the
+        // broker may have removed the old one.
+        Ok(match chunk {
+            Some(c) => Some(c.first <= last && (c.next != end || c.time != time)),
+            None => (stats.first > last).then_some(false),
+        })
     }
 }
 
