@@ -11,8 +11,8 @@ use krishiv_types::interval_parse::parse_string;
 
 use super::{Checker, R, at};
 use crate::ast::{
-    CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory, PipelineDatasetKind,
-    RefreshSchedule, TableElement, ViewMaintenance,
+    CreateFlow, CreatePipelineDataset, DirectoryFormat, FlowBody, InsertDirectory,
+    PipelineDatasetKind, RefreshSchedule, TableElement, ViewMaintenance,
 };
 
 impl Checker<'_> {
@@ -55,6 +55,19 @@ impl Checker<'_> {
         if let Some(view) = &c.maintenance {
             view_maintenance(c, view, self.opts.case_sensitive)?;
         }
+        if let Some(cdc) = &c.auto_cdc {
+            if c.kind == PipelineDatasetKind::MaterializedView {
+                return Err(at(
+                    LegacyErrorTemp0035 {
+                        message:
+                            "AUTO CDC is only supported for STREAMING TABLE, not MATERIALIZED VIEW."
+                                .to_owned(),
+                    },
+                    c.span,
+                ));
+            }
+            return self.auto_cdc(cdc);
+        }
         match &t.as_query {
             Some(q) => self.query(q),
             None if c.kind == PipelineDatasetKind::MaterializedView => Err(at(
@@ -71,7 +84,13 @@ impl Checker<'_> {
     /// A flow: its name, then its insert.
     pub(super) fn create_flow(&self, f: &CreateFlow) -> R {
         self.ddl_name(&f.name)?;
-        self.insert(&f.insert)
+        match &f.body {
+            FlowBody::Insert(insert) => self.insert(insert),
+            FlowBody::AutoCdc(cdc) => {
+                self.ddl_name(&cdc.target)?;
+                self.auto_cdc(&cdc.params)
+            }
+        }
     }
 
     /// `INSERT OVERWRITE DIRECTORY`: the query, then the one-path rule.

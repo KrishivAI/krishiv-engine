@@ -15,8 +15,14 @@
 //! Freshness runs the PR's own generator; the additive comparison reads the committed JSON at the
 //! base with `git show`, so a snapshot edited by hand fails freshness and one edited to match a
 //! non-additive proto change fails the comparison. When the base has no snapshot (the PR that
-//! adds the surface) the comparison is skipped and says so. Until the first release that ships
-//! `admin.v1` a non-additive change passes only with `--allow-breaking-before-release`.
+//! adds the surface) the comparison is skipped and says so.
+//!
+//! A non-additive change passes only with `--allow-breaking-before-release` (the PR label
+//! `admin-api-breaking`). While the surface is `preview` the flag allows any such change. Once it
+//! is not, the flag covers only shapes that no release has: the head is also compared with the
+//! snapshots of the newest release tag (the highest `v<major>.<minor>.<patch>`, whether or not it
+//! is an ancestor), and whatever breaks against those is refused. No such tag, or a tag without
+//! the snapshots, is an error.
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::collections::BTreeMap;
@@ -58,13 +64,6 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     if let Some(base) = &base {
         let Comparison { breaking, revision } =
             compare_with_base(root, base, &descriptor, &openapi)?;
-        if allow_breaking && !preview_of(&read(root, MOD_RS)?)? {
-            return Err(
-                "--allow-breaking-before-release is refused: admin.v1 is no longer `preview` \
-                 (`PREVIEW` in admin_v1/mod.rs is false), so additive-only has no exception"
-                    .to_owned(),
-            );
-        }
         // The revision must grow whenever the descriptor changes, flag or not: clients pin it.
         if let Some(problem) = revision {
             return Err(problem);
@@ -72,10 +71,13 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         if !breaking.is_empty() && !allow_breaking {
             return Err(format!(
                 "admin.v1 changed in a way that is not additive against {base}:\n  {}\n\
-                 (before the first release that ships it, `--allow-breaking-before-release` and \
-                 the PR label `admin-api-breaking` allow it)",
+                 (for shapes that no release has, `--allow-breaking-before-release` and the PR \
+                 label `admin-api-breaking` allow it)",
                 breaking.join("\n  ")
             ));
+        }
+        if allow_breaking && !preview_of(&read(root, MOD_RS)?)? {
+            check_released(root, &descriptor, &openapi)?;
         }
     }
     let dir = root.join(DIR);
@@ -472,6 +474,56 @@ fn git(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
         .args(args)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))
+}
+
+/// `[major, minor, patch]` of a release tag; `None` for a release candidate or any other name.
+fn release_version(tag: &str) -> Option<[u64; 3]> {
+    let mut parts = tag.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+/// The highest release tag. By version, not by ancestry: a release is tagged on its own branch.
+fn newest_release_tag(root: &Path) -> Result<String, String> {
+    let tags = git(root, &["tag", "--list", "v*"])?;
+    if !tags.status.success() {
+        return Err("cannot list the git tags".to_owned());
+    }
+    String::from_utf8_lossy(&tags.stdout)
+        .lines()
+        .filter_map(|tag| release_version(tag).map(|version| (version, tag.to_owned())))
+        .max()
+        .map(|(_, tag)| tag)
+        .ok_or_else(|| "no release tag `v<major>.<minor>.<patch>` found: fetch the tags".to_owned())
+}
+
+/// Refuses a change that breaks what the newest release shipped.
+fn check_released(root: &Path, descriptor: &Value, openapi: &Value) -> Result<(), String> {
+    let tag = newest_release_tag(root)?;
+    let mut breaking = Vec::new();
+    for (name, head) in [(DESCRIPTOR_JSON, descriptor), (OPENAPI_JSON, openapi)] {
+        let path = format!("{DIR}/{name}");
+        let shown = git(root, &["show", &format!("refs/tags/{tag}:{path}")])?;
+        if !shown.status.success() {
+            return Err(format!("cannot read {path} at the release tag {tag}"));
+        }
+        let old: Value =
+            serde_json::from_slice(&shown.stdout).map_err(|e| format!("{tag}:{path}: {e}"))?;
+        breaking.extend(if name == DESCRIPTOR_JSON {
+            descriptor_problems(&old, head)
+        } else {
+            openapi_problems(&old, head)
+        });
+    }
+    if breaking.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "admin.v1 breaks what {tag} released, which `--allow-breaking-before-release` does \
+             not cover:\n  {}",
+            breaking.join("\n  ")
+        ))
+    }
 }
 
 /// Compares the snapshots with the committed ones at `base`. The comparison is skipped only when

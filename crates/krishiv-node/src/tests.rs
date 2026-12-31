@@ -7,7 +7,7 @@ use arrow_array::RecordBatch;
 use arrow_ipc::reader::StreamReader;
 use krishiv_common::error::KrishivError;
 
-use crate::{NativeQuery, NativeSession};
+use crate::{NativePipelineRun, NativeQuery, NativeSession};
 
 fn run<T>(f: impl std::future::Future<Output = T>) -> T {
     futures::executor::block_on(f)
@@ -221,5 +221,82 @@ fn an_empty_result_still_has_its_schema_and_string_views_go_out_as_utf8() {
     assert_eq!(
         batches[0].schema().field(0).data_type(),
         &arrow_schema::DataType::Utf8
+    );
+}
+
+/// A pipeline of one view, which needs no refresher.
+fn view_request(dir: &std::path::Path, more: &str) -> String {
+    format!(
+        r#"{{"name": "views", "storage": "file://{}", "sql": "CREATE TEMPORARY VIEW v AS SELECT 1 AS a; CREATE MATERIALIZED VIEW total AS SELECT sum(a) AS s FROM v"{more}}}"#,
+        dir.display()
+    )
+}
+
+fn messages(run_: &NativePipelineRun) -> Vec<serde_json::Value> {
+    let mut all = Vec::new();
+    while let Some(text) = run(run_.step()).unwrap().unwrap() {
+        all.push(serde_json::from_str(&text).unwrap());
+    }
+    all
+}
+
+#[test]
+fn a_dry_run_ends_with_its_plan() {
+    let session = open();
+    let dir = std::env::temp_dir().join("krishiv-node-dry-run");
+    let request = view_request(&dir, r#", "dryRun": true"#);
+    let dry = NativePipelineRun::new(session.session().unwrap(), request);
+    let all = messages(&dry);
+    let last = all.last().unwrap();
+    assert!(last["plan"].is_object(), "{last}");
+    assert!(last["run"].is_null(), "{last}");
+    assert!(run(dry.step()).unwrap().unwrap().is_none());
+    let listed = run(session.call("list", "", String::new(), 0)).unwrap();
+    assert_eq!(listed.unwrap(), "[]");
+}
+
+#[test]
+fn a_definition_answers_its_name_and_storage() {
+    let session = open();
+    let dir = std::env::temp_dir().join("krishiv-node-spec");
+    let spec = session.spec_of(&view_request(&dir, "")).unwrap().unwrap();
+    let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    assert_eq!(spec["name"], "views");
+    assert_eq!(spec["storage"], format!("file://{}", dir.display()));
+}
+
+#[test]
+fn a_bad_pipeline_request_is_an_error_as_json() {
+    let session = open();
+    let missing = session.spec_of(r#"{"sql": "SELECT 1"}"#).unwrap();
+    let error: serde_json::Value = serde_json::from_str(&missing.unwrap_err()).unwrap();
+    assert_eq!(
+        error["message"],
+        "Invalid pipeline request: `storage` is missing"
+    );
+    let bad = NativePipelineRun::new(session.session().unwrap(), "{".to_owned());
+    assert!(run(bad.step()).unwrap().is_err());
+    // A failure ends the run.
+    assert!(run(bad.step()).unwrap().unwrap().is_none());
+}
+
+#[test]
+fn a_cancelled_pipeline_run_rejects_once() {
+    let session = open();
+    let dir = std::env::temp_dir().join("krishiv-node-cancel");
+    let cancelled = NativePipelineRun::new(session.session().unwrap(), view_request(&dir, ""));
+    cancelled.stop();
+    let error = run(cancelled.step()).unwrap_err();
+    assert!(error.to_string().contains("OPERATION_CANCELED"), "{error}");
+    assert!(run(cancelled.step()).unwrap().unwrap().is_none());
+}
+
+#[test]
+fn an_unknown_pipeline_is_not_found() {
+    let session = open();
+    let error = run(session.call("status", "name", "nobody".to_owned(), 0)).unwrap_err();
+    assert!(
+        error.to_string().contains("KRISHIV_PIPELINE_NOT_FOUND"),
+        "{error}"
     );
 }

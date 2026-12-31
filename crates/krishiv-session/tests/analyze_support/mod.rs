@@ -38,6 +38,7 @@ pub(crate) fn corpus_session(s: &Session) {
         "CREATE TABLE t (a INT, b INT, k INT)",
         "CREATE TABLE s (a INT, b INT, k INT)",
         "CREATE TABLE u (a INT, b INT, k INT)",
+        "CREATE TABLE src (id INT, ts INT)",
         "CREATE TEMPORARY VIEW v0 AS SELECT * FROM t",
         "CREATE TEMPORARY VIEW v1 AS SELECT k, a FROM t",
         "CREATE TEMPORARY VIEW v2 AS SELECT k, b FROM s",

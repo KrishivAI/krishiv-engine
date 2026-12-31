@@ -188,6 +188,11 @@ impl CodeStage {
         self.held.retain(|start, _| keep.contains(start));
     }
 
+    /// Whether any chunk is held.
+    pub(super) fn holds_any(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// The bytes held.
     pub(super) fn held_bytes(&self) -> usize {
         self.held.values().map(Bytes::len).sum()

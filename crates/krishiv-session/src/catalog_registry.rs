@@ -846,6 +846,16 @@ impl CatalogSetup {
         self
     }
 
+    /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+    pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.settings
+            .iter()
+            .filter(|(key, _)| crate::catalog_decl::is_warehouse_key(key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+    }
+
     /// The factory of one catalog type (a later one of the same type replaces it).
     pub fn factory(mut self, factory: Arc<dyn CatalogFactory>) -> Self {
         self.factories.push(factory);
