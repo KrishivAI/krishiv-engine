@@ -74,6 +74,9 @@ pub(crate) fn names(
             | PlanNode::PythonTableFunction { udf, .. } => {
                 out.code.insert(udf.name.clone());
             }
+            PlanNode::StatefulMap(map) => {
+                out.code.insert(map.udf.name.clone());
+            }
             _ => {}
         }
         if let PlanNode::WithCte {

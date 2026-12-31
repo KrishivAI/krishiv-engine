@@ -186,7 +186,7 @@ operator and schema checks below apply to the stored state of an operator.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-26 raised, 139 never raised, 18 not applicable.
+27 raised, 138 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -261,7 +261,7 @@ operator and schema checks below apply to the stored state of an operator.
 | `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` | 4.2.1, 4.3.0 | raised |  |
 | `STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL` | 4.2.1, 4.3.0 | never raised |  |
 | `STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE` | 4.2.1, 4.3.0 | never raised |  |
+| `STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE` | 4.2.1, 4.3.0 | raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.LAST_BATCH_ABANDONED_REPARTITION` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.LAST_BATCH_FAILED` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.MISSING_OFFSET_SEQ_METADATA` | 4.2.1, 4.3.0 | never raised |  |

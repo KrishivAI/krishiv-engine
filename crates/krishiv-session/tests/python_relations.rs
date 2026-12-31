@@ -169,3 +169,88 @@ fn cogroup_needs_matching_key_counts_and_a_cogrouped_kind() -> R {
     assert!(is_class(wrong, ErrorClass::KrishivInvalidPythonRelation));
     Ok(())
 }
+
+#[test]
+fn transform_with_state_takes_the_kinds_of_its_initial_state() -> R {
+    let s = Session::new()?;
+    let (df, start) = (s.range(0, 3, 1, None), s.range(1, 4, 1, None));
+    let (rows, initial) = (
+        df.group_by([df.col("id")]),
+        start.group_by([start.col("id")]),
+    );
+    for (alone, with) in [
+        (
+            PythonEvalType::TransformWithStatePandas,
+            PythonEvalType::TransformWithStatePandasInitState,
+        ),
+        (
+            PythonEvalType::TransformWithStateRow,
+            PythonEvalType::TransformWithStateRowInitState,
+        ),
+    ] {
+        let (alone, with) = (udf(alone, structure()), udf(with, structure()));
+        for (def, state) in [(&alone, None), (&with, Some(&initial))] {
+            let out =
+                rows.transform_with_state_in_python(def, 1, "Update", "ProcessingTime", state)?;
+            assert_declared_output(&out)?;
+            assert_plan_has(&out, "StatefulMap")?;
+        }
+        for (def, state) in [(&alone, Some(&initial)), (&with, None)] {
+            assert!(is_class(
+                rows.transform_with_state_in_python(def, 1, "Update", "None", state),
+                ErrorClass::KrishivInvalidPythonRelation
+            ));
+        }
+    }
+    let def = udf(PythonEvalType::TransformWithStateRow, structure());
+    assert!(is_class(
+        rows.transform_with_state_in_python(&def, 1, "every", "None", None),
+        ErrorClass::StreamingOutputModeInvalid
+    ));
+    assert!(is_class(
+        rows.transform_with_state_in_python(&def, 1, "Append", "wall", None),
+        ErrorClass::StatefulProcessorUnknownTimeMode
+    ));
+    assert!(is_class(
+        df.cube([df.col("id")])
+            .transform_with_state_in_python(&def, 1, "Append", "None", None),
+        ErrorClass::KrishivUnsupportedFeature
+    ));
+    let with = udf(PythonEvalType::TransformWithStateRowInitState, structure());
+    let keyless = start.group_by(Vec::<krishiv_session::Column>::new());
+    assert!(is_class(
+        rows.transform_with_state_in_python(&with, 1, "Append", "None", Some(&keyless)),
+        ErrorClass::KrishivInvalidPythonRelation
+    ));
+    Ok(())
+}
+
+#[test]
+fn apply_in_pandas_with_state_needs_a_struct_state_and_a_known_timeout() -> R {
+    let df = Session::new()?.range(0, 3, 1, None);
+    let rows = df.group_by([df.col("id")]);
+    let def = udf(PythonEvalType::GroupedMapPandasWithState, structure());
+    let out =
+        rows.apply_in_pandas_with_state(&def, 1, &structure(), "append", "EventTimeTimeout")?;
+    assert_declared_output(&out)?;
+    // The relation has a schema; planning refuses it in a batch query, as in Spark.
+    assert!(is_class(
+        block_on(out.explain(ExplainMode::Extended)),
+        ErrorClass::LegacyErrorTemp3176
+    ));
+    for (def, state, timeout) in [
+        (def.clone(), structure(), "eventtimetimeout"),
+        (def.clone(), DataType::Long, "NoTimeout"),
+        (
+            udf(PythonEvalType::GroupedMapPandas, structure()),
+            structure(),
+            "NoTimeout",
+        ),
+    ] {
+        assert!(is_class(
+            rows.apply_in_pandas_with_state(&def, 1, &state, "append", timeout),
+            ErrorClass::KrishivInvalidPythonRelation
+        ));
+    }
+    Ok(())
+}
