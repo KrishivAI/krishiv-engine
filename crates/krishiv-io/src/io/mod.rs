@@ -43,7 +43,6 @@ pub mod local_listing;
 mod location;
 mod objects;
 mod pace;
-mod parquet_keys;
 pub mod pins;
 mod query_memory;
 mod read_budget;
@@ -702,7 +701,6 @@ impl IoScheduler {
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
-            parquet_keys: None,
         }
     }
 
@@ -831,8 +829,6 @@ pub struct IoContext {
     /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
     /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
     read_budget: Option<Arc<ReadBudget>>,
-    /// Keys of encrypted Parquet files ([`IoContext::with_parquet_keys`]).
-    parquet_keys: Option<Arc<crate::parquet::encryption::ParquetKeys>>,
 }
 
 /// Bytes read for file metadata, with the memory they hold reserved from
@@ -1360,11 +1356,6 @@ impl IoContext {
                 .filter(|_| meta.whole_file().is_some())
             {
                 budget.read_whole(file);
-            }
-            if !meta.cacheable() {
-                // Read with this principal's keys: nobody waiting on the slot may take it.
-                *loaded = None;
-                return outcome;
             }
             cache.insert_read_in(generation, key, Arc::clone(meta));
         }

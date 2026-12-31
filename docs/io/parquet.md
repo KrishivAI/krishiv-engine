@@ -38,19 +38,6 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `parquet.block.size` | integer ≥ 1 | `134217728` | — | Write: encoded bytes of a row group. |
 | `parquet.compression` | string | `snappy` | `spark.sql.parquet.compression.codec` | Write codec when `compression` is not set. |
 | `parquet.enable.dictionary` | boolean | `true` | — | Write: dictionary-encode columns. |
-| `parquet.encryption.algorithm` | string | `AES_GCM_V1` | — | Write: the encryption algorithm, only `AES_GCM_V1`. |
-| `parquet.encryption.cache.lifetime.seconds` | integer 0 to 31536000 | `600` | — | Seconds an unwrapped key may be reused; the server can set a lower limit. |
-| `parquet.encryption.column.keys` | string | unset | — | Write: master keys of columns, `key:column,column;key:column`. Other columns stay plain unless `parquet.encryption.complete.columns` is on. |
-| `parquet.encryption.complete.columns` | boolean | `false` | — | Write: encrypt the columns that `parquet.encryption.column.keys` does not name, with the footer's master key. |
-| `parquet.encryption.data.key.length.bits` | integer 1 to 1024 | `128` | — | Write: length of data keys, 128 or 256. |
-| `parquet.encryption.double.wrapping` | boolean | `true` | — | Write: wrap data keys with a key that the master key wraps. |
-| `parquet.encryption.footer.key` | string | unset | — | Write: id of the master key of the encrypted footer. |
-| `parquet.encryption.kek.length.bits` | integer 1 to 1024 | `128` | — | Write: length of the keys that wrap data keys, 128 or 256. |
-| `parquet.encryption.key.access.token` | secret | unset | — | Token the key service checks. |
-| `parquet.encryption.key.material.store.internally` | boolean | `true` | — | Write: keep the wrapped keys in the file (only `true`). |
-| `parquet.encryption.kms.client.class` | string | unset | — | Accepted for Spark jobs. The key service is always the one the server is configured with. |
-| `parquet.encryption.plaintext.footer` | boolean | `false` | — | Write: leave the footer readable, signed with the footer key. |
-| `parquet.encryption.uniform.key` | string | unset | — | Write: id of one master key for the footer and every column. |
 | `parquet.page.size` | integer ≥ 1 | `1048576` | — | Write: encoded bytes of a data page. |
 | `parquet.writer.version` | `v1`, `v2`, `PARQUET_1_0`, `PARQUET_2_0` | `v1` | — | Write: data page version (v1 or v2). |
 | `spark.sql.legacy.parquet.nanosAsLong` | boolean | `false` | `spark.sql.legacy.parquet.nanosAsLong` | Read: INT64 TIMESTAMP(NANOS) columns as bigints of their nanoseconds, unless the file's Spark schema gives them a nanosecond timestamp type. |
@@ -90,71 +77,3 @@ rows of every row group the scan does not skip, including rows a filter would dr
 `FAILED_READ_FILE.NO_HINT` with the file's path. Such a scan applies no row-level filter and no runtime filter other
 than dynamic partition pruning. Set
 `spark.sql.variant.pushVariantIntoScan` to `false` to evaluate extractions above the scan instead.
-
-## Encrypted files
-
-Krishiv reads and writes files with Parquet modular encryption (`AES_GCM_V1`), in the layout Spark writes with
-`PropertiesDrivenCryptoFactory`: each file has its own random data keys, and the file stores them wrapped with your
-master keys. An option names a master key by its id, never by its value.
-
-<!-- no-run: needs a server with a Parquet key service -->
-```python
-(df.write.option("parquet.encryption.footer.key", "footer-key")
-   .option("parquet.encryption.column.keys", "payroll-key:salary,address.street")
-   .parquet("people/"))
-```
-
-- `parquet.encryption.footer.key` with `parquet.encryption.column.keys` encrypts the footer and the named columns.
-  Columns you do not name are written **unencrypted**, unless `parquet.encryption.complete.columns` is `true`: then
-  they are encrypted with the footer's key.
-- `parquet.encryption.uniform.key` encrypts the footer and every column with one master key.
-- `parquet.encryption.plaintext.footer` leaves the footer readable and signs it. Readers without a key then see the
-  schema and the unencrypted columns. When no column is encrypted, such a file is read as a plain file and its
-  signature is not checked.
-
-To read, no option is needed. A query that needs a column whose master key you may not use fails with
-`KRISHIV_PARQUET_KEY_UNAVAILABLE`; a query over the other columns works. A file that was changed, or a wrong key,
-fails with `KRISHIV_PARQUET_DECRYPTION_FAILED`.
-
-### Master keys
-
-The administrator chooses the key service when the server starts:
-
-| Setting | Meaning |
-|---|---|
-| `krishiv.parquet.encryption.keyService` | `none` (default) or `secrets` |
-| `krishiv.parquet.encryption.keys.<id>` | With `secrets`: the master key `<id>`, as `secret('<scope>','<key>')`. The secret is the base64 text of a 128 or 256-bit key. |
-| `krishiv.parquet.encryption.maxCacheLifetime` | The longest time an unwrapped key is reused (default 10 minutes) |
-
-A Rust application that embeds the engine can register its own service with `parquet_key_service` on the runtime
-builder.
-
-A file can name a key management service; Krishiv never connects to it.
-
-The Parquet library keeps its own copies of the keys it is given, and does not wipe them from memory.
-
-Unwrapped keys are kept in memory per user, but the right to use a key is checked again on every use. When you take a
-user's right to a key away, the user's next query fails. A query that is already running keeps its keys. Rows that the
-user cached with `CACHE TABLE` or `df.cache()` stay readable for that user until `UNCACHE TABLE`.
-
-### What Krishiv does not store
-
-What Krishiv learns from an encrypted file stays with the query that read it, also for the file's unencrypted columns:
-
-- Its results are never kept in the result cache.
-- `ANALYZE TABLE ... FOR COLUMNS`, and `ANALYZE TABLE ... PARTITION` without `NOSCAN`, are refused, because they would
-  store statistics. Spark accepts them.
-- The query history leaves out the table's statistics. It keeps the operators' row counts, also on disk: whoever can
-  read the history folder sees these counts, for example with `krishiv ui --profiles <dir>`.
-
-Rows that you write to another table are protected by the options of that write, not by those of the source file.
-Rows that spill to local disk are not encrypted.
-
-### Limits
-
-- `AES_GCM_CTR_V1`, 192-bit keys, key material outside the file and key rotation are not supported.
-- Delta and Iceberg writes refuse the encryption options.
-- A distributed plan refuses an encrypted file: only the server's own process reads the keys.
-- A Bloom filter on an encrypted column is refused when you write.
-- One file can ask the key service for at most 256 keys.
-- Reads of encrypted files skip row groups by statistics, but not by page index, Bloom filter or dictionary.

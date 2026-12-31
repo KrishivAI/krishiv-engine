@@ -51,7 +51,6 @@ use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation}
 
 use super::calendar::Guard;
 use super::code_stage::CodeStage;
-use super::encryption::modules::{SealedChunk, walk_sealed_chunk};
 use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
@@ -138,18 +137,6 @@ pub(super) fn decode_bytes(
     usize::try_from(pages.saturating_add(batch).saturating_add(converted)).unwrap_or(usize::MAX)
 }
 
-/// How the page headers of one column chunk are checked.
-#[derive(Clone, Copy)]
-enum ChunkPages {
-    Clear(Compression),
-    Sealed {
-        row_group: usize,
-        leaf: usize,
-        has_dictionary: bool,
-        codec: Compression,
-    },
-}
-
 /// See the module docs.
 pub(crate) struct ParquetDecoder {
     /// `None` only while it is rebuilt.
@@ -168,8 +155,8 @@ pub(crate) struct ParquetDecoder {
     /// The column chunk ranges of every unit planned at the start, sorted
     /// by start: what [`Self::check_page_headers`] looks pushed ranges up
     /// in (pruned units may stay; checking their chunks is harmless), with
-    /// how each one's page headers are checked.
-    chunk_ranges: Vec<(Range<u64>, ChunkPages)>,
+    /// the codec their pages are compressed with.
+    chunk_ranges: Vec<(Range<u64>, Compression)>,
     meta: Arc<ParquetMetadata>,
     /// Runtime filters (file level) and the generation each had when the
     /// remaining units were last pruned with it.
@@ -384,11 +371,10 @@ impl ParquetDecoder {
                 .map_err(FormatError::Other)?
         };
         let (mask, leaves) = projection_mask(meta, &req.projection, &variant_leaves);
-        meta.check_readable(&leaves)?;
         let mask_kept = mask.clone();
         let converts = !req.variant_requests.is_empty() || !meta.variants.roots.is_empty();
         let mut planned = Vec::with_capacity(units.units.len());
-        let mut chunk_ranges: Vec<(Range<u64>, ChunkPages)> = Vec::new();
+        let mut chunk_ranges: Vec<(Range<u64>, Compression)> = Vec::new();
         let mut pruned = 0u64;
         for u in &units.units {
             let rows = usize::try_from(u.rows)
@@ -415,17 +401,7 @@ impl ParquetDecoder {
                     u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
                         .ok()?;
                 let len = u64::try_from(c.compressed_size()).ok()?;
-                let codec = c.compression();
-                let pages = match c.crypto_metadata() {
-                    None => ChunkPages::Clear(codec),
-                    Some(_) => ChunkPages::Sealed {
-                        row_group: u.index,
-                        leaf: l,
-                        has_dictionary: c.dictionary_page_offset().is_some(),
-                        codec,
-                    },
-                };
-                Some((start..start.checked_add(len)?, pages))
+                Some((start..start.checked_add(len)?, c.compression()))
             }));
             let chunks: Vec<Range<u64>> = chunk_ranges[first..]
                 .iter()
@@ -523,15 +499,11 @@ impl ParquetDecoder {
         // unit that has a selection (a take, a deletion vector: W2a), when
         // the scan allows it. Row numbers stay file positions when pages
         // are skipped (`page_stage/take_tests.rs`).
-        // Indexes, Bloom filters and dictionaries of an encrypted file are
-        // modules of their own, which the page stage does not decrypt.
-        let stage = |name| !meta.encrypted && o.bool(name).unwrap_or(true);
-        let page = stage("pageIndex");
-        let bloom = stage("bloomFilter");
-        let dict = stage("dictionaryFilter");
-        let codes = !meta.encrypted
-            && o.bool("dictionaryCodeFilter").unwrap_or(false)
-            && req.row_level.runtime_filters();
+        let page = o.bool("pageIndex").unwrap_or(true);
+        let bloom = o.bool("bloomFilter").unwrap_or(true);
+        let dict = o.bool("dictionaryFilter").unwrap_or(true);
+        let codes =
+            o.bool("dictionaryCodeFilter").unwrap_or(false) && req.row_level.runtime_filters();
         // The row filter reads the predicate's and the runtime filters'
         // columns under a projection of its own: an offset index attached
         // for some of a row group's fetched columns and not others would
@@ -554,7 +526,6 @@ impl ParquetDecoder {
         attach_leaves.extend(projection_mask(meta, &filter_columns, &[]).1);
         attach_leaves.sort_unstable();
         attach_leaves.dedup();
-        meta.check_readable(&attach_leaves)?;
         let mut page_takes = false;
         let pages = if page || bloom || dict {
             let units: Vec<usize> = planned.iter().map(|u| u.index).collect();
@@ -845,39 +816,6 @@ impl ParquetDecoder {
     /// without the page index (`PageIndexPolicy::Skip` in `meta.rs`), and
     /// only an offset index lets arrow-rs fetch part of a chunk. Loading the
     /// page index would need this check to handle partial ranges.
-    /// Checks the page headers of `chunk`, one whole column chunk, decrypting
-    /// them when it is encrypted. An encrypted chunk without a key is refused:
-    /// arrow-rs would decode its headers unchecked.
-    fn check_chunk(&self, chunk: &[u8], pages: ChunkPages) -> Result<(), &'static str> {
-        let (row_group, leaf, has_dictionary, codec) = match pages {
-            ChunkPages::Clear(codec) => return super::thrift_guard::check_pages(chunk, codec),
-            ChunkPages::Sealed {
-                row_group,
-                leaf,
-                has_dictionary,
-                codec,
-            } => (row_group, leaf, has_dictionary, codec),
-        };
-        let key = self
-            .meta
-            .pages
-            .columns
-            .get(&(row_group, leaf))
-            .ok_or("there is no key to check an encrypted column chunk with")?;
-        let ordinal = |i| i16::try_from(i).map_err(|_| "an encrypted file has too many parts");
-        walk_sealed_chunk(
-            chunk,
-            &SealedChunk {
-                key,
-                file_aad: &self.meta.pages.file_aad,
-                row_group: ordinal(row_group)?,
-                column: ordinal(leaf)?,
-                has_dictionary,
-                codec,
-            },
-        )
-    }
-
     fn check_page_headers(&self, ranges: &[Range<u64>], bytes: &[Bytes]) -> FormatResult<()> {
         // Pages of a chunk whose offset index is attached arrive in sparse
         // ranges: walk the headers of the pages each range holds.
@@ -907,13 +845,13 @@ impl ParquetDecoder {
                 .iter()
                 .take_while(|(c, _)| c.start < range.end)
                 .filter(|(c, _)| c.end <= range.end);
-            for (c, pages) in inside {
+            for (c, codec) in inside {
                 let at = |offset: u64| usize::try_from(offset - range.start).ok();
                 if let Some(chunk) = at(c.start)
                     .zip(at(c.end))
                     .and_then(|(from, to)| held.get(from..to))
                 {
-                    self.check_chunk(chunk, *pages).map_err(|why| {
+                    super::thrift_guard::check_pages(chunk, *codec).map_err(|why| {
                         FormatError::Corrupt(format!("a page header is malformed: {why}"))
                     })?;
                 }
@@ -1249,7 +1187,7 @@ impl ParquetDecoder {
     fn push_chunks(&mut self, ranges: Vec<Range<u64>>, bytes: Vec<Bytes>) -> FormatResult<()> {
         if let Err(e) = self.check_page_headers(&ranges, &bytes) {
             self.poisoned = true;
-            return Err(self.meta.data_error(e));
+            return Err(e);
         }
         self.pushed.extend(ranges.iter().cloned());
         let decoder = self.decoder()?;
@@ -1365,7 +1303,7 @@ impl Decoder for ParquetDecoder {
                 "the decoder failed earlier".to_owned(),
             ));
         }
-        let result = self.step_inner().map_err(|e| self.meta.data_error(e));
+        let result = self.step_inner();
         self.poisoned = result.is_err();
         result
     }

@@ -37,7 +37,10 @@ use std::sync::Arc;
 impl crate::session::Session {
     /// The I/O context of this session's principal (E15, E12).
     pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
-        let io = crate::parquet_keys::attach(self.state.io.context(), &self.state.runtime)
+        let io = self
+            .state
+            .io
+            .context()
             .with_principal(Arc::clone(&self.state.principal));
         let scopes = &self.runtime().secrets;
         if scopes.is_empty() {

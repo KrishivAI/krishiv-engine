@@ -1801,9 +1801,7 @@ impl Session {
         for (k, v) in &table.options {
             reader = reader.option(k, v);
         }
-        let rows = reader.load([dir.display().to_string()]);
-        rows.refuse_encrypted().await?;
-        let n = rows.count().await?;
+        let n = reader.load([dir.display().to_string()]).count().await?;
         Ok((n > 0).then_some(n))
     }
 

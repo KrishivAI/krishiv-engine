@@ -46,10 +46,6 @@ use crate::{EPOCH, FORMAT_VERSION};
 /// secret or a URL with credentials in a source's options or paths (a plan
 /// carries `secret(scope, key)` references only, ADR 0038), or a node kind
 /// this version does not know.
-///
-/// A plan does not say whether it reads an encrypted Parquet file, and a
-/// worker has no key service. A caller that sends a plan to another process
-/// must refuse such a plan first (`krishiv-session`, `plan_round_trip`).
 pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     use prost::Message as _;
     Ok(to_message(plan)?.encode_to_vec())

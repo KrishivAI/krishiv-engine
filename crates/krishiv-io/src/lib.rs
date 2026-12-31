@@ -120,7 +120,6 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
-pub use parquet::encryption::{KeyRequest, ParquetKeyService, ParquetKeys, SecretsKeyService};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 

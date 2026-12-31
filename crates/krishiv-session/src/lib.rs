@@ -102,7 +102,6 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
-mod parquet_keys;
 /// How the server compares a folder of its own with the paths that queries may reach.
 #[doc(hidden)]
 pub mod places {
@@ -224,7 +223,6 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
-pub use parquet_keys::is_parquet_keys_key;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

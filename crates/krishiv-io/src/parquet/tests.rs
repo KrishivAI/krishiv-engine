@@ -664,7 +664,7 @@ fn corrupt_footers_are_errors() {
     encrypted[n - 4..].copy_from_slice(b"PARE");
     assert_eq!(
         read("enc", encrypted).unwrap_err().error_class(),
-        ErrorClass::KrishivParquetKeyUnavailable
+        ErrorClass::KrishivUnsupportedFeature
     );
     // Every single-byte change of the footer is an error or a valid read.
     let footer_len = u32::from_le_bytes(good[n - 8..n - 4].try_into().unwrap()) as usize;

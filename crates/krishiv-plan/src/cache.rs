@@ -38,10 +38,6 @@ use crate::{
 
 /// A cache key: the normalized hash, the pinned table versions, who runs
 /// the query and the policy version they run under.
-///
-/// It has no field for a key service token. A token comes only from a read
-/// option (`parquet.encryption.key.access.token`), which the plan hash covers;
-/// a token from any other source would need a field here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     /// [`normalized_plan_hash`] of the resolved plan.

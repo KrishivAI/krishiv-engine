@@ -113,9 +113,7 @@ impl DataFrame {
             };
             let stream = crate::telemetry::hold_span(stream, exec);
             let stream = fill.fill(stream, &self.session.state.cache);
-            // The rows of an encrypted file are only for a principal that holds its keys now: a hit
-            // would not ask the key service.
-            let stream = match result.filter(|_| !a.env.catalog.reads_encrypted()) {
+            let stream = match result {
                 Some((settings, key)) => crate::result_cache::fill(
                     Arc::clone(&self.session.state.runtime.results),
                     stream,

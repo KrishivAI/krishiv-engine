@@ -149,9 +149,6 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
-    /// The key service of encrypted Parquet files with its cache of unwrapped keys (kept per
-    /// principal), shared by every session. `None`: the runtime has no key service.
-    parquet_keys: Option<Arc<krishiv_io::ParquetKeys>>,
     /// The materialized views ([`crate::mv`]).
     #[cfg(feature = "delta")]
     pub(crate) mvs: crate::mv::Mvs,
@@ -242,7 +239,6 @@ pub struct EngineRuntimeBuilder {
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
     secret_providers: Vec<Arc<dyn crate::secrets::SecretProviderFactory>>,
-    parquet_keys: Option<Arc<dyn krishiv_io::ParquetKeyService>>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
     #[cfg(feature = "delta")]
@@ -321,15 +317,6 @@ impl EngineRuntimeBuilder {
     /// `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
         EngineRuntime::new(self, false)
-    }
-
-    /// Wraps and unwraps the keys of encrypted Parquet files with `service`, a key management
-    /// service of the host, instead of `krishiv.parquet.encryption.keyService`. It is asked with
-    /// the principal of the session that reads or writes, and decides whether that principal may
-    /// use the key.
-    pub fn parquet_key_service(mut self, service: Arc<dyn krishiv_io::ParquetKeyService>) -> Self {
-        self.parquet_keys = Some(service);
-        self
     }
 
     /// Registers a connector's streaming source ([`crate::stream_sources`]): `readStream.format`
@@ -417,7 +404,6 @@ impl EngineRuntime {
             catalogs: None,
             sinks: Vec::new(),
             secret_providers: Vec::new(),
-            parquet_keys: None,
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
             #[cfg(feature = "delta")]
@@ -480,11 +466,6 @@ impl EngineRuntime {
         Arc::clone(self.secrets.operator_scopes())
     }
 
-    /// The runtime's Parquet keys, when it has a key service.
-    pub(crate) fn parquet_keys(&self) -> Option<&Arc<krishiv_io::ParquetKeys>> {
-        self.parquet_keys.as_ref()
-    }
-
     /// The private runtime of a session built without one.
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
@@ -503,7 +484,6 @@ impl EngineRuntime {
             catalogs,
             sinks,
             secret_providers,
-            parquet_keys,
             #[cfg(feature = "streaming")]
             stream_sources,
             #[cfg(feature = "delta")]
@@ -530,10 +510,6 @@ impl EngineRuntime {
         let (scopes, pairs): (Vec<_>, Vec<_>) = pairs
             .into_iter()
             .partition(|(k, _)| crate::secrets::is_secret_declaration_key(k));
-        // Master key declarations are not configuration: taken out here, no session lists them.
-        let (key_declarations, pairs): (Vec<_>, Vec<_>) = pairs
-            .into_iter()
-            .partition(|(k, _)| crate::parquet_keys::is_parquet_keys_key(k));
         crate::conf::check_pairs(&pairs)?;
         let (config, _) = Config::from_pairs(pairs.iter().cloned())?;
         let mut others = pairs.clone();
@@ -548,7 +524,6 @@ impl EngineRuntime {
             Some(e) => e,
             None => TokioExecutor::new(&ExecutorConfig::default().with_config(&config))?,
         };
-        let parquet_keys = crate::parquet_keys::build(&key_declarations, &config, parquet_keys)?;
         let memory_tree = TreePool::new(&MemoryConfig::from_config(&config));
         // The egress policy (design P3-T067 §5): fixed at startup; in force when
         // `krishiv.io.egress.privateAddresses = deny` (the server's default).
@@ -711,7 +686,6 @@ impl EngineRuntime {
             stream_sources,
             private,
             delta,
-            parquet_keys,
             #[cfg(feature = "delta")]
             mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };
@@ -781,7 +755,6 @@ impl EngineRuntime {
         if let Some((key, _)) = session_pairs.iter().find(|(k, _)| {
             runtime_owned(k)
                 || crate::secrets::is_secrets_key(k)
-                || crate::parquet_keys::is_parquet_keys_key(k)
                 || (server && crate::catalog_decl::is_declaration_key(k))
         }) {
             return Err(CannotModifyStaticConfig {

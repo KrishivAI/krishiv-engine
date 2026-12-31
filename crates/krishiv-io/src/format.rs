@@ -250,11 +250,6 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         None
     }
-    /// Whether other queries may be given this metadata. False when it depends on what its reader may
-    /// see (an encrypted Parquet file, opened with the keys of one principal).
-    fn cacheable(&self) -> bool {
-        true
-    }
 
     /// The compressed bytes each column takes in the file, as the footer
     /// records them, by the file's own path of the column. Empty when the

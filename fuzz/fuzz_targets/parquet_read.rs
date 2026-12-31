@@ -4,20 +4,16 @@
 //! split (whole file, and two halves) is decoded, with and without a pushed
 //! predicate and row index. Each step must return rows or a typed error,
 //! never panic out of the reader, and never hold memory after the scan (each scan also unregisters its consumer). Seeds: the
-//! interoperability fixtures (`tests/fixtures/parquet`), with the encrypted
-//! ones, whose keys the harness holds.
+//! interoperability fixtures (`tests/fixtures/parquet`).
 #![no_main]
 
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use krishiv_common::Principal;
-use krishiv_common::secret::SecretString;
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
     ByteRange, CmpOp, ColumnPath, FileFormat, FileRef, FormatOptions, IoConfig, IoContext,
-    IoScheduler, MetadataNeeds, ParquetKeys, PushdownExpr, ScalarValue, ScanOptions, ScanRequest,
-    ScanStream, SecretResolver, SecretsKeyService, StoreId,
+    IoScheduler, MetadataNeeds, PushdownExpr, ScalarValue, ScanOptions, ScanRequest, ScanStream,
+    StoreId,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use libfuzzer_sys::fuzz_target;
@@ -30,28 +26,6 @@ struct Harness {
     store: Arc<InMemory>,
     io: IoContext,
     pool: Arc<dyn MemoryPool>,
-}
-
-/// The keys of `tests/scripts/ParquetTestKms.java`, as base64 text: a master
-/// key's id filled up with `0` to 16 bytes.
-#[derive(Debug)]
-struct TestKms;
-
-impl SecretResolver for TestKms {
-    fn resolve<'a>(
-        &'a self,
-        _principal: &'a Principal,
-        _scope: &'a str,
-        id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = krishiv_io::Result<SecretString>> + Send + 'a>> {
-        Box::pin(async move {
-            Ok(SecretString::new(match id {
-                "kf" => "a2YwMDAwMDAwMDAwMDAwMA==",
-                "ku" => "a3UwMDAwMDAwMDAwMDAwMA==",
-                _ => "a3BheTAwMDAwMDAwMDAwMA==",
-            }))
-        })
-    }
 }
 
 fn harness() -> &'static Harness {
@@ -76,16 +50,10 @@ fn harness() -> &'static Harness {
             limit: Some(512 << 20),
             ..MemoryConfig::default()
         });
-        let named = |id: &str| (id.to_owned(), ("kms".to_owned(), id.to_owned()));
-        let service = SecretsKeyService::new(["kf", "ku", "kpay"].map(named).into());
-        let keys = ParquetKeys::new(Arc::new(service), std::time::Duration::from_secs(600));
         Harness {
             rt,
             store,
-            io: sched
-                .context()
-                .with_secrets(Arc::new(TestKms))
-                .with_parquet_keys(Arc::new(keys)),
+            io: sched.context(),
             pool,
         }
     })

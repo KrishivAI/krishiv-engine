@@ -555,46 +555,6 @@ fn unzigzag(raw: u64) -> i64 {
     i64::from_ne_bytes(((raw >> 1) ^ (raw & 1).wrapping_neg()).to_ne_bytes())
 }
 
-/// The same header checks for a page of an encrypted chunk: `header` is the
-/// decrypted page header and `body` the length of the encrypted page module
-/// that follows it, which holds `overhead` bytes more than its plaintext.
-/// The page's bytes are ciphertext, so what they decompress to is not checked.
-///
-/// # Errors
-/// Which check failed; a header the walk cannot follow is left to arrow-rs.
-pub(super) fn check_sealed_page_header(
-    header: &[u8],
-    body: usize,
-    overhead: usize,
-    codec: Compression,
-) -> Result<(), &'static str> {
-    let mut work = 0;
-    let limit = header.len() * 8 + 1024;
-    let walked = match walk_struct(header, Schema::Page, &mut work, limit) {
-        Ok(walked) => walked,
-        Err("truncated") => return Err(HEADER_PAST_END),
-        Err(
-            e @ (COUNT_TOO_LARGE | ENTRIES_TOO_MANY | TOO_DEEP | TOO_MUCH_WORK | BINARY_PAST_END
-            | VARINT_TOO_LONG | VARINT_OVERFLOW),
-        ) => return Err(e),
-        Err(_) => return Ok(()),
-    };
-    let size =
-        |field: Option<u64>| field.and_then(|raw| usize::try_from(low32(unzigzag(raw))).ok());
-    let Some(compressed) = size(walked.field_3) else {
-        return Ok(());
-    };
-    if compressed != body {
-        return Err(PAGE_PAST_END);
-    }
-    if let (Some(uncompressed), Some(max)) = (size(walked.field_2), max_expansion(codec))
-        && uncompressed > body.saturating_sub(overhead).saturating_mul(max)
-    {
-        return Err(PAGE_TOO_LARGE);
-    }
-    Ok(())
-}
-
 const PAGE_PAST_END: &str = "a page runs past the end of its column chunk";
 const PAGE_TOO_LARGE: &str = "a page larger than its compressed bytes can decompress to";
 const PAGE_SIZE_MISMATCH: &str = "a page whose compressed bytes do not decompress to its size";

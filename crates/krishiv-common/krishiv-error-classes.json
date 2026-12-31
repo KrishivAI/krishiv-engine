@@ -775,18 +775,6 @@
     ],
     "sqlState" : "53400"
   },
-  "KRISHIV_PARQUET_DECRYPTION_FAILED" : {
-    "message" : [
-      "The encrypted Parquet file could not be decrypted: <reason>."
-    ],
-    "sqlState" : "KD001"
-  },
-  "KRISHIV_PARQUET_KEY_UNAVAILABLE" : {
-    "message" : [
-      "The encryption key <keyId> of a Parquet file is not available: <reason>."
-    ],
-    "sqlState" : "42704"
-  },
   "KRISHIV_PIPELINE_AWAITING_OWNER" : {
     "message" : [
       "The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline."
