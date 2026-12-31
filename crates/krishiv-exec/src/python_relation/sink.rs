@@ -1549,9 +1549,12 @@ impl Sink for RelationSink {
             consumer: Arc::clone(consumer),
             store: self.store.local_state(ctx, &g.store)?,
             driver: Driver {
-                lanes: Lane::group(
-                    self.lanes.iter().map(|_| consumer.reservation()),
-                    self.shape.paired(),
+                lanes: Lane::at_home(
+                    Lane::group(
+                        self.lanes.iter().map(|_| consumer.reservation()),
+                        self.shape.paired(),
+                    ),
+                    ctx,
                 ),
                 ready: None,
                 partition: ctx.partition(),

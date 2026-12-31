@@ -52,7 +52,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::Reservation;
 
 use super::{Frame, PreparedRelationUdf, RelationSlot, UdfTask};
+use crate::context::{OperatorId, QueryContext, TaskContext};
 use crate::error::Result;
+use crate::executor::Executor;
 use crate::sync::{Mutex, lock, register, wake_all};
 
 /// A reservation shared by everything that keeps its buffers alive (the
@@ -161,9 +163,32 @@ pub(super) struct Lane {
     /// Every lane's queues of the driver, this one's at `index`.
     peers: Peers,
     index: usize,
+    /// Where the lane's task runs, for a runtime that drives an operator in
+    /// it ([`PreparedRelationUdf::open_in`]).
+    home: Option<Home>,
+}
+
+/// The query, the executor and the operator a lane's task belongs to.
+#[derive(Clone)]
+struct Home {
+    query: Arc<QueryContext>,
+    executor: Arc<dyn Executor>,
+    op: OperatorId,
 }
 
 impl Lane {
+    /// The same lanes, whose tasks may ask for a context of `ctx`'s query.
+    pub(super) fn at_home(mut lanes: Vec<Self>, ctx: &TaskContext) -> Vec<Self> {
+        for lane in &mut lanes {
+            lane.home = Some(Home {
+                query: Arc::clone(ctx.query()),
+                executor: Arc::clone(ctx.executor()),
+                op: ctx.op(),
+            });
+        }
+        lanes
+    }
+
     /// The lanes of one driver, one per reservation, whose results reserve
     /// in that reservation's consumer. With `peered` (an aggregate's lanes)
     /// each reads no result while it holds more rows than a peer still
@@ -206,6 +231,7 @@ impl Lane {
                     pollers,
                     peers: Arc::clone(&peers),
                     index,
+                    home: None,
                 }
             })
             .collect()
@@ -251,7 +277,17 @@ impl Lane {
         {
             let mut p = lock(&self.pump);
             if matches!(*p, Pump::Idle) {
-                let task = udf.open(slot)?;
+                let task = match &self.home {
+                    None => udf.open(slot)?,
+                    Some(home) => udf.open_in(slot, &|| {
+                        Arc::new(TaskContext::for_stream(
+                            Arc::clone(&home.query),
+                            Arc::clone(&home.executor),
+                            home.op,
+                            "PythonStateful",
+                        ))
+                    })?,
+                };
                 *p = Pump::Running(pump(task, Arc::clone(&self.peers), self.index));
             }
         }

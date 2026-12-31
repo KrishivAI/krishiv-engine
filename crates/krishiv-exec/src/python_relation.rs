@@ -48,13 +48,16 @@ use std::fmt;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::InternalError;
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 
+use crate::context::TaskContext;
 use crate::error::Result;
+use crate::views::compact_views;
 
 mod admit;
 mod lane;
@@ -157,6 +160,34 @@ pub enum Frame {
     End,
 }
 
+/// `frames` (one or more of one schema) as one batch that shares no buffer with them, for a runtime that keeps rows:
+/// a frame is a slice of its input batch, whose whole buffers it would keep.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the frames differ in their columns' types or do not fit one batch.
+pub fn joined_frames(frames: &[RecordBatch]) -> Result<RecordBatch> {
+    let failed = |e| InternalError {
+        message: format!("joining the frames of a Python UDF: {e}"),
+    };
+    let Some(first) = frames.first() else {
+        return Err(InternalError {
+            message: "no frames of a Python UDF to join".to_owned(),
+        }
+        .into());
+    };
+    let rows = if frames.len() == 1 {
+        // `concat` of one batch is that batch.
+        let all =
+            UInt32Array::from_iter_values(0..u32::try_from(first.num_rows()).unwrap_or(u32::MAX));
+        arrow_select::take::take_record_batch(first, &all).map_err(failed)?
+    } else {
+        arrow_select::concat::concat_batches(&first.schema(), frames).map_err(failed)?
+    };
+    let options = RecordBatchOptions::new().with_row_count(Some(rows.num_rows()));
+    let columns = rows.columns().iter().cloned().map(compact_views).collect();
+    Ok(RecordBatch::try_new_with_options(rows.schema(), columns, &options).map_err(failed)?)
+}
+
 /// One prepared relation call site.
 pub trait PreparedRelationUdf: Send + Sync {
     /// One task per driver: the frames in, the result batches out.
@@ -169,6 +200,21 @@ pub trait PreparedRelationUdf: Send + Sync {
     /// # Errors
     /// What the runtime raises starting it.
     fn open(&self, slot: Option<RelationSlot>) -> Result<Box<dyn UdfTask>>;
+
+    /// [`Self::open`] for a runtime whose task drives an operator of its own
+    /// (a stateful processor): `context` builds a task context of the query,
+    /// with its own memory consumer. The engine calls this one.
+    ///
+    /// # Errors
+    /// What [`Self::open`] raises.
+    fn open_in(
+        &self,
+        slot: Option<RelationSlot>,
+        context: &dyn Fn() -> Arc<TaskContext>,
+    ) -> Result<Box<dyn UdfTask>> {
+        let _ = context;
+        self.open(slot)
+    }
 
     /// The capacity hint (design P3-T085 §3.3a): the slots every task of
     /// this call site needs one of, shared with the runtime's other call
