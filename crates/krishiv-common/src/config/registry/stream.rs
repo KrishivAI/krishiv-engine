@@ -342,10 +342,9 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "How long a streaming query waits for its tasks to close their state when a run ends or an \
-     attempt fails, and how long closing a session waits for its queries to end. A task that does \
-     not close in time keeps its state until a later checkpoint cleans it up. Counted inside the \
-     recovery time of a retry.",
+    "How long a streaming query waits for its tasks to close their state when a run ends, and \
+     how long closing a session waits for its queries to end. A task that does not close in time \
+     keeps its state until a later checkpoint cleans it up.",
     None,
 );
 /// The writer token of a start: orders the starts of one query across processes.
