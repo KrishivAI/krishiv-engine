@@ -155,6 +155,12 @@ pub struct ExprEnv {
     /// feature: exception_time_parser
     #[prost(bool, optional, tag = "14")]
     pub exception_time_parser: ::core::option::Option<bool>,
+    /// The random bytes (at least 16) the query puts before every value it digests for the
+    /// `sha-256-query-local` column mask of an Iceberg REST catalog's read restrictions. Written only
+    /// for a plan with such a mask, which does not run without them; a reader must not print them.
+    /// feature: iceberg_column_masks
+    #[prost(bytes = "vec", optional, tag = "15")]
+    pub query_salt: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {
