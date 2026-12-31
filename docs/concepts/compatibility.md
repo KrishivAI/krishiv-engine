@@ -17,8 +17,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | partial | Reads on main (`read.orc`, `format("orc")`, ``orc.`path` ``); 0.3.2 refuses them. |
-| Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
+| ORC | supported | `lzo` and `brotli` are not written. |
 | XML file source (`format('xml')`) | supported | Main reads and writes XML files; 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. |
 
 ## Lakehouse tables

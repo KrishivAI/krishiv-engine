@@ -22,8 +22,8 @@ impl StoreId {
     /// scheme), where a request costs latency: local files are `file`.
     #[must_use]
     pub fn is_remote(&self) -> bool {
-        const REMOTE: [&str; 10] = [
-            "s3", "s3a", "gs", "gcs", "az", "azure", "abfs", "abfss", "http", "https",
+        const REMOTE: [&str; 11] = [
+            "s3", "s3a", "gs", "gcs", "az", "azure", "abfs", "abfss", "http", "https", "hdfs",
         ];
         self.0
             .split_once("://")
