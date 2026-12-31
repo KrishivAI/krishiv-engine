@@ -62,7 +62,7 @@ where
     F: Fn(Leader) -> Fut + 'static,
     Fut: Future<Output = Result<(), KrishivError>> + 'static,
 {
-    let (mut sim, workers) = world(config, plan, setup);
+    let (mut sim, workers) = world(config, plan, setup, None);
     let names: Vec<String> = (0..leaders).map(leader_name).collect();
     let trace = Arc::new(Mutex::new(Vec::new()));
     let done = Arc::new(AtomicBool::new(false));

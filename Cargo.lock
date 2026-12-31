@@ -5364,6 +5364,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "async-trait",
  "bytes",
@@ -5389,6 +5390,8 @@ dependencies = [
  "object_store",
  "parquet 60.2.0",
  "prost",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "turmoil",

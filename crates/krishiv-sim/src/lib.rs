@@ -13,7 +13,8 @@
 //! Faults (P5-T024): [`simulate_with`] crashes hosts and cuts links by a
 //! [`FaultPlan`], [`simulate_leaders`] runs the coordinator on hosts that
 //! can crash, [`store::FlakyStore`] fails object-store requests, and
-//! [`clock::Skew`] sets a host's clocks off.
+//! [`clock::Skew`] sets a host's clocks off. [`simulate_watched`] also loses,
+//! repeats and holds back single messages ([`messages::Messages`]).
 #![forbid(unsafe_code)]
 
 pub mod clock;
@@ -21,6 +22,8 @@ pub mod cluster;
 pub mod exchange;
 pub mod faults;
 pub mod leaders;
+pub mod messages;
+pub mod runner;
 pub mod store;
 pub mod stream;
 pub mod task;
@@ -39,6 +42,7 @@ pub use cluster::Coordinator;
 pub use exchange::{Fault, HostExchange, Workers};
 pub use faults::{FaultPlan, What, When};
 pub use leaders::{Leader, simulate_leaders};
+pub use messages::Messages;
 pub use worker::HostSetup;
 
 /// The port every simulated worker serves on.
@@ -161,7 +165,68 @@ where
     F: FnOnce(Coordinator, WorkerContext) -> Fut + 'static,
     Fut: Future<Output = Result<(), KrishivError>> + 'static,
 {
-    let (mut sim, workers) = world(config, plan, setup);
+    let run = watched(config, plan, setup, None, client)?;
+    run.complete(config)
+}
+
+/// What a watched run did, also when it failed.
+#[derive(Debug)]
+pub struct Watched {
+    /// The coordinator's trace, with a `fault: …` line per fault.
+    pub trace: Vec<String>,
+    /// The events of the plan that never happened.
+    pub missed: Vec<String>,
+    /// The client's or the simulation's error.
+    pub outcome: Result<(), KrishivError>,
+}
+
+impl Watched {
+    /// The trace of a run that succeeded and whose faults all happened.
+    fn complete(self, config: ClusterConfig) -> Result<Vec<String>, KrishivError> {
+        self.outcome?;
+        if !self.missed.is_empty() {
+            return Err(internal(format!(
+                "simulation (seed {}): faults that never happened: {:?}",
+                config.sim.seed, self.missed
+            )));
+        }
+        Ok(self.trace)
+    }
+}
+
+/// [`simulate_with`] with a relay in front of every worker that applies
+/// `messages`' rules and keeps their trace. It returns the trace of a failed
+/// run too, and leaves it to the caller whether every fault had to happen.
+///
+/// # Errors
+/// A plan that names an unknown host. The run's own error is in
+/// [`Watched::outcome`].
+pub fn simulate_watched<F, Fut>(
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    setup: &Arc<dyn HostSetup>,
+    messages: &Messages,
+    client: F,
+) -> Result<Watched, KrishivError>
+where
+    F: FnOnce(Coordinator, WorkerContext) -> Fut + 'static,
+    Fut: Future<Output = Result<(), KrishivError>> + 'static,
+{
+    watched(config, plan, setup, Some(messages), client)
+}
+
+fn watched<F, Fut>(
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    setup: &Arc<dyn HostSetup>,
+    messages: Option<&Messages>,
+    client: F,
+) -> Result<Watched, KrishivError>
+where
+    F: FnOnce(Coordinator, WorkerContext) -> Fut + 'static,
+    Fut: Future<Output = Result<(), KrishivError>> + 'static,
+{
+    let (mut sim, workers) = world(config, plan, setup, messages);
     let hosts = Arc::clone(&workers.names);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let (setup, out) = (Arc::clone(setup), Arc::clone(&trace));
@@ -174,7 +239,7 @@ where
             client(coordinator, worker).await
         }),
     );
-    finish(sim, config, plan, &hosts, &[COORDINATOR], &trace)
+    watch(sim, config, plan, &hosts, &[COORDINATOR], &trace)
 }
 
 /// A turmoil world with the cluster's worker hosts.
@@ -182,6 +247,7 @@ fn world(
     config: ClusterConfig,
     plan: &FaultPlan,
     setup: &Arc<dyn HostSetup>,
+    messages: Option<&Messages>,
 ) -> (turmoil::Sim<'static>, Workers) {
     let workers = Workers {
         names: (0..config.workers).map(|i| format!("worker-{i}")).collect(),
@@ -195,15 +261,32 @@ fn world(
         .build();
     for (index, name) in workers.names.iter().enumerate() {
         let (workers, setup) = (workers.clone(), Arc::clone(setup));
+        let (host, messages) = (name.clone(), messages.cloned());
         sim.host(name.as_str(), move || {
-            boxed(worker::serve(
-                config.sim.seed,
-                index,
-                workers.clone(),
-                config.fault,
-                Arc::clone(&setup),
-                config.slots,
-            ))
+            let serve = |port| {
+                worker::serve_on(
+                    config.sim.seed,
+                    index,
+                    workers.clone(),
+                    config.fault,
+                    Arc::clone(&setup),
+                    config.slots,
+                    port,
+                )
+            };
+            let (server, relay) = match &messages {
+                None => (serve(workers.port), None),
+                Some(m) => (
+                    serve(messages::BACKEND_PORT),
+                    Some(messages::relay(host.clone(), workers.port, m.clone())),
+                ),
+            };
+            boxed(async move {
+                match relay {
+                    None => server.await,
+                    Some(relay) => futures::future::try_join(server, relay).await.map(|_| ()),
+                }
+            })
         });
     }
     (sim, workers)
@@ -211,20 +294,39 @@ fn world(
 
 /// Runs a built world under `plan` and returns its trace.
 fn finish(
-    mut sim: turmoil::Sim<'_>,
+    sim: turmoil::Sim<'_>,
     config: ClusterConfig,
     plan: &FaultPlan,
     hosts: &[String],
     clients: &[&str],
     trace: &Mutex<Vec<String>>,
 ) -> Result<Vec<String>, KrishivError> {
+    watch(sim, config, plan, hosts, clients, trace)?.complete(config)
+}
+
+/// Runs a built world under `plan`.
+fn watch(
+    mut sim: turmoil::Sim<'_>,
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    hosts: &[String],
+    clients: &[&str],
+    trace: &Mutex<Vec<String>>,
+) -> Result<Watched, KrishivError> {
     plan.check(hosts, clients)?;
-    let failed = |e: String| internal(format!("simulation (seed {}): {e}", config.sim.seed));
-    let missed = faults::drive(&mut sim, plan, trace).map_err(|e| failed(e.to_string()))?;
-    if !missed.is_empty() {
-        return Err(failed(format!("faults that never happened: {missed:?}")));
-    }
-    Ok(trace.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    let (missed, outcome) = match faults::drive(&mut sim, plan, trace) {
+        Ok(missed) => (missed, Ok(())),
+        Err(e) => {
+            let e = internal(format!("simulation (seed {}): {e}", config.sim.seed));
+            (Vec::new(), Err(e))
+        }
+    };
+    let trace = trace.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Ok(Watched {
+        trace,
+        missed,
+        outcome,
+    })
 }
 
 /// Helpers of the unit tests: small turmoil worlds with a fake worker.

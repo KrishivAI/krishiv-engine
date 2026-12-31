@@ -129,6 +129,21 @@ pub async fn serve(
     setup: Arc<dyn HostSetup>,
     slots: usize,
 ) -> Result<()> {
+    let port = workers.port;
+    serve_on(seed, index, workers, fault, setup, slots, port).await
+}
+
+/// [`serve`] listening on `port`, behind a relay on the workers' port
+/// ([`crate::messages`]).
+pub(crate) async fn serve_on(
+    seed: u64,
+    index: usize,
+    workers: Workers,
+    fault: Option<Fault>,
+    setup: Arc<dyn HostSetup>,
+    slots: usize,
+    port: u16,
+) -> Result<()> {
     let executor: Arc<dyn Executor> = TokioExecutor::deterministic(slots)?;
     let pool: Arc<dyn MemoryPool> =
         TreePool::with_clock(&MemoryConfig::default(), setup.clock(index));
@@ -136,7 +151,7 @@ pub async fn serve(
     let host = Arc::new(Host {
         seed,
         index,
-        workers: workers.clone(),
+        workers,
         fault,
         runner: QueryRunner::new(Arc::clone(&executor)),
         setup,
@@ -146,7 +161,7 @@ pub async fn serve(
         worker,
         next_query: AtomicU64::new(0),
     });
-    let listener = TcpListener::bind(("0.0.0.0", workers.port))
+    let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| internal(format!("worker {index}: bind: {e}")))?;
     loop {

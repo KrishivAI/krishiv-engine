@@ -9,6 +9,7 @@
 use std::fmt;
 use std::future::ready;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -19,9 +20,10 @@ use object_store::{
     CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta,
     ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart,
 };
+use serde::{Deserialize, Serialize};
 
 /// A kind of request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     /// A whole-object put, conditional or not.
     Put,
@@ -42,7 +44,7 @@ pub enum Op {
 }
 
 /// Which requests of a kind fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pick {
     /// Those whose number (from 0, per kind) is in the range.
     Nth(u64, u64),
@@ -51,7 +53,7 @@ pub enum Pick {
 }
 
 /// Whether the store did what it was asked before the request failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Moment {
     /// It did not.
     Before,
@@ -61,7 +63,7 @@ pub enum Moment {
 }
 
 /// Fails some requests of one kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     /// The kind of request.
     pub op: Op,
@@ -83,6 +85,8 @@ struct State {
 #[derive(Debug)]
 struct Faults {
     rules: Vec<Rule>,
+    /// The rules apply.
+    on: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -102,6 +106,7 @@ impl Faults {
             }
         };
         let mut hit = None;
+        let on = self.on.load(Ordering::Relaxed);
         for rule in self.rules.iter().filter(|r| r.op == op) {
             let picked = match rule.pick {
                 Pick::Nth(from, to) => (from..to).contains(&number),
@@ -109,7 +114,7 @@ impl Faults {
                 // the rules before it.
                 Pick::PerMille(chance) => next(&mut state.rng) % 1000 < u64::from(chance),
             };
-            if picked && hit.is_none() {
+            if picked && hit.is_none() && on {
                 hit = Some(rule.moment);
             }
         }
@@ -166,8 +171,27 @@ impl FlakyStore {
         });
         Self {
             inner,
-            faults: Arc::new(Faults { rules, state }),
+            faults: Arc::new(Faults {
+                rules,
+                on: AtomicBool::new(true),
+                state,
+            }),
         }
+    }
+
+    /// Switches the rules off or on again (they start on). Requests are
+    /// counted all the time.
+    pub fn switch(&self, on: bool) {
+        self.faults.on.store(on, Ordering::Relaxed);
+    }
+
+    /// How many requests of the kind `op` there were so far.
+    #[must_use]
+    pub fn requests(&self, op: Op) -> u64 {
+        let state = self.faults.state.lock();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        let count = state.counts.iter().find(|(o, _)| *o == op);
+        count.map_or(0, |(_, n)| *n)
     }
 
     /// The faults so far, a line each (`Put 3 a/b: After`).

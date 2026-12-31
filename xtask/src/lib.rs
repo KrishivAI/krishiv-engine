@@ -44,5 +44,6 @@ pub mod regen;
 pub mod registry_coverage;
 pub mod release_bump;
 pub mod release_check;
+pub mod sim;
 pub mod test_changed;
 pub mod wheels;

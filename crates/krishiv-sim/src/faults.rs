@@ -14,13 +14,14 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::error::KrishivError;
+use serde::{Deserialize, Serialize};
 use turmoil::Sim;
 
 use crate::internal;
 
 /// When a fault happens. The events of a plan happen in the order listed:
 /// each waits for the one before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum When {
     /// At this simulated time, or as soon as the event before it happened.
     At(Duration),
@@ -34,7 +35,7 @@ pub enum When {
 }
 
 /// What goes wrong, or is put right again.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     /// The host stops: its tasks, memory and connections are gone.
     Crash(String),
