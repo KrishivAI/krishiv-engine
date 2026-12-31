@@ -5,7 +5,8 @@ name: Coverage (main)
 # requests are compared against. It is its own workflow, not a nightly.yml job, because the
 # nightly's time-of-day guard skipped it whenever GitHub started the scheduled run late, which
 # was nearly every night, so Codecov had no main data. One hosted runner, so it is not guarded.
-# Each push to main runs it for main only; coverage left the merge queue (2026-12-27).
+# A push to main runs it for main only; coverage left the merge queue (2026-12-27). Not every
+# push gets a run: one push run works at a time and only the newest push waits behind it.
 # Run it by hand (workflow_dispatch on main) when main needs a baseline at once.
 #
 # The same run covers every release branch from its cut to its release tag
@@ -14,7 +15,7 @@ name: Coverage (main)
 # that fails opens (or comments on) the issue `coverage floors failed on <branch>`; the
 # nightly lane turns it into a test row the same day (RELEASING.md "Daily gates").
 on:
-  # Every push to main: the merge queue runs no coverage (owner 2026-12-27, shorter queue runs).
+  # Pushes to main: the merge queue runs no coverage (owner 2026-12-27, shorter queue runs).
   push:
     branches: [main]
   schedule:
@@ -24,9 +25,12 @@ on:
 permissions:
   contents: read
 
-# Keyed by commit and never cancelled: a run for one commit does not replace another's.
+# All push runs share one group: the running one finishes, only the newest waiting one is kept
+# and the commits in between get no run. Never cancel-in-progress: main is pushed to more often
+# than a run takes, so no run would finish and Codecov would get no baseline. Each scheduled or
+# manual run has a group of its own, so a push never replaces the run of the release branches.
 concurrency:
-  group: coverage-main-${{ github.sha }}
+  group: coverage-main-${{ github.event_name == 'push' && 'push' || github.run_id }}
   cancel-in-progress: false
 
 env:
