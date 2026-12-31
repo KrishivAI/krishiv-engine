@@ -50,7 +50,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
 
-### Store settings from the catalog
+## Store settings from the catalog
 
 A catalog in front of MinIO or another S3-compatible store tells its clients where that store is. Krishiv ignores this unless you list the
 keys you accept:

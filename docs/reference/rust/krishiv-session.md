@@ -1391,7 +1391,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop, sql; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1405,6 +1405,7 @@ krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 krishiv.catalog.default                = <name>
 ```
 
@@ -2307,9 +2308,17 @@ pub struct CatalogDecl {
   Whether a principal of `tenant` sees this catalog (§2.4: hidden means absent).
 
 - ```rust
+  pub fn uris(self: &Self) -> Vec<&str> { /* ... */ }
+  ```
+  The addresses `uri` names: a Hive catalog's is a comma-separated list, as
+  `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+  between two commas is kept and refused later); any other type's is one address.
+
+- ```rust
   pub fn declared_hosts(self: &Self) -> Vec<String> { /* ... */ }
   ```
-  The hosts this catalog's own clients may reach at private addresses by name.
+  The hosts this catalog's own clients may reach at private addresses by name: its
+  `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
 
 ###### Trait Implementations
 
@@ -3253,119 +3262,6 @@ pub struct LoadedDeclared {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
-#### Struct `ServerIdentity`
-
-A catalog that answers every caller as the server: any analyzer `Catalog` as a
-[`CallerCatalog`] (a factory of a mode without delegation, a test).
-
-```rust
-pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
-```
-
-##### Fields
-
-| Index | Type | Documentation |
-|-------|------|---------------|
-| 0 | `std::sync::Arc<dyn Catalog>` |  |
-
-##### Implementations
-
-###### Trait Implementations
-
-- **Any**
-  - ```rust
-    fn type_id(self: &Self) -> TypeId { /* ... */ }
-    ```
-
-- **Borrow**
-  - ```rust
-    fn borrow(self: &Self) -> &T { /* ... */ }
-    ```
-
-- **BorrowMut**
-  - ```rust
-    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
-    ```
-
-- **CallerCatalog**
-  - ```rust
-    fn epoch(self: &Self) -> u64 { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
-    ```
-
-- **CallerSoftDelete**
-  - ```rust
-    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
-    ```
-
-- **CallerViews**
-  - ```rust
-    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
-    ```
-
-- **CastableFrom**
-- **Debug**
-  - ```rust
-    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
-    ```
-
-- **ErasedDestructor**
-- **Freeze**
-- **From**
-  - ```rust
-    fn from(t: T) -> T { /* ... */ }
-    ```
-    Returns the argument unchanged.
-
-- **Instrument**
-- **Into**
-  - ```rust
-    fn into(self: Self) -> U { /* ... */ }
-    ```
-    Calls `U::from(self)`.
-
-- **Read**
-- **RefUnwindSafe**
-- **Same**
-- **Send**
-- **Sync**
-- **TryFrom**
-  - ```rust
-    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
-    ```
-
-- **TryInto**
-  - ```rust
-    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
-    ```
-
-- **Unpin**
-- **UnsafeUnpin**
-- **UnwindSafe**
-- **WithSubscriber**
 #### Struct `CatalogDeps`
 
 **Attributes:**
@@ -3770,8 +3666,8 @@ This trait is implemented for the following types:
 #### Trait `CallerWrite`
 
 The write half of a declared catalog (UC-8), with the caller of each call: the part of
-[`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
-declared catalog refuses them by name.
+[`CatalogWrite`] a caller-aware catalog offers. `alter_table` is not here: the declared catalog
+refuses it by name.
 
 ```rust
 pub trait CallerWrite: Send + Sync {
@@ -3791,16 +3687,40 @@ pub trait CallerWrite: Send + Sync {
 ##### Provided Methods
 
 - ```rust
-  fn keeps_not_null(self: &Self) -> bool { /* ... */ }
+  fn replaces_tables(self: &Self) -> bool { /* ... */ }
   ```
-  Whether tables created here keep `NOT NULL` whatever `USING` says
-  ([`CatalogWrite::keeps_not_null`]).
+  As [`CatalogWrite::replaces_tables`].
+
+- ```rust
+  fn creates_iceberg(self: &Self) -> bool { /* ... */ }
+  ```
+  As [`CatalogWrite::creates_iceberg`].
 
 - ```rust
   fn alter_namespace<'a>(self: &'a Self, caller: &'a CatalogCaller, namespace: &'a [String], changes: &'a [NamespaceChange]) -> Option<BoxFuture<'a, Result<(), KrishivError>>> { /* ... */ }
   ```
   As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
   a namespace, as by default. The declared catalog then refuses the statement by name.
+
+- ```rust
+  fn stage_create_table<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: ScanInputs) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> { /* ... */ }
+  ```
+  The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
+  visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
+  `None` when the catalog cannot stage a table, as by default: the statement is then refused.
+  `inputs` are the statement's I/O, confined as a read of the table's would be.
+
+- ```rust
+  fn create_table_with<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
+  ```
+  As `create_table`, with the statement's I/O (`None` outside a statement) for a catalog
+  that writes the new table's first metadata itself. The default does not need it.
+
+- ```rust
+  fn rename_table<'a>(self: &'a Self, caller: &'a CatalogCaller, from: &'a TableIdent, to: &'a TableIdent) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
+  ```
+  As [`CatalogWrite::rename_table`], for `caller`. `to` holds the parts of the new name as written, without the
+  session's defaults. The default refuses by name.
 
 #### Trait `CallerCatalog`
 
@@ -3823,7 +3743,7 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - ```rust
   fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
   ```
-  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The write half, when the catalog has one (a declared catalog with `option.write`).
   The default is read-only.
 
 - ```rust
@@ -3921,6 +3841,12 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
   Checks `decl` at startup without connecting.
 
 ### Re-exports
+
+#### Re-export `ServerIdentity`
+
+```rust
+pub use server_identity::ServerIdentity;
+```
 
 #### Re-export `CallerViews`
 

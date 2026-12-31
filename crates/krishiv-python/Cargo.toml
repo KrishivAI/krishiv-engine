@@ -29,7 +29,19 @@ doctest = false
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
 # `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp,streaming`.
-default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "catalog-hive", "catalog-glue", "mcp", "streaming"]
+default = [
+    "abi3-py311",
+    "mimalloc",
+    "cloud",
+    "ui",
+    "delta",
+    "catalog-iceberg-rest",
+    "catalog-unity",
+    "catalog-hive",
+    "catalog-glue",
+    "mcp",
+    "streaming",
+]
 abi3-py311 = ["pyo3/abi3-py311"]
 # mimalloc is the global allocator of the extension module (P2-T012).
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
