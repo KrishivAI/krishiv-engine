@@ -11,13 +11,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
   the committed state),
   `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
-  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  evict whole buckets at every barrier, commit at a checkpoint; a slice reads up to 16 ranges at once, each with an equal
+  share of the budget left, then the rests of those that passed it one by one, and joins them in row order) with `symmetric/input.rs` (a side's key, event time and
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/probes.rs`: the reads of a slice run together and give what reading in turn gives.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
