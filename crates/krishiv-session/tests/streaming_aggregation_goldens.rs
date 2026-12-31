@@ -31,8 +31,8 @@ use serde_json::{Map, Value, json};
 const GOLDEN: &str =
     include_str!("../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
 
-/// Spark drops the upper aggregate's rows as late under `spark.sql.streaming.statefulOperator.allowMultiple=false`, a
-/// setting that Krishiv does not read (`docs/reference/streaming/support.md`): it gives the rows of the default, `true`.
+/// Spark drops the upper aggregate's rows as late under `spark.sql.streaming.statefulOperator.allowMultiple=false`.
+/// Krishiv does not read that setting (`docs/reference/streaming/support.md`) and gives the rows of the default, `true`.
 const NOT_SPARK: &str = "multi_agg_windowed_chain_append_allowMultiple_false";
 
 /// The cases of other tests: every aggregate function (`krishiv-stream`), windows of a batch, state layouts.
