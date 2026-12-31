@@ -2,7 +2,7 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { RecordBatchReader, type RecordBatch } from "apache-arrow";
-import type { Backend, PipelineBackend, ResultStream } from "./backend.js";
+import type { Backend, MemoryUsage, PipelineBackend, ResultStream } from "./backend.js";
 import { KrishivError } from "./errors.js";
 
 /** The addon's surface (`crates/krishiv-node`): what the platform package's `.node` file exports. */
@@ -24,6 +24,7 @@ export interface NativeSession {
   pipelineSpec(request: string): Promise<string>;
   pipelineStart(request: string): NativePipelineRun;
   pipelineCall(verb: string, by: string, value: string, limit: number): Promise<string>;
+  memoryUsage(): MemoryUsage;
   close(): void;
 }
 export interface NativeAddon {
@@ -300,6 +301,10 @@ export class EmbeddedBackend implements Backend {
 
   async getConf(key: string): Promise<string | undefined> {
     return native(() => this.session.getConf(key)) ?? undefined;
+  }
+
+  async memoryUsage(): Promise<MemoryUsage> {
+    return native(() => this.session.memoryUsage());
   }
 
   async close(): Promise<void> {

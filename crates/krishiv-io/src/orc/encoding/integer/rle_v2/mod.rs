@@ -22,9 +22,7 @@
 
 use std::{io::Read, marker::PhantomData};
 
-#[cfg(test)]
 use crate::orc::encoding::PrimitiveValueEncoder;
-#[cfg(test)]
 use crate::orc::encoding::integer::VarintSerde;
 use crate::orc::encoding::rle::GenericRle;
 use crate::orc::encoding::util::try_read_u8;
@@ -32,27 +30,19 @@ use crate::orc::error::OutOfSpecSnafu;
 use crate::orc::error::Result;
 
 use self::delta::read_delta_values;
-#[cfg(test)]
 use self::delta::write_fixed_delta;
-#[cfg(test)]
 use self::delta::write_varying_delta;
 use self::direct::read_direct_values;
-#[cfg(test)]
 use self::direct::write_direct;
 use self::patched_base::read_patched_base;
-#[cfg(test)]
 use self::patched_base::write_patched_base;
 use self::short_repeat::read_short_repeat_values;
-#[cfg(test)]
 use self::short_repeat::write_short_repeat;
 
 use super::EncodingSign;
 use super::NInt;
-#[cfg(test)]
 use super::util::calculate_percentile_bits;
-#[cfg(test)]
 use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::BytesMut;
 
 mod delta;
@@ -193,7 +183,6 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
     }
 }
 
-#[cfg(test)]
 struct DeltaEncodingCheckResult<N: NInt> {
     base_value: N,
     min: N,
@@ -206,7 +195,6 @@ struct DeltaEncodingCheckResult<N: NInt> {
 }
 
 /// Calculate the necessary values to determine if sequence can be delta encoded.
-#[cfg(test)]
 fn delta_encoding_check<N: NInt>(literals: &[N]) -> DeltaEncodingCheckResult<N> {
     let base_value = literals[0];
     let mut min = base_value.min(literals[1]);
@@ -259,7 +247,6 @@ fn delta_encoding_check<N: NInt>(literals: &[N]) -> DeltaEncodingCheckResult<N> 
 
 /// Runs are guaranteed to have length > 1.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
-#[cfg(test)]
 enum RleV2EncodingState<N: NInt> {
     #[default]
     /// When buffer is empty and no values to encode.
@@ -273,7 +260,6 @@ enum RleV2EncodingState<N: NInt> {
     VariableRun { literals: Vec<N> },
 }
 
-#[cfg(test)]
 pub(crate) struct RleV2Encoder<N: NInt, S: EncodingSign> {
     /// Stores the run length encoded sequences.
     data: BytesMut,
@@ -283,7 +269,6 @@ pub(crate) struct RleV2Encoder<N: NInt, S: EncodingSign> {
     phantom: PhantomData<S>,
 }
 
-#[cfg(test)]
 impl<N: NInt, S: EncodingSign> RleV2Encoder<N, S> {
     // Algorithm adapted from:
     // https://github.com/apache/orc/blob/main/java/core/src/java/org/apache/orc/impl/RunLengthIntegerWriterV2.java
@@ -417,14 +402,12 @@ impl<N: NInt, S: EncodingSign> RleV2Encoder<N, S> {
     }
 }
 
-#[cfg(test)]
 impl<N: NInt, S: EncodingSign> EstimateMemory for RleV2Encoder<N, S> {
     fn estimate_memory_size(&self) -> usize {
         self.data.len()
     }
 }
 
-#[cfg(test)]
 impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV2Encoder<N, S> {
     fn new() -> Self {
         Self {
@@ -444,7 +427,6 @@ impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV2Encoder<N, S> {
     }
 }
 
-#[cfg(test)]
 fn determine_variable_run_encoding<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     literals: &mut [N],
