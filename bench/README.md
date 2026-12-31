@@ -1061,3 +1061,26 @@ uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --t
 docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-iceberg.yml up -d spark minio iceberg-rest
 uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables iceberg
 ```
+
+## Connectors (`krishiv-connect-bench`, BENCH-CONNECT)
+
+A JDBC batch write into PostgreSQL and a Kafka stream into Parquet files on `krishiv-connect` and `spark-connect`,
+each output compared with what the generated rows must give.
+
+```bash
+export KRISHIV_BENCH_SERVER=<a build of krishiv from source with --features jdbc>
+cd baselines
+docker compose -p krishiv-bench -f docker-compose.yml -f docker-compose.io-connect.yml --profile kafka up -d \
+  spark kafka postgres    # recreates the bench Spark container with the Kafka and PostgreSQL packages
+cd .. && uv run krishiv-connect-bench --rows 100000 --rate 1000 --seconds 30   # --engines, --connectors
+docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/docker-compose.io-connect.yml \
+  --profile kafka stop spark kafka postgres
+```
+
+- `jdbc write`: a new table, read back with `psql`.
+- `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
+  send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
+  and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
+  appear twice after the kill, so only the distinct rows are compared there.
+- Not measured, with the reason in the report: Kafka on `krishiv-connect` (no streaming over Spark Connect) and the
+  other connectors no Spark Connect session reaches.
