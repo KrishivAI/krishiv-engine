@@ -83,7 +83,9 @@ mod tests {
 
     #[test]
     fn any_split_and_length_gives_the_checksum_bit_by_bit() {
-        let bytes: Vec<u8> = (0_u32..100).map(|i| (i * 37 + 11).to_le_bytes()[0]).collect();
+        let bytes: Vec<u8> = (0_u32..100)
+            .map(|i| (i * 37 + 11).to_le_bytes()[0])
+            .collect();
         for len in 0..bytes.len() {
             let slow = !bytes[..len].iter().fold(!0_u32, |crc, b| {
                 (0..8).fold(crc ^ u32::from(*b), |c, _| {

@@ -10,6 +10,7 @@ use super::*;
 use crate::key::{StateSlot, encode_key};
 use crate::native::budget::Budget;
 use crate::native::cache::Cache;
+use crate::native::file::reader::DataFile;
 use crate::native::file::writer::FileWriter;
 use crate::native::testing::MemFiles;
 use crate::native::types::{Stamp, Valid};
@@ -17,20 +18,25 @@ use crate::snapshot::KeyGroup;
 
 /// A file `name` with `rows` rows of `value` bytes.
 fn file(files: &MemFiles, name: &str, rows: u32, value: usize) -> Arc<FileEntry> {
+    file_of(files, name, rows, &vec![7; value])
+}
+
+/// A file `name` with `rows` rows of the value `value`.
+fn file_of(files: &MemFiles, name: &str, rows: u32, value: &[u8]) -> Arc<FileEntry> {
     let mut writer = FileWriter::new();
     for i in 0..rows {
         let key = encode_key(KeyGroup::new(1).unwrap(), StateSlot(2), &i.to_be_bytes());
         writer
-            .add_row(&key, Some(&Bytes::from(vec![7; value])))
+            .add_row(&key, Some(&Bytes::copy_from_slice(value)))
             .unwrap();
     }
-    let built = writer.finish().unwrap();
+    let built = writer.finish(Arc::from(name)).unwrap();
     files.put(name, Bytes::from(built.chunks.concat()));
     let at = Stamp {
         epoch: EpochId(4),
         part: 0,
     };
-    Arc::new(built.entry(Arc::from(name), at, 0))
+    Arc::new(built.entry(at, 0))
 }
 
 fn reader(files: &Arc<MemFiles>) -> Reader {
@@ -132,6 +138,48 @@ fn only_a_full_check_finds_a_damaged_block() {
         let damaged = check(&reader, &all, VerifyDepth::Full).unwrap_err();
         assert!(matches!(damaged.into(), VerifyError::Damaged { file, .. } if file == "b"));
     }
+}
+
+/// T13: every part of the other file is intact, and it has the same keys and the same size: rows this large are not
+/// compressed.
+#[test]
+fn a_whole_valid_file_in_the_place_of_another_is_damage() {
+    let files = Arc::new(MemFiles::default());
+    let a = file_of(&files, "a", 3, &vec![7; 2 << 20]);
+    let bytes = |name: &str| files.objects.lock().unwrap()[name].clone();
+    let good = bytes("a");
+    let refused = |entry: &Arc<FileEntry>, depth| {
+        let found = check(&reader(&files), &[Arc::clone(entry)], depth);
+        matches!(found, Err(StoreError::Damaged { file, .. }) if file == entry.name)
+    };
+
+    // Other values under the same name, as another run of the query would write them.
+    let other = file_of(&files, "a", 3, &vec![8; 2 << 20]);
+    let swapped = bytes("a");
+    assert_eq!((other.size, &other.name), (a.size, &a.name));
+    assert!(BOTH.into_iter().all(|depth| refused(&a, depth)));
+
+    // The same rows under another name, with a manifest that has the footer of those bytes.
+    files.put("b", good.clone());
+    let b = Arc::new(FileEntry {
+        name: Arc::from("b"),
+        ..(*a).clone()
+    });
+    assert!(BOTH.into_iter().all(|depth| refused(&b, depth)));
+
+    // The right end behind the blocks of the other file: only reading them can tell.
+    let first_block = |bytes: &Bytes, entry| {
+        files.put("a", bytes.clone());
+        let file = block_on(DataFile::open(&*files, entry)).unwrap();
+        file.block_at(0).unwrap()
+    };
+    let first = first_block(&swapped, &other);
+    assert_eq!(first, first_block(&good, &a));
+    let end = usize::try_from(first.end).unwrap();
+    assert_ne!(swapped[..end], good[..end]);
+    files.put("a", Bytes::from([&swapped[..end], &good[end..]].concat()));
+    check(&reader(&files), &[Arc::clone(&a)], VerifyDepth::Structure).unwrap();
+    assert!(refused(&a, VerifyDepth::Full));
 }
 
 #[test]

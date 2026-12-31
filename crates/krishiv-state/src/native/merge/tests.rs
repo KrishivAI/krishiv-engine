@@ -275,6 +275,76 @@ fn rows_outside_the_valid_part_of_an_input_are_left_out() {
     assert_eq!(found, [Some(Bytes::from_static(b"1"))]);
 }
 
+/// `file` with only the key groups `from..to` of each pair valid.
+fn limited(file: &Arc<FileEntry>, groups: &[(u32, u32)]) -> Arc<FileEntry> {
+    let groups = groups.iter().map(|(from, to)| *from..*to).collect();
+    Arc::new(FileEntry {
+        valid: Valid::Slots(Arc::from([(StateSlot(0), groups)])),
+        ..FileEntry::clone(file)
+    })
+}
+
+/// T6: after a rescale two runs tie, one with key groups 0 and 2 and one with group 1.
+#[test]
+fn an_output_claims_no_key_group_of_a_run_it_ties_with() {
+    let store = Store::new();
+    let one = Bytes::from_static(b"1");
+    let write = |stamp, groups: &[u32]| {
+        let rows = groups.iter().map(|g| (key(*g, "k"), Some(one.clone())));
+        store.write(stamp, rows.collect(), vec![])
+    };
+    let old = limited(&write(at(1, 0), &[0]), &[(0, 1)]);
+    let outer = limited(&write(at(5, 0), &[0, 1, 2]), &[(0, 1), (2, 3)]);
+    let inner = limited(&write(at(5, 0), &[0, 1, 2]), &[(1, 2)]);
+    let all = version(
+        vec![Arc::clone(&old), Arc::clone(&outer), Arc::clone(&inner)],
+        vec![],
+    );
+    let read = |version: &Version| {
+        let keys = [0, 1, 2].map(|g| key(g, "k"));
+        let keys = keys.each_ref().map(|k| &k[..]);
+        block_on(store.data.get(version, &keys)).unwrap()
+    };
+    let three = vec![Some(one.clone()); 3];
+    assert_eq!(read(&all), three);
+
+    let first = store.merge(&all, &[&old, &outer]);
+    let merged = first.files.iter().find(|f| f.name != inner.name).unwrap();
+    assert_eq!(merged.valid, outer.valid);
+    assert_eq!((merged.rows, merged.at), (2, at(5, 0)));
+    assert!(!overlap(merged, &inner));
+    assert_eq!(read(&first), three);
+
+    // Of one stamp now, so of one run, whose level is the highest of its files.
+    let newer = write(at(6, 0), &[2]);
+    let next = version(first.files.iter().cloned().chain([newer]).collect(), vec![]);
+    let inputs: Vec<_> = next.files.iter().collect();
+    let last = store.merge(&next, &inputs);
+    assert!(matches!(&last.files[..], [f] if f.valid == Valid::All && f.rows == 3));
+    assert_eq!(read(&last), three);
+    let both: Vec<_> = first.files.iter().collect();
+    let moved = store.merge(&first, &both);
+    assert_eq!(read(&moved), three);
+}
+
+#[test]
+fn files_of_one_stamp_are_one_run_at_their_highest_level() {
+    let store = Store::new();
+    let low = store.file(at(1, 0), &[("a", Some("1"))], vec![]);
+    let high = store.file(at(1, 0), &[("b", Some("1"))], vec![]);
+    let high = Arc::new(FileEntry {
+        level: 1,
+        ..FileEntry::clone(&high)
+    });
+    let mut files = vec![low, high];
+    files.extend((2..9).map(|e| store.file(at(e, 0), &[("a", Some("2"))], vec![])));
+    // Seven runs at level 0 and one at level 1: neither level has eight.
+    assert!(pick(&version(files.clone(), vec![]), &HashSet::new()).is_none());
+    files.push(store.file(at(9, 0), &[("a", Some("3"))], vec![]));
+    let job = pick(&version(files, vec![]), &HashSet::new()).unwrap();
+    assert_eq!((job.inputs.len(), job.older.len()), (8, 1));
+}
+
 #[test]
 fn one_run_alone_moves_up_unread() {
     let store = Store::new();

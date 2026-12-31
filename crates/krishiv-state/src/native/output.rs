@@ -119,10 +119,10 @@ impl<'a> Outputs<'a> {
             return Ok(());
         }
         let name = (self.names)();
-        let mut built = writer.finish().map_err(|e| e.of(&name))?;
+        let mut built = writer.finish(Arc::clone(&name)).map_err(|e| e.of(&name))?;
         let chunks = std::mem::take(&mut built.chunks);
         self.files.create(&name, chunks).await?;
-        self.done.push(built.entry(name, self.at, self.level));
+        self.done.push(built.entry(self.at, self.level));
         Ok(())
     }
 

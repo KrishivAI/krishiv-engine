@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Compaction: which files to merge, and the merge.
 //!
-//! Files of commits are level 0; a merge of up to eight runs writes one run of the next level. A run is all files of
-//! one level with one stamp. Readers go by the stamp alone, the level only says what to merge next.
+//! Files of commits are level 0; a merge of the runs of up to eight stamps writes one run of the next level. A run is
+//! the files of one write. Runs of one stamp share no key group of a slot, so a merge takes all files of a stamp
+//! together, at the highest level of any of them (after a restore from two manifests they can differ). Once windowed
+//! slots get files of their own, their runs must be told apart by the valid parts. Readers go by the stamp alone, the
+//! level only says what to merge next.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -83,6 +86,40 @@ fn reaches(cut: &Cut, file: &FileEntry) -> bool {
         && file.slots.iter().any(|bounds| bounds.may_overlap(cut))
 }
 
+/// The part of an output that counts: what counts in any of its inputs. "All" would claim key groups of another run
+/// with the same stamp. A file with only cuts ties with nothing.
+fn output_valid(inputs: &[Arc<FileEntry>]) -> Valid {
+    let mut slots: BTreeMap<StateSlot, Vec<Range<u32>>> = BTreeMap::new();
+    for file in inputs {
+        match &file.valid {
+            Valid::All => return Valid::All,
+            Valid::Slots(own) => {
+                for (slot, groups) in own.iter() {
+                    slots
+                        .entry(*slot)
+                        .or_default()
+                        .extend(groups.iter().cloned());
+                }
+            }
+        }
+    }
+    if inputs.iter().all(|f| f.rows == 0) {
+        return Valid::All;
+    }
+    let joined = slots.into_iter().map(|(slot, mut groups)| {
+        groups.sort_by_key(|g| g.start);
+        let mut all: Vec<Range<u32>> = Vec::with_capacity(groups.len());
+        for next in groups {
+            match all.last_mut() {
+                Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
+                _ => all.push(next),
+            }
+        }
+        (slot, all)
+    });
+    Valid::Slots(joined.collect())
+}
+
 /// The stamp of the output: that of the newest input with rows.
 fn output_stamp(inputs: &[Arc<FileEntry>]) -> Option<Stamp> {
     let with_rows = inputs.iter().filter(|f| f.rows > 0).map(|f| f.at).max();
@@ -145,18 +182,25 @@ pub(crate) fn still_allowed(version: &Version, job: &MergeJob) -> bool {
     there.count() == names.len() && keeps_order(version, &job.inputs, &names)
 }
 
-/// The files of one stamp, and whether a merge has one of them already.
+/// All files of one stamp, and whether a merge has one of them already.
 type Run = (Vec<Arc<FileEntry>>, bool);
 
 /// The merge `version` needs most, without the files in `busy`.
 pub(crate) fn pick(version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob> {
+    let mut run_level: HashMap<Stamp, u8> = HashMap::new();
+    for file in version.files.iter().filter(|f| f.rows > 0) {
+        let level = run_level.entry(file.at).or_default();
+        *level = file.level.max(*level);
+    }
     // Per level the runs, oldest first, each with whether a merge has it already.
     let mut levels: BTreeMap<u8, BTreeMap<Stamp, Run>> = BTreeMap::new();
     let mut only_cuts = Vec::new();
     for file in &version.files {
         let taken = busy.contains(&file.name);
         if file.rows > 0 {
-            let runs = levels.entry(file.level).or_default();
+            let runs = levels
+                .entry(run_level.get(&file.at).copied().unwrap_or(file.level))
+                .or_default();
             let run = runs.entry(file.at).or_default();
             run.0.push(Arc::clone(file));
             run.1 |= taken;
@@ -371,7 +415,12 @@ async fn rewrite(
             out.row(rows.key(), value.as_ref()).await?;
         }
     }
-    Ok(out.finish().await?)
+    let valid = output_valid(&job.inputs);
+    let mut files = out.finish().await?;
+    for file in &mut files {
+        file.valid = valid.clone();
+    }
+    Ok(files)
 }
 
 #[cfg(test)]

@@ -42,6 +42,18 @@ pub(super) fn check_crc<'a>(framed: &'a [u8], what: &str) -> Result<&'a [u8], Fo
     }
 }
 
+/// The CRC32C at the end of `framed`, not checked.
+pub(super) fn crc_of(framed: &[u8]) -> u32 {
+    framed
+        .last_chunk()
+        .map_or(0, |crc| u32::from_le_bytes(*crc))
+}
+
+/// `sum` with the checksum at the end of the next part, `framed`, added ([`Sums`](super::Sums)).
+pub(super) fn add_crc(sum: u32, framed: &[u8]) -> u32 {
+    krishiv_common::checksum::crc32c_append(sum, &crc_of(framed).to_le_bytes())
+}
+
 /// Appends the CRC32C of all of `out`.
 pub(super) fn put_crc(out: &mut Vec<u8>) {
     let crc = krishiv_common::checksum::crc32c(out);

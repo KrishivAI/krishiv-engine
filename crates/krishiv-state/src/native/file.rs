@@ -8,11 +8,14 @@
 //! filter   Bloom filter parts, one for about 64 KiB of rows (`filter`)
 //! cuts     pieces of the cut block, about 16 KiB each (`cuts`)
 //! index    where all of these are (`index`)
-//! footer   see `Footer`, then its length u32, version u16, required features u32, crc32c of
-//!          the footer up to here, magic
+//! footer   the file's own name, a checksum of the parts before it and more (`Footer`), then its length u32, version
+//!          u16, required features u32, crc32c of the footer up to here, magic
 //! ```
 //!
 //! The last 18 bytes keep their place and meaning in every version.
+//!
+//! The checksums of the parts do not show that a whole file took the place of another one. The footer does: its own
+//! checksum, which the manifest has, covers the name and the [`Sums`] of all other parts.
 
 pub(crate) mod block;
 mod cuts;
@@ -22,7 +25,9 @@ pub(crate) mod reader;
 mod wire;
 pub(crate) mod writer;
 
-use wire::{Input, check_crc, put_crc};
+use std::sync::Arc;
+
+use wire::{Input, check_crc, put_bytes, put_crc};
 
 /// The first and the last four bytes of a data file.
 const MAGIC: [u8; 4] = *b"KSF1";
@@ -36,6 +41,8 @@ const KNOWN_FEATURES: u32 = 0;
 const HEADER_BYTES: usize = 14;
 /// Footer length, version, features, checksum, magic.
 const TAIL_BYTES: usize = 18;
+/// The longest name of a file: its footer must fit into the first request of a reader.
+const MAX_NAME_BYTES: usize = 4 << 10;
 /// Blocks of sorted rows (the columnar blocks of ADR 0019 would be another kind).
 const ROW_BLOCKS: u8 = 0;
 /// XXH64 of the full key.
@@ -87,9 +94,27 @@ impl std::fmt::Display for FormatError {
     }
 }
 
+/// What ties the parts of a file to its footer.
+///
+/// They are made from the checksums at the end of the parts, never from the parts' bytes: the CRC of bytes with their
+/// own CRC behind them is the same whatever the bytes are, so a checksum of whole parts would only tell their lengths.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Sums {
+    /// CRC32C of the checksums of all blocks, in order.
+    blocks: u32,
+    /// The same of the filter parts and then the pieces of the cut block. Apart from the blocks, so that a check can
+    /// read both side by side.
+    sides: u32,
+    /// The checksum of the index.
+    index: u32,
+}
+
 /// The part of a file that says where the rest is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Footer {
+    /// The name the file was created under.
+    name: Arc<str>,
+    sums: Sums,
     /// Where the index starts and how long it is.
     index: (u64, u32),
     /// Rows, delete marks among them.
@@ -130,7 +155,7 @@ fn check_header(header: &[u8], footer: &Footer) -> Result<(), FormatError> {
 impl Footer {
     /// Appends the footer to `out` and returns its checksum, which the file entry keeps.
     fn put(&self, out: &mut Vec<u8>) -> u32 {
-        let mut b = Vec::with_capacity(64);
+        let mut b = Vec::with_capacity(80 + self.name.len());
         b.extend_from_slice(&self.index.0.to_le_bytes());
         b.extend_from_slice(&self.index.1.to_le_bytes());
         b.extend_from_slice(&self.rows.to_le_bytes());
@@ -139,6 +164,10 @@ impl Footer {
         b.extend_from_slice(&self.largest_block.to_le_bytes());
         b.push(ROW_BLOCKS);
         b.push(HASH_XXH64);
+        for sum in [self.sums.blocks, self.sums.sides, self.sums.index] {
+            b.extend_from_slice(&sum.to_le_bytes());
+        }
+        put_bytes(&mut b, self.name.as_bytes());
         let len = u32::try_from(b.len()).unwrap_or(u32::MAX);
         b.extend_from_slice(&len.to_le_bytes());
         b.extend_from_slice(&self.version.to_le_bytes());
@@ -176,16 +205,28 @@ impl Footer {
             return Err(FormatError::Version { version, features });
         }
         let mut input = Input::new(framed.get(..framed.len() - 14).unwrap_or_default(), WHAT);
+        let index = (input.u64()?, input.u32()?);
+        let (rows, deletes) = (input.u64()?, input.u64()?);
+        let (cuts, largest_block) = (input.u32()?, input.u32()?);
+        let (kind, hash) = (input.u8()?, input.u8()?);
+        let sums = Sums {
+            blocks: input.u32()?,
+            sides: input.u32()?,
+            index: input.u32()?,
+        };
+        let name =
+            std::str::from_utf8(input.bytes()?).map_err(|_| damaged("its name is not text"))?;
         let footer = Self {
-            index: (input.u64()?, input.u32()?),
-            rows: input.u64()?,
-            deletes: input.u64()?,
-            cuts: input.u32()?,
-            largest_block: input.u32()?,
+            name: Arc::from(name),
+            sums,
+            index,
+            rows,
+            deletes,
+            cuts,
+            largest_block,
             version,
             features,
         };
-        let (kind, hash) = (input.u8()?, input.u8()?);
         input.end()?;
         if kind != ROW_BLOCKS || hash != HASH_XXH64 {
             return Err(damaged("it names an unknown kind of block or hash"));
@@ -205,6 +246,12 @@ mod tests {
 
     fn footer() -> Footer {
         Footer {
+            name: Arc::from("g1-u/7"),
+            sums: Sums {
+                blocks: 5,
+                sides: 6,
+                index: 7,
+            },
             index: (100, 20),
             rows: 7,
             deletes: 2,
