@@ -1106,13 +1106,7 @@ mod tests {
     fn spatial_columns_weigh_their_names() {
         let mut geos = super::super::geo::Geos::default();
         assert_eq!(geos.heap_size(), 0);
-        geos.roots.insert(
-            "g".repeat(30),
-            super::super::geo::Spatial {
-                geography: false,
-                srid: 0,
-            },
-        );
+        geos.roots.insert("g".repeat(30));
         assert!(
             geos.heap_size() >= 30 + std::mem::size_of::<String>(),
             "{}",

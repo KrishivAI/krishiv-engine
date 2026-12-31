@@ -10,31 +10,38 @@
 //!   for the column, else the logical type's CRS (`srid_of_crs`: none is `OGC:CRS84`; an unknown
 //!   CRS, `srid:N` and PROJJSON are `ST_INVALID_CRS_VALUE`). Every value is validated and
 //!   re-encoded little endian (`geo::rewrite`); a malformed one fails the scan with
-//!   `WKB_PARSE_ERROR`. A plain `BINARY` column stays `binary`. Only top-level columns are
-//!   converted; a file with one nested in a struct, array or map is `KRISHIV_UNSUPPORTED_FEATURE`
-//!   (never silently read as binary).
-//! - **Write.** A top-level column of fixed SRID is written as `BINARY` with the logical type and
+//!   `WKB_PARSE_ERROR`. A plain `BINARY` column stays `binary`.
+//! - **Write.** A column of fixed SRID is written as `BINARY` with the logical type and
 //!   the CRS string Spark writes (`SRID:0`, `OGC:CRS84`, `EPSG:3857`, ... explicitly; arrow-rs's
 //!   own conversion would write `srid:0`, which Spark 4.2 refuses to read). `GEOMETRY(ANY)` and
 //!   `GEOGRAPHY(ANY)` are `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE`, as in Spark. Not written: the
 //!   bounding-box statistics of Spark's files (they need the parquet crate's `geospatial`
 //!   feature and its 11 crates; only a reader that prunes by them needs them).
+//!
+//! Both hold at any depth, in structs, arrays and maps. In memory a spatial value is told from a
+//! user's struct by its field's Spark type tag, which also has the SRID. A field keeps its other
+//! metadata both ways, its Iceberg field id among them.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_array::builder::BinaryViewBuilder;
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StructArray};
+use arrow_array::{
+    Array, ArrayRef, Int32Array, LargeListArray, ListArray, MapArray, RecordBatch, StructArray,
+};
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, Schema, SchemaRef};
-use krishiv_types::arrow::{SPATIAL_SRID_FIELD, SPATIAL_WKB_FIELD};
+use krishiv_types::arrow::{
+    SPARK_TYPE_METADATA_KEY, SPATIAL_SRID_FIELD, SPATIAL_WKB_FIELD, is_spatial_struct,
+};
 use krishiv_types::geo::{ByteOrder, SpatialKind, rewrite, srid_of_crs};
 use krishiv_types::{DataType, Srid};
-use parquet::basic::{LogicalType, Repetition, Type as PhysicalType};
+use parquet::basic::{EdgeInterpolationAlgorithm, LogicalType, Repetition, Type as PhysicalType};
 use parquet::file::metadata::KeyValue;
 use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 
+use super::variant::{group_fields, list_element, rebuild_group, write_failed};
 use crate::error::{FormatError, FormatResult, unsupported_column};
 
 /// Spark's footer key for the schema JSON.
@@ -42,9 +49,9 @@ const ROW_METADATA_KEY: &str = "org.apache.spark.sql.parquet.row.metadata";
 
 /// A spatial column: its kind and the SRID of every row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Spatial {
-    pub(crate) geography: bool,
-    pub(crate) srid: i32,
+struct Spatial {
+    geography: bool,
+    srid: i32,
 }
 
 impl Spatial {
@@ -64,42 +71,55 @@ impl Spatial {
             DataType::Geometry { srid }
         }
     }
+
+    /// The spatial type of an in-memory field, `None` for any other field (and for one of mixed SRIDs).
+    fn of(f: &Field) -> Option<Self> {
+        if !is_spatial_struct(f.data_type()) {
+            return None;
+        }
+        match DataType::from_arrow_field(f) {
+            Ok(DataType::Geometry {
+                srid: Srid::Fixed(srid),
+            }) => Some(Self {
+                geography: false,
+                srid,
+            }),
+            Ok(DataType::Geography {
+                srid: Srid::Fixed(srid),
+            }) => Some(Self {
+                geography: true,
+                srid,
+            }),
+            _ => None,
+        }
+    }
 }
 
-/// The spatial columns of a file, by top-level name.
+/// Whether `f` is, or holds at any depth, a spatial column of one SRID.
+fn holds_spatial(f: &Field) -> bool {
+    match f.data_type() {
+        t if is_spatial_struct(t) => Spatial::of(f).is_some(),
+        ArrowType::Struct(children) => children.iter().any(|c| holds_spatial(c)),
+        ArrowType::List(e) | ArrowType::LargeList(e) | ArrowType::Map(e, _) => holds_spatial(e),
+        _ => false,
+    }
+}
+
+/// The top-level columns of a file that are spatial, or hold a spatial value at any depth.
 #[derive(Debug, Default)]
 pub(crate) struct Geos {
-    pub(crate) roots: HashMap<String, Spatial>,
+    pub(crate) roots: HashSet<String>,
 }
 
 impl Geos {
     /// The heap these hold, for the metadata cache's budget: one bucket per
-    /// slot (`(String, Spatial)` plus its control byte and growth slack) and
-    /// each column name.
+    /// slot (the name plus its control byte and growth slack) and each column name.
     pub(crate) fn heap_size(&self) -> usize {
-        self.roots.capacity() * (std::mem::size_of::<(String, Spatial)>() + 1)
-            + self.roots.keys().map(String::capacity).sum::<usize>()
+        self.roots.capacity() * (std::mem::size_of::<String>() + 1)
+            + self.roots.iter().map(String::capacity).sum::<usize>()
     }
-}
 
-/// The type the footer's Spark schema gives top-level column `name`, when it has one.
-fn declared(footer: Option<&Vec<KeyValue>>, name: &str) -> Option<DataType> {
-    let json = footer?
-        .iter()
-        .find(|kv| kv.key == ROW_METADATA_KEY)?
-        .value
-        .as_deref()?;
-    let DataType::Struct(s) = DataType::from_json(json).ok()? else {
-        return None;
-    };
-    s.fields()
-        .iter()
-        .find(|f| f.name() == name)
-        .map(|f| f.data_type().clone())
-}
-
-impl Geos {
-    /// `fields` (the reader's top-level fields) of a file with `descr` and `footer`, a column
+    /// `fields` (the reader's top-level fields) of a file with `descr` and `footer`, a value
     /// annotated `GEOMETRY` or `GEOGRAPHY` typed as the engine's spatial type.
     ///
     /// # Errors
@@ -109,71 +129,152 @@ impl Geos {
         footer: Option<&Vec<KeyValue>>,
         fields: Vec<FieldRef>,
     ) -> FormatResult<(Vec<FieldRef>, Self)> {
-        for t in descr.root_schema().get_fields() {
-            if t.is_group() && nested_spatial(t) {
-                return Err(FormatError::Other(
-                    krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: format!(
-                            "reading Parquet GEOMETRY or GEOGRAPHY nested in the column `{}` \
-                             (only top-level columns)",
-                            t.name()
-                        ),
-                    }
-                    .into(),
-                ));
-            }
+        let types = descr.root_schema().get_fields();
+        if !types.iter().any(nested_spatial) {
+            return Ok((fields, Self::default()));
         }
-        let mut roots = HashMap::new();
-        let mut out = Vec::with_capacity(fields.len());
-        for f in fields {
-            let logical = descr
-                .root_schema()
-                .get_fields()
-                .iter()
-                .find(|t| t.name() == f.name() && !t.is_group())
-                .and_then(|t| t.get_basic_info().logical_type_ref().cloned());
-            let (geography, crs) = match &logical {
-                Some(LogicalType::Geometry(g)) => (false, g.crs.clone()),
-                Some(LogicalType::Geography(g)) => (true, g.crs.clone()),
-                _ => {
-                    out.push(f);
-                    continue;
-                }
-            };
-            // The footer's Spark schema wins, as in `ParquetFileFormat`.
-            let spatial = match declared(footer, f.name()) {
-                Some(DataType::Geometry {
-                    srid: Srid::Fixed(srid),
-                }) if !geography => Spatial {
-                    geography: false,
-                    srid,
-                },
-                Some(DataType::Geography {
-                    srid: Srid::Fixed(srid),
-                }) if geography => Spatial {
-                    geography: true,
-                    srid,
-                },
-                _ => Spatial {
-                    geography,
-                    srid: srid_of_crs(crs.as_deref(), geography).map_err(FormatError::Other)?,
-                },
-            };
-            out.push(Arc::new(
-                spatial
-                    .data_type()
-                    .to_arrow_field(f.name().clone(), f.is_nullable()),
-            ));
-            roots.insert(f.name().clone(), spatial);
-        }
-        Ok((out, Self { roots }))
+        let declared = spark_schema(footer);
+        let out = engine_children(&fields.into(), types, declared.as_ref())?;
+        let roots = out
+            .iter()
+            .filter(|f| holds_spatial(f))
+            .map(|f| f.name().clone())
+            .collect();
+        Ok((out.iter().cloned().collect(), Self { roots }))
     }
 }
 
-/// Whether a leaf below group `t` is annotated `GEOMETRY` or `GEOGRAPHY`.
-fn nested_spatial(t: &Type) -> bool {
+/// The footer's Spark schema, when it has one that parses.
+fn spark_schema(footer: Option<&Vec<KeyValue>>) -> Option<DataType> {
+    let json = footer?
+        .iter()
+        .find(|kv| kv.key == ROW_METADATA_KEY)?
+        .value
+        .as_deref()?;
+    DataType::from_json(json).ok()
+}
+
+fn other_shape() -> FormatError {
+    FormatError::Corrupt("a GEOMETRY or GEOGRAPHY inside a column of another shape".to_owned())
+}
+
+/// The fields of a struct (or of the file) whose Parquet children are `types` and whose Spark type
+/// is `declared`, their spatial values typed.
+fn engine_children(
+    fields: &Fields,
+    types: &[TypePtr],
+    declared: Option<&DataType>,
+) -> FormatResult<Fields> {
+    fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            // In order, as the reader made them: two fields may share a name.
+            let t = if fields.len() == types.len() {
+                types.get(i)
+            } else {
+                types.iter().find(|t| t.name() == f.name())
+            };
+            let declared = match declared {
+                Some(DataType::Struct(s)) => s
+                    .fields()
+                    .iter()
+                    .find(|d| d.name() == f.name())
+                    .map(krishiv_types::StructField::data_type),
+                _ => None,
+            };
+            t.map_or_else(|| Ok(Arc::clone(f)), |t| engine_field(f, t, declared))
+        })
+        .collect()
+}
+
+/// `f`, decoded from the Parquet type `t`, with its spatial values (at any depth) typed.
+fn engine_field(f: &FieldRef, t: &TypePtr, declared: Option<&DataType>) -> FormatResult<FieldRef> {
+    if !nested_spatial(t) {
+        return Ok(Arc::clone(f));
+    }
+    let data_type = match f.data_type() {
+        ArrowType::Struct(children) => {
+            ArrowType::Struct(engine_children(children, group_fields(t), declared)?)
+        }
+        ArrowType::List(e) | ArrowType::LargeList(e) => {
+            let element = match declared {
+                Some(DataType::Array(a)) => Some(a.element_type()),
+                _ => None,
+            };
+            let info = t.get_basic_info();
+            // A repeated field outside a `LIST` group is a list of itself.
+            let t = if info.has_repetition() && info.repetition() == Repetition::REPEATED {
+                t
+            } else {
+                list_element(t).ok_or_else(other_shape)?
+            };
+            let e = engine_field(e, t, element)?;
+            match f.data_type() {
+                ArrowType::List(_) => ArrowType::List(e),
+                _ => ArrowType::LargeList(e),
+            }
+        }
+        ArrowType::Map(entries, sorted) => {
+            let (ArrowType::Struct(kv), Some(repeated)) =
+                (entries.data_type(), group_fields(t).first())
+            else {
+                return Err(other_shape());
+            };
+            let (key, value) = match declared {
+                Some(DataType::Map(m)) => (Some(m.key_type()), Some(m.value_type())),
+                _ => (None, None),
+            };
+            let kv = kv
+                .iter()
+                .zip(group_fields(repeated))
+                .zip([key, value])
+                .map(|((f, t), declared)| engine_field(f, t, declared))
+                .collect::<FormatResult<Fields>>()?;
+            let entries = entries.as_ref().clone();
+            ArrowType::Map(
+                Arc::new(entries.with_data_type(ArrowType::Struct(kv))),
+                *sorted,
+            )
+        }
+        _ => {
+            let spatial = leaf(t, declared)?.ok_or_else(other_shape)?;
+            let typed = spatial
+                .data_type()
+                .to_arrow_field(f.name().clone(), f.is_nullable());
+            // The file field's own metadata stays: Iceberg finds the column by its field id.
+            let mut metadata = f.metadata().clone();
+            metadata.extend(typed.metadata().clone());
+            return Ok(Arc::new(typed.with_metadata(metadata)));
+        }
+    };
+    Ok(Arc::new(f.as_ref().clone().with_data_type(data_type)))
+}
+
+/// The spatial type of the Parquet leaf `t`, which the Spark schema says is `declared`.
+fn leaf(t: &Type, declared: Option<&DataType>) -> FormatResult<Option<Spatial>> {
+    let (geography, crs) = match t.get_basic_info().logical_type_ref() {
+        Some(LogicalType::Geometry(g)) => (false, g.crs.as_deref()),
+        Some(LogicalType::Geography(g)) => (true, g.crs.as_deref()),
+        _ => return Ok(None),
+    };
+    // The footer's Spark schema wins, as in `ParquetFileFormat`.
+    let srid = match declared {
+        Some(DataType::Geometry {
+            srid: Srid::Fixed(srid),
+        }) if !geography => *srid,
+        Some(DataType::Geography {
+            srid: Srid::Fixed(srid),
+        }) if geography => *srid,
+        _ => srid_of_crs(crs, geography).map_err(FormatError::Other)?,
+    };
+    Ok(Some(Spatial { geography, srid }))
+}
+
+/// Whether `t`, or a leaf below it, is annotated `GEOMETRY` or `GEOGRAPHY`.
+fn nested_spatial(t: &TypePtr) -> bool {
     if t.is_group() {
-        return t.get_fields().iter().any(|c| nested_spatial(c));
+        return t.get_fields().iter().any(nested_spatial);
     }
     matches!(
         t.get_basic_info().logical_type_ref(),
@@ -181,24 +282,25 @@ fn nested_spatial(t: &Type) -> bool {
     )
 }
 
-/// `batch` with each spatial column of `roots` (a `BINARY` of WKB) as the in-memory struct of
-/// `engine`, the file's engine schema.
+/// `batch` with the spatial values (each a `BINARY` of WKB) of its columns `roots` as the in-memory
+/// struct of `engine`, the file's engine schema. A column may have only some of its nested fields.
 ///
 /// # Errors
 /// `WKB_PARSE_ERROR` (as a failed read) for a value that is not well-formed WKB.
 pub(super) fn to_engine(
     batch: &RecordBatch,
     engine: &Schema,
-    roots: &HashMap<String, Spatial>,
+    roots: &HashSet<String>,
 ) -> FormatResult<RecordBatch> {
     let schema = batch.schema();
     let mut fields = Vec::with_capacity(batch.num_columns());
     let mut columns = Vec::with_capacity(batch.num_columns());
     for (f, c) in schema.fields().iter().zip(batch.columns()) {
-        match (roots.get(f.name()), engine.field_with_name(f.name())) {
-            (Some(spatial), Ok(target)) => {
-                columns.push(spatial_column(c, *spatial)?);
-                fields.push(Arc::new(target.clone()));
+        match engine.field_with_name(f.name()) {
+            Ok(target) if roots.contains(f.name()) => {
+                let (f, c) = engine_array(f, c, target)?;
+                columns.push(c);
+                fields.push(f);
             }
             _ => {
                 columns.push(Arc::clone(c));
@@ -212,6 +314,96 @@ pub(super) fn to_engine(
         &arrow_array::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )
     .map_err(|e| FormatError::Corrupt(e.to_string()))
+}
+
+/// The decoded column `a` of field `f`, and the field, with the spatial values of `target` (the
+/// field in the engine schema) in their in-memory form.
+fn engine_array(f: &FieldRef, a: &ArrayRef, target: &Field) -> FormatResult<(FieldRef, ArrayRef)> {
+    if !holds_spatial(target) {
+        return Ok((Arc::clone(f), Arc::clone(a)));
+    }
+    if let Some(spatial) = Spatial::of(target) {
+        return Ok((Arc::new(target.clone()), spatial_column(a, spatial)?));
+    }
+    rebuilt(f, a, target, &engine_array, FormatError::Corrupt)
+}
+
+/// What [`rebuilt`] makes of a nested field and its values, for the field of the schema it follows.
+type Convert<'a> = &'a dyn Fn(&FieldRef, &ArrayRef, &Field) -> FormatResult<(FieldRef, ArrayRef)>;
+
+/// The struct, list or map `a` of field `f` with each nested field converted, where `like` has the
+/// same shape (its structs may have more fields).
+fn rebuilt(
+    f: &FieldRef,
+    a: &ArrayRef,
+    like: &Field,
+    convert: Convert<'_>,
+    fail: fn(String) -> FormatError,
+) -> FormatResult<(FieldRef, ArrayRef)> {
+    let bad = |e: arrow_schema::ArrowError| fail(e.to_string());
+    let array: ArrayRef = match (a.data_type(), like.data_type()) {
+        (ArrowType::Struct(_), ArrowType::Struct(like)) => {
+            Arc::new(rebuilt_struct(a.as_struct(), like, convert, fail)?)
+        }
+        (ArrowType::List(e), ArrowType::List(like)) => {
+            let l = a.as_list::<i32>();
+            let (e, values) = convert(e, l.values(), like)?;
+            let (offsets, nulls) = (l.offsets().clone(), l.nulls().cloned());
+            Arc::new(ListArray::try_new(e, offsets, values, nulls).map_err(bad)?)
+        }
+        (ArrowType::LargeList(e), ArrowType::LargeList(like)) => {
+            let l = a.as_list::<i64>();
+            let (e, values) = convert(e, l.values(), like)?;
+            let (offsets, nulls) = (l.offsets().clone(), l.nulls().cloned());
+            Arc::new(LargeListArray::try_new(e, offsets, values, nulls).map_err(bad)?)
+        }
+        (ArrowType::Map(e, sorted), ArrowType::Map(like, _)) => {
+            let ArrowType::Struct(like) = like.data_type() else {
+                return Err(other_shape());
+            };
+            let m = a.as_map();
+            let entries = rebuilt_struct(m.entries(), like, convert, fail)?;
+            let e = e
+                .as_ref()
+                .clone()
+                .with_data_type(entries.data_type().clone());
+            let (offsets, nulls) = (m.offsets().clone(), m.nulls().cloned());
+            Arc::new(MapArray::try_new(Arc::new(e), offsets, entries, nulls, *sorted).map_err(bad)?)
+        }
+        (got, _) => return Err(fail(format!("a GEOMETRY or GEOGRAPHY inside a {got}"))),
+    };
+    let f = f.as_ref().clone().with_data_type(array.data_type().clone());
+    Ok((Arc::new(f), array))
+}
+
+fn rebuilt_struct(
+    s: &StructArray,
+    like: &Fields,
+    convert: Convert<'_>,
+    fail: fn(String) -> FormatError,
+) -> FormatResult<StructArray> {
+    let whole = s.num_columns() == like.len();
+    let (fields, columns): (Vec<FieldRef>, Vec<ArrayRef>) = s
+        .fields()
+        .iter()
+        .zip(s.columns())
+        .enumerate()
+        .map(|(i, (f, c))| {
+            let like = if whole {
+                like.get(i)
+            } else {
+                like.iter().find(|l| l.name() == f.name())
+            };
+            match like {
+                Some(like) => convert(f, c, like),
+                None => Ok((Arc::clone(f), Arc::clone(c))),
+            }
+        })
+        .collect::<FormatResult<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    StructArray::try_new(fields.into(), columns, s.nulls().cloned())
+        .map_err(|e| fail(e.to_string()))
 }
 
 /// The WKB bytes of row `i` of a binary column, `None` for NULL.
@@ -258,135 +450,295 @@ fn spatial_column(a: &ArrayRef, spatial: Spatial) -> FormatResult<ArrayRef> {
     .map_err(|e| FormatError::Corrupt(e.to_string()))
 }
 
-/// The top-level spatial columns of `schema` to write, by position.
+/// `schema` when it has spatial values to write, at any depth.
 ///
 /// # Errors
 /// `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE` for `GEOMETRY(ANY)` / `GEOGRAPHY(ANY)`.
-pub(super) fn spatial_columns(schema: &Schema) -> FormatResult<Vec<(usize, Spatial)>> {
-    let mut out = Vec::new();
-    for (i, f) in schema.fields().iter().enumerate() {
-        let (geography, srid) = match DataType::from_arrow_field(f) {
-            Ok(DataType::Geometry { srid }) => (false, srid),
-            Ok(DataType::Geography { srid }) => (true, srid),
-            _ => continue,
-        };
-        match srid {
-            Srid::Fixed(srid) => out.push((i, Spatial { geography, srid })),
-            Srid::Any => return Err(unsupported_column("Parquet", f)),
-        }
+pub(super) fn spatial_schema(schema: &SchemaRef) -> FormatResult<Option<SchemaRef>> {
+    if let Some(f) = schema.fields().iter().find(|f| mixed(f)) {
+        return Err(unsupported_column("Parquet", f));
     }
-    Ok(out)
+    let any = schema.fields().iter().any(|f| holds_spatial(f));
+    Ok(any.then(|| Arc::clone(schema)))
 }
 
-/// `schema` with each column of `spatial` stored as a plain `BINARY` of WKB.
-pub(super) fn stored_schema(schema: &SchemaRef, spatial: &[(usize, Spatial)]) -> SchemaRef {
-    if spatial.is_empty() {
-        return Arc::clone(schema);
+/// Whether `f` is, or holds at any depth, a `GEOMETRY(ANY)` or `GEOGRAPHY(ANY)`.
+fn mixed(f: &Field) -> bool {
+    match f.data_type() {
+        t if is_spatial_struct(t) => matches!(
+            DataType::from_arrow_field(f),
+            Ok(DataType::Geometry { srid: Srid::Any } | DataType::Geography { srid: Srid::Any })
+        ),
+        ArrowType::Struct(children) => children.iter().any(|c| mixed(c)),
+        ArrowType::List(e) | ArrowType::LargeList(e) | ArrowType::Map(e, _) => mixed(e),
+        _ => false,
     }
-    let fields: Vec<Field> = schema
-        .fields()
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            if spatial.iter().any(|(j, _)| *j == i) {
-                Field::new(f.name(), ArrowType::BinaryView, f.is_nullable())
-            } else {
-                f.as_ref().clone()
-            }
-        })
-        .collect();
+}
+
+/// `schema` with each spatial value stored as a plain `BINARY` of WKB.
+pub(super) fn stored_schema(schema: &Schema) -> SchemaRef {
+    let fields: Fields = schema.fields().iter().map(stored_field).collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
-/// `batch` with the struct of each column of `spatial` replaced by its WKB, as `stored`.
+fn stored_field(f: &FieldRef) -> FieldRef {
+    if !holds_spatial(f) {
+        return Arc::clone(f);
+    }
+    if Spatial::of(f).is_some() {
+        return wkb_field(f);
+    }
+    let data_type = match f.data_type() {
+        ArrowType::Struct(children) => {
+            ArrowType::Struct(children.iter().map(stored_field).collect())
+        }
+        ArrowType::List(e) => ArrowType::List(stored_field(e)),
+        ArrowType::LargeList(e) => ArrowType::LargeList(stored_field(e)),
+        ArrowType::Map(e, sorted) => ArrowType::Map(stored_field(e), *sorted),
+        t => t.clone(),
+    };
+    Arc::new(f.as_ref().clone().with_data_type(data_type))
+}
+
+/// The stored field of the spatial field `f`: its Spark type is not that of a binary, all else stays.
+fn wkb_field(f: &Field) -> FieldRef {
+    let mut metadata = f.metadata().clone();
+    metadata.remove(SPARK_TYPE_METADATA_KEY);
+    Arc::new(
+        f.clone()
+            .with_data_type(ArrowType::BinaryView)
+            .with_metadata(metadata),
+    )
+}
+
+/// `batch` with each spatial value of `spatial`, the schema of the write, replaced by its WKB.
 ///
 /// # Errors
-/// `WriteFailed` when a column is not the spatial struct.
-pub(super) fn to_stored(
-    batch: &RecordBatch,
-    spatial: &[(usize, Spatial)],
-) -> FormatResult<RecordBatch> {
-    // Built from the batch itself: the writer's schema has its other columns already converted.
-    let stored = stored_schema(&batch.schema(), spatial);
-    let bad = |what: &str| FormatError::WriteFailed(what.to_owned());
-    let columns = batch
-        .columns()
+/// `WriteFailed` when a value is not the spatial struct.
+pub(super) fn to_stored(batch: &RecordBatch, spatial: &Schema) -> FormatResult<RecordBatch> {
+    let schema = batch.schema();
+    let (fields, columns): (Vec<FieldRef>, Vec<ArrayRef>) = schema
+        .fields()
         .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            if !spatial.iter().any(|(j, _)| *j == i) {
-                return Ok(Arc::clone(c));
-            }
-            let s = c
-                .as_struct_opt()
-                .ok_or_else(|| bad("a spatial column that is not a struct"))?;
-            let wkb = s
-                .column_by_name(SPATIAL_WKB_FIELD)
-                .ok_or_else(|| bad("a spatial struct without WKB"))?;
-            let data = wkb
-                .to_data()
-                .into_builder()
-                .nulls(NullBuffer::union(wkb.nulls(), s.nulls()))
-                .build()
-                .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-            Ok(arrow_array::make_array(data))
-        })
-        .collect::<FormatResult<Vec<_>>>()?;
+        .zip(batch.columns())
+        .zip(spatial.fields())
+        .map(|((f, c), like)| stored_array(f, c, like))
+        .collect::<FormatResult<Vec<_>>>()?
+        .into_iter()
+        .unzip();
     RecordBatch::try_new_with_options(
-        stored,
+        Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
         columns,
         &arrow_array::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )
     .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }
 
-/// The Parquet schema `descr` with each column of `spatial` annotated `GEOMETRY(crs)` or
-/// `GEOGRAPHY(crs, SPHERICAL)` with the CRS string Spark writes.
+/// The column `a` of field `f`, and the field, with the spatial values of `like` as their WKB.
+fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(FieldRef, ArrayRef)> {
+    if !holds_spatial(like) {
+        return Ok((Arc::clone(f), Arc::clone(a)));
+    }
+    if Spatial::of(like).is_none() {
+        return rebuilt(f, a, like, &stored_array, FormatError::WriteFailed);
+    }
+    let bad = |what: &str| FormatError::WriteFailed(what.to_owned());
+    let s = a
+        .as_struct_opt()
+        .ok_or_else(|| bad("a spatial column that is not a struct"))?;
+    let wkb = s
+        .column_by_name(SPATIAL_WKB_FIELD)
+        .ok_or_else(|| bad("a spatial struct without WKB"))?;
+    let data = wkb
+        .to_data()
+        .into_builder()
+        .nulls(NullBuffer::union(wkb.nulls(), s.nulls()))
+        .build()
+        .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+    Ok((wkb_field(like), arrow_array::make_array(data)))
+}
+
+/// The Parquet schema `descr` of `spatial` (as stored) with each spatial value annotated
+/// `GEOMETRY(crs)` or `GEOGRAPHY(crs, SPHERICAL)` with the CRS string Spark writes.
 ///
 /// # Errors
 /// `WriteFailed` when the schema cannot be rebuilt.
 pub(super) fn annotate(
-    descr: SchemaDescriptor,
-    spatial: &[(usize, Spatial)],
+    descr: &SchemaDescriptor,
+    spatial: &Schema,
 ) -> FormatResult<SchemaDescriptor> {
-    if spatial.is_empty() {
-        return Ok(descr);
-    }
-    let fail = |e: parquet::errors::ParquetError| FormatError::WriteFailed(e.to_string());
     let root = descr.root_schema();
-    let children = root
-        .get_fields()
-        .iter()
-        .enumerate()
-        .map(|(i, t)| -> FormatResult<TypePtr> {
-            // Root fields pair with Arrow fields by position: two fields may share a name.
-            let found = spatial.iter().find(|(j, _)| *j == i);
-            let Some((_, s)) = found else {
-                return Ok(Arc::clone(t));
-            };
-            let crs = Srid::crs(s.srid, s.geography).map(str::to_owned);
-            let logical = if s.geography {
-                LogicalType::geography(crs, None)
-            } else {
-                LogicalType::geometry(crs)
-            };
-            let info = t.get_basic_info();
-            let repetition = if info.has_repetition() {
-                info.repetition()
-            } else {
-                Repetition::OPTIONAL
-            };
-            Type::primitive_type_builder(t.name(), PhysicalType::BYTE_ARRAY)
-                .with_repetition(repetition)
-                .with_logical_type(Some(logical))
-                .build()
-                .map(Arc::new)
-                .map_err(fail)
-        })
-        .collect::<FormatResult<Vec<_>>>()?;
+    let children = zipped(root.get_fields(), spatial.fields())?;
     let root = Type::group_type_builder(root.name())
         .with_fields(children)
         .build()
-        .map_err(fail)?;
+        .map_err(|e| write_failed(&e))?;
     Ok(SchemaDescriptor::new(Arc::new(root)))
+}
+
+/// The types of a group's children, which arrow-rs writes in the order of the Arrow `fields`.
+fn zipped(types: &[TypePtr], fields: &[FieldRef]) -> FormatResult<Vec<TypePtr>> {
+    types
+        .iter()
+        .zip(fields)
+        .map(|(t, f)| annotate_type(t, f))
+        .collect()
+}
+
+fn annotate_type(t: &TypePtr, f: &Field) -> FormatResult<TypePtr> {
+    if !holds_spatial(f) {
+        return Ok(Arc::clone(t));
+    }
+    if let Some(spatial) = Spatial::of(f) {
+        return annotate_leaf(t, spatial);
+    }
+    // A list or a map has a repeated group around its element, or its key and value.
+    let repeated = |fields: &[FieldRef]| {
+        group_fields(t)
+            .iter()
+            .map(|r| rebuild_group(r, zipped(group_fields(r), fields)?, None))
+            .collect::<FormatResult<Vec<_>>>()
+    };
+    let children = match f.data_type() {
+        ArrowType::Struct(children) => zipped(group_fields(t), children)?,
+        ArrowType::List(e) | ArrowType::LargeList(e) => repeated(std::slice::from_ref(e))?,
+        ArrowType::Map(entries, _) => match entries.data_type() {
+            ArrowType::Struct(kv) => repeated(kv)?,
+            _ => return Ok(Arc::clone(t)),
+        },
+        _ => return Ok(Arc::clone(t)),
+    };
+    rebuild_group(t, children, None)
+}
+
+/// The binary `t`, annotated as `spatial`, its repetition and field id kept.
+fn annotate_leaf(t: &TypePtr, spatial: Spatial) -> FormatResult<TypePtr> {
+    let crs = Srid::crs(spatial.srid, spatial.geography).map(str::to_owned);
+    let logical = if spatial.geography {
+        LogicalType::geography(crs, Some(EdgeInterpolationAlgorithm::SPHERICAL))
+    } else {
+        LogicalType::geometry(crs)
+    };
+    let info = t.get_basic_info();
+    let mut b = Type::primitive_type_builder(t.name(), PhysicalType::BYTE_ARRAY)
+        .with_logical_type(Some(logical));
+    if info.has_repetition() {
+        b = b.with_repetition(info.repetition());
+    }
+    if info.has_id() {
+        b = b.with_id(Some(info.id()));
+    }
+    b.build().map(Arc::new).map_err(|e| write_failed(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    const GEOMETRY: DataType = DataType::Geometry {
+        srid: Srid::Fixed(3857),
+    };
+
+    /// A spatial field with the Iceberg field id 7.
+    fn spatial(name: &str, t: &DataType, nullable: bool) -> Field {
+        let f = t.to_arrow_field(name.to_owned(), nullable);
+        let mut metadata: HashMap<String, String> = f.metadata().clone().into();
+        metadata.insert(crate::FIELD_ID_KEY.to_owned(), "7".to_owned());
+        f.with_metadata(metadata)
+    }
+
+    fn schema() -> Schema {
+        let geography = DataType::Geography {
+            srid: Srid::Fixed(4326),
+        };
+        let entries = ArrowType::Struct(
+            vec![
+                spatial("key", &GEOMETRY, false),
+                spatial("value", &geography, true),
+            ]
+            .into(),
+        );
+        Schema::new(vec![
+            spatial("g", &GEOMETRY, true),
+            Field::new("plain", ArrowType::BinaryView, true),
+            Field::new(
+                "s",
+                ArrowType::Struct(vec![spatial("in", &GEOMETRY, true)].into()),
+                true,
+            ),
+            Field::new(
+                "l",
+                ArrowType::List(Arc::new(spatial("element", &geography, true))),
+                true,
+            ),
+            Field::new(
+                "m",
+                ArrowType::Map(Arc::new(Field::new("key_value", entries, false)), false),
+                true,
+            ),
+        ])
+    }
+
+    #[test]
+    fn spatial_values_are_annotated_at_any_depth_and_read_back() {
+        let schema = schema();
+        let stored = stored_schema(&schema);
+        let descr = parquet::arrow::ArrowSchemaConverter::new()
+            .convert(&stored)
+            .unwrap();
+        let got = annotate(&descr, &schema).unwrap();
+        let annotated: Vec<(String, bool)> = got
+            .columns()
+            .iter()
+            .filter_map(|c| match c.logical_type_ref() {
+                Some(LogicalType::Geometry(g)) if g.crs.as_deref() == Some("EPSG:3857") => {
+                    Some((c.path().string(), false))
+                }
+                Some(LogicalType::Geography(g))
+                    if g.crs.as_deref() == Some("OGC:CRS84")
+                        && g.algorithm == Some(EdgeInterpolationAlgorithm::SPHERICAL) =>
+                {
+                    Some((c.path().string(), true))
+                }
+                _ => None,
+            })
+            .collect();
+        let want = [
+            ("g", false),
+            ("s.in", false),
+            ("l.list.element", true),
+            ("m.key_value.key", false),
+            ("m.key_value.value", true),
+        ];
+        assert_eq!(annotated, want.map(|(p, g)| (p.to_owned(), g)));
+        // Everything but the annotation stays: ids, repetition, list and map groups.
+        for (a, b) in got.columns().iter().zip(descr.columns()) {
+            assert_eq!(a.path(), b.path());
+            assert_eq!(a.max_def_level(), b.max_def_level());
+            assert_eq!(a.max_rep_level(), b.max_rep_level());
+            let id = |t: &TypePtr| t.get_basic_info().has_id().then(|| t.get_basic_info().id());
+            assert_eq!(id(&a.self_type_ptr()), id(&b.self_type_ptr()));
+        }
+
+        // The file's annotations alone give the engine's fields back, with their ids.
+        let fields = stored.fields().iter().cloned().collect();
+        let (fields, geos) = Geos::engine_fields(&got, None, fields).unwrap();
+        assert_eq!(Fields::from(fields), schema.fields);
+        let roots: HashSet<String> = ["g", "s", "l", "m"].map(str::to_owned).into();
+        assert_eq!(geos.roots, roots);
+    }
+
+    #[test]
+    fn a_mixed_srid_is_refused_at_any_depth() {
+        let any = DataType::Geometry { srid: Srid::Any }.to_arrow_field("in".to_owned(), true);
+        for t in [
+            ArrowType::Struct(vec![any.clone()].into()),
+            ArrowType::List(Arc::new(any)),
+        ] {
+            let schema = Arc::new(Schema::new(vec![Field::new("c", t, true)]));
+            assert!(spatial_schema(&schema).is_err());
+        }
+    }
 }

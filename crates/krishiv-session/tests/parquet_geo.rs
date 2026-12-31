@@ -355,7 +355,7 @@ fn nothing_to_write_and_all_null_columns() {
 }
 
 #[test]
-fn a_nested_geometry_in_a_file_is_refused_not_read_as_binary() {
+fn a_nested_geometry_in_a_file_reads_as_a_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("n.parquet");
     let leaf = Type::primitive_type_builder("x", Physical::BYTE_ARRAY)
@@ -387,7 +387,107 @@ fn a_nested_geometry_in_a_file_is_refused_not_read_as_binary() {
     rg.close().unwrap();
     w.close().unwrap();
     let s = Session::new().unwrap();
-    let e = rows(&s, &format!("SELECT * FROM parquet.`{}`", file.display())).unwrap_err();
-    assert!(e.contains("KRISHIV_UNSUPPORTED_FEATURE"), "{e}");
-    assert!(e.contains("nested in the column `g`"), "{e}");
+    let got = rows(&s, &format!("SELECT g.x FROM parquet.`{}`", file.display()));
+    assert_eq!(got, Ok(vec!["SRID=4326;POINT(1 2)".to_owned()]));
+}
+
+/// The Spark type of each column of the file or directory at `path`.
+fn types(s: &Session, path: &std::path::Path) -> Vec<String> {
+    let df = block_on(s.sql(&format!("SELECT * FROM parquet.`{}`", path.display()))).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    let schema = batches[0].schema();
+    let fields = schema.fields().iter();
+    fields
+        .map(|f| krishiv_types::DataType::from_arrow_field(f).unwrap().sql())
+        .collect()
+}
+
+#[test]
+fn spatial_values_in_structs_arrays_and_maps_round_trip() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    // Row 1 has a NULL parent of each kind, row 2 NULL values below them; the timestamps are
+    // rewritten to TIMESTAMP_MILLIS around the spatial values.
+    let geom = format!("ST_GeomFromWKB({POINT}, 3857)");
+    let null = |v: &str| format!("CASE WHEN i = 2 THEN NULL ELSE {v} END");
+    let or = |v: String| format!("CASE WHEN i = 1 THEN NULL ELSE {v} END");
+    let ts = "TIMESTAMP '2024-03-05 06:07:08.123'";
+    let sql = format!(
+        "SELECT i, {} st, {} a, {} m, {} deep FROM range(3) t(i) ORDER BY i",
+        or(format!(
+            "named_struct('t', {ts}, 'g', {}, 'n', named_struct('h', {}))",
+            null(&geom),
+            null(&format!("ST_GeogFromWKB({POINT})"))
+        )),
+        or(format!("array({}, {geom})", null(&geom))),
+        or(format!("map('k', {})", null(&geom))),
+        or(format!(
+            "array(map('k', named_struct('g', {}, 't', {ts})))",
+            null(&geom)
+        )),
+    );
+    let df = block_on(s.sql(&sql)).unwrap();
+    block_on(
+        df.write()
+            .option("outputTimestampType", "TIMESTAMP_MILLIS")
+            .parquet(out.to_str().unwrap()),
+    )
+    .unwrap();
+    let text = schema_text(&first_file(&out));
+    assert_eq!(text.matches("GEOMETRY").count(), 4, "{text}");
+    assert_eq!(text.matches("GEOGRAPHY").count(), 1, "{text}");
+    assert_eq!(
+        types(&s, &out),
+        [
+            "BIGINT",
+            "STRUCT<t: TIMESTAMP, g: GEOMETRY(3857), n: STRUCT<h: GEOGRAPHY(4326)>>",
+            "ARRAY<GEOMETRY(3857)>",
+            "MAP<STRING, GEOMETRY(3857)>",
+            "ARRAY<MAP<STRING, STRUCT<g: GEOMETRY(3857), t: TIMESTAMP>>>",
+        ]
+    );
+    let path = out.display();
+    let (geom, geog) = ("SRID=3857;POINT(1 2)", "SRID=4326;POINT(1 2)");
+    for (column, want) in [
+        ("st.g", [geom, "NULL", "NULL"]),
+        ("st.n.h", [geog, "NULL", "NULL"]),
+        ("a[0]", [geom, "NULL", "NULL"]),
+        ("a[1]", [geom, "NULL", geom]),
+        ("m['k']", [geom, "NULL", "NULL"]),
+        ("deep[0]['k'].g", [geom, "NULL", "NULL"]),
+    ] {
+        let got = rows(
+            &s,
+            &format!("SELECT {column} FROM parquet.`{path}` ORDER BY i"),
+        );
+        assert_eq!(got, Ok(want.map(str::to_owned).to_vec()), "{column}");
+    }
+    // A NULL parent is not a parent of NULLs.
+    let got = block_on(s.sql(&format!(
+        "SELECT count(st) a, count(a) b, count(m) c, count(deep) d, \
+         count(st.t) e, count(deep[0]['k'].t) f FROM parquet.`{path}`"
+    )))
+    .unwrap();
+    let batches = block_on(got.collect()).unwrap();
+    for c in batches[0].columns() {
+        let n = c.as_primitive::<arrow_array::types::Int64Type>().value(0);
+        assert_eq!(n, 2);
+    }
+}
+
+#[test]
+fn a_nested_any_srid_value_is_refused_as_a_top_level_one() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let df = block_on(s.sql(&format!(
+        "SELECT array(CAST(ST_GeomFromWKB({POINT}, 4326) AS GEOMETRY(ANY))) g"
+    )))
+    .unwrap();
+    let e = block_on(df.write().parquet(dir.path().join("o").to_str().unwrap())).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE"),
+        "{e}"
+    );
 }
