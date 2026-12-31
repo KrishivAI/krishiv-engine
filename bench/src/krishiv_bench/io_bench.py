@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from . import io_clickbench, io_data, io_formats, io_objects, io_tables
+from .abba import bench_lock
 from .adapters import Dataset, make_engine
 from .adapters.base import Measure
 from .adapters.proc_mem import LocalProc
@@ -682,46 +683,52 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as e:
             ap.error(str(e))
     scanned = [f for f in a.formats if any(can_scan(e, f) for e in a.engines)]
-    root = io_data.generate(a.rows, scanned if "scan" in a.ops else [])
-    iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
-    if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
-        io_tables.make_bucket()
-    drivers: list[Driver] = []
-    started: dict[str, Any] = {}
-    try:
-        for name in a.engines:
+    # A connector benchmark kills the shared Spark container: not while this run holds a session on it.
+    with bench_lock():
+        root = io_data.generate(a.rows, [])
+        for fmt in scanned if "scan" in a.ops else []:
             try:
-                driver = make_driver(name)
-                if name == "krishiv-connect":  # read when setup starts the server
-                    if iceberg:
-                        driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF
-                    elif a.object_files:
-                        driver.engine.conf += io_tables.KRISHIV_STORAGE_CONF
-                driver.setup(root)
-                drivers.append(driver)
-                started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
-            except Exception as e:  # the other engines still run, and the report says why this one did not
-                started[name] = _failed(e)
-                if drivers and drivers[-1].name == name:
-                    with contextlib.suppress(Exception):
-                        drivers.pop().teardown()
-                print(f"{name} did not start: {started[name]['error']}", file=sys.stderr, flush=True)
-        cases: list[dict[str, Any]] = []
-        if drivers:
-            cases += run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
-            cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
-            if a.object_files:
-                cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)
-            if a.clickbench_rows and any(isinstance(d, SparkDriver) for d in drivers):
-                cases += run_clickbench_cases(drivers, hits, a.clickbench_rows, a.iterations, a.warmup)
-    finally:
-        for driver in drivers:
-            with contextlib.suppress(Exception):
-                driver.teardown()
+                io_data.generate(a.rows, [fmt])
+            except Exception as e:  # e.g. an extension that cannot be downloaded: the scans of this format fail
+                print(f"no {fmt} input: {_failed(e)['error']}", file=sys.stderr, flush=True)
+        iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
+        if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
+            io_tables.make_bucket()
+        drivers: list[Driver] = []
+        started: dict[str, Any] = {}
+        try:
+            for name in a.engines:
+                try:
+                    driver = make_driver(name)
+                    if name == "krishiv-connect":  # read when setup starts the server
+                        if iceberg:
+                            driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF
+                        elif a.object_files:
+                            driver.engine.conf += io_tables.KRISHIV_STORAGE_CONF
+                    driver.setup(root)
+                    drivers.append(driver)
+                    started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
+                except Exception as e:  # the other engines still run, and the report says why this one did not
+                    started[name] = _failed(e)
+                    if drivers and drivers[-1].name == name:
+                        with contextlib.suppress(Exception):
+                            drivers.pop().teardown()
+                    print(f"{name} did not start: {started[name]['error']}", file=sys.stderr, flush=True)
+            cases: list[dict[str, Any]] = []
+            if drivers:
+                cases += run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
+                cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
+                if a.object_files:
+                    cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)
+                if a.clickbench_rows and any(isinstance(d, SparkDriver) for d in drivers):
+                    cases += run_clickbench_cases(drivers, hits, a.clickbench_rows, a.iterations, a.warmup)
+        finally:
+            for driver in drivers:
+                with contextlib.suppress(Exception):
+                    driver.teardown()
     results_dir().mkdir(parents=True, exist_ok=True)
     stem = report_stem(a.rows)
-    with Path("/proc/loadavg").open() as f:
-        load = f.read().strip()
+    load = os.getloadavg()
     record = {
         "rows": a.rows,
         "clickbench_rows": a.clickbench_rows,

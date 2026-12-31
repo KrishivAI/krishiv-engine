@@ -119,7 +119,7 @@ def servers(monkeypatch):
 
     def psql(sql):
         statements.append(sql)
-        return ",".join(map(str, [*connect_bench.expected(20), 0]))
+        return ",".join(map(str, [*connect_bench.expected(20), 0, 0]))
 
     monkeypatch.setattr(connect_bench, "psql", psql)
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
@@ -207,7 +207,7 @@ def test_a_stream_that_ended_on_its_own_fails_the_case(servers, op, over):
 
 
 def test_delay_and_recovery_times_are_medians():
-    base = {"status": "ok", "seconds": 1.0, "rows": 1, "want": [1], "answer": [1]}
+    base: dict = {"status": "ok", "seconds": 1.0, "rows": 1, "want": [1], "answer": [1]}
     base |= {"bytes": None, "cpu_seconds": None, "peak_rss_bytes": None}
     samples = [base | {"recovery_s": v} for v in (1.0, 4.0)]
     assert connect_bench.result_of(samples, 0)["recovery_s"] == 2.5
@@ -276,10 +276,18 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     spark = FakeSpark()
     session = SimpleNamespace(sql=lambda _: SimpleNamespace(collect=lambda: [[1]]))
     target = driver(spark=spark)
-    target.engine._session = lambda: session
+
+    def connect():  # as SparkConnectEngine._session: it keeps what it made
+        target.engine.spark = session
+        return session
+
+    target.engine._session = connect
+    checked = []
+    target.engine._p = SimpleNamespace(check=lambda: checked.append(True))
     connect_bench.kill_and_restart(target)
     assert [c[1] for c in calls[2:]] == ["kill", "start"]
-    assert target.engine.spark is None  # the next _session() call makes it
+    assert target.engine.spark is session
+    assert checked == [True]
 
 
 def test_waiting_gives_up():
@@ -307,3 +315,36 @@ def test_bad_arguments_are_refused(bad):
     with pytest.raises(SystemExit) as e:
         connect_bench.main(bad)
     assert e.value.code == 2
+
+
+def test_an_engine_that_does_not_start_does_not_stop_the_other(monkeypatch, servers):
+    def setup(_):
+        raise FileNotFoundError("no krishiv binary")
+
+    broken, good = driver("krishiv-connect"), driver()
+    broken.setup = setup
+    good.setup, good.teardown = lambda root: None, lambda: None
+    good.engine.version, good.engine.config = lambda: "4.2.0", dict
+    monkeypatch.setattr(connect_bench, "make_driver", {"krishiv-connect": broken, "spark-connect": good}.__getitem__)
+    monkeypatch.setattr(connect_bench, "SparkDriver", SimpleNamespace)
+    with pytest.raises(SystemExit, match="did not start"):
+        connect_bench.main(["--connectors", "jdbc", "--rows", "20", "--warmup", "0", "--iterations", "1"])
+    report = next(io_bench.results_dir().glob("*.md")).read_text()
+    assert "| jdbc | write | spark-connect | ok |" in report
+    assert "- krishiv-connect: FileNotFoundError: no krishiv binary" in report
+
+
+def test_a_sink_row_with_another_send_time_is_compared(servers):
+    """``delay`` takes its times from ``sent``, so the sink is compared with the topic on it too."""
+    spark = FakeSpark()
+    compared = []
+
+    def differing(a, b):
+        compared.append(True)
+        return 0
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(connect_bench, "differing", differing)
+        m.setattr(connect_bench, "stamped", lambda rows: compared.append("sent"))
+        connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
+    assert compared == ["sent", "sent", True]

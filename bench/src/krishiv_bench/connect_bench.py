@@ -77,11 +77,11 @@ def jdbc_write(driver: SparkDriver, rows: int, table: str) -> dict[str, Any]:
         _, sample = _timed(driver, writer.save)
         changed = "name IS DISTINCT FROM 'name-' || id OR amount IS DISTINCT FROM id % 1000"
         query = "SELECT count(*), count(DISTINCT id), sum(id), sum(amount), count(DISTINCT name), "
-        query += f'count(*) FILTER (WHERE {changed}) FROM "{table}"'
+        query += f'count(*) FILTER (WHERE {changed}), count(*) FILTER (WHERE id < 0 OR id >= {rows}) FROM "{table}"'
         answer = [int(v) for v in psql(query).split(",")]
     finally:
         psql(f'DROP TABLE IF EXISTS "{table}"')
-    want = [*expected(rows), 0]  # no row whose name or amount is another than its id gives
+    want = [*expected(rows), 0, 0]  # no name or amount that its id does not give, no id outside the rows
     status = "ok" if answer == want else "wrong"
     return sample | {"status": status, "answer": answer, "want": want, "bytes": None, "rows": rows}
 
@@ -149,6 +149,11 @@ def values(rows: Any) -> Any:
     return rows.select("id", "name", "amount").distinct()
 
 
+def stamped(rows: Any) -> Any:
+    """``values`` with the time of the send, which the delay of a row is taken from."""
+    return rows.select("id", "name", "amount", "sent").distinct()
+
+
 def differing(a: Any, b: Any) -> int:
     """The rows that one side holds and the other does not. Aggregates alone miss values that changed places."""
     return a.exceptAll(b).count() + b.exceptAll(a).count()
@@ -212,6 +217,8 @@ def kill_and_restart(driver: SparkDriver) -> None:
             return False
 
     wait_for(up, 600, "the server did not come back", pause=1)
+    if proc := getattr(driver.engine, "_p", None):
+        proc.check()  # the restarted server is another process: measure that one
 
 
 def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: float, tag: str) -> dict[str, Any]:
@@ -285,7 +292,7 @@ def stream_case(
     # The producer may send a row again after a kill, and the query may write it again. Without a kill the sink has
     # as many records as the topic, and as many as different rows.
     once = op == "recovery" or answer[0] == want[0] == answer[1]
-    ok = want[0] > 0 and answer[1:] == want[1:] and once and not differing(values(got), values(sent))
+    ok = want[0] > 0 and answer[1:] == want[1:] and once and not differing(stamped(got), stamped(sent))
     if op == "delay":
         extra |= delays(spark, sink)
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
@@ -390,26 +397,38 @@ def main(argv: list[str] | None = None) -> None:
     with bench_lock():
         try:
             for name in a.engines:
-                driver = make_driver(name)
-                assert isinstance(driver, SparkDriver)
-                driver.setup(root)
-                drivers.append(driver)
-                versions[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
-            cases = run_cases(drivers, a)
+                try:
+                    driver = make_driver(name)
+                    assert isinstance(driver, SparkDriver)
+                    driver.setup(root)
+                    drivers.append(driver)
+                    versions[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
+                except Exception as e:  # the other engine still runs, and the report says why this one did not
+                    versions[name] = _failed(e)
+                    if drivers and drivers[-1].name == name:
+                        with contextlib.suppress(Exception):
+                            drivers.pop().teardown()
+                    print(f"{name} did not start: {versions[name]['error']}", file=sys.stderr, flush=True)
+            cases = run_cases(drivers, a) if drivers else []
         finally:
             for driver in drivers:
                 with contextlib.suppress(Exception):
                     driver.teardown()
     results_dir().mkdir(parents=True, exist_ok=True)
     stem = results_dir() / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_connect_{RUN}"
-    load = Path("/proc/loadavg").read_text().strip()
+    load = os.getloadavg()
     record = {"rows": a.rows, "rate": a.rate, "seconds": a.seconds, "iterations": a.iterations, "warmup": a.warmup}
     record |= {"loadavg": load, "data_root": str(data_root()), "engines": versions, "cases": cases}
     Path(f"{stem}.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
-    Path(f"{stem}.md").write_text(markdown(cases, a.rows))
+    text = markdown(cases, a.rows)
+    not_started = {name: v["error"] for name, v in versions.items() if "error" in v}
+    if not_started:
+        text += "\n## Engines that did not start\n\n"
+        text += "".join(f"- {name}: {error.splitlines()[0]}\n" for name, error in not_started.items())
+    Path(f"{stem}.md").write_text(text)
     print(f"report: {stem}.md")
-    if any(c["status"] in ("wrong", "failed") for c in cases):
-        raise SystemExit("wrong or failed cases: see the report")
+    if not_started or any(c["status"] in ("wrong", "failed") for c in cases):
+        raise SystemExit("wrong or failed cases, or an engine did not start: see the report")
 
 
 if __name__ == "__main__":

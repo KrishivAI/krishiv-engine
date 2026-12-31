@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import contextlib
 import datetime
 import os
 import subprocess
@@ -716,3 +717,27 @@ def test_duckdb_does_not_load_avro_to_refuse_its_write(monkeypatch):
     monkeypatch.setattr(driver, "target", lambda _: ("out", None))
     with pytest.raises(io_bench.Unsupported):
         io_bench.run_once(driver, 1, "avro", "write", [])
+
+
+def test_a_format_that_cannot_be_written_does_not_stop_the_run(monkeypatch, capsys):
+    held, real = [], io_data.generate
+
+    def generate(rows, formats):
+        assert held, "inputs are written under the lock"
+        if "csv" in formats:
+            raise OSError("offline")
+        return real(rows, formats)
+
+    @contextlib.contextmanager
+    def lock():
+        held.append(True)
+        yield 0.0
+        held.pop()
+
+    monkeypatch.setattr(io_bench, "bench_lock", lock)
+    monkeypatch.setattr(io_data, "generate", generate)
+    with pytest.raises(SystemExit):
+        io_bench.main(["--engines", "duckdb", "--formats", "csv", "--ops", "scan", "--rows", "20", "--warmup", "0"])
+    assert "no csv input: OSError: offline" in capsys.readouterr().err
+    assert next(io_bench.results_dir().glob("*.json")).exists()
+    assert not held
