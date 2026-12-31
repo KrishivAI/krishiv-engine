@@ -1726,7 +1726,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
 - **`mode` over a struct or array that holds a `FLOAT` or `DOUBLE`** is refused with an error that names the type.
 - **Two columns of one name in `createDataFrame`** are refused in an embedded Python session with
-  `KRISHIV_UNSUPPORTED_FEATURE`, Over Spark Connect on main both
+  `KRISHIV_UNSUPPORTED_FEATURE`. Over Spark Connect on main both
   columns are kept (0.3.0 failed with `INTERNAL_ERROR`). Rename the column.
 - **`describe` and `summary` of a column named `summary`** are refused, embedded and over Spark Connect.
 - **`explode(map)` and `inline` over Spark Connect** returned an empty `Row()` on the 0.3.2 release wheel. They
