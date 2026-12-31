@@ -4,7 +4,6 @@
 use krishiv_types::stream::SinkId;
 
 use super::super::prepared::sections;
-use super::super::records::tests::Sink;
 use super::super::task::tests::{Tables, VecRuns, World, consumer, typed, typed_input};
 use super::*;
 
@@ -12,13 +11,12 @@ type TestWriter = SinkWriter<Arc<Tables>, Arc<Tables>, VecRuns>;
 
 struct Run {
     world: World,
-    sink: Sink,
     writer: TestWriter,
 }
 
 impl Run {
     fn new(dead_letter: bool) -> Self {
-        let (world, sink) = (World::new(), Sink::new());
+        let world = World::new();
         let (resolver, settings) = world.parts(dead_letter);
         let parts = Parts {
             resolver,
@@ -26,7 +24,7 @@ impl Run {
             runs: VecRuns,
             max_open: 8,
             consumer: consumer(),
-            records: sink.records.clone(),
+            records: world.sink.records.clone(),
             preparer: Preparer {
                 sink: SinkId::parse("s1").unwrap(),
                 generation: 1,
@@ -36,11 +34,7 @@ impl Run {
             branch: "main".to_owned(),
         };
         let writer = SinkWriter::new(parts, typed_input());
-        Self {
-            world,
-            sink,
-            writer,
-        }
+        Self { world, writer }
     }
 
     fn start(&mut self, number: u32) -> Result<()> {
@@ -62,7 +56,10 @@ impl Run {
             .rt
             .block_on(self.writer.prepare(EpochId(epoch)))?;
         assert_eq!(txn.epoch, EpochId(epoch));
-        let sections = self.sink.run(sections(&self.sink.records, &txn))?;
+        let sections = self
+            .world
+            .sink
+            .run(sections(&self.world.sink.records, &txn))?;
         assert_eq!(txn.has_file_actions, !sections.is_empty());
         Ok(sections)
     }

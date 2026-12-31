@@ -11,7 +11,8 @@ fn folder(uuid: &str) -> Folder {
     Folder {
         uuid: uuid.into(),
         prefix: PREFIX.into(),
-        table: format!("ns.{uuid}"),
+        namespace: vec!["ns".into()],
+        table: uuid.into(),
     }
 }
 
@@ -51,7 +52,7 @@ fn a_touched_record_has_a_stable_format_and_reads_back() {
         std::str::from_utf8(&bytes).unwrap(),
         concat!(
             r#"{"version":1,"folders":[{"uuid":"a","#,
-            r#""prefix":"s3://b/t/data/krishiv-stream/s1/","table":"ns.a"}]}"#
+            r#""prefix":"s3://b/t/data/krishiv-stream/s1/","namespace":["ns"],"table":"a"}]}"#
         )
     );
     assert_eq!(defer::parse::<Touched>(&bytes).unwrap(), record);

@@ -13,13 +13,16 @@ use iceberg::spec::{NestedField, TableMetadataBuilder, UnboundPartitionSpec};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_types::TypeGrammar;
+use krishiv_types::stream::{QueryId, SinkId};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use super::super::super::provider_tests::{Env, env};
 use super::super::super::sink_tests::local_path;
 use super::super::super::types::{new_schema, spark_schema};
+use super::super::clean::{Bounds, TouchedId, orphans};
 use super::super::evolve::Rules;
 use super::super::payload::PayloadKind;
+use super::super::records::tests::Sink;
 use super::super::resolve::Found;
 use super::*;
 
@@ -159,6 +162,7 @@ type TestTask = Task<Arc<Tables>, Arc<Tables>, VecRuns>;
 
 pub(crate) struct World {
     pub(crate) env: Env,
+    pub(crate) sink: Sink,
     pub(crate) tables: Arc<Tables>,
 }
 
@@ -170,7 +174,22 @@ impl World {
             registered: env.reg.registered().unwrap(),
             tables: Mutex::default(),
         });
-        Self { env, tables }
+        Self {
+            env,
+            sink: Sink::new(),
+            tables,
+        }
+    }
+
+    fn folders(&self) -> Folders {
+        let id = TouchedId {
+            generation: 3,
+            task: 2,
+            attempt: 5,
+            n: 0,
+        };
+        let sink = SinkId::parse("s1").unwrap();
+        Folders::new(self.sink.records.clone(), QueryId(5), &sink, id)
     }
 
     /// What a task gets, with the dead-letter table `db.dead` when asked.
@@ -194,6 +213,7 @@ impl World {
             partition_id: 2,
             attempt_id: 5,
             write_id: "w".to_owned(),
+            folders: self.folders(),
             json: JsonOptions::default(),
             zone: Arc::new(FixedOffset(0)),
         });
@@ -446,6 +466,41 @@ fn without_a_dead_letter_table_a_refused_row_fails_the_query() {
         let class = error.error_class().name();
         assert_eq!(class, "KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT", "{error}");
     }
+}
+
+#[test]
+fn recovery_finds_the_files_of_a_crashed_epoch_by_the_record() {
+    let world = World::new();
+    let task = world.task(typed_input(), true, 8);
+    let rows = [(Some("a"), Some(1)), (Some("b"), Some(2)), (None, Some(3))];
+    let staged = world.run(task, &[typed(&rows)]).unwrap();
+    let files = staged.iter().flat_map(|s| &s.files.files);
+    let files: Vec<_> = files.map(StagedFile::location).collect();
+    assert_eq!(files.len(), 3);
+
+    let found = world.sink.run(world.sink.records.touched_before(4));
+    let records = found.unwrap().records;
+    // The tables of the batch, then the dead-letter table.
+    assert_eq!(records.len(), 2);
+    let folders: Vec<_> = records.values().flat_map(|t| &t.folders).collect();
+    assert_eq!(folders.len(), 3);
+    let bounds = |committed_through| Bounds {
+        generation: 4,
+        committed_through,
+        floor: None,
+    };
+    let orphans = |bounds| {
+        let prefixes = folders.iter().map(|f| f.prefix.as_str());
+        let mut found: Vec<_> = prefixes
+            .flat_map(|p| orphans(bounds, p, files.iter().copied(), &Default::default()))
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let mut all = files.clone();
+    all.sort_unstable();
+    assert_eq!(orphans(bounds(Some(6))), all);
+    assert!(orphans(bounds(Some(7))).is_empty());
 }
 
 #[test]

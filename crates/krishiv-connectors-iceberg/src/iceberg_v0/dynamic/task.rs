@@ -36,6 +36,7 @@ use super::dead_letter::{self, Dead, Source};
 use super::defer::Files;
 use super::evolve::Conflict;
 use super::files::TableFiles;
+use super::folders::Folders;
 use super::payload::{PayloadReader, arrow};
 use super::requests::{Changer, Refusal};
 use super::resolve::{Loader, Resolved, Resolver, full_name};
@@ -64,6 +65,7 @@ pub(crate) struct Settings {
     pub(crate) attempt_id: u64,
     /// Unique per sink and generation. With the task's first epoch it is part of every file name.
     pub(crate) write_id: String,
+    pub(crate) folders: Folders,
     pub(crate) json: JsonOptions,
     pub(crate) zone: Arc<dyn TimeZoneRules>,
 }
@@ -175,6 +177,8 @@ pub(crate) struct Task<L: Loader<Table = OpenTable>, C: Changer, R: Runs> {
     input: Input,
     settings: Arc<Settings>,
     epoch: Epoch,
+    /// The epoch the task started with, whose folder its files go to.
+    first: u64,
     write_id: String,
     writer: TaskWriter<TableFiles, R>,
     /// Sections by table uuid, schema id and spec id.
@@ -202,6 +206,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             input,
             write_id: format!("{}-e{}", settings.write_id, epoch.number),
             settings,
+            first: epoch.number,
             epoch,
             writer: TaskWriter::new(TableFiles::default(), runs, max_open, mem),
             known: HashMap::new(),
@@ -376,6 +381,10 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             .buffered(self.settings.in_flight.max(1))
             .collect()
             .await;
+        let found = groups.iter().zip(&tables);
+        let found = found.filter_map(|(group, table)| Some((&group.target, table.as_ref().ok()?)));
+        let found: Vec<_> = found.map(|(name, table)| entry(name, table)).collect();
+        self.settings.folders.enter(found).await?;
         for (group, table) in groups.iter().zip(tables) {
             match table {
                 Ok(table) => {
@@ -390,7 +399,8 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         Ok(())
     }
 
-    /// Writes `group` into `table`; answers with the rows the table cannot hold.
+    /// Writes `group` into `table`, which was [entered](Folders::enter); answers with the rows the
+    /// table cannot hold.
     async fn put(
         &mut self,
         group: &Group,
@@ -440,9 +450,10 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         let id = u32::try_from(self.sections.len())
             .map_err(|_| internal("more sections than a u32 counts"))?;
         let schema = arrow_schema(open.metadata.current_schema())?;
+        let place = self.settings.folders.redirect(&open.metadata, self.first)?;
         self.writer.files().add_section(
             id,
-            &open.metadata,
+            &place,
             open.registered.clone(),
             TaskIds {
                 partition_id: self.settings.partition_id,
@@ -514,11 +525,21 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             Ok(table) => table,
             Err(Refusal::Conflict(error) | Refusal::Failed(error)) => return Err(error),
         };
+        let folders = &self.settings.folders;
+        folders.enter([entry(&group.target, &table)]).await?;
         match self.put(&group, &table).await?.into_iter().next() {
             Some((_, error)) => Err(error),
             None => Ok(()),
         }
     }
+}
+
+/// What [`Folders::enter`] takes for one table.
+fn entry<'a>(
+    name: &'a Target,
+    table: &'a Resolved<OpenTable>,
+) -> (&'a Target, &'a str, &'a TableMetadata) {
+    (name, &table.uuid, &table.table.metadata)
 }
 
 type Routed = Vec<(Target, Vec<u32>)>;

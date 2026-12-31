@@ -304,6 +304,7 @@ fn only_older_generations_give_their_touched_records() {
         folders: vec![Folder {
             uuid: table.into(),
             prefix: format!("file:/lake/{table}/data/s1/"),
+            namespace: vec!["db".into()],
             table: table.into(),
         }],
     };

@@ -25,7 +25,9 @@ pub(crate) struct Folder {
     /// The sink's folder in the table, with its `/`. The files are below
     /// `g<generation>/e<epoch>/` in it.
     pub(crate) prefix: String,
-    /// The table's name, for loading it and for messages.
+    /// The table's namespace, for loading it and for messages.
+    pub(crate) namespace: Vec<String>,
+    /// Its name there.
     pub(crate) table: String,
 }
 
