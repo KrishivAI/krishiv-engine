@@ -8,10 +8,7 @@
 //! `KRISHIV_TPCDS_QUERY=47` runs one query, `KRISHIV_TPCDS_RUNS` sets the
 //! timed runs (3, after one untimed).
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers sit outside #[test] fns"
-)]
+#![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
