@@ -191,6 +191,7 @@ impl Task {
                 eval_type,
                 key: struct_of("k", DataType::String),
                 state: groups.then(|| struct_of("n", DataType::Long)),
+                leading_keys: 0,
                 watermark_present: false,
                 conf: RunnerConf {
                     // Two rows a frame, so a key's rows cross frames.
@@ -219,7 +220,6 @@ impl Task {
             event_time: None,
             backend: Arc::new(MemoryBackend::new()),
             restore: vec![],
-            restored_variables: vec![],
             callers,
             max_rows_per_call: 1_000,
         })

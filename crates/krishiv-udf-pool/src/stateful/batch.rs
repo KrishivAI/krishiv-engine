@@ -74,20 +74,38 @@ fn keys(spec: &RelationCallSpec) -> impl Iterator<Item = (&String, &DataType)> {
 }
 
 /// The call of `spec` as the pool's stateful callers take it.
-pub(crate) fn call_spec(spec: &RelationCallSpec, parse: SchemaParser) -> Result<StatefulCallSpec> {
+///
+/// `watermark_present` is whether the query defines a watermark, which a batch query never does.
+pub(crate) fn call_spec(
+    spec: &RelationCallSpec,
+    watermark_present: bool,
+    parse: SchemaParser,
+) -> Result<StatefulCallSpec> {
     let key: Vec<StructField> = keys(spec)
         .map(|(name, t)| StructField::new(name.clone(), t.clone(), true))
         .collect();
     if key.len() != spec.key_count {
         return Err(internal("a stateful Python call without its key columns"));
     }
+    let state = match spec.stateful.as_ref().map(|call| &call.kind) {
+        Some(StatefulKind::GroupState { state, .. }) => match state {
+            DataType::Struct(state) => Some(state.clone()),
+            _ => {
+                return Err(internal(
+                    "applyInPandasWithState with a state that is no struct",
+                ));
+            }
+        },
+        _ => None,
+    };
     Ok(StatefulCallSpec {
         name: spec.name.clone(),
         version: spec.version,
         eval_type: spec.eval_type.code(),
         key: StructType::new(key),
-        state: None,
-        watermark_present: false,
+        leading_keys: spec.key_count,
+        state,
+        watermark_present,
         conf: spec.conf.clone(),
         parse,
     })
@@ -218,7 +236,7 @@ impl BatchCall {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
                 .ok_or_else(|| internal("a stateful Python task asked for a second caller"))?;
-            Ok(Box::new(factory.caller_in(slot, Some(keys))?))
+            Ok(Box::new(factory.caller_in(slot, true)?))
         };
         let ordinals: Vec<usize> = (0..keys).collect();
         StatefulOperator::new(StatefulOperatorSpec {
@@ -233,7 +251,6 @@ impl BatchCall {
             event_time: None,
             backend: Arc::new(MemoryBackend::new()),
             restore: Vec::new(),
-            restored_variables: Vec::new(),
             callers: Arc::new(callers),
             max_rows_per_call: MAX_ROWS_PER_CALL,
         })

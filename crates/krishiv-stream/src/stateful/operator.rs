@@ -59,8 +59,6 @@ pub struct StatefulOperatorSpec {
     pub backend: Arc<dyn StateBackend>,
     /// The snapshots to restore; empty for a new query.
     pub restore: Vec<StateSnapshot>,
-    /// The state variables the restored state holds.
-    pub restored_variables: Vec<VariableDefinition>,
     /// Makes the callers of the user's code.
     pub callers: SharedCallerFactory,
     /// A call ends with the key that brings it to so many rows.
@@ -153,10 +151,11 @@ impl StatefulOperator {
         let layout = Layout {
             operator: spec.operator,
         };
-        let restored = spec.restored_variables.clone();
-        let mut server =
-            KeyedStateServer::new(store, layout, spec.processor.kind, groups, restored);
+        let mut server = KeyedStateServer::new(store, layout, spec.processor.kind, groups);
         if !from.is_empty() {
+            server
+                .load_definitions(from.iter().map(|snapshot| &snapshot.groups))
+                .await?;
             server.load_due().await?;
         }
         let mut caller = spec.callers.caller()?;
@@ -521,8 +520,8 @@ impl Task {
     }
 }
 
-/// The state variables of a task of a [`StatefulOperator`], to be stored with its snapshots and given back as
-/// [`StatefulOperatorSpec::restored_variables`].
+/// The state variables of a task of a [`StatefulOperator`]: those `init` defined and those only its restored state
+/// has.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for the state of another operator.

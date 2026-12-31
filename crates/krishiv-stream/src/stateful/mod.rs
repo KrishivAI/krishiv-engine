@@ -7,8 +7,10 @@
 //! and writes its state through the [`KeyedStateServer`] it gets with each step; its writes stay in memory
 //! until a checkpoint barrier commits them. The caller decides where the code runs: this module knows no Python.
 
+mod definitions;
 mod group_state;
 mod layout;
+pub(crate) mod lower;
 mod operator;
 mod overlay;
 mod server;

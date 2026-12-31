@@ -48,6 +48,7 @@ use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
+use crate::stateful::lower::stateful_stages;
 use crate::task::{EpochContexts, Stage};
 
 /// The source a plan's leaf reads.
@@ -223,6 +224,10 @@ where
                     definition: Some(definition),
                     ..input.then(stage, schema)
                 }
+            }
+            (PhysNode::PythonStateful(stateful), _) => {
+                let input = lower_chain(plan, &stateful.input, worker, mode, bind)?;
+                stateful_stages(stateful, input, worker)?
             }
             (PhysNode::StreamWatermark(watermark), _) => {
                 lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
@@ -418,7 +423,7 @@ fn unsupported(feature: String) -> KrishivError {
 
 impl LoweredQuery {
     /// What the rows are, for the hashes of a stateful operator over them.
-    fn defined(&self) -> Result<&Definition, KrishivError> {
+    pub(crate) fn defined(&self) -> Result<&Definition, KrishivError> {
         self.definition.as_ref().ok_or_else(|| {
             InternalError {
                 message: "a stateful streaming operator over rows without a definition".to_owned(),
@@ -488,6 +493,25 @@ impl LoweredQuery {
         self.schema = schema;
         self.definition = None;
         self
+    }
+
+    /// The query with a stage that keeps no state after its last one; its rows then have no definition.
+    pub(crate) fn then_operator(mut self, operator: Arc<dyn Operator>, schema: SchemaRef) -> Self {
+        self.stages.push(StagePlan::Stateless(operator));
+        self.schema = schema;
+        self.definition = None;
+        self
+    }
+
+    /// The query with `definition` as what its rows are.
+    pub(crate) fn with_definition(mut self, definition: Definition) -> Self {
+        self.definition = Some(definition);
+        self
+    }
+
+    /// Whether a watermark is on the rows the query has so far.
+    pub(crate) fn has_watermark(&self) -> bool {
+        !self.delays_ms.is_empty()
     }
 
     /// The operators that keep state, the one nearest the sink first: the order of

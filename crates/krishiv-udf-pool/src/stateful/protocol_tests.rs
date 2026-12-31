@@ -371,7 +371,6 @@ impl Run {
             event_time: Some(1),
             backend: Arc::new(MemoryBackend::new()),
             restore: vec![],
-            restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: 1_000,
         })

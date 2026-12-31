@@ -146,7 +146,7 @@ pub struct KeyedStateServer {
     /// The watermark that expires timers.
     pub(super) watermark_ms: i64,
     /// The definitions the state was written with that `init` did not repeat.
-    restored: Vec<VariableDefinition>,
+    pub(super) restored: Vec<VariableDefinition>,
     /// The variables by id; `None` once deleted.
     variables: Vec<Option<VariableDefinition>>,
     keys: Vec<StateKey>,
@@ -176,7 +176,6 @@ impl KeyedStateServer {
         layout: Layout,
         kind: ProcessorKind,
         groups: Range<u32>,
-        restored: Vec<VariableDefinition>,
     ) -> Self {
         Self {
             store,
@@ -187,7 +186,7 @@ impl KeyedStateServer {
             groups,
             batch_ms: 0,
             watermark_ms: 0,
-            restored,
+            restored: Vec::new(),
             variables: Vec::new(),
             keys: Vec::new(),
             current: None,
@@ -296,6 +295,8 @@ impl KeyedStateServer {
                 .into());
             }
             self.restored.remove(at);
+        } else {
+            self.store_definition(&definition.name, Some(&definition))?;
         }
         self.variables.push(Some(definition));
         Ok(VariableId(self.variables.len() - 1))
@@ -313,6 +314,7 @@ impl KeyedStateServer {
                 *variable = None;
             }
         }
+        self.store_definition(name, None)?;
         for group in self.groups.clone() {
             let group = KeyGroup::new(group).ok_or_else(|| internal("no such key group"))?;
             for tag in [TAG_VALUE, TAG_LIST, TAG_LIST_LEN, TAG_MAP] {

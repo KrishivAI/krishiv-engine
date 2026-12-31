@@ -13,6 +13,7 @@
 //! | `0x06` timer by time | `[kind][ordered ms][user key]` | the encoded key row |
 //! | `0x07` group state | `[user key]` | see [`GroupStateValue`] |
 //! | `0x08` group timeout | `[ordered ms][user key]` | the encoded key row |
+//! | `0x09` definition | the name of a state variable | see [`super::definitions`] |
 //!
 //! `[name]` is `[length, u16 BE][bytes]` of the state variable. A name and not an assigned number, because two
 //! tasks may define their variables in another order and a rescale puts their state together; and in front of the
@@ -39,6 +40,7 @@ const TAG_TIMER_BY_KEY: u8 = 0x05;
 const TAG_TIMER_BY_TIME: u8 = 0x06;
 const TAG_GROUP_STATE: u8 = 0x07;
 const TAG_GROUP_TIMEOUT: u8 = 0x08;
+const TAG_DEFINITION: u8 = 0x09;
 
 /// The first byte of a value without a time to live. `0x01` is reserved for one with an expiry time.
 const FLAG_PLAIN: u8 = 0x00;
@@ -116,6 +118,16 @@ impl Layout {
             tag,
             &[&name_len(name)?, name.as_bytes()],
         )
+    }
+
+    /// The prefix of the definitions of the state variables in `group`.
+    pub(super) fn definitions(self, group: KeyGroup) -> Result<Bytes> {
+        self.definition(group, "")
+    }
+
+    /// The key of the definition of the state variable `name` in `group`.
+    pub(super) fn definition(self, group: KeyGroup, name: &str) -> Result<Bytes> {
+        key(self.operator, group, TAG_DEFINITION, &[name.as_bytes()])
     }
 
     /// The prefix of a key's timers.

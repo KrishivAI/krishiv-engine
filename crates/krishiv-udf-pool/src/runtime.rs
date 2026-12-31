@@ -211,6 +211,16 @@ impl SessionUdfs {
         Ok(Arc::new(self.caller_factory(spec)?))
     }
 
+    /// The parser of the schemas that stateful code gives as text.
+    fn schema_parser(&self) -> Result<SchemaParser, KrishivError> {
+        self.schema_parser.clone().ok_or_else(|| {
+            InternalError {
+                message: "stateful Python in a session without a schema parser".to_owned(),
+            }
+            .into()
+        })
+    }
+
     fn caller_factory(&self, mut spec: StatefulCallSpec) -> Result<CallerFactory, KrishivError> {
         let registered = self.registered(&spec.name, spec.version)?;
         check_eval_type(
@@ -333,10 +343,9 @@ impl UdfRuntime for SessionUdfs {
         spec: &RelationCallSpec,
     ) -> krishiv_exec::Result<Arc<dyn PreparedRelationUdf>> {
         if let Some(call) = &spec.stateful {
-            let parse = self.schema_parser.clone().ok_or_else(|| InternalError {
-                message: "stateful Python in a session without a schema parser".to_owned(),
-            })?;
-            let factory = self.caller_factory(crate::stateful::batch::call_spec(spec, parse)?)?;
+            let parse = self.schema_parser()?;
+            let factory =
+                self.caller_factory(crate::stateful::batch::call_spec(spec, false, parse)?)?;
             let slots = Arc::clone(&self.slots);
             return crate::stateful::batch::prepare(factory, slots, spec, call);
         }
@@ -352,6 +361,17 @@ impl UdfRuntime for SessionUdfs {
             self.artifacts(),
         )
     }
+
+    fn stream_callers(
+        &self,
+        spec: &RelationCallSpec,
+        watermark_present: bool,
+    ) -> krishiv_exec::Result<Box<dyn std::any::Any + Send + Sync>> {
+        let parse = self.schema_parser()?;
+        let spec = crate::stateful::batch::call_spec(spec, watermark_present, parse)?;
+        Ok(Box::new(self.stateful_callers(spec)?))
+    }
+
     fn analyze_udtf(
         &self,
         spec: &krishiv_exec::python_udtf::UdtfAnalyzeSpec,

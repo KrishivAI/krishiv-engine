@@ -15,7 +15,9 @@ use krishiv_types::arrow::client_arrow_type;
 
 use super::python_eval::udf_arg_types;
 use crate::operators::ScalarExpr;
-use crate::physical::{PythonCallPlan, PythonInitialState, PythonRelationPlan, PythonUdtfPlan};
+use crate::physical::{
+    PythonCallPlan, PythonInitialState, PythonRelationPlan, PythonStatefulPlan, PythonUdtfPlan,
+};
 use crate::python_eval::{ARG_NAMES_CONF, arg_names_conf};
 use crate::python_relation::{
     DEFAULT_WINDOW, InputColumn, PreparedRelationUdf, RelationCallSpec, RelationLane,
@@ -31,6 +33,99 @@ const MAX_BYTES_PER_BATCH: &str = "spark.sql.execution.arrow.maxBytesPerBatch";
 /// `bounded` or `unbounded` (`ArrowWindowPythonEvaluatorFactory.scala` L72
 /// at v4.2.0); the worker reads it (`worker.py` L877-879).
 const WINDOW_BOUND_TYPES: &str = "window_bound_types";
+
+/// The runner configuration of this worker's session.
+fn runner_conf(worker: &WorkerContext) -> RunnerConf {
+    let config = worker.config.as_deref();
+    let max_rows = config
+        .and_then(|c| c.get(&ARROW_MAX_RECORDS_PER_BATCH))
+        .and_then(krishiv_common::config::ConfigValue::as_int)
+        .unwrap_or(10_000);
+    let max_bytes = config
+        .and_then(|c| c.get_unregistered(MAX_BYTES_PER_BATCH))
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        // Spark's default, `Int.MaxValue`, is no limit
+        // (PythonArrowInput.scala:227 at v4.2.0).
+        .filter(|&v| v != i64::from(i32::MAX))
+        .unwrap_or(0);
+    let mut settings = std::collections::BTreeMap::new();
+    if let Some(c) = config {
+        for (k, v) in c.explicit_registered() {
+            settings.insert(k.to_owned(), v);
+        }
+        for (k, v) in c.explicit_unregistered() {
+            settings.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    RunnerConf {
+        max_records_per_batch: usize::try_from(max_rows).unwrap_or(0),
+        max_bytes_per_batch: usize::try_from(max_bytes).unwrap_or(0),
+        settings,
+    }
+}
+
+/// The call site of a map, grouped, cogrouped or stateful node.
+fn relation_spec(
+    plan: &PythonRelationPlan,
+    key_count: usize,
+    conf: &RunnerConf,
+    stateful: Option<StatefulCall>,
+) -> RelationCallSpec {
+    let client: Vec<Field> = plan
+        .output
+        .iter()
+        .map(|c| {
+            let data_type = client_arrow_type(&c.data_type.to_arrow());
+            Field::new(&c.name, data_type, c.nullable)
+        })
+        .collect();
+    RelationCallSpec {
+        name: plan.udf.name.clone(),
+        version: plan.udf.version,
+        eval_type: plan.udf.eval_type,
+        thread_safe: plan.udf.thread_safe,
+        input_types: plan.sides.iter().map(|s| s.types.clone()).collect(),
+        input_names: plan.sides.iter().map(|s| s.names.clone()).collect(),
+        key_count,
+        arity: plan
+            .sides
+            .first()
+            .map_or(0, |s| s.columns.len().saturating_sub(key_count)),
+        output_names: plan.output.iter().map(|c| c.name.clone()).collect(),
+        output_types: plan.output.iter().map(|c| c.data_type.clone()).collect(),
+        output_arrow: Arc::new(Schema::new(client)),
+        conf: conf.clone(),
+        udtf: None,
+        stateful,
+    }
+}
+
+/// The callers of a streaming `transformWithState` or `applyInPandasWithState`
+/// node, from the worker's Python runtime
+/// ([`UdfRuntime::stream_callers`](crate::python_eval::UdfRuntime::stream_callers)).
+/// `watermark_present` is whether the query defines a watermark at all.
+///
+/// # Errors
+/// `KRISHIV_UDF_NOT_AVAILABLE` when the worker has no Python runtime, or one
+/// that runs no stateful streaming code, and the runtime's own errors.
+pub fn stream_stateful_callers(
+    plan: &PythonStatefulPlan,
+    worker: &WorkerContext,
+    watermark_present: bool,
+) -> Result<Box<dyn std::any::Any + Send + Sync>> {
+    let call = StatefulCall {
+        kind: plan.kind.clone(),
+        output_mode: plan.output_mode,
+    };
+    let spec = relation_spec(&plan.udf, plan.keys.len(), &runner_conf(worker), Some(call));
+    let runtime = worker.python.as_ref().ok_or_else(|| {
+        KrishivError::from(KrishivUdfNotAvailable {
+            name: spec.name.clone(),
+            version: spec.version.to_string(),
+        })
+    })?;
+    runtime.stream_callers(&spec, watermark_present)
+}
 
 impl Instantiation<'_> {
     /// A Python relation node: a breaker whose sink feeds the node's tasks
@@ -95,7 +190,7 @@ impl Instantiation<'_> {
             _ => return Err(internal("not a Python relation node".to_owned())),
         };
         let input = self.node(input)?;
-        let conf = self.runner_conf();
+        let conf = runner_conf(self.worker);
         let (lanes, schema) = match node {
             PhysNode::PythonMap { udf, .. }
             | PhysNode::PythonGroupMap { udf, .. }
@@ -174,36 +269,6 @@ impl Instantiation<'_> {
         })
     }
 
-    /// The runner configuration of this worker's session.
-    fn runner_conf(&self) -> RunnerConf {
-        let config = self.worker.config.as_deref();
-        let max_rows = config
-            .and_then(|c| c.get(&ARROW_MAX_RECORDS_PER_BATCH))
-            .and_then(krishiv_common::config::ConfigValue::as_int)
-            .unwrap_or(10_000);
-        let max_bytes = config
-            .and_then(|c| c.get_unregistered(MAX_BYTES_PER_BATCH))
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            // Spark's default, `Int.MaxValue`, is no limit
-            // (PythonArrowInput.scala:227 at v4.2.0).
-            .filter(|&v| v != i64::from(i32::MAX))
-            .unwrap_or(0);
-        let mut settings = std::collections::BTreeMap::new();
-        if let Some(c) = config {
-            for (k, v) in c.explicit_registered() {
-                settings.insert(k.to_owned(), v);
-            }
-            for (k, v) in c.explicit_unregistered() {
-                settings.insert(k.to_owned(), v.to_owned());
-            }
-        }
-        RunnerConf {
-            max_records_per_batch: usize::try_from(max_rows).unwrap_or(0),
-            max_bytes_per_batch: usize::try_from(max_bytes).unwrap_or(0),
-            settings,
-        }
-    }
-
     /// The prepared relation call site of `spec`.
     fn prepare_relation(
         &self,
@@ -233,15 +298,6 @@ impl Instantiation<'_> {
             .iter()
             .map(|c| Field::new(&c.name, c.data_type.to_arrow(), c.nullable))
             .collect();
-        let client: Vec<ArrowType> = canonical
-            .iter()
-            .map(|f| client_arrow_type(f.data_type()))
-            .collect();
-        let client_fields: Vec<Field> = canonical
-            .iter()
-            .zip(&client)
-            .map(|(f, t)| Field::new(f.name(), t.clone(), f.is_nullable()))
-            .collect();
         let mut sides = Vec::with_capacity(plan.sides.len());
         for side in &plan.sides {
             let columns = side
@@ -261,32 +317,19 @@ impl Instantiation<'_> {
                 .collect::<Result<Vec<_>>>()?;
             sides.push(columns);
         }
-        let spec = RelationCallSpec {
-            name: plan.udf.name.clone(),
-            version: plan.udf.version,
-            eval_type: plan.udf.eval_type,
-            thread_safe: plan.udf.thread_safe,
-            input_types: plan.sides.iter().map(|s| s.types.clone()).collect(),
-            input_names: plan.sides.iter().map(|s| s.names.clone()).collect(),
-            key_count,
-            arity: plan
-                .sides
-                .first()
-                .map_or(0, |s| s.columns.len().saturating_sub(key_count)),
-            output_names: plan.output.iter().map(|c| c.name.clone()).collect(),
-            output_types: plan.output.iter().map(|c| c.data_type.clone()).collect(),
-            output_arrow: Arc::new(Schema::new(client_fields)),
-            conf: conf.clone(),
-            udtf: None,
-            stateful,
-        };
+        let spec = relation_spec(plan, key_count, conf, stateful);
         let udf = self.prepare_relation(&plan.udf, &spec)?;
         let lane = RelationLane {
             name: plan.udf.name.clone(),
             udf,
             sides,
             names: plan.sides.iter().map(|s| s.names.clone()).collect(),
-            client,
+            client: spec
+                .output_arrow
+                .fields()
+                .iter()
+                .map(|f| f.data_type().clone())
+                .collect(),
         };
         Ok((vec![lane], Arc::new(Schema::new(canonical))))
     }
@@ -457,7 +500,7 @@ impl Instantiation<'_> {
         if range_ordered {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }
-        let conf = self.runner_conf();
+        let conf = runner_conf(self.worker);
         let leading: Vec<usize> = (0..input.schema.fields().len()).collect();
         let (lanes, schema) = self.call_lanes(
             &input.schema,

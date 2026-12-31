@@ -350,7 +350,6 @@ impl Query {
             event_time: Some(2),
             backend: Arc::clone(&self.backend),
             restore: restore.to_vec(),
-            restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: self.max_rows,
         })
@@ -1084,7 +1083,6 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         event_time: None,
         backend: Arc::clone(&query.backend),
         restore: vec![],
-        restored_variables: vec![],
         callers: Arc::new(|| Ok(Box::new(Checks::default()) as Box<dyn ProcessorCaller>)),
         max_rows_per_call: 10,
     }

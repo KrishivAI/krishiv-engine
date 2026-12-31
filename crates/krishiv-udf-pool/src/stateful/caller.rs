@@ -68,6 +68,9 @@ pub struct StatefulCallSpec {
     pub key: StructType,
     /// The schema of a group's state; only for `applyInPandasWithState`.
     pub state: Option<StructType>,
+    /// The leading columns of the rows that hold the grouping key as the engine stores it, which the user's code does
+    /// not see; 0 when the rows are the input's own columns.
+    pub leading_keys: usize,
     /// Whether the query has a watermark.
     pub watermark_present: bool,
     /// The runner's settings; they win over the session's.
@@ -165,14 +168,13 @@ impl ProcessorCallerFactory for CallerFactory {
                 &self.owner,
             )
         })?;
-        Ok(Box::new(self.caller_in(slot, None)?))
+        Ok(Box::new(self.caller_in(slot, false)?))
     }
 }
 
 impl CallerFactory {
-    /// A caller that holds `slot`. `batch` is the number of leading key columns of a batch query's rows, which the
-    /// user's code does not see; `None` for a stream, whose rows are the input's own columns.
-    pub(crate) fn caller_in(&self, slot: TaskSlot, batch: Option<usize>) -> Result<Caller> {
+    /// A caller that holds `slot`, for a task of a `batch` query (one epoch without a watermark) or of a stream.
+    pub(crate) fn caller_in(&self, slot: TaskSlot, batch: bool) -> Result<Caller> {
         let as_bytes = self
             .spec
             .conf
@@ -183,7 +185,7 @@ impl CallerFactory {
             Some(state) => StateAccess::Groups(RowCodec::new(state, as_bytes)?),
             None => StateAccess::Processor(Box::new(
                 StateProtocol::new(&self.spec.key, as_bytes, Arc::clone(&self.spec.parse))?
-                    .with_watermark(batch.map(|_| BATCH_WATERMARK_MS)),
+                    .with_watermark(batch.then_some(BATCH_WATERMARK_MS)),
             )),
         };
         Ok(Caller {
@@ -295,8 +297,8 @@ pub(crate) struct Caller {
     keys: usize,
     /// The epoch's last call was made: the next one starts an epoch.
     completed: bool,
-    /// The leading key columns of a batch query's rows; `None` for a stream.
-    batch: Option<usize>,
+    /// Whether the task is a batch query's.
+    batch: bool,
 }
 
 /// A call as the worker gets it.
@@ -328,6 +330,7 @@ impl Caller {
                 .input_schema
                 .fields()
                 .iter()
+                .skip(self.spec.leading_keys)
                 .map(|f| f.name().as_str())
                 .collect();
             spec["state"] = schema(state)?;
@@ -433,9 +436,9 @@ impl Caller {
                     .map(|k| count(k.rows.len()))
                     .collect::<Result<_>>()?,
                 sent: true,
-                rows: match self.batch {
-                    None => rows.chunks,
-                    Some(keys) => rows
+                rows: match self.spec.leading_keys {
+                    0 => rows.chunks,
+                    keys => rows
                         .chunks
                         .iter()
                         .map(|chunk| without_leading(chunk, keys))
@@ -489,8 +492,7 @@ impl Caller {
             )?;
             // The operator has no watermark below 0, and so takes a timer at 0 for due.
             let kind = &processor.kind;
-            if self.batch.is_some()
-                && matches!(kind, ProcessorKind::TransformWithState(TimeMode::EventTime))
+            if self.batch && matches!(kind, ProcessorKind::TransformWithState(TimeMode::EventTime))
             {
                 protocol.keep_expired(BATCH_WATERMARK_MS);
             }
@@ -510,9 +512,10 @@ impl Caller {
             "t": "call",
             "mode": call.mode,
             "batch_ms": server.batch_timestamp_ms(),
-            "watermark_ms": match self.batch {
-                Some(_) => BATCH_WATERMARK_MS,
-                None => server.watermark_ms(),
+            "watermark_ms": if self.batch {
+                BATCH_WATERMARK_MS
+            } else {
+                server.watermark_ms()
             },
             "watermark_present": self.spec.watermark_present,
         });
@@ -550,7 +553,7 @@ impl Caller {
                     self.keys = 0;
                     // A batch query's task has one epoch.
                     if self.completed
-                        && self.batch.is_some()
+                        && self.batch
                         && let Some(running) = self.running.take()
                     {
                         running.finish().await?;
