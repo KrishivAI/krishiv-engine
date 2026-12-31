@@ -82,7 +82,9 @@ pub(super) fn charged_to_writer(
 /// before the writer's first frame or between two, and under a small limit
 /// the pool's spill-scratch floor alone is less than one frame's scratch, so
 /// the write, and with it the query, failed (issue #1150). What the writer
-/// leaves goes back to the pool when this drops; credit the consumer held
+/// leaves goes back to the pool when this drops; scratch a frame needed
+/// beyond the loan goes back when that frame ends, since it may come from
+/// that floor, which other drivers' frames wait for. Credit the consumer held
 /// before stays.
 pub(super) struct LentHeadroom {
     consumer: Arc<ConsumerHandle>,
@@ -96,13 +98,16 @@ impl LentHeadroom {
     pub(super) fn lend(s: &Spiller, r: &mut Reservation) -> (Spiller, Self) {
         let consumer = Arc::clone(&s.consumer);
         let before = consumer.credit();
-        if r.consumer() == consumer.id() {
-            r.shrink_to_credit(HEADROOM);
+        let lent = if r.consumer() == consumer.id() {
+            let lent = HEADROOM.min(r.size());
+            r.shrink_to_credit(lent);
+            lent
         } else {
             r.shrink(HEADROOM);
-        }
+            0
+        };
         let mut s = s.clone();
-        s.to_credit = true;
+        s.lent_credit = Some(before.saturating_add(lent));
         (s, Self { consumer, before })
     }
 }
@@ -118,8 +123,8 @@ impl Spiller {
     /// [`run_writer`](Self::run_writer) with the spill's own error.
     pub(super) fn floor_writer(&self) -> std::result::Result<SpillWriter, SpillError> {
         let mut scratch = self.consumer.reservation().for_spill_scratch();
-        if self.to_credit {
-            scratch = scratch.releasing_to_credit();
+        if let Some(cap) = self.lent_credit {
+            scratch = scratch.releasing_to_credit_up_to(cap);
         }
         self.scope
             .writer(Arc::clone(&self.core.state_schema), scratch)

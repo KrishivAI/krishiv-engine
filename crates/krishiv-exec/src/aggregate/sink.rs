@@ -547,7 +547,7 @@ impl HashAggregate {
         let bits = self.spill_bits.unwrap_or(bits);
         Some(Spiller {
             level0_bits: bits,
-            to_credit: false,
+            lent_credit: None,
             core: Arc::clone(&self.core),
             counters: Arc::clone(&self.counters),
             query: Arc::clone(ctx.query()),
@@ -569,9 +569,10 @@ struct Spiller {
     batch_size: usize,
     /// Width in bits of level 0 of the runs it writes (3..=6).
     level0_bits: u32,
-    /// The run writers' scratch stays the consumer's credit between frames
-    /// ([`held::LentHeadroom`]).
-    to_credit: bool,
+    /// Set while a table's headroom is lent ([`held::LentHeadroom`]): the
+    /// run writers' scratch stays the consumer's credit between frames, up
+    /// to this much credit.
+    lent_credit: Option<usize>,
 }
 
 impl Spiller {

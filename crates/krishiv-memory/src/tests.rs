@@ -1095,6 +1095,29 @@ fn a_reservation_releasing_to_credit_keeps_its_bytes_with_the_consumer() {
 }
 
 #[test]
+fn a_reservation_releasing_to_credit_up_to_a_cap_returns_the_rest_to_the_pool() {
+    let root = root(Some(1000), 1);
+    let q: Arc<dyn MemoryPool> = root.child("q", None);
+    let h = ConsumerHandle::register(Arc::clone(&q), "op", None);
+    let mut lent = h.reservation();
+    lent.try_grow(100).unwrap();
+    lent.shrink_to_credit(100);
+    // A frame within the loan, one three times the loan, and a drop.
+    let mut scratch = h.reservation().releasing_to_credit_up_to(100);
+    for (frame, held) in [(80, 100), (300, 300)] {
+        scratch.try_grow(frame).unwrap();
+        assert_eq!((scratch.size(), root.reserved()), (frame, held));
+        scratch.shrink(frame);
+        assert_eq!((h.credit(), root.reserved()), (100, 100), "frame {frame}");
+    }
+    scratch.try_grow(250).unwrap();
+    drop(scratch);
+    assert_eq!((h.credit(), root.reserved()), (100, 100));
+    h.release_credit();
+    assert_eq!(root.reserved(), 0);
+}
+
+#[test]
 fn grant_credit_is_taken_once_and_refunded_on_failure() {
     let root = root(Some(1000), 1);
     let q: Arc<dyn MemoryPool> = root.child("q", None);
