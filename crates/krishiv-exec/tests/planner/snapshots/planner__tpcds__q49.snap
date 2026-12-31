@@ -1,0 +1,90 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [channel#93 ASC NULLS FIRST, return_rank#89 ASC NULLS FIRST, currency_rank#90 ASC NULLS FIRST, item#86 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [channel#93 ASC NULLS FIRST, return_rank#89 ASC NULLS FIRST, currency_rank#90 ASC NULLS FIRST, item#86 ASC NULLS FIRST]
+      +- Project [channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90]
+         +- HashAggregate keys=[channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90], functions=[]
+            +- Exchange hashpartitioning(channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90)
+               +- PartialHashAggregate keys=[channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90], functions=[]
+                  +- Union channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90
+                     :- Project channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90
+                     :  +- Project [channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90]
+                     :     +- HashAggregate keys=[channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90], functions=[]
+                     :        +- Exchange hashpartitioning(channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90)
+                     :           +- PartialHashAggregate keys=[channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90], functions=[]
+                     :              +- Union channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90
+                     :                 :- Project channel#93, item#86, return_ratio#87, return_rank#89, currency_rank#90
+                     :                 :  +- Project ['web' AS channel#93, item#86, return_ratio#87, _we0#91 AS return_rank#89, _we1#92 AS currency_rank#90]
+                     :                 :     +- Filter ((_we0#91 <= 10) or (_we1#92 <= 10))
+                     :                 :        +- Window [_we1], partition=[], order=[currency_ratio#88 ASC NULLS FIRST]
+                     :                 :           +- Sort [currency_ratio#88 ASC NULLS FIRST]
+                     :                 :              +- Window [_we0], partition=[], order=[return_ratio#87 ASC NULLS FIRST]
+                     :                 :                 +- Sort [return_ratio#87 ASC NULLS FIRST]
+                     :                 :                    +- Exchange SinglePartition
+                     :                 :                       +- Project [ws_item_sk#3 AS item#86, (CAST(sum(coalesce(wr_return_quantity#48, 0))#4611686018427387977 AS DECIMAL(15,4)) / CAST(sum(coalesce(ws_quantity#18, 0))#4611686018427387978 AS DECIMAL(15,4))) AS return_ratio#87, (CAST(sum(coalesce(CAST(wr_return_amt#49 AS DECIMAL(12,2)), 0.00))#4611686018427387979 AS DECIMAL(15,4)) / CAST(sum(coalesce(CAST(ws_net_paid#29 AS DECIMAL(12,2)), 0.00))#4611686018427387980 AS DECIMAL(15,4))) AS currency_ratio#88]
+                     :                 :                          +- HashAggregate keys=[ws_item_sk#3], functions=[sum(coalesce(wr_return_quantity#48, 0)), sum(coalesce(ws_quantity#18, 0)), sum(coalesce(CAST(wr_return_amt#49 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(ws_net_paid#29 AS DECIMAL(12,2)), 0.00))]
+                     :                 :                             +- Exchange hashpartitioning(ws_item_sk#3)
+                     :                 :                                +- PartialHashAggregate keys=[ws_item_sk#3], functions=[sum(coalesce(wr_return_quantity#48, 0)), sum(coalesce(ws_quantity#18, 0)), sum(coalesce(CAST(wr_return_amt#49 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(ws_net_paid#29 AS DECIMAL(12,2)), 0.00))]
+                     :                 :                                   +- Project [ws_item_sk#3, coalesce(wr_return_quantity#48, 0), coalesce(ws_quantity#18, 0), coalesce(CAST(wr_return_amt#49 AS DECIMAL(12,2)), 0.00), coalesce(CAST(ws_net_paid#29 AS DECIMAL(12,2)), 0.00)]
+                     :                 :                                      +- Project [wr_return_quantity#48, wr_return_amt#49, ws_item_sk#3, ws_quantity#18, ws_net_paid#29]
+                     :                 :                                         +- HashJoin Inner, [wr_order_number#47, wr_item_sk#36] = [ws_order_number#17, ws_item_sk#3], RuntimeFilter #2: wr_order_number#47 -> spark_catalog.default.web_returns.wr_order_number, RuntimeFilter #3: wr_item_sk#36 -> spark_catalog.default.web_returns.wr_item_sk
+                     :                 :                                            :- Scan spark_catalog.default.web_returns [wr_item_sk#36, wr_order_number#47, wr_return_quantity#48, wr_return_amt#49], PushedFilters: [(((wr_return_amt#49 > 10000.00) and isnotnull(wr_item_sk#36)) and isnotnull(wr_order_number#47))]
+                     :                 :                                            +- BroadcastExchange
+                     :                 :                                               +- Project [ws_item_sk#3, ws_order_number#17, ws_quantity#18, ws_net_paid#29]
+                     :                 :                                                  +- HashJoin Inner, [ws_sold_date_sk#0] = [d_date_sk#58], RuntimeFilter #1: ws_sold_date_sk#0 -> spark_catalog.default.web_sales.ws_sold_date_sk
+                     :                 :                                                     :- Project [ws_sold_date_sk#0, ws_item_sk#3, ws_order_number#17, ws_quantity#18, ws_net_paid#29]
+                     :                 :                                                     :  +- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_order_number#17, ws_quantity#18, ws_net_paid#29, ws_net_profit#33], PushedFilters: [((((((ws_net_profit#33 > 1.00) and (ws_net_paid#29 > 0.00)) and (ws_quantity#18 > 0)) and isnotnull(ws_item_sk#3)) and isnotnull(ws_order_number#17)) and isnotnull(ws_sold_date_sk#0))]
+                     :                 :                                                     +- BroadcastExchange
+                     :                 :                                                        +- Project [d_date_sk#58]
+                     :                 :                                                           +- Scan spark_catalog.default.date_dim [d_date_sk#58, d_year#64, d_moy#66], PushedFilters: [(((d_year#64 == 2001) and (d_moy#66 == 12)) and isnotnull(d_date_sk#58))]
+                     :                 +- Project channel#162, item#155, return_ratio#156, return_rank#158, currency_rank#159
+                     :                    +- Project ['catalog' AS channel#162, item#155, return_ratio#156, _we0#160 AS return_rank#158, _we1#161 AS currency_rank#159]
+                     :                       +- Filter ((_we0#160 <= 10) or (_we1#161 <= 10))
+                     :                          +- Window [_we1], partition=[], order=[currency_ratio#157 ASC NULLS FIRST]
+                     :                             +- Sort [currency_ratio#157 ASC NULLS FIRST]
+                     :                                +- Window [_we0], partition=[], order=[return_ratio#156 ASC NULLS FIRST]
+                     :                                   +- Sort [return_ratio#156 ASC NULLS FIRST]
+                     :                                      +- Exchange SinglePartition
+                     :                                         +- Project [cs_item_sk#109 AS item#155, (CAST(sum(coalesce(cr_return_quantity#145, 0))#4611686018427388067 AS DECIMAL(15,4)) / CAST(sum(coalesce(cs_quantity#112, 0))#4611686018427388068 AS DECIMAL(15,4))) AS return_ratio#156, (CAST(sum(coalesce(CAST(cr_return_amount#146 AS DECIMAL(12,2)), 0.00))#4611686018427388069 AS DECIMAL(15,4)) / CAST(sum(coalesce(CAST(cs_net_paid#123 AS DECIMAL(12,2)), 0.00))#4611686018427388070 AS DECIMAL(15,4))) AS currency_ratio#157]
+                     :                                            +- HashAggregate keys=[cs_item_sk#109], functions=[sum(coalesce(cr_return_quantity#145, 0)), sum(coalesce(cs_quantity#112, 0)), sum(coalesce(CAST(cr_return_amount#146 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(cs_net_paid#123 AS DECIMAL(12,2)), 0.00))]
+                     :                                               +- Exchange hashpartitioning(cs_item_sk#109)
+                     :                                                  +- PartialHashAggregate keys=[cs_item_sk#109], functions=[sum(coalesce(cr_return_quantity#145, 0)), sum(coalesce(cs_quantity#112, 0)), sum(coalesce(CAST(cr_return_amount#146 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(cs_net_paid#123 AS DECIMAL(12,2)), 0.00))]
+                     :                                                     +- Project [cs_item_sk#109, coalesce(cr_return_quantity#145, 0), coalesce(cs_quantity#112, 0), coalesce(CAST(cr_return_amount#146 AS DECIMAL(12,2)), 0.00), coalesce(CAST(cs_net_paid#123 AS DECIMAL(12,2)), 0.00)]
+                     :                                                        +- Project [cr_return_quantity#145, cr_return_amount#146, cs_item_sk#109, cs_quantity#112, cs_net_paid#123]
+                     :                                                           +- HashJoin Inner, [cr_order_number#144, cr_item_sk#130] = [cs_order_number#111, cs_item_sk#109], RuntimeFilter #5: cr_order_number#144 -> spark_catalog.default.catalog_returns.cr_order_number, RuntimeFilter #6: cr_item_sk#130 -> spark_catalog.default.catalog_returns.cr_item_sk
+                     :                                                              :- Scan spark_catalog.default.catalog_returns [cr_item_sk#130, cr_order_number#144, cr_return_quantity#145, cr_return_amount#146], PushedFilters: [(((cr_return_amount#146 > 10000.00) and isnotnull(cr_item_sk#130)) and isnotnull(cr_order_number#144))]
+                     :                                                              +- BroadcastExchange
+                     :                                                                 +- Project [cs_item_sk#109, cs_order_number#111, cs_quantity#112, cs_net_paid#123]
+                     :                                                                    +- HashJoin Inner, [cs_sold_date_sk#94] = [d_date_sk#58], RuntimeFilter #4: cs_sold_date_sk#94 -> spark_catalog.default.catalog_sales.cs_sold_date_sk
+                     :                                                                       :- Project [cs_sold_date_sk#94, cs_item_sk#109, cs_order_number#111, cs_quantity#112, cs_net_paid#123]
+                     :                                                                       :  +- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#94, cs_item_sk#109, cs_order_number#111, cs_quantity#112, cs_net_paid#123, cs_net_profit#127], PushedFilters: [((((((cs_net_profit#127 > 1.00) and (cs_net_paid#123 > 0.00)) and (cs_quantity#112 > 0)) and isnotnull(cs_item_sk#109)) and isnotnull(cs_order_number#111)) and isnotnull(cs_sold_date_sk#94))]
+                     :                                                                       +- BroadcastExchange
+                     :                                                                          +- Project [d_date_sk#58]
+                     :                                                                             +- Scan spark_catalog.default.date_dim [d_date_sk#58, d_year#64, d_moy#66], PushedFilters: [(((d_year#64 == 2001) and (d_moy#66 == 12)) and isnotnull(d_date_sk#58))]
+                     +- Project channel#213, item#206, return_ratio#207, return_rank#209, currency_rank#210
+                        +- Project ['store' AS channel#213, item#206, return_ratio#207, _we0#211 AS return_rank#209, _we1#212 AS currency_rank#210]
+                           +- Filter ((_we0#211 <= 10) or (_we1#212 <= 10))
+                              +- Window [_we1], partition=[], order=[currency_ratio#208 ASC NULLS FIRST]
+                                 +- Sort [currency_ratio#208 ASC NULLS FIRST]
+                                    +- Window [_we0], partition=[], order=[return_ratio#207 ASC NULLS FIRST]
+                                       +- Sort [return_ratio#207 ASC NULLS FIRST]
+                                          +- Exchange SinglePartition
+                                             +- Project [ss_item_sk#165 AS item#206, (CAST(sum(coalesce(sr_return_quantity#196, 0))#4611686018427388139 AS DECIMAL(15,4)) / CAST(sum(coalesce(ss_quantity#173, 0))#4611686018427388140 AS DECIMAL(15,4))) AS return_ratio#207, (CAST(sum(coalesce(CAST(sr_return_amt#197 AS DECIMAL(12,2)), 0.00))#4611686018427388141 AS DECIMAL(15,4)) / CAST(sum(coalesce(CAST(ss_net_paid#183 AS DECIMAL(12,2)), 0.00))#4611686018427388142 AS DECIMAL(15,4))) AS currency_ratio#208]
+                                                +- HashAggregate keys=[ss_item_sk#165], functions=[sum(coalesce(sr_return_quantity#196, 0)), sum(coalesce(ss_quantity#173, 0)), sum(coalesce(CAST(sr_return_amt#197 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(ss_net_paid#183 AS DECIMAL(12,2)), 0.00))]
+                                                   +- Exchange hashpartitioning(ss_item_sk#165)
+                                                      +- PartialHashAggregate keys=[ss_item_sk#165], functions=[sum(coalesce(sr_return_quantity#196, 0)), sum(coalesce(ss_quantity#173, 0)), sum(coalesce(CAST(sr_return_amt#197 AS DECIMAL(12,2)), 0.00)), sum(coalesce(CAST(ss_net_paid#183 AS DECIMAL(12,2)), 0.00))]
+                                                         +- Project [ss_item_sk#165, coalesce(sr_return_quantity#196, 0), coalesce(ss_quantity#173, 0), coalesce(CAST(sr_return_amt#197 AS DECIMAL(12,2)), 0.00), coalesce(CAST(ss_net_paid#183 AS DECIMAL(12,2)), 0.00)]
+                                                            +- Project [sr_return_quantity#196, sr_return_amt#197, ss_item_sk#165, ss_quantity#173, ss_net_paid#183]
+                                                               +- HashJoin Inner, [sr_ticket_number#195, sr_item_sk#188] = [ss_ticket_number#172, ss_item_sk#165], RuntimeFilter #8: sr_ticket_number#195 -> spark_catalog.default.store_returns.sr_ticket_number, RuntimeFilter #9: sr_item_sk#188 -> spark_catalog.default.store_returns.sr_item_sk
+                                                                  :- Scan spark_catalog.default.store_returns [sr_item_sk#188, sr_ticket_number#195, sr_return_quantity#196, sr_return_amt#197], PushedFilters: [(((sr_return_amt#197 > 10000.00) and isnotnull(sr_item_sk#188)) and isnotnull(sr_ticket_number#195))]
+                                                                  +- BroadcastExchange
+                                                                     +- Project [ss_item_sk#165, ss_ticket_number#172, ss_quantity#173, ss_net_paid#183]
+                                                                        +- HashJoin Inner, [ss_sold_date_sk#163] = [d_date_sk#58], RuntimeFilter #7: ss_sold_date_sk#163 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                                                                           :- Project [ss_sold_date_sk#163, ss_item_sk#165, ss_ticket_number#172, ss_quantity#173, ss_net_paid#183]
+                                                                           :  +- Scan spark_catalog.default.store_sales [ss_sold_date_sk#163, ss_item_sk#165, ss_ticket_number#172, ss_quantity#173, ss_net_paid#183, ss_net_profit#185], PushedFilters: [((((((ss_net_profit#185 > 1.00) and (ss_net_paid#183 > 0.00)) and (ss_quantity#173 > 0)) and isnotnull(ss_item_sk#165)) and isnotnull(ss_ticket_number#172)) and isnotnull(ss_sold_date_sk#163))]
+                                                                           +- BroadcastExchange
+                                                                              +- Project [d_date_sk#58]
+                                                                                 +- Scan spark_catalog.default.date_dim [d_date_sk#58, d_year#64, d_moy#66], PushedFilters: [(((d_year#64 == 2001) and (d_moy#66 == 12)) and isnotnull(d_date_sk#58))]
