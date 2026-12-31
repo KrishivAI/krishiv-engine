@@ -3,7 +3,7 @@
 //! schema, inside every envelope. The checkpoint manifest lists the schemas of a state by id, so a
 //! later build can decode a row in the schema it was written with.
 
-use bytes::{Buf as _, BufMut, Bytes};
+use bytes::BufMut;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, KrishivError};
 
 use crate::backend::{Result, internal};
