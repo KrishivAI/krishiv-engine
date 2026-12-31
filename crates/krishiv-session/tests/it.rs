@@ -130,6 +130,8 @@ mod charset_switches;
 mod checkpoint;
 #[path = "clause_forms.rs"]
 mod clause_forms;
+#[path = "clone_read_only.rs"]
+mod clone_read_only;
 #[path = "clone_working_directory.rs"]
 mod clone_working_directory;
 #[path = "collation_analysis.rs"]
@@ -855,6 +857,8 @@ mod views_alter;
 mod views_schema_binding;
 #[path = "warehouse_restart.rs"]
 mod warehouse_restart;
+#[path = "wasm_functions_off.rs"]
+mod wasm_functions_off;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]

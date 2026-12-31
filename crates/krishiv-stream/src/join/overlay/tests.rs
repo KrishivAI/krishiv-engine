@@ -168,3 +168,32 @@ fn a_point_lookup_tells_a_waiting_delete_from_no_write() {
     overlay.forget(&b("d"));
     assert_eq!(overlay.get(&b("d")), None);
 }
+
+#[tokio::test]
+async fn a_read_within_its_budget_stops_before_the_row_that_passes_it() {
+    let state = committed(&[("a", "1"), ("b", "123456"), ("c", "1")]).await;
+    let mut overlay = Overlay::default();
+    overlay.put(b("a\u{1}"), Bytes::new());
+    overlay.put(b("c"), Bytes::from_static(b"2"));
+    let (from, to) = (b(""), b("~"));
+    let at_span = Span {
+        from: &from,
+        to: &to,
+        committed_from: &from,
+    };
+    // `a` takes 4 bytes and its marker 4, `b` 9 and room for a marker 4, `c` 4, the entry it hides 4 and a marker 4.
+    for (budget, read, next) in [
+        (0, 0, Some("a")),
+        (7, 0, Some("a")),
+        (8, 8, Some("b")),
+        (20, 8, Some("b")),
+        (21, 17, Some("c")),
+        (28, 17, Some("c")),
+        (29, 25, None),
+    ] {
+        let chunk = overlay.read_within(&*state, LATEST, at_span, budget).await;
+        let chunk = chunk.expect("a read");
+        assert_eq!(chunk.read, read, "budget {budget}");
+        assert_eq!(chunk.next, next.map(b), "budget {budget}");
+    }
+}
