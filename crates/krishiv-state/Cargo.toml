@@ -61,7 +61,7 @@ krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [[bench]]
 name = "state_get"

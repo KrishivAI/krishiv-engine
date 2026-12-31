@@ -9,7 +9,8 @@
 //!   invisible until their epoch commits. The newest [`READ_EPOCHS`] committed epochs stay readable.
 //! - `commit_epoch` writes what is left and creates a SlateDB checkpoint named `e<epoch>` with
 //!   `CheckpointScope::All` and no expiry. That scope flushes the memtable to L0 itself, and one manifest write stores
-//!   the new L0 files and the checkpoint. The commit resolves once that manifest is stored, so every object the
+//!   the new L0 files and the checkpoint (two when the upload ends before SlateDB has queued the checkpoint, which
+//!   takes a store as fast as memory). The commit resolves once that manifest is stored, so every object the
 //!   snapshot names is durable (S0 §5.1).
 //! - `release` deletes checkpoints in a background task, so an epoch does not wait for those manifest writes. A
 //!   writer that finds another manifest than it read merges and tries again, so a commit and a release can overlap.

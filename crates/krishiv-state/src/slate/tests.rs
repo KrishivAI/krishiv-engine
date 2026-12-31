@@ -583,6 +583,7 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
+    /// How long each read and each write of a data file takes.
     latency: std::time::Duration,
     reading: AtomicUsize,
     /// The most reads there were at once.
@@ -617,8 +618,8 @@ impl HoldStore {
         std::mem::take(&mut *self.paths.lock().unwrap_or_else(|e| panic!("{e}")))
     }
 
-    /// The data files read since the last call: the blocks a scan did not find in the cache. The
-    /// instance's background tasks read manifests at any time, whatever a scan does.
+    /// The data files read since the last call: the blocks a scan did not find in the cache. Manifests do not
+    /// count: SlateDB polls the manifest once in the background right after an open, whatever the poll interval.
     fn take_data_paths(&self) -> Vec<Path> {
         let mut paths = self.take_paths();
         paths.retain(|p| p.parts().any(|part| part.as_ref() == "compacted"));
@@ -640,6 +641,9 @@ impl ObjectStore for HoldStore {
         opts: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
         self.wait().await;
+        if !self.latency.is_zero() && location.parts().any(|p| p.as_ref() == "compacted") {
+            tokio::time::sleep(self.latency).await;
+        }
         let put = self.inner.put_opts(location, payload, opts).await;
         if put.is_ok() && location.as_ref().contains("/manifest/") {
             self.manifests.fetch_add(1, Ordering::SeqCst);
@@ -1273,30 +1277,16 @@ async fn consecutive_range_deletes_scan_together() {
 
 /// The checkpoint flushes the memtable itself, so its manifest is the only one an epoch writes. An
 /// epoch without rows writes none.
-#[tokio::test(flavor = "multi_thread")]
+/// The upload of a commit's data file takes time here, as in every real store. SlateDB freezes the memtable first and
+/// asks for the checkpoint second; an upload that ends between the two gets a manifest of its own. With the clock
+/// paused the upload ends only when every other task waits, so the order does not depend on the machine's load.
+#[tokio::test(start_paused = true)]
 async fn a_commit_writes_one_manifest() {
-    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let store = Arc::new(HoldStore::new(std::time::Duration::from_millis(20)));
     let mut h = over_store(&store)
         .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    // The compactor registers itself in the background after the open: one manifest, then its own first file.
-    let registered = async || {
-        let mut files = store.inner.list(None);
-        while let Some(o) = files.try_next().await.unwrap_or_else(|e| panic!("{e}")) {
-            if o.location.as_ref().ends_with(".compactions") {
-                return true;
-            }
-        }
-        false
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        while !registered().await {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no compactor"));
     for epoch in 1..=6 {
         if epoch % 3 != 0 {
             h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
