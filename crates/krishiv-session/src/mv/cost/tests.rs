@@ -174,6 +174,30 @@ fn an_order_no_refresh_can_run_leaves_the_written_one() {
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
+/// As written, each join reads a grouped table on its whole key, so the rows stay unique on `id`. The cheapest order
+/// joins the two small tables first, on an inequality: `id` is no longer proven unique, and the view keeps the
+/// written order instead of failing.
+#[test]
+fn an_order_that_loses_the_primary_key_leaves_the_written_one() {
+    let query = "SELECT a.id, b.y FROM (SELECT id, max(x) AS x FROM a GROUP BY id) a \
+                 JOIN (SELECT b, max(y) AS y FROM b GROUP BY b) b ON a.x = b.b \
+                 JOIN (SELECT c FROM c GROUP BY c) c ON b.y = c.c AND a.id < c.c";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    for table in ["a (id INT, x INT)", "b (b INT, y INT)", "c (c INT)"] {
+        w.ok(&format!("CREATE TABLE {table} USING delta {FEED}"));
+    }
+    w.ok("INSERT INTO a VALUES (1, 1), (2, 2)");
+    w.ok("INSERT INTO b SELECT CAST(id AS INT), CAST(id % 20 + 5 AS INT) FROM range(2000)");
+    w.ok("INSERT INTO c VALUES (6)");
+    w.create("PRIMARY KEY (id) INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    w.ok("INSERT INTO a VALUES (3, 21), (4, 3)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("INSERT INTO c VALUES (8)");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
 /// `regr_count` counts the rows with both arguments, also beside a sum of doubles.
 #[test]
 fn a_count_of_pairs_follows_its_source() {
