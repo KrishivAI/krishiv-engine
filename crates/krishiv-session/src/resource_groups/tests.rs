@@ -542,6 +542,66 @@ fn the_file_is_checked() {
 }
 
 #[test]
+fn slot_shares_are_checked_and_change_nothing_in_one_process() {
+    let group = |name: &str, shares: &str, subs: &str| {
+        format!(
+            r#"{{"name":"{name}","hardConcurrencyLimit":2,"maxQueued":1{shares},"subGroups":[{subs}]}}"#
+        )
+    };
+    let file =
+        |roots: &str, leaf: &str| format!(r#"{{"rootGroups":[{roots}],"defaultGroup":"{leaf}"}}"#);
+    let leaf = |shares: &str| file(&group("a", shares, ""), "a");
+
+    let full = r#","minShare":"40%","maxShare":"100%","keepIdleShare":"10%""#;
+    let rg = ResourceGroups::from_json(&leaf(full), MEM).unwrap_or_else(|e| panic!("{e}"));
+    let _both = (run(&rg, "u"), run(&rg, "u"));
+    assert_eq!(rg.counts("a"), Some((2, 0)));
+
+    for (shares, path) in [
+        (r#","minShare":"101%""#, "rootGroups[0].minShare"),
+        (r#","minShare":40"#, "rootGroups[0].minShare"),
+        (r#","maxShare":"half""#, "rootGroups[0].maxShare"),
+        (r#","maxShare":"0%""#, "rootGroups[0].maxShare"),
+        (r#","keepIdleShare":"-1%""#, "rootGroups[0].keepIdleShare"),
+        (
+            r#","minShare":"5%","keepIdleShare":"6%""#,
+            "rootGroups[0].keepIdleShare",
+        ),
+        (
+            r#","minShare":"60%","maxShare":"50%""#,
+            "rootGroups[0].minShare",
+        ),
+    ] {
+        let e = refused(&leaf(shares));
+        assert!(e.contains(path), "{shares}: {e}");
+    }
+
+    // Siblings together, at the top and below.
+    let min = |m: u8| format!(r#","minShare":"{m}%""#);
+    let two = |a: u8, b: u8| format!("{},{}", group("x", &min(a), ""), group("y", &min(b), ""));
+    assert!(ResourceGroups::from_json(&file(&two(60, 40), "x"), MEM).is_ok());
+    assert!(refused(&file(&two(60, 41), "x")).contains("101%"));
+    let e = refused(&file(&group("a", &min(10), &two(60, 41)), "a.x"));
+    assert!(e.contains("rootGroups[0].subGroups"), "{e}");
+
+    // A share of nothing; and shares of different wholes: all of the parent's 10% is less than
+    // half of its 100%.
+    let e = refused(&file(&group("a", "", &group("x", &min(1), "")), "a.x"));
+    assert!(e.contains("rootGroups[0].subGroups[0].minShare"), "{e}");
+    let half = r#","minShare":"100%","maxShare":"50%""#;
+    let nested = |m: u8| file(&group("a", &min(m), &group("x", half, "")), "a.x");
+    assert!(ResourceGroups::from_json(&nested(10), MEM).is_ok());
+    assert!(refused(&nested(51)).contains("rootGroups[0].subGroups[0].minShare"));
+
+    // A bad value above is one error, not one more for each group below it.
+    let bad = file(
+        &group("a", r#","minShare":"x""#, &group("x", &min(1), "")),
+        "a.x",
+    );
+    assert_eq!(super::config::problems(&bad, MEM).len(), 1);
+}
+
+#[test]
 fn a_selector_tag_matches_a_key_or_the_whole_pair() {
     use super::tag_matches;
     // A bare key matches any value; `k=v` the exact pair.
