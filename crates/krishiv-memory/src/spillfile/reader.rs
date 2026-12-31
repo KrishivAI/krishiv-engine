@@ -204,7 +204,8 @@ impl SpillFrames {
             .seek(SeekFrom::Start(offset))
             .map_err(|e| SpillError::io("seek in", &r.file.path, e))?;
         r.pos = offset;
-        // The header read ahead with the last frame is not this frame's.
+        // The header read ahead with the last frame belongs to the frame
+        // after that one, not to `offset`.
         r.next = None;
         let (header, start) = r.next_header()?;
         match header.kind {
@@ -224,8 +225,8 @@ impl SpillFrames {
 /// # Memory
 /// One frame at a time. Before it reads anything the reader reserves the
 /// frame's size plus the `decoded` bound recorded when the frame was written,
-/// and it keeps that reserved until the next call or until it drops, so the
-/// batch it just returned is covered while the caller processes it (at most
+/// and it keeps that reserved until the next call, [`release`](Self::release)
+/// or until it drops, so the batch it just returned is covered while the caller processes it (at most
 /// about twice the batch's real size, since an uncompressed batch shares the
 /// frame buffer). A caller that keeps a batch longer must reserve it itself.
 /// A frame the pool cannot hold is a retryable [`SpillError::Memory`].
@@ -250,7 +251,10 @@ impl SpillReader {
         SpillError::corrupt(&self.file.path, reason)
     }
 
-    fn release(&mut self) {
+    /// Returns what is reserved for the batch read last. Call it once that
+    /// batch is dropped and the next read may be far off, as in a merge of
+    /// many files. The next read reserves again; a second call does nothing.
+    pub fn release(&mut self) {
         self.reservation.shrink(std::mem::take(&mut self.held));
     }
 

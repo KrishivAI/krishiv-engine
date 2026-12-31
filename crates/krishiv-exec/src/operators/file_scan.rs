@@ -1283,6 +1283,7 @@ impl FileScanSource {
                 let file_req = SchemaMapper::for_read(
                     self.format.as_ref(),
                     &req,
+                    Arc::clone(&file_schema),
                     file_schema,
                     "",
                     &self.format_options,

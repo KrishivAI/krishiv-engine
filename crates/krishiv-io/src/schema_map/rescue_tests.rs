@@ -38,6 +38,7 @@ fn mapper(format: &dyn FileFormat, on: bool) -> Result<SchemaMapper, KrishivErro
         format,
         &req,
         one(DataType::Utf8View),
+        one(DataType::Utf8View),
         "f",
         &options(format, on),
     )

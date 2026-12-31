@@ -44,9 +44,11 @@ use krishiv_types::stream::{EpochId, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
+use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
 
 pub mod arrival;
 pub mod lower;
@@ -144,6 +146,7 @@ pub struct DedupCounters {
 /// One task's state.
 struct DedupTask {
     groups: Range<u32>,
+    released: ReleasedThrough,
     memory: Reservation,
     epoch: Option<EpochId>,
     watermark: WatermarkView,
@@ -338,40 +341,18 @@ impl StreamDedup {
         })
     }
 
-    async fn open(
-        &self,
-        ctx: &StreamTaskContext,
-        name: String,
-        groups: &Range<u32>,
-    ) -> Result<Table> {
-        let (query, generation) = (ctx.query, ctx.generation);
+    async fn open(&self, ctx: &StreamTaskContext, name: String) -> Result<Table> {
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.into(),
         };
-        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
-        let from: Vec<StateSnapshot> = self
-            .spec
-            .restore
-            .iter()
-            .filter(|s| {
-                s.namespace == namespace
-                    && s.groups.start < groups.end
-                    && s.groups.end > groups.start
-            })
-            .cloned()
-            .collect();
-        if from.is_empty() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the deduplication state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
+        let groups = &ctx.key_groups;
+        let from = sources(&self.spec.restore, &namespace, groups)?;
         let handle = self
             .spec
             .backend
-            .open(&namespace, generation, groups.clone(), &from)
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await?;
         Ok(Table {
             handle,
@@ -380,16 +361,17 @@ impl StreamDedup {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DedupTask> {
-        let entries = self.open(ctx, self.entries_name(), &ctx.key_groups).await?;
+        let entries = self.open(ctx, self.entries_name()).await?;
         let index = match self.spec.kind {
             DedupKind::Keys => None,
             DedupKind::WithinWatermark { .. } => {
                 let name = self.encoder.state_name("dedup_expiry_index");
-                Some(self.open(ctx, name, &ctx.key_groups).await?)
+                Some(self.open(ctx, name).await?)
             }
         };
         Ok(DedupTask {
             groups: ctx.key_groups.clone(),
+            released: ctx.released.clone(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
             watermark: WatermarkView {
@@ -639,7 +621,8 @@ impl StreamDedup {
         let mut snapshots = Vec::with_capacity(2);
         for table in std::iter::once(&mut task.entries).chain(&mut task.index) {
             table.overlay.drain_into(table.handle.as_mut());
-            snapshots.push(table.handle.commit_epoch(frame.epoch).await?);
+            let commit = task.released.commit(table.handle.as_mut(), frame.epoch);
+            snapshots.push(commit.await?);
         }
         task.held.clear();
         task.settle_memory();

@@ -56,9 +56,11 @@ use self::partition::{Entry, Ranker, TAG_HEADER, TAG_ROW, Visit, Walk, split_key
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
+use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, expired_buckets};
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
 
 /// The state table's base name.
 const STATE_NAME: &str = "topn_rows";
@@ -179,6 +181,7 @@ struct TopNCounters {
 struct TopNTask {
     groups: Range<u32>,
     handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     overlay: Overlay,
     memory: Reservation,
     epoch: Option<EpochId>,
@@ -371,24 +374,7 @@ impl StreamTopN {
             name: self.state_name().into(),
         };
         let groups = ctx.key_groups.clone();
-        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
-        let from: Vec<StateSnapshot> = self
-            .spec
-            .restore
-            .iter()
-            .filter(|s| {
-                s.namespace == namespace
-                    && s.groups.start < groups.end
-                    && s.groups.end > groups.start
-            })
-            .cloned()
-            .collect();
-        if from.is_empty() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the top-N state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
+        let from = sources(&self.spec.restore, &namespace, &groups)?;
         let handle = self
             .spec
             .backend
@@ -397,6 +383,7 @@ impl StreamTopN {
         Ok(TopNTask {
             groups,
             handle,
+            released: ctx.released.clone(),
             overlay: Overlay::default(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
@@ -972,7 +959,8 @@ impl StreamTopN {
             task.deleted_us = task.closed_us;
         }
         task.overlay.drain_into(task.handle.as_mut());
-        let snapshot = task.handle.commit_epoch(frame.epoch).await?;
+        let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
+        let snapshot = commit.await?;
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }

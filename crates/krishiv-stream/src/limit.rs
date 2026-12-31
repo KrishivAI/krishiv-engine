@@ -26,7 +26,9 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
+use crate::ivm_state::sources;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
 
 pub mod lower;
 #[cfg(test)]
@@ -71,6 +73,7 @@ struct LimitTask {
     saved: u64,
     /// The state, on the task that owns the count.
     handle: Option<Box<dyn StateHandle>>,
+    released: ReleasedThrough,
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {
@@ -124,6 +127,7 @@ impl StreamLimit {
             passed: 0,
             saved: 0,
             handle: None,
+            released: ctx.released.clone(),
         };
         let groups = &ctx.key_groups;
         if !groups.contains(&EMPTY_KEY_GROUP) {
@@ -134,24 +138,7 @@ impl StreamLimit {
             operator: self.spec.operator,
             name: STATE_NAME.into(),
         };
-        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
-        let from: Vec<StateSnapshot> = self
-            .spec
-            .restore
-            .iter()
-            .filter(|s| {
-                s.namespace == namespace
-                    && s.groups.start < groups.end
-                    && s.groups.end > groups.start
-            })
-            .cloned()
-            .collect();
-        if from.is_empty() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the stream limit's count covers key groups {}..{}",
-                groups.start, groups.end
-            )));
-        }
+        let from = sources(&self.spec.restore, &namespace, groups)?;
         let handle = self
             .spec
             .backend
@@ -208,7 +195,7 @@ impl StreamLimit {
         if task.passed != task.saved {
             handle.put(count_key()?, count_value(task.passed));
         }
-        let snapshot = handle.commit_epoch(frame.epoch).await?;
+        let snapshot = task.released.commit(handle.as_mut(), frame.epoch).await?;
         task.saved = task.passed;
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }
