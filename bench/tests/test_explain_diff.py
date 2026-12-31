@@ -449,3 +449,14 @@ def test_compare_builds_reports_changed_plans_without_their_text(tmp_path, monke
     assert "6 queries: 1 changed, 1 unchanged, 4 not compared" in text
     assert "secret" not in text
     assert "hits [" not in text
+
+
+@pytest.mark.parametrize("runners", [["--base-runner", ""], ["--base-runner", "base", "--runner", ""]])
+def test_an_empty_runner_path_is_refused_and_nothing_runs(runners, monkeypatch):
+    from krishiv_bench import cli
+
+    for name in ("run_explain_diff", "compare_builds"):
+        monkeypatch.setattr(ed, name, lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["explain-diff", "--suite", "clickbench", "--queries", "q01", *runners])
+    assert refused.value.code == 2

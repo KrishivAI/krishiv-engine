@@ -77,8 +77,10 @@ jobs:
               continue
             fi
             echo "Last completed $wf run of $BRANCH: ${last:-none}" >> "$GITHUB_STEP_SUMMARY"
+            # Anything but success (a time-out, a cancel) is a run that did not validate the branch.
             case "$last" in
-              failure*) echo "::error::the last $wf run of $BRANCH failed: ${last#* }"; failed=1 ;;
+              "" | success*) ;;
+              *) echo "::error::the last $wf run of $BRANCH did not succeed: $last"; failed=1 ;;
             esac
           done
           for wf in ci.yml dev-branch-daily.yml dbt-suite.yml iceberg-interop.yml prefect-blocks.yml; do

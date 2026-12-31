@@ -8,7 +8,8 @@ on:
   # other change still shows up on the next main run and is fixed forward.
   # A pull request runs them only when it carries the label `perf` or its branch starts with
   # `p3/perf` or `fix/perf` (a draft never does); adding the label starts the run (`labeled`).
-  # A pull request into a `dev/*` branch runs them without the label: no push there measures a regression later.
+  # A pull request into a `dev/*` branch runs them without the label, and every push to such a branch runs them all:
+  # CodSpeed compares a pull request with the measurement of its base branch.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
     paths:
@@ -33,7 +34,7 @@ on:
       - ".github/codspeed-shards.json"
       - ".github/scripts/codspeed-plan.py"
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
   workflow_dispatch:
 
 concurrency:

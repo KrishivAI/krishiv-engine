@@ -592,9 +592,12 @@ def main(argv=None) -> None:
             refresh_reference=a.refresh_reference,
             cold=a.cold,
         )
-    elif a.cmd == "explain-diff" and a.base_runner:
+    elif a.cmd == "explain-diff" and a.base_runner is not None:
         from .explain_diff import compare_builds
 
+        # An unset variable in a script must not select the other mode, which runs the queries and writes plans.
+        if not a.base_runner or a.runner == "":
+            ap.error("--base-runner and --runner take a binary path, not an empty value")
         if a.suite != "clickbench":
             ap.error("--base-runner needs --suite clickbench")
         compare_builds(
