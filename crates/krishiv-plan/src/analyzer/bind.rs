@@ -1533,7 +1533,7 @@ async fn load(
                 // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
                 // own text, never the provider's, and tell the user what to do: they stay as they
                 // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
-                // refused location. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
+                // refused location and a missing permission. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
                 // carry the provider's text and is hidden; the failure names only its class.
                 if matches!(
                     e.error_class(),
@@ -1542,6 +1542,7 @@ async fn load(
                         | krishiv_common::error::ErrorClass::KrishivCatalogTableUnsupported
                         | krishiv_common::error::ErrorClass::KrishivCatalogFailure
                         | krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused
+                        | krishiv_common::error::ErrorClass::KrishivInsufficientPermissions
                 ) {
                     return AnalysisError::new(e, origin);
                 }

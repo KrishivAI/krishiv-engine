@@ -76,11 +76,18 @@ pub(crate) enum LoadAnswer {
     },
 }
 
+/// The method of a [`RestClient::metric_view_call`].
 #[derive(Clone, Copy)]
-enum Verb {
+pub(super) enum Verb {
+    /// A read.
     Get,
+    /// A create or a replace.
     Put,
+    /// A drop.
     Delete,
+    /// A request with an effect of its own.
+    #[cfg(feature = "postgres-session")]
+    Post,
 }
 
 impl RestClient {
@@ -210,7 +217,7 @@ impl RestClient {
     }
 
     /// One request, and once more after a `401` when the token may have been replaced.
-    fn metric_view_call(
+    pub(super) fn metric_view_call(
         &self,
         caller: &RestCaller,
         verb: Verb,
@@ -226,6 +233,8 @@ impl RestClient {
                 Verb::Get => {}
                 Verb::Put => request.put = true,
                 Verb::Delete => request.delete = true,
+                #[cfg(feature = "postgres-session")]
+                Verb::Post => request.post = true,
             }
             request.json = body.map(<[u8]>::to_vec);
             request.headers.extend(self.act_as(caller)?);
@@ -247,7 +256,7 @@ impl RestClient {
     }
 
     /// Whether a `404` is the catalog's "there is no such view or source", by its code only.
-    fn is_not_found(&self, body: &[u8]) -> bool {
+    pub(super) fn is_not_found(&self, body: &[u8]) -> bool {
         self.detail(body, "code")
             .is_some_and(|v| v.as_str() == Some(NOT_FOUND))
     }
@@ -261,7 +270,7 @@ impl RestClient {
     }
 
     /// `key` of an error body, beside `error` or in it.
-    fn detail(&self, body: &[u8], key: &str) -> Option<Value> {
+    pub(super) fn detail(&self, body: &[u8], key: &str) -> Option<Value> {
         let body = types::parse_limited(body, self.config.limits.max_depth).ok()?;
         body.get("error")
             .and_then(|e| e.get(key))

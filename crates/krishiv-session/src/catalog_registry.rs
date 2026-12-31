@@ -47,7 +47,7 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
     CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
-    TableChange, TableIdent, TableInfo, TableMeta,
+    SparkProfile, TableChange, TableIdent, TableInfo, TableMeta,
 };
 
 pub use views::CallerViews;
@@ -196,6 +196,8 @@ pub struct ScanInputs {
     pub worker_slots: u64,
     /// What a table read with credentials of its own builds its stores from (vended).
     pub stores: ScopedStores,
+    /// The Spark version the session follows.
+    pub profile: SparkProfile,
 }
 
 /// What a table read with credentials of its own (vended) builds its stores from: the query's
@@ -296,7 +298,15 @@ impl ScanInputs {
             config,
             worker_slots,
             stores,
+            profile: SparkProfile::default(),
         }
+    }
+
+    /// These inputs for a session that follows `profile`.
+    #[must_use]
+    pub fn with_profile(mut self, profile: SparkProfile) -> Self {
+        self.profile = profile;
+        self
     }
 }
 

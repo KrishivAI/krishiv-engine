@@ -22,6 +22,7 @@ use crate::batch::{BatchError, Batches, ReadAs};
 use crate::clock::Clock;
 use crate::connect::{ConnectError, Target, cancel, cause, connect};
 use crate::copy::{CopyError, CopyRows};
+use crate::dial::DialError;
 use crate::limits::Memory;
 use crate::options::Options;
 use crate::sql::Statement;
@@ -62,6 +63,69 @@ pub enum ReadError {
     /// A row does not fit its columns.
     #[error(transparent)]
     Batch(#[from] BatchError),
+}
+
+impl ReadError {
+    /// What went wrong as one fixed word, for a caller that shows neither the server's address nor
+    /// its text.
+    #[must_use]
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Session(error) => session_reason(error),
+            _ => "server_error",
+        }
+    }
+
+    /// The SQLSTATE the server gave, when it gave a well-formed one.
+    #[must_use]
+    pub fn sqlstate(&self) -> Option<&str> {
+        let Self::Session(ConnectError::Server(error)) = self else {
+            return None;
+        };
+        error.code().map(|state| state.code()).filter(|state| {
+            state.len() == 5
+                && state
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        })
+    }
+}
+
+fn session_reason(error: &ConnectError) -> &'static str {
+    match error {
+        ConnectError::Dial(DialError::Lookup(_)) => "dns_failed",
+        ConnectError::Dial(DialError::Refused) => "egress_refused",
+        ConnectError::Dial(DialError::Connect(error))
+            if error.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            "tcp_timeout"
+        }
+        ConnectError::Dial(DialError::Connect(_)) => "tcp_refused",
+        ConnectError::TimedOut(_) => "tcp_timeout",
+        ConnectError::Tls(error) if wrong_name(error) => "tls_name_mismatch",
+        ConnectError::NoTls | ConnectError::Setup(_) | ConnectError::Tls(_) => "tls_failed",
+        ConnectError::SignIn(_) => "auth_method_refused",
+        ConnectError::Limit(_) => "server_error",
+        ConnectError::Server(error) => match error.code().map(|state| state.code()) {
+            Some(state) if state.starts_with("28") => "auth_failed",
+            Some("3D000") => "database_missing",
+            Some("42501") => "permission_denied",
+            _ => "server_error",
+        },
+    }
+}
+
+/// Whether the certificate is good and made for another host.
+fn wrong_name(error: &std::io::Error) -> bool {
+    use rustls::CertificateError::{NotValidForName, NotValidForNameContext};
+    matches!(
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::InvalidCertificate(
+            NotValidForName | NotValidForNameContext { .. }
+        ))
+    )
 }
 
 impl From<tokio_postgres::Error> for ReadError {

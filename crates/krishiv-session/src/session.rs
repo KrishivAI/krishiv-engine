@@ -1216,7 +1216,8 @@ impl Session {
                 Arc::clone(&config),
                 scans.slots,
                 self.declared_stores(&config),
-            ),
+            )
+            .with_profile(self.state.profile),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(

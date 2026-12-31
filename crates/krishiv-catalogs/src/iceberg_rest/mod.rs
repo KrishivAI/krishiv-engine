@@ -29,6 +29,10 @@ mod tests;
 pub(crate) use crate::http::transport;
 pub mod types;
 
+#[cfg(feature = "postgres-session")]
+pub(crate) mod foreign;
+#[cfg(all(test, feature = "postgres-session"))]
+mod foreign_tests;
 #[cfg(feature = "session")]
 pub(crate) mod metric_views;
 #[cfg(all(test, feature = "session"))]

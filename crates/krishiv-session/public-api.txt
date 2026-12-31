@@ -1113,10 +1113,12 @@ pub fn krishiv_session::catalog_registry::LoadedDeclared::fmt(&self, &mut core::
 pub krishiv_session::catalog_registry::ScanInputs::config: alloc::sync::Arc<krishiv_common::config::Config>
 pub krishiv_session::catalog_registry::ScanInputs::io: krishiv_io::io::IoContext
 pub krishiv_session::catalog_registry::ScanInputs::paths: alloc::sync::Arc<dyn krishiv_exec::files::PathLocator>
+pub krishiv_session::catalog_registry::ScanInputs::profile: krishiv_functions::signature::SparkProfile
 pub krishiv_session::catalog_registry::ScanInputs::stores: krishiv_session::catalog_registry::ScopedStores
 pub krishiv_session::catalog_registry::ScanInputs::worker_slots: u64
 impl krishiv_session::catalog_registry::ScanInputs
 pub fn krishiv_session::catalog_registry::ScanInputs::new(krishiv_io::io::IoContext, alloc::sync::Arc<dyn krishiv_exec::files::PathLocator>, alloc::sync::Arc<krishiv_common::config::Config>, u64, krishiv_session::catalog_registry::ScopedStores) -> Self
+pub fn krishiv_session::catalog_registry::ScanInputs::with_profile(self, krishiv_functions::signature::SparkProfile) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::ScanInputs
 pub fn krishiv_session::catalog_registry::ScanInputs::clone(&self) -> krishiv_session::catalog_registry::ScanInputs
 impl core::fmt::Debug for krishiv_session::catalog_registry::ScanInputs

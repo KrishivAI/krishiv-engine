@@ -54,6 +54,14 @@ unity-session = [
 hive-session = ["session", "hive", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
 # Declared `glue` catalogs on the session's registry (design 0.4-hms-glue §2), as `hive-session`.
 glue-session = ["session", "glue", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
+# Declared `postgres` catalogs on the session's registry: the tables of a PostgreSQL database read in place, with
+# credentials the platform hands out for each session.
+postgres-session = [
+    "session",
+    "dep:getrandom",
+    "dep:krishiv-connectors-jdbc",
+    "dep:krishiv-kernels",
+]
 # The Unity Catalog read-only client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default; shares the crate's `http` client with
 # `iceberg-rest`, and either feature builds without the other.
@@ -107,11 +115,15 @@ krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", optional = true }
 # The `CatalogFactory` trait and the declarations it builds from (feature `session`).
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", default-features = false, features = ["postgres"], optional = true }
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0", optional = true }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0", optional = true }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0", optional = true }
 tracing.workspace = true
 arrow-schema = { workspace = true, optional = true }
+# The identifier of a request for credentials (feature `postgres-session`).
+getrandom = { workspace = true, optional = true }
 # The vended-credential source of a declared table (`krishiv-store`'s `CredentialSource`) and the
 # connector's async `RestCommitTransport` trait, implemented by a declared table's committer (feature `session`).
 async-trait = { workspace = true, optional = true }
