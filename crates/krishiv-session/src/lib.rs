@@ -168,6 +168,8 @@ pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
+#[cfg(test)]
+mod view_reads_tests;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
