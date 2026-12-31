@@ -20,20 +20,21 @@ const PLAIN: [&str; 8] = [
     "state_format_v2_plain_update",
 ];
 
-/// Cases of other parts: windows and append (parts C and D), and what the planner decides.
+/// Cases of other parts: session windows, an aggregate above another, and what the planner or the start of a query
+/// decides. `restart_tumbling_10s_to_20s` is replayed by its name.
 const NOT_HERE: [&str; 12] = [
     "expansion_",
     "multi_agg_",
-    "null_key_",
-    "null_time_",
+    "null_time_session_",
     "plain_append_refused",
     "restart_plain_count_to_count_distinct",
     "restart_session_",
-    "restart_tumbling_",
+    "restart_tumbling_add_",
+    "restart_tumbling_count_",
+    "restart_tumbling_to_",
     "session_",
-    "sliding_",
     "state_format_",
-    "tumbling_",
+    "tumbling_append_nowm_refused",
 ];
 
 /// Functions that are not this operator's: DISTINCT is refused by the planner, the forms are an expand, a filter
@@ -56,14 +57,14 @@ const FUNCTIONS_NOT_HERE: [&str; 15] = [
     "sum_distinct",
 ];
 
-fn goldens() -> Map<String, Value> {
+pub(super) fn goldens() -> Map<String, Value> {
     match serde_json::from_str(GOLDEN).expect("the goldens") {
         Value::Object(cases) => cases,
         _ => panic!("the goldens are an object"),
     }
 }
 
-fn list<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
+pub(super) fn list<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
     value[name].as_array().unwrap_or_else(|| panic!("{name}"))
 }
 
@@ -93,10 +94,11 @@ fn input(step: &Value) -> RecordBatch {
     rows(&found)
 }
 
-fn mode(case: &Value) -> StreamAggregateOutput {
+pub(super) fn mode(case: &Value) -> StreamAggregateOutput {
     match case["mode"].as_str() {
         Some("update") => Update,
         Some("complete") => Complete,
+        Some("append") => Append,
         other => panic!("mode {other:?}"),
     }
 }
@@ -191,7 +193,9 @@ fn every_golden_is_replayed_or_skipped_by_name() {
         assert!(
             name == "_meta"
                 || name == "restart_plain_update_to_complete"
+                || name == "restart_tumbling_10s_to_20s"
                 || PLAIN.contains(&name.as_str())
+                || windows::WINDOWED.iter().any(|case| case.0 == name)
                 || NOT_HERE.iter().any(|prefix| name.starts_with(prefix)),
             "{name}"
         );

@@ -149,6 +149,7 @@ pub(in crate::refresh) fn aggregate(
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     })
 }
 

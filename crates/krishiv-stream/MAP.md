@@ -33,7 +33,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
   task that owns the empty key's group, before any input too. `aggregate/tests.rs`: against a reference model, restores,
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
-  `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
+  `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; the cases of other operators are skipped by name.
+  With an event time among the keys (`StreamAggregateTime`: a timestamp, or a time window, whose time is its end) the
+  watermark closes groups (0.4 S4): a row at or before the late watermark is dropped and reported, a group at or before
+  the eviction watermark is removed. Append emits exactly the removed groups; update emits the touched ones and then
+  removes; complete neither drops nor removes. Such state has its own name (`wagg`, untimed `agg`) and the time in the
+  key before the other keys, so eviction reads and deletes a key range; one row per window, no panes.
+  `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
@@ -174,7 +180,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`of_trigger`, `kind`), `TriggeredKind`, `ContinuousParity`, `spark_time` (Spark `timeConf` text;
   a negative value is `None` there, but `check_at_start` accepts one as Spark does).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters, generators (`explode`, time windows; no Python UDTF) and at most one
-  streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
+  streaming aggregate (update and complete mode, and append with a watermark on a grouping key, else refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
   `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
@@ -182,7 +188,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
-  code. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
+  code. The size of a tumbling window counts for nothing, as Spark restarts with another one; a sliding window's sizes count. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests

@@ -15,7 +15,8 @@ use krishiv_exec::physical::{
     AggregatePlan, PhysNode, ProjectItemPlan, StreamDedupKind, StreamDedupPlan,
 };
 use krishiv_plan::{
-    AttrId, DefinitionHasher, Expr, ExprNode, GeneratorKind, ResolvedExpr, generator_arg,
+    AttrId, DefinitionHasher, Expr, ExprNode, FunctionId, GeneratorKind, Literal, ResolvedExpr,
+    generator_arg,
 };
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
@@ -272,8 +273,39 @@ fn generated_columns(kind: GeneratorKind, arg: &Expr) -> Option<usize> {
     }
 }
 
+/// The time column of `e` when it makes the tumbling windows of one.
+fn tumbling_time(mut e: &Expr) -> Option<&Expr> {
+    while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &e.node {
+        e = expr;
+    }
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return None;
+    };
+    let [time, window, slide, _start] = f.args.as_slice() else {
+        return None;
+    };
+    // The engine's own function, not a user's of the same name.
+    let windows = matches!(&f.id, FunctionId::Registry { name, .. } if name == "__time_windows");
+    match (&window.node, &slide.node) {
+        (ExprNode::Literal(Literal::Long(window)), ExprNode::Literal(Literal::Long(slide)))
+            if windows && window == slide =>
+        {
+            Some(time)
+        }
+        _ => None,
+    }
+}
+
 /// The hash of `e` over `columns`.
+///
+/// Tumbling windows count by their time column alone: Spark starts a query whose window has another size on its old
+/// state (golden `restart_tumbling_10s_to_20s`), since a stored window holds its own start and end. It refuses the
+/// change to sliding windows, whose hash holds the durations.
 fn expr_hash(e: &Expr, columns: &HashMap<AttrId, u128>) -> Result<u128, KrishivError> {
+    if let Some(time) = tumbling_time(e) {
+        let time = expr_hash(time, columns)?;
+        return Ok(DefinitionHasher::new("tumbling-windows").hash(time).finish());
+    }
     DefinitionHasher::expr(e, columns)
         .ok_or_else(|| internal("an expression over a column its input lacks"))
 }

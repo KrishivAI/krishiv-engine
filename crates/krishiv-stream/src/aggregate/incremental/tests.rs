@@ -655,6 +655,7 @@ fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> Stream
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     }
 }
 

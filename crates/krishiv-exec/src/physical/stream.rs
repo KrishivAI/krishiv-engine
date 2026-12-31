@@ -134,6 +134,20 @@ pub struct StreamAggregatePlan {
     pub operator_id: OperatorId,
     /// Keys and aggregates, as the batch aggregate has them.
     pub aggregate: AggregatePlan,
+    /// The event time among the grouping keys, if the input has a watermark on one of them: the watermark closes the
+    /// groups. Always absent in an incremental refresh.
+    pub time: Option<StreamDedupTime>,
+}
+
+impl StreamAggregatePlan {
+    /// Why the plan is no aggregate an operator can run, if it is not: its event time is no grouping key. The plan
+    /// codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        self.time
+            .is_some_and(|time| !self.aggregate.group_by.contains(&time.column))
+            .then_some("a stream aggregate whose event time is no grouping key")
+    }
 }
 
 /// Weight counts per distinct row, emitting on zero crossings (`SELECT DISTINCT`, `UNION`, DISTINCT aggregate
@@ -303,7 +317,7 @@ pub struct StreamDedupKey {
     pub data_type: DataType,
 }
 
-/// The event time of a stream deduplication's input.
+/// The event time of the input of a stream deduplication or a stream aggregate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamDedupTime {
     /// The input column.
@@ -607,7 +621,7 @@ plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
 plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
-plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
+plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate, time });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(
     enum StreamJoinType {

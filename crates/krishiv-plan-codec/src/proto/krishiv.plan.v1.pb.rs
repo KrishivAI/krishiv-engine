@@ -617,6 +617,10 @@ pub struct StreamAggregateNode {
     pub operator_id: u32,
     #[prost(message, optional, tag = "2")]
     pub aggregate: ::core::option::Option<AggregateNode>,
+    /// feature: stream_aggregate_time_v1
+    /// The event time among the grouping keys (0.4 S4). Absent: no watermark closes a group.
+    #[prost(message, optional, tag = "3")]
+    pub time: ::core::option::Option<StreamDedupTime>,
 }
 /// feature: ivm_v1
 /// Weight counts per distinct row, emitting on zero crossings.

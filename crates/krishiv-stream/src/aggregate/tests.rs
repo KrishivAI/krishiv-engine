@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The plain `GROUP BY` operator over epochs, barriers, restores and a full pool.
+//! The `GROUP BY` operator over epochs, barriers, restores and a full pool.
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Float64Type, Int32Type, Int64Type};
+use arrow_array::types::{Float64Type, Int32Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{Array, Int32Array, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::StreamExt as _;
@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use super::*;
 
 mod goldens;
+mod windows;
 
 /// A row: its key and value.
 type Row<'a> = (Option<&'a str>, Option<i32>);
@@ -61,6 +62,7 @@ fn spec_of(
             udafs: None,
         },
         key_types,
+        time: None,
         output,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         restore: Vec::new(),
@@ -116,6 +118,14 @@ fn cell(column: &dyn Array, row: usize) -> Value {
             value => json!(value),
         },
         ArrowType::Boolean => json!(column.as_boolean().value(row)),
+        ArrowType::Timestamp(..) => {
+            json!(column.as_primitive::<TimestampMicrosecondType>().value(row))
+        }
+        ArrowType::Struct(fields) => {
+            let columns = column.as_struct().columns();
+            let cells = (fields.iter().zip(columns)).map(|(f, c)| (f.name().clone(), cell(c, row)));
+            Value::Object(cells.collect())
+        }
         ArrowType::List(_) => {
             let list = column.as_list::<i32>().value(row);
             (0..list.len()).map(|i| cell(&list, i)).collect()
@@ -206,13 +216,18 @@ impl Run {
     }
 
     async fn begin(&mut self) {
+        self.begin_at(i64::MIN, i64::MIN).await;
+    }
+
+    /// Starts an epoch with the watermarks for late events and for eviction, in microseconds.
+    async fn begin_at(&mut self, late_us: i64, eviction_us: i64) {
         self.epoch += 1;
         let epoch = EpochContext {
             epoch: EpochId(self.epoch),
             batch_timestamp_us: 0,
             watermark: WatermarkView {
-                for_late_events_us: i64::MIN,
-                for_eviction_us: i64::MIN,
+                for_late_events_us: late_us,
+                for_eviction_us: eviction_us,
             },
         };
         self.emit(EmitTrigger::EpochStart(Arc::new(epoch)))
@@ -275,7 +290,8 @@ impl Run {
         json_rows(&self.barrier(kind).await.batches)
     }
 
-    /// The groups in the state: committed or waiting for the next checkpoint.
+    /// The groups in the state: committed or waiting for the next checkpoint, without the evicted ones, which only a
+    /// checkpoint deletes from the committed state.
     async fn entries(&mut self) -> usize {
         let task = self.task();
         let mut keys: BTreeSet<Bytes> = task.overlay.keys().cloned().collect();
@@ -290,11 +306,12 @@ impl Run {
                 keys.insert(entry.expect("an entry").0);
             }
         }
+        keys.retain(|key| !task.is_evicted(key));
         keys.len()
     }
 }
 
-use StreamAggregateOutput::{Complete, Update};
+use StreamAggregateOutput::{Append, Complete, Update};
 
 #[tokio::test]
 async fn update_emits_the_touched_groups_and_complete_all_of_them() {

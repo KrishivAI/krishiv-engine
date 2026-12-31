@@ -284,6 +284,67 @@ fn the_stored_values_over_a_generator_never_change() {
     );
 }
 
+/// The windows of column 0 in microseconds, as the analyzer calls them, by the function `id`.
+fn windows(id: FunctionId, size: i64, slide: i64, start: i64) -> Arc<Expr> {
+    let mut args = vec![Arc::new(column(0))];
+    args.extend(
+        [size, slide, start].map(|us| Arc::new(Expr::new(ExprNode::Literal(Literal::Long(us))))),
+    );
+    Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id,
+            kind: FunctionKind::Scalar,
+            args,
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: longs(),
+            nullable: false,
+            deterministic: true,
+        },
+    ))))
+}
+
+/// Spark goes on from the state of tumbling windows of another size and refuses the change to sliding ones (goldens
+/// `restart_tumbling_10s_to_20s`, `restart_tumbling_to_sliding`). It has no golden for another sliding size: refused.
+#[test]
+fn tumbling_windows_of_another_size_keep_the_hashes() {
+    let rows = source(&["t", "v"], true);
+    let name = || "__time_windows".to_owned();
+    let own = || FunctionId::Registry {
+        name: name(),
+        id: 0,
+    };
+    let count = |id: FunctionId, (size, slide, start)| {
+        let mut node = generate(GeneratorKind::Explode, false, &[0, 1], 0, longs());
+        if let PhysNode::Generate { arg, .. } = &mut node {
+            *arg = windows(id, size, slide, start);
+        }
+        // The window is the last column.
+        let above = rows.above(&node).unwrap();
+        let by_window = by(vec![2], vec![call(AggregateFunction::Sum, 1)]);
+        let hashes = above.aggregate(&by_window).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    let of = |spans| count(own(), spans);
+    let tumbling = of((10, 10, 0));
+    assert_eq!(of((20, 20, 0)), tumbling, "another size");
+    assert_eq!(of((20, 20, 5)), tumbling, "another start");
+    let sliding = of((10, 5, 0));
+    assert_ne!(sliding.0, tumbling.0, "sliding");
+    assert_ne!(of((20, 5, 0)).0, sliding.0, "another sliding size");
+
+    let user = |size| {
+        let id = FunctionId::Udf {
+            name: name(),
+            version: 1,
+        };
+        count(id, (size, size, 0))
+    };
+    assert_ne!(user(10).0, tumbling.0, "a user's function");
+    assert_ne!(user(10).0, user(20).0, "whose arguments all count");
+}
+
 /// A deduplication of columns 0.. by `keys`, `time` its event time column.
 fn dedup(
     keys: &[(usize, Option<usize>)],

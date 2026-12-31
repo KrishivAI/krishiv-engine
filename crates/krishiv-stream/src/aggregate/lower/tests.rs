@@ -3,7 +3,9 @@
 
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_exec::aggregate::AggregateExpr;
-use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode};
+use krishiv_exec::physical::{
+    AggregatePlan, OperatorId, PhysNode, RangeNode, StreamDedupTime,
+};
 use krishiv_state::MemoryBackend;
 
 use super::*;
@@ -28,6 +30,7 @@ fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> Stream
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     }
 }
 
@@ -67,4 +70,18 @@ fn a_plan_the_planner_must_not_make_is_refused() {
     assert!(lower(&plan(vec![1], true, AggregateOutput::Final)).is_err());
     assert!(lower(&plan(vec![1], false, AggregateOutput::Partial)).is_err());
     assert!(lower(&plan(vec![2], false, AggregateOutput::Final)).is_err());
+}
+
+/// The plan names the event time by its input column, the operator by its place among the keys.
+#[test]
+fn the_event_time_is_found_among_the_grouping_keys() {
+    let timed = |column, window| StreamAggregatePlan {
+        time: Some(StreamDedupTime { column, window }),
+        ..plan(vec![1, 0], false, AggregateOutput::Final)
+    };
+    for (column, window, key) in [(1, false, 0), (0, true, 1)] {
+        let spec = lower(&timed(column, window)).expect("a spec");
+        assert_eq!(spec.time, Some(StreamAggregateTime { key, window }));
+    }
+    assert!(lower(&timed(2, false)).is_err(), "no grouping key");
 }
