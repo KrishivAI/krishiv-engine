@@ -1163,6 +1163,15 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         thread_safe: *thread_safe,
                         arg_names: arg_names.clone(),
                     },
+                    FunctionId::WasmUdf {
+                        name,
+                        version,
+                        digest,
+                    } => FunctionId::WasmUdf {
+                        name: name.clone(),
+                        version: version.wrapping_add(1),
+                        digest: *digest,
+                    },
                 };
                 site!(w, *id = other);
                 // The same arguments under another name are another call.

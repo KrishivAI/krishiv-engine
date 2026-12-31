@@ -92,6 +92,8 @@ mod array_scan_functions;
 mod array_set_functions;
 #[path = "array_shape_functions.rs"]
 mod array_shape_functions;
+#[path = "array_struct_field.rs"]
+mod array_struct_field;
 #[path = "asof_join.rs"]
 mod asof_join;
 #[path = "auto_traits.rs"]
@@ -380,6 +382,8 @@ mod lateral_view_generators;
 mod legacy_interval_literal;
 #[path = "list_compare.rs"]
 mod list_compare;
+#[path = "literal_alter_goldens.rs"]
+mod literal_alter_goldens;
 #[path = "local_path_names.rs"]
 mod local_path_names;
 #[path = "location_swap.rs"]
@@ -453,6 +457,8 @@ mod nearest_by_join;
 mod nested_cast_zone;
 #[path = "nested_nullability_union.rs"]
 mod nested_nullability_union;
+#[path = "nested_parity.rs"]
+mod nested_parity;
 #[path = "nested_string_carriers.rs"]
 mod nested_string_carriers;
 #[path = "nested_types.rs"]
@@ -529,6 +535,8 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "qa3_23.rs"]
+mod qa3_23;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
 #[path = "query_history.rs"]
@@ -852,6 +860,8 @@ mod views_alter;
 mod views_schema_binding;
 #[path = "warehouse_restart.rs"]
 mod warehouse_restart;
+#[path = "wasm_functions_off.rs"]
+mod wasm_functions_off;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]

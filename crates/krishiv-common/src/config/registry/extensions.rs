@@ -83,3 +83,14 @@ pub static EXTENSIONS_MAX_PACKAGE_BYTES: ConfigEntry = ConfigEntry {
     spark_alias: None,
     group: ConfigGroup::Sandbox,
 };
+
+/// The entries of this file.
+/// Not used outside the registry.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &EXTENSIONS_ALLOWED,
+    &EXTENSIONS_BLOCKED,
+    &EXTENSIONS_DIRECTORY,
+    &EXTENSIONS_TRUST_ROOT,
+    &EXTENSIONS_ALLOW_UNSIGNED,
+    &EXTENSIONS_MAX_PACKAGE_BYTES,
+];

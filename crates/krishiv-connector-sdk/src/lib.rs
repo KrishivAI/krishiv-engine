@@ -16,6 +16,7 @@ mod context;
 mod error;
 mod eval;
 mod filter;
+mod lookup;
 mod manifest;
 mod options;
 mod scan;
@@ -34,6 +35,7 @@ pub use connector::{Connector, ConnectorVersion, OpenMode, OpenRequest, Table};
 pub use context::{ContextHost, Lease, PlanContext, ReadContext, WriteContext};
 pub use error::{ConnectorError, ConnectorErrorKind};
 pub use filter::{CompareOp, Filter, FilterSupport, Literal, PushdownResult};
+pub use lookup::{LookupAnswer, LookupSource};
 pub use manifest::{
     AuthMethod, ConnectorProfile, ConnectorStatus, MANIFEST_VERSION, Manifest, NetworkPath,
 };

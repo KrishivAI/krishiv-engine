@@ -139,6 +139,23 @@ impl KeyVariants {
         self.reps.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))
     }
 
+    /// Takes a stored entry of the multiset, so a wrapper that loads only the keys a Δ touches can check and
+    /// integrate it. Every entry of a touched key must be loaded before [`Self::prepare`].
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.rows.load(state_key, weight);
+    }
+
+    /// Takes the stored representative of `norm_key`.
+    pub fn load_rep(&mut self, norm_key: Vec<u8>, rep: Vec<u8>) {
+        self.reps.insert(norm_key, rep);
+    }
+
+    /// The weight of a state key, `norm(key)` ‖ `RowValue(key)`; `0` when there is no entry.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.rows.weight(state_key)
+    }
+
     /// The representative of `norm_key`, if the key has a row.
     #[must_use]
     pub fn rep(&self, norm_key: &[u8]) -> Option<&[u8]> {

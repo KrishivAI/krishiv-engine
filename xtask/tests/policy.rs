@@ -562,7 +562,9 @@ fn ci_policy_wiring() {
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
         "    needs: changes\n",
-        "        run: cargo \"+$NIGHTLY\" fuzz build --target x86_64-unknown-linux-gnu\n",
+        "        run: cargo \"+$NIGHTLY\" fuzz build $PROFILE_FLAG --target x86_64-unknown-linux-gnu\n",
+        // A pull request's build is cold, so it skips optimisation; other runs build optimised with debug assertions.
+        "          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '' }}\n",
     ] {
         // Whole lines: a deeper-indented step-level `if:` or `run:` must not match.
         assert!(
@@ -2004,10 +2006,12 @@ fn release_publishing_is_manual_and_gated() {
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
     // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
-    // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
-    // because krishiv-session depends on them (#1630, V5), and so is krishiv-ext-package.
-    // krishiv-connectors-kafka is listed because the krishiv crate depends on it (owner 2026-12-30).
-    assert_eq!(listed.len(), 38, "the release publishes 38 crates");
+    // which depends on krishiv-state. krishiv-metadata is listed because krishiv-cli depends on it
+    // (release 0.4, `raft-log-one`). krishiv-connectors-jdbc and krishiv-format-vortex are listed
+    // because krishiv-session depends on them (#1630, V5), and so is krishiv-ext-package. krishiv-connectors-kafka is listed because the
+    // krishiv crate depends on it (owner 2026-12-30). krishiv-ext-wasm, krishiv-ext-js and the guest
+    // library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner 2026-12-29).
+    assert_eq!(listed.len(), 42, "the release publishes 42 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
