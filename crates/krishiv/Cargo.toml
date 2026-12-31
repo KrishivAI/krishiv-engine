@@ -52,6 +52,10 @@ hive-kerberos = ["hive", "krishiv-catalogs/kerberos"]
 # Declared `glue` catalogs (AWS Glue) on the session builder: `krishiv::catalogs` (GlueFactory).
 glue = ["dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
 delta = ["krishiv-session/delta"]
+# `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM`; not in `full`, because it links wasmtime (ADR 0066).
+extensions-wasm = ["krishiv-session/extensions-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
+extensions-js = ["krishiv-session/extensions-js"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
 streaming = ["krishiv-session/streaming"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.
