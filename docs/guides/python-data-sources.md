@@ -122,6 +122,8 @@ given. `write` must return a `WriterCommitMessage` (or a subclass); anything els
 - `partitions()` runs once per `load`, at the first action, as in Spark. Later actions read the same list, so a source
   that lists files sees new ones after a new `load`. An action with pushed filters calls `partitions()` again; Spark
   does too, except when `collect()` is repeated on the same DataFrame.
+  Over Spark Connect the server keeps the five sources that a session used last between actions; an action on an
+  older DataFrame calls `partitions()` again.
 - Unused columns are not pruned: `read` gives every column of the schema, as in Spark.
 - One `DataSource` object is created per `load` and reused by every action on that DataFrame.
   - In Spark, the object is pickled once `load` has its schema and that copy is unpickled for every planning, so state

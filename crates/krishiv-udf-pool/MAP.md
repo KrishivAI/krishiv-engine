@@ -85,9 +85,11 @@ Paths are relative to this crate.
   waits for rows that another call of the session has to make. The worker asks for them with `want` (`Worker::source_write`).
   Python side: `python/krishiv/_udf/stream_sink.py`; tests in `tests/sources.rs`
 - `src/stream_sink.rs` (feature `streaming`) `PythonStreamSink`, the same as `krishiv-stream`'s `StreamSink`, at least once per
-  batch: each task's commit message is its `PreparedTxn` payload (versioned), so the epoch's manifest holds them and a
-  restarted query commits with a new writer; a commit that fails comes again under its batch id. A declined epoch is
-  dropped by the next commit. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
+  batch: each task's commit message is its `PreparedTxn` payload (versioned), so a manifest that holds them lets a
+  restarted query commit with a new writer; an epoch this run wrote that is missing from a commit's transactions is
+  committed from the messages in memory; a commit that fails comes again under its batch id. A task without an
+  input partition and without rows writes nothing and has no message; an epoch no task wrote is not committed. An
+  aborted (declined) epoch is forgotten. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
   "Writing job failed.". No session starts such a query yet
 - `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
   worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool

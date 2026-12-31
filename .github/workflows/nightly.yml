@@ -1387,7 +1387,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     uses: $/.github/workflows/math-exact.yml
 
-  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  # Pull requests run these only when their own build files change (main-push.yml runs them by hand).
   binaries:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1405,7 +1405,7 @@ jobs:
     with:
       unpublished: true
 
-  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them by hand).
   js-packages:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
