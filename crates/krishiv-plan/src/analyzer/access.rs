@@ -193,6 +193,20 @@ pub async fn authorize_read(
     }
 }
 
+/// Whether [`authorize_read`] would let `securable` be read, a row filter or column mask on a table's `Select`
+/// included, asked without telling the policy of a refusal.
+pub(super) async fn may_read(
+    policy: &dyn AccessPolicy,
+    principal: &Principal,
+    securable: &Securable,
+    asked: Privilege,
+) -> bool {
+    let guards = asked == Privilege::Select && matches!(securable, Securable::Table(_));
+    decide_with_policy(policy, principal, securable, asked)
+        .await
+        .is_ok_and(|policy| guards || policy.is_none())
+}
+
 /// The decision of [`decide_quietly`], with a `Select`'s row filter and column masks returned.
 async fn decide_with_policy(
     policy: &dyn AccessPolicy,

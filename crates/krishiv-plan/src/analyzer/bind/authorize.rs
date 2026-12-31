@@ -59,11 +59,12 @@ pub(super) async fn authorize(
     .await
 }
 
-/// Whether [`authorize`] would let `securable` be read, asked without telling the policy of a refusal.
+/// Whether [`authorize`] would let `securable` be read, under a row filter or column mask too, asked without telling
+/// the policy of a refusal.
 pub(super) async fn reads(ctx: &AnalysisContext, b: &Bindings, securable: &Securable) -> bool {
     let asked = asked_privilege(ctx, securable, ctx.mode.read_privilege());
     b.under_definer
-        || crate::analyzer::access::allowed(&*ctx.policy, &ctx.principal, securable, asked).await
+        || crate::analyzer::access::may_read(&*ctx.policy, &ctx.principal, securable, asked).await
 }
 
 /// [`reads`] of the table `ident`, as written and folded.
@@ -71,6 +72,26 @@ pub(super) async fn reads_table(ctx: &AnalysisContext, b: &Bindings, ident: &Tab
     let folded = fold(ident, ctx.conf.case_sensitive);
     reads(ctx, b, &Securable::Table(securable_ident(ident))).await
         && reads(ctx, b, &Securable::Table(securable_ident(&folded))).await
+}
+
+/// Refuses the read of `securable` unless the policy answered the same row filter and column masks for it and for each
+/// of `spellings`, the other names it was asked under (E14).
+pub(super) fn same_guard(
+    ctx: &AnalysisContext,
+    b: &Bindings,
+    spellings: &[usize],
+    securable: usize,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    let guarded = b.policies.get(&securable);
+    if spellings.iter().all(|i| b.policies.get(i) == guarded) {
+        return Ok(());
+    }
+    let (refused, privilege) = &b.securables[securable];
+    Err(AnalysisError::new(
+        crate::analyzer::access::insufficient_permissions(&ctx.principal, refused, *privilege),
+        origin,
+    ))
 }
 
 /// `USAGE` on each secret scope in `scopes` (E12).

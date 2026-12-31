@@ -34,7 +34,7 @@ use crate::{
 };
 pub(super) use authorize::securable_ident;
 use authorize::{
-    asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
+    asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table, same_guard,
 };
 
 /// A table name as written in the plan, resolved.
@@ -1538,10 +1538,13 @@ async fn load(
                 _ => super::told_of(&*catalog, bases, form(parts, cs, temporary_only)).await,
             };
             for base in bases {
-                for base in [securable_ident(&base), securable_ident(&fold(&base, cs))] {
-                    let base = Securable::Table(base);
-                    spellings.push(authorize(ctx, b, &mut checked, base, origin).await?);
-                }
+                let written = Securable::Table(securable_ident(&base));
+                let written = authorize(ctx, b, &mut checked, written, origin).await?;
+                let folded = Securable::Table(securable_ident(&fold(&base, cs)));
+                spellings.push(authorize(ctx, b, &mut checked, folded, origin).await?);
+                // Asked here too, so a version that is missing is refused as one that is found.
+                same_guard(ctx, b, &spellings, written, origin)?;
+                spellings.push(written);
             }
             meta = loaded.map_err(failed)?;
             // The catalog answers a pin without knowing which selector chose it.
@@ -1589,14 +1592,7 @@ async fn load(
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
-        let guarded = b.policies.get(&securable);
-        if spellings.iter().any(|i| b.policies.get(i) != guarded) {
-            let (refused, privilege) = &b.securables[securable];
-            return Err(AnalysisError::new(
-                super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
-                origin,
-            ));
-        }
+        same_guard(ctx, b, &spellings, securable, origin)?;
         // Told only to who may read the table, as the clause of a table that is missing is not told.
         if selected == Selected::Unevaluated {
             return Err(no_time_travel(meta.ident.to_string(), origin));
