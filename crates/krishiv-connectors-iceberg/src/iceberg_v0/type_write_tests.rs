@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::append::{prepare_attempt, write_new_manifests};
 use super::append_tests::{MAX, commit, ids, now};
 use super::data_file::{WrittenDataFile, data_file};
-use super::provider_tests::{Env, env, json_row, provider_session, render, session};
+use super::provider_tests::{Env, Session, env, json_row, provider_session, render, session};
 use super::table::IcebergTable;
 use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use super::write_tests::{local, parquet_files, write_all, writer};
@@ -167,7 +167,7 @@ fn source(case: &Value, m: &TableMetadata) -> Vec<RecordBatch> {
 
 /// `t` and what is in it as parquet-java prints them, without `required` and `optional`: Spark takes those from the
 /// query's nullability.
-fn parquet_text(t: &ParquetType, depth: usize, out: &mut Vec<String>) {
+pub(super) fn parquet_text(t: &ParquetType, depth: usize, out: &mut Vec<String>) {
     let info = t.get_basic_info();
     let repeated = info.has_repetition() && info.repetition() == Repetition::REPEATED;
     let mut line = "  ".repeat(depth);
@@ -185,11 +185,18 @@ fn parquet_text(t: &ParquetType, depth: usize, out: &mut Vec<String>) {
             Physical::FIXED_LEN_BYTE_ARRAY => {
                 line.push_str(&format!("fixed_len_byte_array({type_length})"));
             }
+            Physical::INT32 => line.push_str("int32"),
+            Physical::INT64 => line.push_str("int64"),
             other => panic!("{other}"),
         },
     }
     line.push_str(&format!(" {}", info.name()));
-    if let Some(l) = info.logical_type_ref() {
+    if let Some(l @ (LogicalType::Geometry(_) | LogicalType::Geography(_))) =
+        info.logical_type_ref()
+    {
+        // Our own text, CRS and edges included: compared between two files only.
+        line.push_str(&format!(" ({l:?})"));
+    } else if let Some(l) = info.logical_type_ref() {
         line.push_str(match l {
             LogicalType::Uuid => " (UUID)",
             LogicalType::String => " (STRING)",
@@ -213,7 +220,7 @@ fn parquet_text(t: &ParquetType, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -269,13 +276,13 @@ fn description(directory: &str, parquet: &[String], metrics: &Value) -> String {
     out
 }
 
-/// The rows of the table after a commit of `files`, read through SQL.
-fn read_back(
+/// The table after a commit of `files`, as `t`.
+pub(super) fn committed(
     env: &Env,
     m: &TableMetadata,
     location: &str,
     files: &[WrittenDataFile],
-) -> Vec<String> {
+) -> Session {
     let schema = m.current_schema();
     let entries = files
         .iter()
@@ -295,8 +302,17 @@ fn read_back(
         .rt
         .block_on(IcebergTable::load(&env.reg, &location, "db", "t"))
         .unwrap();
-    let provider = env.provider(&table, &VersionSpec::Current).unwrap();
-    let rows = provider_session(provider)
+    provider_session(env.provider(&table, &VersionSpec::Current).unwrap())
+}
+
+/// The rows of the table after a commit of `files`, read through SQL.
+fn read_back(
+    env: &Env,
+    m: &TableMetadata,
+    location: &str,
+    files: &[WrittenDataFile],
+) -> Vec<String> {
+    let rows = committed(env, m, location, files)
         .run("SELECT to_json(struct(*)) FROM t")
         .unwrap();
     let mut rows: Vec<String> = render(&rows)

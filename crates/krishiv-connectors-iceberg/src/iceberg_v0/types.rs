@@ -12,10 +12,92 @@
 use super::defaults;
 use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_types::{ArrayType, DataType, DecimalType, MapType, Metadata, StructField, StructType};
+use krishiv_types::geo::srid_of_crs;
+use krishiv_types::{
+    ArrayType, DataType, DecimalType, MapType, Metadata, Srid, StructField, StructType,
+};
 
 fn unsupported(message: String) -> KrishivError {
     KrishivUnsupportedFeature { feature: message }.into()
+}
+
+/// The format v3 primitive types that iceberg-rust 0.11.0 has no variants for. Krishiv builds
+/// with a fork that has them, but code built from crates.io does not (a `[patch]` stops at the
+/// workspace), so nothing here names those variants: the types are read from their text
+/// ([`later_type`]) and made from it ([`parsed_type`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaterType {
+    /// `unknown`: every value is null.
+    Unknown,
+    /// `geometry(crs)`.
+    Geometry {
+        /// The coordinate reference system's name.
+        crs: String,
+    },
+    /// `geography(crs, edges)`.
+    Geography {
+        /// The coordinate reference system's name.
+        crs: String,
+        /// The edge interpolation algorithm.
+        edges: String,
+    },
+}
+
+/// The [`LaterType`] that `text`, a primitive type's `Display`, names.
+pub(crate) fn later_type(text: &str) -> Option<LaterType> {
+    if text == "unknown" {
+        return Some(LaterType::Unknown);
+    }
+    let of = |name: &str| text.strip_prefix(name)?.strip_suffix(')');
+    if let Some(crs) = of("geometry(") {
+        return Some(LaterType::Geometry {
+            crs: crs.to_owned(),
+        });
+    }
+    // The algorithm comes last and holds no comma; a CRS name may.
+    let (crs, edges) = of("geography(")?.rsplit_once(", ")?;
+    Some(LaterType::Geography {
+        crs: crs.to_owned(),
+        edges: edges.to_owned(),
+    })
+}
+
+/// The Iceberg primitive type that `text`, its form in a table's metadata, names.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` when the iceberg-rust of this build does not know the type.
+fn parsed_type(text: String) -> Result<PrimitiveType, KrishivError> {
+    serde_json::from_value(serde_json::Value::String(text.clone()))
+        .map_err(|e| unsupported(format!("the Iceberg type {text}: {e}")))
+}
+
+/// Iceberg's type for Spark's `void`, geometry and geography (its `SparkTypeToType`), `None` for
+/// any other type.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` with Java's text for a type of mixed SRIDs (`GEOMETRY(ANY)`),
+/// and as [`parsed_type`].
+pub(crate) fn later_primitive(t: &DataType) -> Result<Option<PrimitiveType>, KrishivError> {
+    let (srid, geography) = match t {
+        DataType::Null => return parsed_type("unknown".to_owned()).map(Some),
+        DataType::Geometry { srid } => (*srid, false),
+        DataType::Geography { srid } => (*srid, true),
+        _ => return Ok(None),
+    };
+    let name = if geography { "geography" } else { "geometry" };
+    let Srid::Fixed(srid) = srid else {
+        return Err(unsupported(format!(
+            "Cannot convert Spark {name} with mixed SRID to Iceberg"
+        )));
+    };
+    let crs = Srid::crs(srid, geography)
+        .ok_or_else(|| unsupported(format!("a {name} of SRID {srid} in an Iceberg table")))?;
+    parsed_type(if geography {
+        format!("geography({crs}, spherical)")
+    } else {
+        format!("geometry({crs})")
+    })
+    .map(Some)
 }
 
 /// The Spark type of `t`.
@@ -24,7 +106,8 @@ fn unsupported(message: String) -> KrishivError {
 /// `KRISHIV_UNSUPPORTED_FEATURE` for the types Spark's Iceberg integration refuses,
 /// with its message: `time` ("Spark does not support time fields") and the
 /// nanosecond timestamps ("Cannot convert unsupported type to Spark: ..."); a
-/// decimal Spark cannot represent fails with Spark's decimal class.
+/// decimal Spark cannot represent fails with Spark's decimal class, and a geometry or
+/// geography of a CRS Spark does not know with `ST_INVALID_CRS_VALUE`.
 pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
     Ok(match t {
         Type::Primitive(p) => match p {
@@ -49,6 +132,29 @@ pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
             }
             PrimitiveType::String | PrimitiveType::Uuid => DataType::String,
             PrimitiveType::Fixed(_) | PrimitiveType::Binary => DataType::Binary,
+            // `unknown`, `geometry` and `geography`: read by their text, as iceberg-rust
+            // 0.11.0 from crates.io has no variants for them (`later_type`).
+            other => match later_type(&other.to_string()) {
+                Some(LaterType::Unknown) => DataType::Null,
+                Some(LaterType::Geometry { crs }) => DataType::Geometry {
+                    srid: Srid::Fixed(srid_of_crs(Some(&crs), false)?),
+                },
+                Some(LaterType::Geography { crs, edges }) => {
+                    if !edges.eq_ignore_ascii_case("spherical") {
+                        return Err(unsupported(format!(
+                            "Spark does not support geography edge algorithm: {edges}"
+                        )));
+                    }
+                    DataType::Geography {
+                        srid: Srid::Fixed(srid_of_crs(Some(&crs), true)?),
+                    }
+                }
+                None => {
+                    return Err(unsupported(format!(
+                        "Cannot convert unsupported type to Spark: {other}"
+                    )));
+                }
+            },
         },
         Type::Struct(s) => DataType::Struct(StructType::new(
             s.fields()
@@ -546,9 +652,12 @@ fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type
                 value_field.into(),
             )))
         }
-        other => Err(unsupported(format!(
-            "an MV column of type {} in an Iceberg table",
-            other.sql()
-        ))),
+        other => match later_primitive(other)? {
+            Some(primitive) => p(primitive),
+            None => Err(unsupported(format!(
+                "an MV column of type {} in an Iceberg table",
+                other.sql()
+            ))),
+        },
     }
 }

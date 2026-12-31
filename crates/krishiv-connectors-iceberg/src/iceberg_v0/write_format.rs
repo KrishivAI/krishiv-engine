@@ -26,6 +26,7 @@ use krishiv_io::{
     Encoder, FileFormat as _, FormatOptions, IcebergAvroCodec, IoContext, iceberg_avro_encoder,
 };
 
+use super::stored::{holds_spatial, without_unknown};
 use super::write::parquet_options;
 
 /// `write.format.default`.
@@ -117,6 +118,18 @@ impl WriteFormat {
         matches!(self, Self::Parquet(_))
     }
 
+    /// The schema of files of rows of `schema` when it leaves columns out: Java's Parquet
+    /// writer has no column for an `unknown` one, its Avro writer has one of type `null`.
+    pub(super) fn stored(
+        &self,
+        schema: &arrow_schema::SchemaRef,
+    ) -> Option<arrow_schema::SchemaRef> {
+        match self {
+            Self::Parquet(_) => without_unknown(schema),
+            Self::Avro(_) => None,
+        }
+    }
+
     /// Refuses a file schema this format cannot hold, before any file is
     /// opened. `what` names the table in the error.
     ///
@@ -131,7 +144,20 @@ impl WriteFormat {
             Self::Parquet(o) => ParquetFormat
                 .check_write(schema, o)
                 .map_err(|e| e.into_error(what)),
-            Self::Avro(codec) => iceberg_avro_encoder(schema, *codec, &[], "").map(drop),
+            Self::Avro(codec) => {
+                // Java accepts such a table and fails its writes too.
+                if let Some(f) = schema
+                    .fields()
+                    .iter()
+                    .find(|f| holds_spatial(f.data_type()))
+                {
+                    return Err(unsupported(format!(
+                        "writing the geometry or geography column {} as an Iceberg Avro file",
+                        f.name()
+                    )));
+                }
+                iceberg_avro_encoder(schema, *codec, &[], "").map(drop)
+            }
         }
     }
 
