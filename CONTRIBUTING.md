@@ -301,6 +301,12 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   run daily. A failed nightly opens an issue and is fixed first the next morning, in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
 
+**Development branches (`dev/*`).** A pull request into one runs the same pull-request tier, and CodSpeed without the
+label; a push to the branch runs CodSpeed too, as the baseline of those pull requests. The branch has no merge queue,
+so `dev-branch-daily.yml` runs on it daily: `ci.yml` in full (as a manual run), the dbt, Prefect and Iceberg interop
+suites and the all-features tests and doctests. The next day's run of that workflow fails when the last full `ci.yml`
+run or all-features run of a branch did not succeed.
+
 The test shards are dealt by time: `.github/test-timings.tsv` lists the tests of 10 s and more with their past
 durations, `.github/scripts/shard-filter.py` shares them out, and nextest's hash partition splits the rest. A stale
 list only makes the shards less even; refresh it from a run's `test-shard` logs
