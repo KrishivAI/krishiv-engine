@@ -11,7 +11,10 @@ use super::*;
 use crate::aggregate::AggregateOutput;
 use crate::join::JoinType;
 use crate::operators::SortKey;
-use crate::physical::{HashScheme, MarksId, NestedLoopPlan, WindowPlan};
+use crate::physical::{
+    DeltaJoinInput, HashScheme, LookupJoinType, LookupOutputMode, MarksId, NestedLoopPlan,
+    OperatorId, StreamLookupJoinPlan, StreamMatchJoinPlan, WindowPlan,
+};
 
 fn input() -> Box<PhysNode> {
     Box::new(PhysNode::OneRow)
@@ -264,4 +267,48 @@ fn a_split_nested_loop_join_needs_its_build_rows_in_order() {
     };
     assert!(join(None).order_insensitive(true, None));
     assert!(!join(Some(MarksId(0))).order_insensitive(true, None));
+}
+
+#[test]
+fn a_stream_join_that_reads_state_or_an_outside_source_does_not_hold() {
+    let side = || DeltaJoinInput {
+        input: PhysNode::OneRow,
+        keys: vec![0],
+        projection: vec![0],
+    };
+    for join_type in [
+        JoinType::LeftOuter,
+        JoinType::RightOuter,
+        JoinType::FullOuter,
+        JoinType::LeftSemi,
+        JoinType::LeftAnti,
+        JoinType::Existence,
+    ] {
+        let join = PhysNode::StreamMatchJoin(StreamMatchJoinPlan {
+            operator_id: OperatorId(1),
+            inputs: vec![side(), side()],
+            join_type,
+            null_safe: vec![false],
+            residual: None,
+        });
+        assert!(!join.order_insensitive(true, None), "{join_type:?}");
+    }
+    // Not even with ordered output and no cache: the source itself may answer differently.
+    for output_mode in [LookupOutputMode::Ordered, LookupOutputMode::Unordered] {
+        let join = PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+            input: input(),
+            relation: "r".to_owned(),
+            join_type: LookupJoinType::Inner,
+            output_mode,
+            left_keys: vec![0],
+            capacity: 1,
+            timeout_ms: 1,
+            max_attempts: 1,
+            retry_delay_ms: 0,
+            retry_on_miss: false,
+            cache: None,
+            source_schema: Arc::new(Schema::empty()),
+        }));
+        assert!(!join.order_insensitive(true, None), "{output_mode:?}");
+    }
 }
