@@ -346,7 +346,8 @@ async fn run_generation(
     let keep = if staged { named.as_slice() } else { &[] };
     let start = local_start(restored, &run.sink_id, keep, stored.committed);
     if !staged {
-        refuse_dropped_rows(&named, start.committed_through)?;
+        // `start` counts no staged group here, and the marker may know more than the manifest.
+        refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
     }
     // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
     // their epochs are replayed.

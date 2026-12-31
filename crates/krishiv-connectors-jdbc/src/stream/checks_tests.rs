@@ -103,7 +103,15 @@ impl Transactions for Catalog {
     ) -> BoxFuture<'a, Result<Texts, ServerError>> {
         let value = values.first().copied().flatten().unwrap_or_default();
         let answer = match text {
-            RELATION if value.contains("mark") => self.marks.clone(),
+            // Whichever mark table is asked for exists once one was created.
+            RELATION if value.contains("mark") => {
+                let name = value.rsplit('.').next().unwrap_or(value).trim_matches('"');
+                let mut marks = self.marks.clone();
+                for row in &mut marks {
+                    row[2] = Some(name.to_owned());
+                }
+                marks
+            }
             RELATION => self.target.clone(),
             COLUMNS if value == MARK_OID => self.mark_columns.clone(),
             COLUMNS => self.columns.clone(),
