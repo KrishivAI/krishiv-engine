@@ -948,3 +948,44 @@ async fn an_unaddressable_name_does_not_hide_its_siblings() {
         );
     }
 }
+
+/// With fsync on, files, their replacements and new directories are written as without it, and a link is refused.
+#[tokio::test]
+async fn synced_writes_land_like_the_others() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components).with_fsync(true);
+        let at = obj(&f, "t/new/dirs/x");
+        put(&s, &at, b"one").await.unwrap();
+        put(&s, &at, b"two").await.unwrap();
+        let create = PutOptions::from(object_store::PutMode::Create);
+        let again = s.put_opts(&at, PutPayload::from_static(b"three"), create.clone());
+        assert!(matches!(
+            again.await.unwrap_err(),
+            object_store::Error::AlreadyExists { .. }
+        ));
+        let beside = obj(&f, "t/new/dirs/y");
+        s.put_opts(&beside, PutPayload::from_static(b"why"), create)
+            .await
+            .unwrap();
+        let mut up = s
+            .put_multipart_opts(&obj(&f, "t/big"), PutMultipartOptions::default())
+            .await
+            .unwrap();
+        up.put_part(PutPayload::from_static(b"aaaa")).await.unwrap();
+        up.put_part(PutPayload::from_static(b"bb")).await.unwrap();
+        up.complete().await.unwrap();
+        let t = f.root.join("a/t");
+        assert_eq!(
+            tree(&t),
+            [
+                (t.join("big"), b"aaaabb".to_vec()),
+                (t.join("new/dirs/x"), b"two".to_vec()),
+                (t.join("new/dirs/y"), b"why".to_vec()),
+            ]
+        );
+        symlink(&f.outside, t.join("link")).unwrap();
+        denied(put(&s, &obj(&f, "t/link/x"), b"out").await);
+        assert_eq!(tree(&f.outside).len(), 1);
+    }
+}

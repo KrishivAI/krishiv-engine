@@ -352,7 +352,9 @@ impl Session {
         own: Arc<Pins>,
     ) -> Result<Compared, KrishivError> {
         let opened = pins::scope(Arc::clone(&sources), async {
-            let frame = self.mv_frame(&entry.definition.query).await?;
+            let frame = self
+                .mv_frame(&entry.definition.query, Some(&quoted(&entry.name)))
+                .await?;
             let analysis = frame.analysis().await?;
             self.authorize_shown_definer_reads(&analysis.analyzed)
                 .await?;
@@ -374,7 +376,7 @@ impl Session {
         };
         let text = format!("SELECT * FROM delta.{}", quoted(&[location.to_owned()]));
         let table = Side {
-            frame: Box::pin(pins::scope(Arc::clone(&own), self.mv_frame(&text))).await?,
+            frame: Box::pin(pins::scope(Arc::clone(&own), self.mv_frame(&text, None))).await?,
             schema: Arc::clone(&query.schema),
         };
         let view = quoted(&entry.name);

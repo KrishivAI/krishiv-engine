@@ -16864,6 +16864,12 @@ pub use partitioned_source::PartitionedSource;
 pub use partitioned_source::PlannedPartitions;
 ```
 
+### Re-export `ReadStop`
+
+```rust
+pub use partitioned_source::ReadStop;
+```
+
 ### Re-export `SourceRead`
 
 ```rust

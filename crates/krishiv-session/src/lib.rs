@@ -168,6 +168,8 @@ pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
+#[cfg(test)]
+mod view_reads_tests;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
@@ -227,7 +229,9 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
-pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+pub use partitioned_source::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

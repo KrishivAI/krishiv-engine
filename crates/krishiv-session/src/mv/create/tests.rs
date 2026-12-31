@@ -233,3 +233,72 @@ fn a_dropped_view_can_be_created_again() {
     w.ok(create);
     assert_eq!(w.ok("SELECT * FROM v"), 2);
 }
+
+/// A refresh by a session whose temporary view hides the source would fill the view for everyone with its rows.
+#[test]
+fn a_refresh_does_not_read_a_temporary_view_made_later() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("CREATE TEMPORARY VIEW src AS SELECT 7 AS a");
+    for refresh in [
+        "REFRESH MATERIALIZED VIEW v",
+        "REFRESH MATERIALIZED VIEW v FULL",
+    ] {
+        assert_eq!(
+            w.class(refresh),
+            ErrorClass::InvalidTempObjReference,
+            "{refresh}"
+        );
+        assert_eq!(w.ok("SELECT * FROM v WHERE a < 3"), 2);
+    }
+    w.ok("DROP VIEW src");
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v"), 3);
+}
+
+/// A table that takes the name of a dropped view later is nobody's view.
+#[test]
+fn a_dropped_view_leaves_no_record() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("DROP TABLE v");
+    w.assert_absent("v");
+    w.ok("CREATE TABLE v (a INT) USING delta");
+    w.ok("INSERT INTO v VALUES (9)");
+    w.err("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE a = 9"), 1);
+}
+
+#[test]
+fn a_dropped_schema_takes_the_records_of_its_views() {
+    let w = World::new();
+    w.ok("CREATE SCHEMA s");
+    w.ok("CREATE MATERIALIZED VIEW s.v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("DROP SCHEMA s CASCADE");
+    let store = &w.session.runtime().mvs.store;
+    let left: Vec<_> = (store.list().unwrap().into_iter())
+        .map(|stored| stored.entry.name)
+        .collect();
+    assert_eq!(left, [w.session.mv_name(&["v".to_owned()])]);
+    w.ok("CREATE SCHEMA s");
+    w.ok("CREATE TABLE s.v (a INT) USING delta");
+    w.err("REFRESH MATERIALIZED VIEW s.v");
+}
+
+#[test]
+fn a_view_is_not_renamed() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    // Its table is a Delta table, and no Delta table is renamed.
+    assert_eq!(
+        w.class("ALTER TABLE v RENAME TO other"),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert_eq!(w.ok("SELECT * FROM v"), 2);
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    // A table of files is, beside a view.
+    w.ok("CREATE TABLE plain (a INT) USING parquet");
+    w.ok("ALTER TABLE plain RENAME TO moved");
+}

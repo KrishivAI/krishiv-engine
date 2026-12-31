@@ -283,7 +283,7 @@ impl ErrorContext {
     }
 }
 
-fn missing(start: u64, end: u64, version: u64) -> KrishivError {
+pub(crate) fn missing(start: u64, end: u64, version: u64) -> KrishivError {
     DeltaMissingChangeData {
         start_version: start.to_string(),
         end_version: end.to_string(),
