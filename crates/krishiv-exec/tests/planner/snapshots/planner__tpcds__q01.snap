@@ -1,0 +1,49 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [c_customer_id#84 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [c_customer_id#84 ASC NULLS FIRST]
+      +- Project [c_customer_id#84]
+         +- HashJoin Inner, [c_customer_sk#83] = [ctr_customer_sk#51], RuntimeFilter #6: c_customer_sk#83 -> spark_catalog.default.customer.c_customer_sk
+            :- Scan spark_catalog.default.customer [c_customer_sk#83, c_customer_id#84], PushedFilters: [isnotnull(c_customer_sk#83)]
+            +- BroadcastExchange
+               +- Project [ctr_customer_sk#51]
+                  +- HashJoin Inner, [s_store_sk#54] = [ctr_store_sk#52], RuntimeFilter #5: s_store_sk#54 -> spark_catalog.default.store.s_store_sk
+                     :- Project [s_store_sk#54]
+                     :  +- Scan spark_catalog.default.store [s_store_sk#54, s_state#78], PushedFilters: [((s_state#78 == 'TN') and isnotnull(s_store_sk#54))]
+                     +- BroadcastExchange
+                        +- Project [ctr_customer_sk#51, ctr_store_sk#52]
+                           +- HashJoin Inner, [ctr_store_sk#52] = [ctr_store_sk#102], residual: (CAST(ctr_total_return#53 AS DECIMAL(24,7)) > (avg(ctr_total_return) * 1.2)#104), RuntimeFilter #4: ctr_store_sk#52 -> spark_catalog.default.store_returns.sr_store_sk (bloom)
+                              :- Project [ctr_customer_sk#153 AS ctr_customer_sk#51, ctr_store_sk#154 AS ctr_store_sk#52, ctr_total_return#155 AS ctr_total_return#53]
+                              :  +- Project [sr_customer_sk#3 AS ctr_customer_sk#48, sr_store_sk#7 AS ctr_store_sk#49, sum(sr_return_amt#11)#4611686018427387989 AS ctr_total_return#50] (ids +105)
+                              :     +- HashAggregate keys=[sr_customer_sk#3, sr_store_sk#7], functions=[sum(sr_return_amt#11)]
+                              :        +- Exchange hashpartitioning(sr_customer_sk#3, sr_store_sk#7)
+                              :           +- PartialHashAggregate keys=[sr_customer_sk#3, sr_store_sk#7], functions=[sum(sr_return_amt#11)]
+                              :              +- Project [sr_customer_sk#3, sr_store_sk#7, sr_return_amt#11]
+                              :                 +- HashJoin Inner, [sr_returned_date_sk#0] = [d_date_sk#20], RuntimeFilter #1: sr_returned_date_sk#0 -> spark_catalog.default.store_returns.sr_returned_date_sk (bloom)
+                              :                    :- Scan spark_catalog.default.store_returns [sr_returned_date_sk#0, sr_customer_sk#3, sr_store_sk#7, sr_return_amt#11], PushedFilters: [((isnotnull(sr_returned_date_sk#0) and isnotnull(sr_customer_sk#3)) and isnotnull(sr_store_sk#7))]
+                              :                    +- BroadcastExchange
+                              :                       +- Project [d_date_sk#20]
+                              :                          +- Scan spark_catalog.default.date_dim [d_date_sk#20, d_year#26], PushedFilters: [((d_year#26 == 2000) and isnotnull(d_date_sk#20))]
+                              +- BroadcastExchange
+                                 +- Project [(avg(ctr_total_return#103)#4611686018427388064 * 1.2) AS (avg(ctr_total_return) * 1.2)#104, ctr_store_sk#102]
+                                    +- HashAggregate keys=[ctr_store_sk#102], functions=[avg(ctr_total_return#103)]
+                                       +- Exchange hashpartitioning(ctr_store_sk#102)
+                                          +- PartialHashAggregate keys=[ctr_store_sk#102], functions=[avg(ctr_total_return#103)]
+                                             +- HashJoin LeftSemi, [ctr_store_sk#102] = [s_store_sk#260], RuntimeFilter #3: ctr_store_sk#102 -> spark_catalog.default.store_returns.sr_store_sk (bloom)
+                                                :- Project [ctr_store_sk#154 AS ctr_store_sk#52, ctr_total_return#155 AS ctr_total_return#53] (ids +50)
+                                                :  +- Project [sr_store_sk#7 AS ctr_store_sk#49, sum(sr_return_amt#11)#4611686018427388034 AS ctr_total_return#50] (ids +105)
+                                                :     +- HashAggregate keys=[sr_customer_sk#3, sr_store_sk#7], functions=[sum(sr_return_amt#11)]
+                                                :        +- Exchange hashpartitioning(sr_customer_sk#3, sr_store_sk#7)
+                                                :           +- PartialHashAggregate keys=[sr_customer_sk#3, sr_store_sk#7], functions=[sum(sr_return_amt#11)]
+                                                :              +- Project [sr_customer_sk#3, sr_store_sk#7, sr_return_amt#11]
+                                                :                 +- HashJoin Inner, [sr_returned_date_sk#0] = [d_date_sk#20], RuntimeFilter #2: sr_returned_date_sk#0 -> spark_catalog.default.store_returns.sr_returned_date_sk (bloom)
+                                                :                    :- Scan spark_catalog.default.store_returns [sr_returned_date_sk#0, sr_customer_sk#3, sr_store_sk#7, sr_return_amt#11], PushedFilters: [(isnotnull(sr_returned_date_sk#0) and isnotnull(sr_store_sk#7))]
+                                                :                    +- BroadcastExchange
+                                                :                       +- Project [d_date_sk#20]
+                                                :                          +- Scan spark_catalog.default.date_dim [d_date_sk#20, d_year#26], PushedFilters: [((d_year#26 == 2000) and isnotnull(d_date_sk#20))]
+                                                +- BroadcastExchange
+                                                   +- Project [s_store_sk#54] (ids +206)
+                                                      +- Scan spark_catalog.default.store [s_store_sk#54, s_state#78], PushedFilters: [((s_state#78 == 'TN') and isnotnull(s_store_sk#54))]

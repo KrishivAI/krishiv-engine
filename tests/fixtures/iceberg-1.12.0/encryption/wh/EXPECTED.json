@@ -1,0 +1,1528 @@
+{
+ "master_keys": {
+  "k16": "azE2MDAwMDAwMDAwMDAwMA==",
+  "k32": "azMyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+ },
+ "refused": {
+  "create v2": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Invalid properties for v2: [encryption.key-id, encryption.data-key-length]",
+   "parameters": {},
+   "sqlstate": null
+  },
+  "insert no_such_key": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "no such test key: nope",
+   "parameters": {},
+   "sqlstate": null
+  },
+  "insert orc": {
+   "class": null,
+   "java_class": "org.apache.spark.SparkException",
+   "message": "Job aborted due to stage failure: Task 0 in stage 26.0 failed 1 times, most recent failure: Lost task 0.0 in stage 26.0 (TID 31) (01973179ca0c executor driver): java.lang.IllegalStateException: Native ORC encryption is not supported",
+   "parameters": {},
+   "sqlstate": null
+  },
+  "position delete": {
+   "class": null,
+   "java_class": "java.lang.IllegalArgumentException",
+   "message": "Must use DVs for position deletes in V3: file:/wh/db.db/pos_deletes/data/00001-1-c57f5f09-f3dd-4b78-a82c-0bdae6507554-00001.parquet",
+   "parameters": {},
+   "sqlstate": null
+  },
+  "set key id": {
+   "class": "_LEGACY_ERROR_TEMP_2045",
+   "java_class": "org.apache.spark.SparkException",
+   "message": "Unsupported table change: Cannot modify key ID of an encrypted table",
+   "parameters": {
+    "message": "Cannot modify key ID of an encrypted table"
+   },
+   "sqlstate": null
+  },
+  "unset key id": {
+   "class": "_LEGACY_ERROR_TEMP_2045",
+   "java_class": "org.apache.spark.SparkException",
+   "message": "Unsupported table change: Cannot remove key ID from an encrypted table",
+   "parameters": {
+    "message": "Cannot remove key ID from an encrypted table"
+   },
+   "sqlstate": null
+  }
+ },
+ "streams": {
+  "0": {
+   "aad_prefix": "616773312d746573742d616164",
+   "key": "000102030405060708090a0b0c0d0e0f",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "1": {
+   "aad_prefix": "616773312d746573742d616164",
+   "key": "000102030405060708090a0b0c0d0e0f",
+   "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+  },
+  "1000": {
+   "aad_prefix": "616773312d746573742d616164",
+   "key": "000102030405060708090a0b0c0d0e0f",
+   "sha256": "f3f55c45264850b8475533289ff43ab81fa1eb3bf781267db645e1ce0c193379"
+  }
+ },
+ "tables": {
+  "append": {
+   "files": {
+    "/wh/db.db/append/data/00000-0-3dcf4b59-648e-4d02-a18e-654984dd6d6f-0-00001.parquet": {
+     "aad_prefix": "6fc3ca81b661f262bbdbbf1075f970bf",
+     "key": "0013effb0a04895507457209ca3721ce",
+     "kind": "data",
+     "length": 1761,
+     "size": 1761
+    },
+    "/wh/db.db/append/data/00000-2-195222e4-1e05-49b7-998c-d01b6319fa71-0-00001.parquet": {
+     "aad_prefix": "7920b2a00510ad236cc7c32e5db07901",
+     "key": "75d4ed184d49fcce3f447ccb5ab6b306",
+     "kind": "data",
+     "length": 1757,
+     "size": 1757
+    },
+    "/wh/db.db/append/data/00001-1-3dcf4b59-648e-4d02-a18e-654984dd6d6f-0-00001.parquet": {
+     "aad_prefix": "53747096e7a845d8a834d7d6321f66b1",
+     "key": "94bf620e19cdab3d848e2da0b9287b55",
+     "kind": "data",
+     "length": 1754,
+     "size": 1754
+    },
+    "/wh/db.db/append/metadata/12824016-2e8f-48a5-8d9b-f5189f0f6960-m0.avro": {
+     "aad_prefix": "be095b06c7e485508859f4447ea397ce",
+     "key": "5a002d8a07d3a2db9cc4888123bc68d4",
+     "kind": "manifest",
+     "length": 7900,
+     "size": 7900
+    },
+    "/wh/db.db/append/metadata/cd644327-bb3f-42b6-ae0d-84f2bd8356c5-m0.avro": {
+     "aad_prefix": "6282930dd4800d3c7450bffd0cbe94ca",
+     "key": "8df738efaf8b22fa7e3198587213e6bf",
+     "kind": "manifest",
+     "length": 7965,
+     "size": 7965
+    },
+    "/wh/db.db/append/metadata/snap-202867565823011596-1-cd644327-bb3f-42b6-ae0d-84f2bd8356c5.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4801
+    },
+    "/wh/db.db/append/metadata/snap-7631455509815063664-1-12824016-2e8f-48a5-8d9b-f5189f0f6960.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4918
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "7631455509815063664",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1757\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"5272\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654023285",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "dTIngwbB52clgE+jKjFR2pTxK2vrERsKXCmYGcurRik=",
+    "metadata_location": "file:/wh/db.db/append/metadata/00002-6be115b9-0b91-4ba1-9435-ea0ab0b7eff2.metadata.json",
+    "numFiles": "3",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/append/metadata/00001-0e3b0743-d0b8-4014-b777-0a360eb2d6e8.metadata.json",
+    "snapshot-count": "2",
+    "table_type": "ICEBERG",
+    "totalSize": "5272",
+    "transient_lastDdlTime": "1798654019",
+    "uuid": "679d00df-e1e6-4f59-8752-cc009eafb287",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/append/metadata/00002-6be115b9-0b91-4ba1-9435-ea0ab0b7eff2.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": null
+    },
+    {
+     "id": 3,
+     "s": "three"
+    }
+   ],
+   "snapshots": {
+    "202867565823011596": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     }
+    ],
+    "7631455509815063664": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     },
+     {
+      "id": 3,
+      "s": "three"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "append_192": {
+   "files": {
+    "/wh/db.db/append_192/data/00000-6-2d7cb86e-6161-4e4c-b228-3de649ee2080-0-00001.parquet": {
+     "aad_prefix": "b0468d533b9ac67f6e9c70b9b1da2f23",
+     "key": "39c9e857d9f6de6e1c4845ae7ed6a9ef186e01bc4e481b42",
+     "kind": "data",
+     "length": 1761,
+     "size": 1761
+    },
+    "/wh/db.db/append_192/data/00000-8-18cecff9-8f50-4c4b-8789-ca81ef9aea6b-0-00001.parquet": {
+     "aad_prefix": "e8b11881edaffc738c1d77e017343322",
+     "key": "f1e1d14c29f3e42330354abb282d4be79bd108e2c033715b",
+     "kind": "data",
+     "length": 1757,
+     "size": 1757
+    },
+    "/wh/db.db/append_192/data/00001-7-2d7cb86e-6161-4e4c-b228-3de649ee2080-0-00001.parquet": {
+     "aad_prefix": "4ace6c944dd9b8a425c82857cc502278",
+     "key": "6435313eca9fdecb362e46302d2f7b7e857057e6a58db883",
+     "kind": "data",
+     "length": 1754,
+     "size": 1754
+    },
+    "/wh/db.db/append_192/metadata/190f3719-0339-4c48-b1a6-ed0234ace5e1-m0.avro": {
+     "aad_prefix": "cb3f4d3eec8fa8533d3c1a8457557053",
+     "key": "223b719912e0be62f84b35d88e91d554e1b48526f7395428",
+     "kind": "manifest",
+     "length": 7988,
+     "size": 7988
+    },
+    "/wh/db.db/append_192/metadata/b85a1cd7-4988-48f6-b1c0-f27c8f97bfed-m0.avro": {
+     "aad_prefix": "c8abc2940259aa6ed52612db089e36aa",
+     "key": "b0fcdb3194ac0ed583fbccb5db99330692e99a26be9a04f0",
+     "kind": "manifest",
+     "length": 7913,
+     "size": 7913
+    },
+    "/wh/db.db/append_192/metadata/snap-7417880943780245613-1-b85a1cd7-4988-48f6-b1c0-f27c8f97bfed.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4942
+    },
+    "/wh/db.db/append_192/metadata/snap-8101905325349764573-1-190f3719-0339-4c48-b1a6-ed0234ace5e1.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4815
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "7417880943780245613",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1757\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"5272\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654025392",
+    "encryption.data-key-length": "24",
+    "encryption.key-id": "k32",
+    "metadata_hash": "QqVZm3qGcN6+6MhKggzXm1vudbGRTNw1FmItLCUTM/4=",
+    "metadata_location": "file:/wh/db.db/append_192/metadata/00002-85f5f033-bdf0-421e-a2ff-22ea563dca78.metadata.json",
+    "numFiles": "3",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/append_192/metadata/00001-74b6623d-4efa-4ad5-8bd6-4169bf811349.metadata.json",
+    "snapshot-count": "2",
+    "table_type": "ICEBERG",
+    "totalSize": "5272",
+    "transient_lastDdlTime": "1798654024",
+    "uuid": "e34da23a-1ff5-4a93-990c-499b8fba6a31",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/append_192/metadata/00002-85f5f033-bdf0-421e-a2ff-22ea563dca78.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": null
+    },
+    {
+     "id": 3,
+     "s": "three"
+    }
+   ],
+   "snapshots": {
+    "7417880943780245613": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     },
+     {
+      "id": 3,
+      "s": "three"
+     }
+    ],
+    "8101905325349764573": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "append_256": {
+   "files": {
+    "/wh/db.db/append_256/data/00000-3-49ed8500-4fca-4338-ad58-640fcef8b20a-0-00001.parquet": {
+     "aad_prefix": "967d11e6fa88a2abd2321a39dd5b55fb",
+     "key": "d4ae5aaaf538edc3062dd7b04f566b8ca8d0a73c2c6e32d91a0e5a87bcdd9b40",
+     "kind": "data",
+     "length": 1761,
+     "size": 1761
+    },
+    "/wh/db.db/append_256/data/00000-5-b5dca9dd-d1b1-4a48-8278-05f75f83d1d8-0-00001.parquet": {
+     "aad_prefix": "7caf1dcac845360e811d8a3e9af18608",
+     "key": "eb26f8241e264b6ae6053b07aa0ab299d85023d1b0bcdcadf704f48b66aff2cb",
+     "kind": "data",
+     "length": 1757,
+     "size": 1757
+    },
+    "/wh/db.db/append_256/data/00001-4-49ed8500-4fca-4338-ad58-640fcef8b20a-0-00001.parquet": {
+     "aad_prefix": "7c8918f649304deda68ad8c451850cff",
+     "key": "27a6774e34fa2a30130b95e9f9d820b66735d045b8315de14603f577e712ddde",
+     "kind": "data",
+     "length": 1754,
+     "size": 1754
+    },
+    "/wh/db.db/append_256/metadata/4508dd12-a28a-41dc-9136-12ed546e322e-m0.avro": {
+     "aad_prefix": "a1b32521ef99e7eda8ecb77d1ac890f6",
+     "key": "199b7420dd45091ad8088d020736dd106583e28244cf59333b6745725544ee8d",
+     "kind": "manifest",
+     "length": 7920,
+     "size": 7920
+    },
+    "/wh/db.db/append_256/metadata/e76c1aa8-e9e2-43fc-9c86-4cd41e8b4608-m0.avro": {
+     "aad_prefix": "58fa302f28ace0e3950ed97fc50c0873",
+     "key": "1f3c253315694ec248d752d8cab63bac9c3f3196e82ae3a5abb1be126196ac59",
+     "kind": "manifest",
+     "length": 8005,
+     "size": 8005
+    },
+    "/wh/db.db/append_256/metadata/snap-5386645181436350558-1-4508dd12-a28a-41dc-9136-12ed546e322e.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4958
+    },
+    "/wh/db.db/append_256/metadata/snap-8032289970217965134-1-e76c1aa8-e9e2-43fc-9c86-4cd41e8b4608.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4825
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "5386645181436350558",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1757\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"5272\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654024425",
+    "encryption.data-key-length": "32",
+    "encryption.key-id": "k32",
+    "metadata_hash": "+S9hliEZciL5cUaflYSITjgDaRBKk0IliJw2ElwCttM=",
+    "metadata_location": "file:/wh/db.db/append_256/metadata/00002-e879bfac-2da8-4854-bbe1-245fa67200c5.metadata.json",
+    "numFiles": "3",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/append_256/metadata/00001-6e53c89e-b277-4723-9169-7b6215691b37.metadata.json",
+    "snapshot-count": "2",
+    "table_type": "ICEBERG",
+    "totalSize": "5272",
+    "transient_lastDdlTime": "1798654023",
+    "uuid": "0b7ecdd7-f6e6-48cd-aaa1-42fd1cad97e8",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/append_256/metadata/00002-e879bfac-2da8-4854-bbe1-245fa67200c5.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": null
+    },
+    {
+     "id": 3,
+     "s": "three"
+    }
+   ],
+   "snapshots": {
+    "5386645181436350558": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     },
+     {
+      "id": 3,
+      "s": "three"
+     }
+    ],
+    "8032289970217965134": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "avro": {
+   "files": {
+    "/wh/db.db/avro/data/00000-29-1907b029-9976-4947-90ce-90aaddb9311a-0-00001.avro": {
+     "aad_prefix": "bfce34246e3ab9543a000226fdeacc91",
+     "key": "f285eb485c849d83c4d283c65b6787be",
+     "kind": "data",
+     "length": 430,
+     "size": 430
+    },
+    "/wh/db.db/avro/data/00001-30-1907b029-9976-4947-90ce-90aaddb9311a-0-00001.avro": {
+     "aad_prefix": "2c746f2a4ee6a24673de9b2c00460086",
+     "key": "a56ea2df1e68aebd1f0b002ede740852",
+     "kind": "data",
+     "length": 426,
+     "size": 426
+    },
+    "/wh/db.db/avro/metadata/b8f77daf-c877-43e9-a290-999550fe2c6a-m0.avro": {
+     "aad_prefix": "2db6e43394f884a5c64bd3152d879f52",
+     "key": "e461f5f8831db966017ab49b1d335dd9",
+     "kind": "manifest",
+     "length": 7907,
+     "size": 7907
+    },
+    "/wh/db.db/avro/metadata/snap-1372434586485217713-1-b8f77daf-c877-43e9-a290-999550fe2c6a.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4798
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "1372434586485217713",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"0\",\"manifests-replaced\":\"0\",\"added-data-files\":\"2\",\"added-records\":\"2\",\"added-files-size\":\"856\",\"changed-partition-count\":\"1\",\"total-records\":\"2\",\"total-files-size\":\"856\",\"total-data-files\":\"2\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654034367",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "9sYZw1Li/T4y5m/em/uB9ppDCXcn4E8z17IC5mV5pHc=",
+    "metadata_location": "file:/wh/db.db/avro/metadata/00001-b03ff7ac-66d6-4811-854e-4ed90fc40a57.metadata.json",
+    "numFiles": "2",
+    "numRows": "2",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/avro/metadata/00000-d63cf624-9309-4f12-89ed-86f85cb4c5dc.metadata.json",
+    "snapshot-count": "1",
+    "table_type": "ICEBERG",
+    "totalSize": "856",
+    "transient_lastDdlTime": "1798654034",
+    "uuid": "5e057735-5cf8-4e47-a2bf-43732a9f83ca",
+    "write.delete.mode": "merge-on-read",
+    "write.format.default": "avro",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/avro/metadata/00001-b03ff7ac-66d6-4811-854e-4ed90fc40a57.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": null
+    }
+   ],
+   "snapshots": {
+    "1372434586485217713": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "default_length": {
+   "files": {
+    "/wh/db.db/default_length/data/00000-11-fa7c6781-27d8-40ca-92f0-9699bc4ec342-0-00001.parquet": {
+     "aad_prefix": "33d66881d6d3c9978a354af0cf81e7fb",
+     "key": "63cd144d031d49c176abc3b476e675cf",
+     "kind": "data",
+     "length": 1757,
+     "size": 1757
+    },
+    "/wh/db.db/default_length/data/00000-9-0371e6a2-0827-4eeb-b30c-a317c4d3672f-0-00001.parquet": {
+     "aad_prefix": "54db9666d5248f8330c8cef6b81deea5",
+     "key": "73334b063774186ddc11cca52b274853",
+     "kind": "data",
+     "length": 1761,
+     "size": 1761
+    },
+    "/wh/db.db/default_length/data/00001-10-0371e6a2-0827-4eeb-b30c-a317c4d3672f-0-00001.parquet": {
+     "aad_prefix": "04e688010d47f2c68bfc6ca097e0669f",
+     "key": "b261e533fabeebceb2553b6105a24d2f",
+     "kind": "data",
+     "length": 1754,
+     "size": 1754
+    },
+    "/wh/db.db/default_length/metadata/2ca89e85-9de4-4d5c-984e-01ecb3433efd-m0.avro": {
+     "aad_prefix": "c742565184809e09e4003f5e3a6bebbb",
+     "key": "2968e0d331f6a775f60a03a4991795c1",
+     "kind": "manifest",
+     "length": 7980,
+     "size": 7980
+    },
+    "/wh/db.db/default_length/metadata/46adb0e1-f1ff-428d-98a2-a2dff31c2c83-m0.avro": {
+     "aad_prefix": "2d2efcccdd2927262d45827870f9e589",
+     "key": "974d070fb212589ed36aafc934bca86b",
+     "kind": "manifest",
+     "length": 7907,
+     "size": 7907
+    },
+    "/wh/db.db/default_length/metadata/snap-5219562629308588446-1-2ca89e85-9de4-4d5c-984e-01ecb3433efd.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4811
+    },
+    "/wh/db.db/default_length/metadata/snap-555051144321271115-1-46adb0e1-f1ff-428d-98a2-a2dff31c2c83.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4926
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "555051144321271115",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1757\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"5272\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654026288",
+    "encryption.key-id": "k16",
+    "metadata_hash": "nB8STwmChilb6a75Y0I+/SeJntG5qV5cy1tj/otyT80=",
+    "metadata_location": "file:/wh/db.db/default_length/metadata/00002-d4b4170a-0835-4a99-bd57-c75fb8641ab4.metadata.json",
+    "numFiles": "3",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/default_length/metadata/00001-3a2ed3bb-d220-4c6a-bb77-9875bb5cbd1f.metadata.json",
+    "snapshot-count": "2",
+    "table_type": "ICEBERG",
+    "totalSize": "5272",
+    "transient_lastDdlTime": "1798654025",
+    "uuid": "8f4e31cb-0c81-440b-bad7-b14f62f37024",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/default_length/metadata/00002-d4b4170a-0835-4a99-bd57-c75fb8641ab4.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": null
+    },
+    {
+     "id": 3,
+     "s": "three"
+    }
+   ],
+   "snapshots": {
+    "5219562629308588446": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     }
+    ],
+    "555051144321271115": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": null
+     },
+     {
+      "id": 3,
+      "s": "three"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "dvs": {
+   "files": {
+    "/wh/db.db/dvs/data/00000-15-9a0099fd-5003-445d-96a7-eee725a524a7-0-00001.parquet": {
+     "aad_prefix": "aa5a4df4b434adf0ed8102af8dff7795",
+     "key": "99700e9dfb0ad46597803fab806a6aaa",
+     "kind": "data",
+     "length": 1766,
+     "size": 1766
+    },
+    "/wh/db.db/dvs/data/00000-18-8ef2f789-c453-48bb-8b09-87016f74a3ae-00001-deletes.puffin": {
+     "aad_prefix": "34dd66eadd78ccdd660e54de915affac",
+     "key": "cc576891c494f8d20eec0dd182806019",
+     "kind": "position_deletes",
+     "length": 468,
+     "size": 468
+    },
+    "/wh/db.db/dvs/data/00000-20-5e97fc07-e5a1-4202-9ff9-f59e9dacedc0-00001-deletes.puffin": {
+     "aad_prefix": "9cfd0eca0b02b4d38bdfd8bae9f17e60",
+     "key": "a147772f583ab696d7126d6f6b57359a",
+     "kind": "position_deletes",
+     "length": 468,
+     "size": 468
+    },
+    "/wh/db.db/dvs/data/00000-20-5e97fc07-e5a1-4202-9ff9-f59e9dacedc0-00001.parquet": {
+     "aad_prefix": "379615fc83edd2e4d6127525e52330fd",
+     "key": "c17a30af8bcf2e983b7260ddf28a3e6f",
+     "kind": "data",
+     "length": 3459,
+     "size": 3459
+    },
+    "/wh/db.db/dvs/data/00001-16-9a0099fd-5003-445d-96a7-eee725a524a7-0-00001.parquet": {
+     "aad_prefix": "38fb936b487d047726efa236b0df287e",
+     "key": "e62f3932c1c8c62cca6476b675d45154",
+     "kind": "data",
+     "length": 1766,
+     "size": 1766
+    },
+    "/wh/db.db/dvs/metadata/0776444f-c48e-4aef-bd62-366fc2aa0dcc-m0.avro": {
+     "aad_prefix": "09fc6402a9813fff3e601a4e6401c88a",
+     "key": "d34589a64d4fae0ded4e4bad2a2243ab",
+     "kind": "manifest",
+     "length": 7962,
+     "size": 7962
+    },
+    "/wh/db.db/dvs/metadata/51063289-e41e-41da-b4e5-de26f5bb02aa-m0.avro": {
+     "aad_prefix": "f25fcaeda56f298db4d8463d06438182",
+     "key": "3ee5bffc58b06bf03bd105913c6c261f",
+     "kind": "manifest",
+     "length": 7921,
+     "size": 7921
+    },
+    "/wh/db.db/dvs/metadata/51063289-e41e-41da-b4e5-de26f5bb02aa-m1.avro": {
+     "aad_prefix": "a6e7d9f4231cffc56af7bf8feb75d4d6",
+     "key": "09fa9e937a56161c6d4e942c2cf92da9",
+     "kind": "manifest",
+     "length": 7927,
+     "size": 7927
+    },
+    "/wh/db.db/dvs/metadata/cab7e7e9-f905-4e9f-9415-a0dbd2780838-m0.avro": {
+     "aad_prefix": "ca4d2467c9ab1cd9cccf03fab2ad8ad8",
+     "key": "6a7aacab4d76c7acc78565ab0e7d1f60",
+     "kind": "manifest",
+     "length": 7926,
+     "size": 7926
+    },
+    "/wh/db.db/dvs/metadata/snap-125027817222517972-1-51063289-e41e-41da-b4e5-de26f5bb02aa.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 5063
+    },
+    "/wh/db.db/dvs/metadata/snap-604556012599711646-1-cab7e7e9-f905-4e9f-9415-a0dbd2780838.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4916
+    },
+    "/wh/db.db/dvs/metadata/snap-6949475108446975398-1-0776444f-c48e-4aef-bd62-366fc2aa0dcc.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4800
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "125027817222517972",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"2\",\"manifests-kept\":\"2\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-delete-files\":\"1\",\"added-dvs\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"3501\",\"added-position-deletes\":\"1\",\"changed-partition-count\":\"1\",\"total-records\":\"5\",\"total-files-size\":\"7075\",\"total-data-files\":\"3\",\"total-delete-files\":\"2\",\"total-position-deletes\":\"2\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654030590",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "4rToNXdpZ1Ix32BtVUD/7K8K8RByPKJ+onSVOJdHCxE=",
+    "metadata_location": "file:/wh/db.db/dvs/metadata/00003-825275c5-dc20-4b52-ad3a-d479c47e3e5b.metadata.json",
+    "numFiles": "3",
+    "numRows": "5",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/dvs/metadata/00002-d61d359d-62ba-49ab-8d63-1321b7dac698.metadata.json",
+    "snapshot-count": "3",
+    "table_type": "ICEBERG",
+    "totalSize": "7075",
+    "transient_lastDdlTime": "1798654027",
+    "uuid": "ec92f415-dcdc-4227-b00e-2c5c46d9eee2",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/dvs/metadata/00003-825275c5-dc20-4b52-ad3a-d479c47e3e5b.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "a"
+    },
+    {
+     "id": 3,
+     "s": "C"
+    },
+    {
+     "id": 4,
+     "s": "d"
+    }
+   ],
+   "snapshots": {
+    "125027817222517972": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 3,
+      "s": "C"
+     },
+     {
+      "id": 4,
+      "s": "d"
+     }
+    ],
+    "604556012599711646": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 3,
+      "s": "c"
+     },
+     {
+      "id": 4,
+      "s": "d"
+     }
+    ],
+    "6949475108446975398": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 2,
+      "s": "b"
+     },
+     {
+      "id": 3,
+      "s": "c"
+     },
+     {
+      "id": 4,
+      "s": "d"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "eq_deletes": {
+   "files": {
+    "/wh/db.db/eq_deletes/data/00000-21-e9c3c721-4d59-4226-8dca-fc6d031834fc-0-00001.parquet": {
+     "aad_prefix": "d06499f8148d8eddffc7673686ebd04f",
+     "key": "7604edcea2619986545b307edf8b4e27",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/eq_deletes/data/00001-1-3818e0ab-c5c9-4b6e-91a6-493c8bb468be-00001.parquet": {
+     "aad_prefix": "f9e8dd52a5d3f7a2425d1e4ce4967791",
+     "key": "e064664af1cd8394db4b7fa3d70460da",
+     "kind": "equality_deletes",
+     "length": 914,
+     "size": 914
+    },
+    "/wh/db.db/eq_deletes/data/00001-22-e9c3c721-4d59-4226-8dca-fc6d031834fc-0-00001.parquet": {
+     "aad_prefix": "7bf5301adb03947fc83bab74b5142321",
+     "key": "1884114f248a76eea9ad66a4f8a17372",
+     "kind": "data",
+     "length": 1766,
+     "size": 1766
+    },
+    "/wh/db.db/eq_deletes/metadata/1b6ba144-07f3-4bad-9049-5901e81a16fe-m0.avro": {
+     "aad_prefix": "cb34616c3f4fcb937356446c2258edd4",
+     "key": "69ddb8da62ac2cbbcae7e1dc00624074",
+     "kind": "manifest",
+     "length": 7891,
+     "size": 7891
+    },
+    "/wh/db.db/eq_deletes/metadata/5bf97709-be62-4d18-8121-dca9b9d57e04-m0.avro": {
+     "aad_prefix": "bf3d8fa427a81264b5fef4705ac479ef",
+     "key": "63a35707ba35c359822f73bdb932821d",
+     "kind": "manifest",
+     "length": 7977,
+     "size": 7977
+    },
+    "/wh/db.db/eq_deletes/metadata/snap-1497037765450779490-1-5bf97709-be62-4d18-8121-dca9b9d57e04.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4808
+    },
+    "/wh/db.db/eq_deletes/metadata/snap-5755942593462516357-1-1b6ba144-07f3-4bad-9049-5901e81a16fe.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4925
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "5755942593462516357",
+    "current-snapshot-summary": "{\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-equality-delete-files\":\"1\",\"added-delete-files\":\"1\",\"added-files-size\":\"914\",\"added-equality-deletes\":\"1\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"4433\",\"total-data-files\":\"2\",\"total-delete-files\":\"1\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"1\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654031285",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "vbNm4xso2bq5cLpYWZfoqHFAtN3y152pMwtpoy/400g=",
+    "metadata_location": "file:/wh/db.db/eq_deletes/metadata/00002-7447fffd-779b-493d-b639-f648f561f120.metadata.json",
+    "numFiles": "2",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/eq_deletes/metadata/00001-199a924c-46e5-40ce-8c22-25b26fb8c29d.metadata.json",
+    "snapshot-count": "2",
+    "table_type": "ICEBERG",
+    "totalSize": "4433",
+    "transient_lastDdlTime": "1798654030",
+    "uuid": "f5fa912f-0a4f-4e96-ae7d-220f2c169922",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/eq_deletes/metadata/00002-7447fffd-779b-493d-b639-f648f561f120.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "a"
+    },
+    {
+     "id": 3,
+     "s": "c"
+    }
+   ],
+   "snapshots": {
+    "1497037765450779490": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 2,
+      "s": "b"
+     },
+     {
+      "id": 3,
+      "s": "c"
+     }
+    ],
+    "5755942593462516357": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 3,
+      "s": "c"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "evolved": {
+   "files": {
+    "/wh/db.db/evolved/data/00000-23-5645ebe5-b43c-4e69-aaf1-916158859aab-0-00001.parquet": {
+     "aad_prefix": "c17845727371a757c0560be28c8259fa",
+     "key": "c6409d63e19814d5e42e650a22f0bdad",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/evolved/data/00000-24-377092d8-1774-4085-bb54-f28187c3c964-0-00001.parquet": {
+     "aad_prefix": "e46e5a2c4aed389dae6d65fe8276e77e",
+     "key": "d24814ef8040d748d9a9e022c0043724",
+     "kind": "data",
+     "length": 2197,
+     "size": 2197
+    },
+    "/wh/db.db/evolved/data/00000-25-56a67629-d406-475b-9814-429a5e6a86b5-0-00001.parquet": {
+     "aad_prefix": "19345b4e5b3a5af880b9155b9a4fe9ef",
+     "key": "0543236424231b08d84b85f4f94e9e62",
+     "kind": "data",
+     "length": 1752,
+     "size": 1752
+    },
+    "/wh/db.db/evolved/metadata/16e44a26-e91d-4a99-929a-751afa256d77-m0.avro": {
+     "aad_prefix": "3f20d2090cd736f9e5c61a3ba738deba",
+     "key": "c8d84e6b9f23fb55a20bc3da44672d9a",
+     "kind": "manifest",
+     "length": 7897,
+     "size": 7897
+    },
+    "/wh/db.db/evolved/metadata/7ebcf0ea-5dec-4d29-af95-f9985174c863-m0.avro": {
+     "aad_prefix": "9e38dc1eb00cd886d5a2a13b33b19d01",
+     "key": "da6b5c6d7ea2af2c0ad1310fb6bd2dd5",
+     "kind": "manifest",
+     "length": 7959,
+     "size": 7959
+    },
+    "/wh/db.db/evolved/metadata/e0977acf-6841-436a-81ad-d9a5e2037536-m0.avro": {
+     "aad_prefix": "b507c4b801016404f4a3a3400f20db58",
+     "key": "74f27f82887d6020d70b9fd4fd658ca3",
+     "kind": "manifest",
+     "length": 7896,
+     "size": 7896
+    },
+    "/wh/db.db/evolved/metadata/snap-2615268656713191548-1-e0977acf-6841-436a-81ad-d9a5e2037536.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 5017
+    },
+    "/wh/db.db/evolved/metadata/snap-3218972102137193346-1-16e44a26-e91d-4a99-929a-751afa256d77.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4801
+    },
+    "/wh/db.db/evolved/metadata/snap-3257665788053560690-1-7ebcf0ea-5dec-4d29-af95-f9985174c863.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4917
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":3,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":3,\"name\":\"n\",\"required\":false,\"type\":\"int\"}]}",
+    "current-snapshot-id": "2615268656713191548",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"2\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1752\",\"changed-partition-count\":\"1\",\"total-records\":\"3\",\"total-files-size\":\"5702\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654032879",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "aXFJRD3JodGSexT0+fJ4VmehuD4yQMIB032xcptEjmY=",
+    "metadata_location": "file:/wh/db.db/evolved/metadata/00006-00715057-9108-4c6b-ada2-cb57e9d10d56.metadata.json",
+    "numFiles": "3",
+    "numRows": "3",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/evolved/metadata/00005-499b331e-5338-48bc-879d-1c8eb3ee78fe.metadata.json",
+    "snapshot-count": "3",
+    "table_type": "ICEBERG",
+    "totalSize": "5702",
+    "transient_lastDdlTime": "1798654031",
+    "uuid": "4a0084b3-dfc8-4018-91ae-942183f3333a",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/evolved/metadata/00006-00715057-9108-4c6b-ada2-cb57e9d10d56.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "n": null
+    },
+    {
+     "id": 2,
+     "n": 20
+    },
+    {
+     "id": 3,
+     "n": 30
+    }
+   ],
+   "snapshots": {
+    "2615268656713191548": [
+     {
+      "id": 1,
+      "n": null
+     },
+     {
+      "id": 2,
+      "n": 20
+     },
+     {
+      "id": 3,
+      "n": 30
+     }
+    ],
+    "3218972102137193346": [
+     {
+      "id": 1,
+      "s": "a"
+     }
+    ],
+    "3257665788053560690": [
+     {
+      "id": 1,
+      "n": null,
+      "t": "a"
+     },
+     {
+      "id": 2,
+      "n": 20,
+      "t": "b"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "orc": {
+   "files": {},
+   "hive_parameters": {
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "lsXi43aScW/rDibco+BE2BGfr59z+lxz1Rc5jDJzaqg=",
+    "metadata_location": "file:/wh/db.db/orc/metadata/00000-78d11e67-eff7-4613-a878-be8c8b40482d.metadata.json",
+    "owner": "spark",
+    "snapshot-count": "0",
+    "table_type": "ICEBERG",
+    "transient_lastDdlTime": "1798654034",
+    "uuid": "d93f35c5-da33-47e6-8b9e-d9b4592d8a88",
+    "write.delete.mode": "merge-on-read",
+    "write.format.default": "orc",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 0,
+   "metadata": "/wh/db.db/orc/metadata/00000-78d11e67-eff7-4613-a878-be8c8b40482d.metadata.json",
+   "rows": [],
+   "snapshots": {},
+   "statistics": []
+  },
+  "partitioned": {
+   "files": {
+    "/wh/db.db/partitioned/data/s=a/00000-14-4683741a-2bd1-4188-aee1-b7943d684e35-0-00001.parquet": {
+     "aad_prefix": "df2b554eefc13ae3b7b5e454e537848f",
+     "key": "b6496d483e4973113f294fa452fe8343",
+     "kind": "data",
+     "length": 1945,
+     "size": 1945
+    },
+    "/wh/db.db/partitioned/data/s=b/00000-14-4683741a-2bd1-4188-aee1-b7943d684e35-0-00002.parquet": {
+     "aad_prefix": "52d58e07730d4de23c2f2817b6cdb650",
+     "key": "8cf050c4eab8687eb230f43f8d63b74d",
+     "kind": "data",
+     "length": 1759,
+     "size": 1759
+    },
+    "/wh/db.db/partitioned/data/s=null/00000-14-4683741a-2bd1-4188-aee1-b7943d684e35-0-00003.parquet": {
+     "aad_prefix": "6d7db532232c4d6f2c766b060203bdbb",
+     "key": "5c2097c1d6566679f2b4fe8ba6faba7d",
+     "kind": "data",
+     "length": 1754,
+     "size": 1754
+    },
+    "/wh/db.db/partitioned/metadata/b54a3d98-23e5-45c7-8ddd-dc9937bf05ae-m0.avro": {
+     "aad_prefix": "571de851e068c6255ad3169cca288516",
+     "key": "3c57dd1b9aeb28fee0ef0f8955e820f7",
+     "kind": "manifest",
+     "length": 8261,
+     "size": 8261
+    },
+    "/wh/db.db/partitioned/metadata/snap-6904157158012180348-1-b54a3d98-23e5-45c7-8ddd-dc9937bf05ae.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4817
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "6904157158012180348",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"0\",\"manifests-replaced\":\"0\",\"added-data-files\":\"3\",\"added-records\":\"4\",\"added-files-size\":\"5458\",\"changed-partition-count\":\"3\",\"total-records\":\"4\",\"total-files-size\":\"5458\",\"total-data-files\":\"3\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654027418",
+    "default-partition-spec": "{\"spec-id\":0,\"fields\":[{\"name\":\"s\",\"transform\":\"identity\",\"source-id\":2,\"field-id\":1000}]}",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "fNt9aR93eCIg81jQxlci85IBFBH4I4Q2dT/N2VyFhtA=",
+    "metadata_location": "file:/wh/db.db/partitioned/metadata/00001-005627e2-f9ac-404a-b9c8-24121a3d6d24.metadata.json",
+    "numFiles": "3",
+    "numRows": "4",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/partitioned/metadata/00000-6304876d-1f73-4f94-b4c5-e78f00b27e4c.metadata.json",
+    "snapshot-count": "1",
+    "table_type": "ICEBERG",
+    "totalSize": "5458",
+    "transient_lastDdlTime": "1798654026",
+    "uuid": "1b117906-bf23-41f6-9c21-adf9caba6203",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/partitioned/metadata/00001-005627e2-f9ac-404a-b9c8-24121a3d6d24.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "a"
+    },
+    {
+     "id": 2,
+     "s": "b"
+    },
+    {
+     "id": 3,
+     "s": "a"
+    },
+    {
+     "id": 4,
+     "s": null
+    }
+   ],
+   "snapshots": {
+    "6904157158012180348": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 2,
+      "s": "b"
+     },
+     {
+      "id": 3,
+      "s": "a"
+     },
+     {
+      "id": 4,
+      "s": null
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "pos_deletes": {
+   "files": {
+    "/wh/db.db/pos_deletes/data/00000-38-2cf64fec-b03a-4fa9-aeb2-1f159e5da6c4-0-00001.parquet": {
+     "aad_prefix": "fe57f5701317a375a64f80deb882048b",
+     "key": "d908069f702456d9c10c8a2df15289e1",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/pos_deletes/data/00001-39-2cf64fec-b03a-4fa9-aeb2-1f159e5da6c4-0-00001.parquet": {
+     "aad_prefix": "99c9058f68c091b4a0849fed8d2abd43",
+     "key": "53ce926dedeed85deadaf0717117d375",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/pos_deletes/metadata/18f06705-0b13-4e77-b147-c87424af792e-m0.avro": {
+     "aad_prefix": "c27f1448358c42f3479cdf4adc8ce8a5",
+     "key": "74a00ea1580668c13e6a1f27cd0f4e3c",
+     "kind": "manifest",
+     "length": 7960,
+     "size": 7960
+    },
+    "/wh/db.db/pos_deletes/metadata/snap-8204628262895668573-1-18f06705-0b13-4e77-b147-c87424af792e.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4808
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "8204628262895668573",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"0\",\"manifests-replaced\":\"0\",\"added-data-files\":\"2\",\"added-records\":\"2\",\"added-files-size\":\"3506\",\"changed-partition-count\":\"1\",\"total-records\":\"2\",\"total-files-size\":\"3506\",\"total-data-files\":\"2\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654037135",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "B1FmPBflpxKaoAuG75wpbVfmV5/FaBw3yZ9Zsb8oXpY=",
+    "metadata_location": "file:/wh/db.db/pos_deletes/metadata/00001-3b35abd8-3bea-45c1-883b-39088337c89e.metadata.json",
+    "numFiles": "2",
+    "numRows": "2",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/pos_deletes/metadata/00000-a1e6a716-c62a-4cff-953e-a1190f8ce1d4.metadata.json",
+    "snapshot-count": "1",
+    "table_type": "ICEBERG",
+    "totalSize": "3506",
+    "transient_lastDdlTime": "1798654036",
+    "uuid": "6174238c-dded-4e68-8fcb-560b7c0e0a40",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/pos_deletes/metadata/00001-3b35abd8-3bea-45c1-883b-39088337c89e.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "a"
+    },
+    {
+     "id": 2,
+     "s": "b"
+    }
+   ],
+   "snapshots": {
+    "8204628262895668573": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 2,
+      "s": "b"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "rotated": {
+   "files": {
+    "/wh/db.db/rotated/data/00000-26-87fd265b-f155-4ac8-a9e3-3caba490e546-0-00001.parquet": {
+     "aad_prefix": "5c261ff88fc9aefca7cf9249038021b8",
+     "key": "380633f47fde28f8fdcb909cdb8b4c9d",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/rotated/data/00000-27-92366771-f1c9-464a-b9bd-569cefa695a2-0-00001.parquet": {
+     "aad_prefix": "3291c515be6e85e7eb5d293b40c44507",
+     "key": "a374c967545fd80f29e9605dc2a09273",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/rotated/data/00000-28-e6fcac58-527c-48ae-8731-67a38faf011a-0-00001.parquet": {
+     "aad_prefix": "5efc8742975cc5fe22e481702c12d6e0",
+     "key": "20061cc34815d607f249d9c002c79186",
+     "kind": "data",
+     "length": 1753,
+     "size": 1753
+    },
+    "/wh/db.db/rotated/metadata/2cc8bf37-4a69-4b2b-bddf-3d6b84ca6a4e-m0.avro": {
+     "aad_prefix": "1c558f9506f0054254d91fc1fac83516",
+     "key": "025e071b16deb95e82f0c8a660f9e4eb",
+     "kind": "manifest",
+     "length": 7898,
+     "size": 7898
+    },
+    "/wh/db.db/rotated/metadata/4b8691e3-1750-4e90-9ff8-e74fb4dd5b58-m0.avro": {
+     "aad_prefix": "e05da70e2d4db0b8b85f08f7a17daf7d",
+     "key": "d65bbb8a875d01e2035bf767238083eb",
+     "kind": "manifest",
+     "length": 7898,
+     "size": 7898
+    },
+    "/wh/db.db/rotated/metadata/5c8a4cae-1d13-4d68-ad11-548dc0abef37-m0.avro": {
+     "aad_prefix": "00652a4a9caae47a0c847ea9db8918bf",
+     "key": "7d67c0c699d8bfb59ef5689aefa05ca0",
+     "kind": "manifest",
+     "length": 7899,
+     "size": 7899
+    },
+    "/wh/db.db/rotated/metadata/cafa9448-c118-4738-a2c0-6cc06aecce7f-m0.avro": {
+     "aad_prefix": "80db61282ab116a27d3af3fe9e449a2d",
+     "key": "5a230018e6a1bd7f8161d973415b8a96",
+     "kind": "manifest",
+     "length": 7898,
+     "size": 7898
+    },
+    "/wh/db.db/rotated/metadata/snap-3346946033785352200-1-5c8a4cae-1d13-4d68-ad11-548dc0abef37.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4919
+    },
+    "/wh/db.db/rotated/metadata/snap-5903263412247367825-1-2cc8bf37-4a69-4b2b-bddf-3d6b84ca6a4e.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4912
+    },
+    "/wh/db.db/rotated/metadata/snap-69674317233648601-1-4b8691e3-1750-4e90-9ff8-e74fb4dd5b58.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4799
+    },
+    "/wh/db.db/rotated/metadata/snap-7801364013765145038-1-cafa9448-c118-4738-a2c0-6cc06aecce7f.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4909
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "5903263412247367825",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"1\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"1753\",\"changed-partition-count\":\"1\",\"total-records\":\"2\",\"total-files-size\":\"3506\",\"total-data-files\":\"2\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654033970",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "WTXGXbjObYxwVujS3qok0PZN9VJGAAJuiw81vpU+bjc=",
+    "metadata_location": "file:/wh/db.db/rotated/metadata/00004-b0df585c-d139-4d42-a286-4f67b5eb6a1d.metadata.json",
+    "numFiles": "2",
+    "numRows": "2",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/rotated/metadata/00003-16c02c36-44cd-481d-9df4-9b83d395bb18.metadata.json",
+    "snapshot-count": "4",
+    "table_type": "ICEBERG",
+    "totalSize": "3506",
+    "transient_lastDdlTime": "1798654033",
+    "uuid": "4f966e9d-e2d3-4851-acbf-e4fc359edad3",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 2,
+   "metadata": "/wh/db.db/rotated/metadata/00004-b0df585c-d139-4d42-a286-4f67b5eb6a1d.metadata.json",
+   "rows": [
+    {
+     "id": 2,
+     "s": "b"
+    },
+    {
+     "id": 3,
+     "s": "c"
+    }
+   ],
+   "snapshots": {
+    "3346946033785352200": [
+     {
+      "id": 2,
+      "s": "b"
+     }
+    ],
+    "5903263412247367825": [
+     {
+      "id": 2,
+      "s": "b"
+     },
+     {
+      "id": 3,
+      "s": "c"
+     }
+    ],
+    "69674317233648601": [
+     {
+      "id": 1,
+      "s": "a"
+     }
+    ],
+    "7801364013765145038": [
+     {
+      "id": 1,
+      "s": "a"
+     },
+     {
+      "id": 2,
+      "s": "b"
+     }
+    ]
+   },
+   "statistics": []
+  },
+  "stats": {
+   "files": {
+    "/wh/db.db/stats/data/00000-33-a3e15188-9516-41ce-8bc2-e609008ea00f-0-00001.parquet": {
+     "aad_prefix": "007385df7beab59047cd5a628f401f43",
+     "key": "51b2cf5cf719269ab7e1e5a63d72b756",
+     "kind": "data",
+     "length": 1755,
+     "size": 1755
+    },
+    "/wh/db.db/stats/data/00001-34-a3e15188-9516-41ce-8bc2-e609008ea00f-0-00001.parquet": {
+     "aad_prefix": "637a392b157c39ba7fe10752f357bdb2",
+     "key": "1536916eeec921a077d3a0828a9867a4",
+     "kind": "data",
+     "length": 1755,
+     "size": 1755
+    },
+    "/wh/db.db/stats/metadata/920e4364-85a9-4e14-b1f0-c66158b95b58-m0.avro": {
+     "aad_prefix": "f078d088242554fb45d6e1a6be6b417d",
+     "key": "2554afe1c7d08bc720139e827caedc72",
+     "kind": "manifest",
+     "length": 7956,
+     "size": 7956
+    },
+    "/wh/db.db/stats/metadata/snap-602478242026216933-1-920e4364-85a9-4e14-b1f0-c66158b95b58.avro": {
+     "aad_prefix": null,
+     "key": null,
+     "kind": "manifest-list",
+     "length": null,
+     "size": 4800
+    }
+   },
+   "hive_parameters": {
+    "DO_NOT_UPDATE_STATS": "true",
+    "EXTERNAL": "TRUE",
+    "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"},{\"id\":2,\"name\":\"s\",\"required\":false,\"type\":\"string\"}]}",
+    "current-snapshot-id": "602478242026216933",
+    "current-snapshot-summary": "{\"spark.app.id\":\"local-1798653998359\",\"manifests-created\":\"1\",\"manifests-kept\":\"0\",\"manifests-replaced\":\"0\",\"added-data-files\":\"2\",\"added-records\":\"2\",\"added-files-size\":\"3510\",\"changed-partition-count\":\"1\",\"total-records\":\"2\",\"total-files-size\":\"3510\",\"total-data-files\":\"2\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.0\",\"app-id\":\"local-1798653998359\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"gen_iceberg_encryption_fixtures.py\"}",
+    "current-snapshot-timestamp-ms": "1798654035197",
+    "encryption.data-key-length": "16",
+    "encryption.key-id": "k16",
+    "metadata_hash": "BlvlR7HDBTHNUQwouATdLPHnKOo0Ia1KNdRHRa9XVCA=",
+    "metadata_location": "file:/wh/db.db/stats/metadata/00002-ffff2896-c0e2-45e2-b1a6-7c638be4881a.metadata.json",
+    "numFiles": "2",
+    "numRows": "2",
+    "owner": "spark",
+    "previous_metadata_location": "file:/wh/db.db/stats/metadata/00001-78839a9b-a607-4ad4-a69d-76af08f7a489.metadata.json",
+    "snapshot-count": "1",
+    "table_type": "ICEBERG",
+    "totalSize": "3510",
+    "transient_lastDdlTime": "1798654034",
+    "uuid": "9ed0f101-825a-49ba-b869-4bd55faecc0c",
+    "write.delete.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+    "write.parquet.compression-codec": "zstd",
+    "write.update.mode": "merge-on-read"
+   },
+   "key_encryption_keys": 1,
+   "metadata": "/wh/db.db/stats/metadata/00002-ffff2896-c0e2-45e2-b1a6-7c638be4881a.metadata.json",
+   "rows": [
+    {
+     "id": 1,
+     "s": "one"
+    },
+    {
+     "id": 2,
+     "s": "two"
+    }
+   ],
+   "snapshots": {
+    "602478242026216933": [
+     {
+      "id": 1,
+      "s": "one"
+     },
+     {
+      "id": 2,
+      "s": "two"
+     }
+    ]
+   },
+   "statistics": [
+    "/wh/db.db/stats/metadata/602478242026216933-eeba083e-cb4a-49b4-b0cd-789200b4fcba.stats"
+   ]
+  }
+ }
+}

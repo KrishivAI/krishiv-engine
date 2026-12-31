@@ -3553,6 +3553,15 @@ impl core::fmt::Debug for krishiv_session::SourceLoad
 pub fn krishiv_session::SourceLoad::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::SourceLoad
 impl core::marker::StructuralPartialEq for krishiv_session::SourceLoad
+pub enum krishiv_session::SourceRead
+pub krishiv_session::SourceRead::Partitions(alloc::sync::Arc<dyn krishiv_session::PartitionedSource>)
+pub krishiv_session::SourceRead::Whole(krishiv_session::BatchSource)
+impl core::clone::Clone for krishiv_session::SourceRead
+pub fn krishiv_session::SourceRead::clone(&self) -> krishiv_session::SourceRead
+impl core::convert::From<alloc::sync::Arc<(dyn core::ops::function::Fn() -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError> + core::marker::Sync + core::marker::Send)>> for krishiv_session::SourceRead
+pub fn krishiv_session::SourceRead::from(krishiv_session::BatchSource) -> Self
+impl core::fmt::Debug for krishiv_session::SourceRead
+pub fn krishiv_session::SourceRead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum krishiv_session::SparkConfValue
 pub krishiv_session::SparkConfValue::Invalid
 pub krishiv_session::SparkConfValue::Invalid::conf_name: alloc::string::String
@@ -3869,6 +3878,8 @@ pub async fn krishiv_session::DataFrame::schema_for_metadata(&self) -> core::res
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::explain_with(&self, krishiv_session::ExplainMode, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
+pub fn krishiv_session::DataFrame::keeping(self, impl core::iter::traits::collect::IntoIterator<Item = alloc::sync::Arc<(dyn core::any::Any + core::marker::Send + core::marker::Sync)>>) -> Self
+impl krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::observe(&self, &krishiv_session::Observation, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::show(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -4174,7 +4185,7 @@ impl core::fmt::Debug for krishiv_session::Permit
 pub fn krishiv_session::Permit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::PlannedRead
 pub krishiv_session::PlannedRead::pushed: alloc::vec::Vec<bool>
-pub krishiv_session::PlannedRead::read: krishiv_session::BatchSource
+pub krishiv_session::PlannedRead::read: krishiv_session::SourceRead
 impl core::fmt::Debug for krishiv_session::PlannedRead
 pub fn krishiv_session::PlannedRead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::PythonSourceIdentity<'a>
@@ -4446,6 +4457,7 @@ pub fn krishiv_session::Session::refresh_table(&self, &str)
 pub fn krishiv_session::Session::uncache_table(&self, &str)
 impl krishiv_session::Session
 pub fn krishiv_session::Session::cancel(&self, &krishiv_session::QueryId) -> bool
+pub fn krishiv_session::Session::clone_read_only(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::clone_session(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::close(&self) -> usize
 pub fn krishiv_session::Session::id(&self) -> &str
@@ -4456,6 +4468,7 @@ pub fn krishiv_session::Session::is_data_only(&self) -> bool
 pub fn krishiv_session::Session::is_no_paths(&self) -> bool
 pub fn krishiv_session::Session::is_read_only(&self) -> bool
 pub fn krishiv_session::Session::is_restricted(&self) -> bool
+pub fn krishiv_session::Session::lower_scan_limit(&self, u64) -> core::result::Result<u64, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::new_built_ins_only_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_built_ins_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_data_only_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
@@ -4490,7 +4503,7 @@ pub fn krishiv_session::Session::metrics(&self) -> krishiv_exec::metrics::regist
 impl krishiv_session::Session
 pub fn krishiv_session::Session::pipelines(&self) -> krishiv_session::pipelines::Pipelines<'_>
 impl krishiv_session::Session
-pub fn krishiv_session::Session::put_source_provider(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<krishiv_session::SourceGuard, krishiv_common::error::KrishivError>
+pub fn krishiv_session::Session::put_source_provider(&self, &str, &str, arrow_schema::schema::SchemaRef, impl core::convert::Into<krishiv_session::SourceRead>, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<krishiv_session::SourceGuard, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::python_udtf_frame(&self, &krishiv_session::PythonUdtfDef, u32, alloc::vec::Vec<krishiv_session::Column>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_python_udf(&self, krishiv_session::PythonUdfDef) -> krishiv_session::PythonUdfEntry
@@ -4498,7 +4511,7 @@ pub fn krishiv_session::Session::register_python_udtf(&self, krishiv_session::Py
 pub fn krishiv_session::Session::set_python_udf_runtime(&self, alloc::sync::Arc<dyn krishiv_exec::python_eval::UdfRuntime>)
 impl krishiv_session::Session
 pub fn krishiv_session::Session::register_batch_source(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource) -> core::result::Result<(), krishiv_common::error::KrishivError>
-pub fn krishiv_session::Session::register_planned_source(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub fn krishiv_session::Session::register_planned_source(&self, &str, &str, arrow_schema::schema::SchemaRef, impl core::convert::Into<krishiv_session::SourceRead>, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>)
 impl krishiv_session::Session
@@ -4749,6 +4762,11 @@ impl krishiv_session::AdmissionController for krishiv_session::resource_groups::
 pub fn krishiv_session::resource_groups::ResourceGroups::admit<'a>(&'a self, &'a krishiv_session::QueryRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_session::Permit, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::resource_groups::ResourceGroups::queued_group(&self, &krishiv_session::QueryRequest) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::resource_groups::ResourceGroups::uses_estimate(&self) -> bool
+pub trait krishiv_session::PartitionedSource: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::PartitionedSource::plan(&self) -> core::result::Result<alloc::sync::Arc<dyn krishiv_session::PlannedPartitions>, krishiv_common::error::KrishivError>
+pub trait krishiv_session::PlannedPartitions: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::PlannedPartitions::count(&self) -> usize
+pub fn krishiv_session::PlannedPartitions::open(&self, usize) -> core::result::Result<krishiv_session::PartitionBatches, krishiv_common::error::KrishivError>
 pub trait krishiv_session::SourcePlanner: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::SourcePlanner::plan(&self, &[krishiv_exec::operators::scan_decide::SourceFilter]) -> core::result::Result<krishiv_session::PlannedRead, krishiv_common::error::KrishivError>
 pub fn krishiv_session::capabilities() -> alloc::vec::Vec<[alloc::string::String; 4]>
@@ -4765,4 +4783,5 @@ pub fn krishiv_session::register_surface(&str, &str, &str)
 pub fn krishiv_session::run_python_source_call<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> core::result::Result<T, krishiv_common::error::KrishivError> + core::marker::Send + 'static) -> core::result::Result<T, krishiv_common::error::KrishivError>
 pub fn krishiv_session::trace_id_of(&str) -> core::option::Option<alloc::string::String>
 pub type krishiv_session::BatchSource = alloc::sync::Arc<(dyn core::ops::function::Fn() -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError> + core::marker::Send + core::marker::Sync)>
+pub type krishiv_session::PartitionBatches = alloc::boxed::Box<(dyn core::iter::traits::iterator::Iterator<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send)>
 pub type krishiv_session::RecordBatchStream = futures_core::stream::BoxStream<'static, core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>>

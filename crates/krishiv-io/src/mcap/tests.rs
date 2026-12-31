@@ -39,6 +39,7 @@ mod damage;
 mod grants;
 mod memory;
 mod pushdown;
+mod typed;
 mod write;
 mod write_typed;
 
