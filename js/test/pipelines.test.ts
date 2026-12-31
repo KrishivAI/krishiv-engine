@@ -13,7 +13,10 @@ const nativeError = (errorClass: string, sqlState: string, message: string) =>
 const RUN = {
   run_id: "r1", pipeline_id: "p1", version: 3, trigger: "manual", triggered_by: "me", run_as: "me",
   started_at: 1_700_000_000_000, ended_at: null, status: "RUNNING", error_class: null, sqlstate: null, epoch: null,
-  members: [{ member: "a.b.c", status: "COMPLETED", refresh_id: "f1", error_class: null, downstream: true }],
+  members: [{
+    member: "a.b.c", status: "COMPLETED", refresh_id: "f1", refresh_kind: "full",
+    refresh_reasons: ["full_refresh_requested"], error_class: null, downstream: true,
+  }],
 };
 const STATUS = {
   pipeline_id: "p1", name: "shop", storage: "file:///s", owner: "me", state: "ACTIVE", awaiting_owner: false,
@@ -131,7 +134,10 @@ describe("pipelines", () => {
     // Microseconds for a version, milliseconds for a run.
     expect(status.updatedAt.getTime()).toBe(1_700_000_000_123);
     expect(status.lastRun).toMatchObject({ startedAt: new Date(1_700_000_000_000), endedAt: null, triggeredBy: "me" });
-    expect((await pipelines.runs({ storage: "file:///s" }))[0]!.members[0]!.refreshId).toBe("f1");
+    expect((await pipelines.runs({ storage: "file:///s" }))[0]!.members[0]).toEqual({
+      member: "a.b.c", status: "COMPLETED", refreshId: "f1", refreshKind: "full",
+      refreshReasons: ["full_refresh_requested"], errorClass: null, downstream: true,
+    });
     await pipelines.runs({ id: "p1" }, { limit: 5 });
     expect((await pipelines.list()).map((s) => s.name)).toEqual(["shop"]);
     await pipelines.stop({ id: "p1" });

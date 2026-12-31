@@ -6,7 +6,7 @@ use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_types::{DataType, StructType};
 use serde_json::{Value, json};
 
-use super::{Decision, DeployPlan, MemberPlan, MemberRun, PipelineStatus, RunRecord};
+use super::{Decision, DeployPlan, MemberPlan, MemberRun, PipelineStatus, RefreshKind, RunRecord};
 
 fn dotted(parts: &[String]) -> String {
     let quoted = parts.iter().map(|p| quote_if_needed(p, NameRule::Spark4));
@@ -36,6 +36,8 @@ fn member_run_json(m: &MemberRun) -> Value {
         "member": dotted(&m.member),
         "status": m.status.as_str(),
         "refresh_id": m.refresh_id,
+        "refresh_kind": m.refresh_kind.map(RefreshKind::as_str),
+        "refresh_reasons": m.refresh_reasons,
         "error_class": m.error_class,
         "downstream": m.downstream,
     })

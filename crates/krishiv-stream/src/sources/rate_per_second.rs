@@ -16,6 +16,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{
     IncorrectRampUpRate, InternalError, KrishivError, KrishivInvalidFormatOptionValue,
+    KrishivUnsupportedFeature,
 };
 use krishiv_exec::Result;
 use krishiv_types::DataType;
@@ -26,7 +27,8 @@ use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 const FORMAT: &str = "rate";
 const SPLIT: &str = "0";
-const OFFSET_VERSION: u16 = 1;
+/// Not `rate-micro-batch`'s 1: the two offsets have the same size, so only this tells them apart.
+const OFFSET_VERSION: u16 = 2;
 const UNIT_VERSION: u16 = 1;
 /// The most `numPartitions` accepted, as `rate-micro-batch`.
 const MAX_PARTITIONS: u32 = 10_000;
@@ -402,6 +404,13 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
+        if offset.version == 1 {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a restart from a checkpoint of another source type (`rate-micro-batch`)"
+                    .into(),
+            }
+            .into());
+        }
         if offset.version != OFFSET_VERSION {
             return Err(internal("a rate offset of an unknown version"));
         }

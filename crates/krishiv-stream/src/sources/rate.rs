@@ -13,7 +13,9 @@ use arrow_array::{Int64Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
-use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivUnsupportedFeature,
+};
 use krishiv_exec::Result;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -290,6 +292,12 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
+        if offset.version == 2 {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a restart from a checkpoint of another source type (`rate`)".into(),
+            }
+            .into());
+        }
         if offset.version != OFFSET_VERSION {
             return Err(internal("a rate offset of an unknown version"));
         }

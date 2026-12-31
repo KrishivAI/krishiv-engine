@@ -4612,9 +4612,14 @@ What a run did to one dataset.
 member: string
 status: string
 refreshId: string | null
+refreshKind: string | null
+refreshReasons: string[]
 errorClass: string | null
 downstream: boolean
 ```
+
+- `refreshKind`: What the refresh was: `initial`, `incremental` or `full`; `null` when the record does not say.
+- `refreshReasons`: Why, when it was not the first or an ordinary refresh, such as `full_refresh_requested`.
 
 ### `ObjectOptions`
 
