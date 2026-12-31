@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use arrow_array::StringArray;
+use krishiv_kernels::SparkVersion;
 use krishiv_kernels::string::{StrOperand, mask};
 use serde_json::Value;
 
@@ -52,6 +53,7 @@ fn every_scalar_is_classified_as_in_spark() -> R {
         lit("l"),
         lit("d"),
         lit("o"),
+        SparkVersion::V4_2,
     )?;
     let mut bad = Vec::new();
     for (i, c) in scalars.iter().enumerate() {

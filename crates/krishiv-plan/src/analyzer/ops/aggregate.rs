@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Aggregate binding: grouping keys, ordinals, GROUP BY checks and the aggregate node.
 
+use super::super::having_subquery::{mixed_aggregate, mixed_sql};
 use super::*;
+
+/// Whether `e` holds a lambda.
+fn holds_lambda(e: &Arc<Expr>) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![Arc::clone(e)];
+    while let Some(x) = stack.pop() {
+        if matches!(x.node, ExprNode::Lambda { .. }) {
+            return true;
+        }
+        if seen.insert(addr(&*x)) {
+            x.for_each_child(&mut |k| stack.push(Arc::clone(k)));
+        }
+    }
+    false
+}
 
 impl Resolver<'_> {
     /// Expressions over an aggregate (`HAVING`, `ORDER BY`): names resolve
@@ -589,6 +605,23 @@ impl Resolver<'_> {
                     b.expr.origin,
                 ));
             }
+            // `ExprUtils.checkValidGroupingExprs`: a variant, nested or not, has no order to group by.
+            if let Some(t) = b.ty.data_type.as_ref().filter(|t| holds_variant(t)) {
+                return Err(AnalysisError::new(
+                    GroupExpressionTypeIsNotOrderable {
+                        sql_expr: format!(
+                            "\"{}\"",
+                            pretty_with(
+                                &b.shown(),
+                                self.ctx.conf.session_zone,
+                                self.ctx.profile.name_rule(),
+                            )
+                        ),
+                        data_type: quoted_type(Some(t)),
+                    },
+                    b.expr.origin,
+                ));
+            }
             if lateral.contains(&semantic_key(&b.expr, &mut memo)) {
                 return Err(AnalysisError::new(
                     UnsupportedFeatureLateralColumnAliasInGroupBy {},
@@ -703,6 +736,16 @@ impl Resolver<'_> {
         let rewrites = analytics.is_none()
             && (Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(&group, items));
         self.check_call_inputs(items, &group, rewrites, origin, global)?;
+        // Spark finds a subquery's outer references while it resolves it,
+        // before any check of the aggregation or the correlation's types.
+        if let Some(x) = items.iter().find_map(|b| mixed_aggregate(&b.expr)) {
+            return Err(AnalysisError::new(
+                UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences {
+                    function: mixed_sql(&x, &c.out, env),
+                },
+                x.origin,
+            ));
+        }
         if analytics.is_some() {
             if Self::needs_distinct_rewrite(items) {
                 return Err(unsupported(
@@ -734,7 +777,7 @@ impl Resolver<'_> {
             .collect();
         // Items with lateral aliases or windows are computed above the
         // aggregate, over its output.
-        let base: Vec<Bound> = items
+        let mut base: Vec<Bound> = items
             .iter()
             .filter(|b| b.lateral.is_empty() && b.win.is_none())
             .cloned()
@@ -747,6 +790,31 @@ impl Resolver<'_> {
                 .map(|b| semantic_key(&b.expr, &mut checked))
                 .collect();
             self.check_aggregation(&base, &keys, &mut checked, &calls, origin, global)?;
+        }
+        // Each binding of a lambda has variables of its own, so an item
+        // that repeats a grouping expression with one reads the grouping's
+        // binding: the executor matches the two structurally.
+        let lambda_keys: Vec<(u128, Arc<Expr>)> = group
+            .iter()
+            .zip(&gkeys)
+            .filter(|(b, _)| holds_lambda(&b.expr))
+            .map(|(b, (key, _))| (*key, Arc::clone(&b.expr)))
+            .collect();
+        if !lambda_keys.is_empty() {
+            // `items` keeps every keyed address alive.
+            for b in &mut base {
+                let expr = Arc::clone(&b.expr).transform_down_pruned(&mut |x: Arc<Expr>| {
+                    if matches!(x.node, ExprNode::Resolved(ResolvedExpr::Alias { .. })) {
+                        return Ok((x, true));
+                    }
+                    let key = semantic_key(&x, &mut memo);
+                    Ok::<_, Infallible>(match lambda_keys.iter().find(|(k, _)| *k == key) {
+                        Some((_, grouping)) => (Arc::clone(grouping), false),
+                        None => (x, true),
+                    })
+                });
+                b.expr = expr.unwrap_or_else(|never| match never {});
+            }
         }
         // Over grouping sets, the grouping attributes are the expansion's.
         let (keys, scope): (Vec<Attr>, Vec<Attr>) = match &analytics {

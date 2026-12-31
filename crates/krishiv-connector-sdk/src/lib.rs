@@ -17,6 +17,7 @@ mod context;
 mod error;
 mod eval;
 mod filter;
+mod lookup;
 mod manifest;
 mod options;
 mod scan;
@@ -38,6 +39,7 @@ pub use context::{
 };
 pub use error::{ConnectorError, ConnectorErrorKind};
 pub use filter::{CompareOp, Filter, FilterSupport, Literal, PushdownResult};
+pub use lookup::{LookupAnswer, LookupSource};
 pub use manifest::{
     AuthMethod, ConnectorProfile, ConnectorStatus, MANIFEST_VERSION, Manifest, NetworkPath,
 };

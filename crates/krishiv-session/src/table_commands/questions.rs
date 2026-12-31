@@ -161,7 +161,8 @@ impl Session {
             // A temporary view has no directory.
             return Ok(());
         }
-        let (_, table) = self.altered_table(a, env)?;
+        // A rename's refusals do not read the statement's text (`view_operation`).
+        let (_, table) = self.altered_table(a, env, "")?;
         let to = self.table_name(to, env)?;
         let to = self.rename_target(&table, &to)?;
         if !table.managed {

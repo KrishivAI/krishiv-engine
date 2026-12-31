@@ -374,14 +374,14 @@ impl Checker<'_> {
         match &f.body.kind {
             FunctionBodyKind::Expr(e) => self.expr(e),
             FunctionBodyKind::Query(q) => self.query(q),
+            FunctionBodyKind::Source(_) => Ok(()),
         }
     }
 
-    /// `CREATE TABLE`, in the order Spark's builder visits it: the name,
-    /// the column definitions and table constraints, the clauses (their
-    /// duplicates first, then `SKEWED BY`, then their contents, the bucket
-    /// count among them), `USING` beside a serde clause, the CTAS query,
-    /// and last the CTAS restrictions.
+    /// `CREATE TABLE`, in the order Spark's builder visits it: the name, the column definitions
+    /// and table constraints, the clauses (their duplicates first, then `SKEWED BY`, then their
+    /// contents, the bucket count among them), `USING` beside a serde clause, the CTAS query, and
+    /// last the CTAS restrictions.
     fn create_table(&self, t: &CreateTable) -> R {
         self.ddl_name(&t.name)?;
         for element in &t.elements {

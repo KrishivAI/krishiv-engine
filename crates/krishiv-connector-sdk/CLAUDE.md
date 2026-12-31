@@ -19,6 +19,7 @@ plans partitions, reads Arrow batches and may write (append, overwrite). Local e
   `discover` (CN-E2).
 - `context.rs` — `PlanContext`/`ReadContext`/`WriteContext`/`StreamContext` over the engine-implemented `ContextHost`.
 - `eval.rs` — `Filter::evaluate`, the reference evaluation of the filter semantics over a batch.
+- `lookup.rs` — `LookupSource`, `LookupAnswer`: point reads by key for the streaming lookup join (S18 B).
 - `options.rs` — `OptionSpec`, `Options`; `secret.rs` — opaque `Secret`; `error.rs` — `ConnectorError`.
 
 ## Invariants
