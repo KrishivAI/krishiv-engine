@@ -163,22 +163,35 @@ impl Shape {
         }
     }
 
-    /// The serialized sketch of `total` values counted in `counters`.
+    /// The bytes of one serialized sketch of this shape.
     #[must_use]
-    pub fn serialize(&self, total: i64, counters: &[i64]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(
-            HEADER + 8 * (self.coefficients.len().saturating_add(counters.len())),
-        );
+    pub fn serialized_bytes(&self) -> usize {
+        self.cells()
+            .saturating_add(self.coefficients.len())
+            .saturating_mul(8)
+            .saturating_add(HEADER)
+    }
+
+    /// Appends the serialized sketch of `total` values counted in `counters` to `out`; without `counters` they are
+    /// all zero, and no vector of them is needed.
+    pub fn serialize_into(&self, total: i64, counters: Option<&[i64]>, out: &mut Vec<u8>) {
         out.extend_from_slice(&VERSION.to_be_bytes());
         out.extend_from_slice(&total.to_be_bytes());
         // A depth is at most `i32::MAX` (`java_int`).
         let depth = u32::try_from(self.coefficients.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&depth.to_be_bytes());
         out.extend_from_slice(&self.width.to_be_bytes());
-        for v in self.coefficients.iter().chain(counters) {
+        for v in &self.coefficients {
             out.extend_from_slice(&v.to_be_bytes());
         }
-        out
+        match counters {
+            Some(counters) => {
+                for v in counters {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            None => out.resize(out.len().saturating_add(self.cells().saturating_mul(8)), 0),
+        }
     }
 
     /// Adds the serialized sketch `bytes` into `total` and `counters` (`mergeInPlace`). `false`, with nothing
