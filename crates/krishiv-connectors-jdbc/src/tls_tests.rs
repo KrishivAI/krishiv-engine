@@ -60,7 +60,7 @@ fn authority() -> (String, TlsAcceptor) {
 
 async fn shakes(server: &TlsAcceptor, check: Check, roots: &str, host: &str) -> bool {
     let (near, far) = tokio::io::duplex(16 * 1024);
-    let config = client_config(check, roots.as_bytes()).unwrap();
+    let config = client_config(check, roots.as_bytes(), false).unwrap();
     let (client, _server) = tokio::join!(handshake(near, config, host), server.accept(far));
     client.is_ok()
 }
@@ -87,9 +87,9 @@ async fn each_level_checks_what_it_says() {
 fn a_check_without_a_usable_root_is_refused() {
     for check in [Check::Issuer, Check::IssuerAndName] {
         for pem in ["", "not a certificate"] {
-            let result = client_config(check, pem.as_bytes());
+            let result = client_config(check, pem.as_bytes(), false);
             assert!(matches!(result, Err(TlsError::NoRoots)), "{check:?} {pem}");
         }
     }
-    assert!(client_config(Check::Nothing, b"").is_ok());
+    assert!(client_config(Check::Nothing, b"", false).is_ok());
 }

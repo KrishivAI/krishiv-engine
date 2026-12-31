@@ -97,6 +97,7 @@ pub fn targets(url: &str, given: &Properties, session: &Given<'_>) -> Result<Tar
             settings: settings.clone(),
             ssl_mode,
             roots: Vec::new(),
+            system_roots: false,
             scram_only: false,
             max_message: session.max_message,
             timeout: session.timeout,

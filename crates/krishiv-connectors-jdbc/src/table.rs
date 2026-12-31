@@ -18,6 +18,7 @@ use krishiv_common::error::{
     KrishivJdbcMessageTooLarge,
 };
 use krishiv_common::redact::redact;
+use krishiv_common::secret::SecretString;
 use krishiv_exec::{
     FilterPushdown, GlobalState, LocalState, PushedFilter, RuntimeFilters, ScanPushdown,
     ScanPushdowns, Source, SourceRows, TaskContext,
@@ -34,7 +35,7 @@ use crate::connect::{ConnectError, Target};
 use crate::limits::{LimitError, Memory};
 use crate::options::Options;
 use crate::partition::Partitions;
-use crate::read::{Described, ReadError, Reader, Rows};
+use crate::read::{Described, Guard, ReadError, Reader, Rows};
 use crate::sql::{Select, Statement};
 use crate::types::Decoder;
 
@@ -44,6 +45,131 @@ const BATCH_BYTES: usize = 8 << 20;
 /// Says whether an address the host name resolved to may be dialled.
 pub type AddressRule = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
+/// Where a table's sessions come from. Each session of a read asks once, right before it connects,
+/// so a source that hands out passwords can hand out one per session and the table keeps none.
+pub trait Connections: Send + Sync {
+    /// What the next session is opened with.
+    fn grant(&self) -> BoxFuture<'_, Result<Granted, KrishivError>>;
+}
+
+/// What stands behind one session. Dropping it says the session is closed.
+pub trait Lease: Send {
+    /// The session failed with `error`: what the caller is told.
+    fn failed(&mut self, error: &ReadError) -> KrishivError;
+}
+
+/// What one session is opened with.
+pub struct Granted {
+    /// The server, and the role to sign in as.
+    pub target: Target,
+    /// The limits of the session.
+    pub guard: Guard,
+    /// Kept as long as the session is open.
+    pub lease: Box<dyn Lease>,
+}
+
+impl std::fmt::Debug for Granted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Granted")
+            .field("target", &self.target)
+            .field("guard", &self.guard)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A target whose password is overwritten when the session is open, or failed to open.
+struct Once(Target);
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        // The secret type overwrites its text when it is dropped.
+        drop(self.0.password.take().map(SecretString::new));
+    }
+}
+
+/// An open session and what stands behind it, dropped in this order.
+struct Opened {
+    reader: Reader,
+    lease: Box<dyn Lease>,
+}
+
+impl Granted {
+    async fn open<M>(self, allowed: &AddressRule, memory: M) -> Result<Opened, KrishivError>
+    where
+        M: Memory + Unpin + Send + 'static,
+    {
+        let Self {
+            target,
+            guard,
+            mut lease,
+        } = self;
+        let target = Once(target);
+        let allowed = Arc::clone(allowed);
+        match Reader::open_with(&target.0, move |ip| allowed(ip), memory, guard).await {
+            Ok(reader) => Ok(Opened { reader, lease }),
+            Err(error) => Err(lease.failed(&error)),
+        }
+    }
+
+    /// Opens the session, asks for the columns of what `options` name and closes it.
+    ///
+    /// # Errors
+    /// What the lease makes of a [`ReadError`].
+    pub async fn describe<M>(
+        self,
+        allowed: &AddressRule,
+        memory: M,
+        options: &Options,
+    ) -> Result<Vec<Described>, KrishivError>
+    where
+        M: Memory + Unpin + Send + 'static,
+    {
+        let Opened {
+            mut reader,
+            mut lease,
+        } = self.open(allowed, memory).await?;
+        match reader.describe(options).await {
+            Ok(described) => {
+                reader.close();
+                Ok(described)
+            }
+            Err(error) => {
+                drop(reader);
+                Err(lease.failed(&error))
+            }
+        }
+    }
+}
+
+/// The one server a `format("jdbc")` read names, with the password its options hold.
+struct Fixed(Target);
+
+/// Names the server of a [`Fixed`] read in its errors; it holds no password.
+struct Named(Target);
+
+impl Connections for Fixed {
+    fn grant(&self) -> BoxFuture<'_, Result<Granted, KrishivError>> {
+        Box::pin(async move {
+            let target = self.0.clone();
+            let named = Target {
+                password: None,
+                ..target.clone()
+            };
+            Ok(Granted {
+                target,
+                guard: Guard::default(),
+                lease: Box::new(Named(named)),
+            })
+        })
+    }
+}
+
+impl Lease for Named {
+    fn failed(&mut self, error: &ReadError) -> KrishivError {
+        failed(&self.0, error)
+    }
+}
+
 /// One column of the table: how it is asked for and how it is read.
 #[derive(Debug, Clone)]
 struct Column {
@@ -51,9 +177,9 @@ struct Column {
     read: ReadAs,
 }
 
-/// What every partition of a read needs. It holds the password, so `Debug` shows none of it.
+/// What every partition of a read needs. It can hold a password, so `Debug` shows none of it.
 struct Shared {
-    target: Target,
+    connections: Arc<dyn Connections>,
     allowed: AddressRule,
     options: Options,
     schema: SchemaRef,
@@ -108,6 +234,21 @@ impl JdbcTable {
         zone: Arc<dyn TimeZoneRules>,
         line: SparkLine,
     ) -> Self {
+        let fixed = Arc::new(Fixed(target));
+        Self::over(fixed, allowed, options, described, partitions, zone, line)
+    }
+
+    /// [`JdbcTable::new`] whose sessions come from `connections`.
+    #[must_use]
+    pub fn over(
+        connections: Arc<dyn Connections>,
+        allowed: AddressRule,
+        options: Options,
+        described: &[Described],
+        partitions: Partitions,
+        zone: Arc<dyn TimeZoneRules>,
+        line: SparkLine,
+    ) -> Self {
         let schema = schema_of(described, &options, line);
         let columns = described
             .iter()
@@ -121,7 +262,7 @@ impl JdbcTable {
             .collect();
         Self {
             shared: Arc::new(Shared {
-                target,
+                connections,
                 allowed,
                 options,
                 schema,
@@ -182,8 +323,14 @@ struct Global {
     next: AtomicUsize,
 }
 
+/// The rows of one partition and what stands behind their session, dropped in this order.
+struct Reading {
+    rows: Rows,
+    lease: Box<dyn Lease>,
+}
+
 struct Local {
-    partition: Option<Rows>,
+    partition: Option<Reading>,
     memory: Reservation,
     batch_rows: usize,
     rows: SourceRows,
@@ -209,16 +356,8 @@ impl Scan {
         index: usize,
         receive: Reservation,
         batch_rows: usize,
-    ) -> krishiv_exec::Result<Rows> {
+    ) -> krishiv_exec::Result<Reading> {
         let shared = &*self.shared;
-        let allowed = Arc::clone(&shared.allowed);
-        let reader = Reader::open(
-            &shared.target,
-            move |address| allowed(address),
-            Receive(receive),
-        )
-        .await
-        .map_err(|error| failed(&shared.target, &error))?;
         let chosen = chosen(&shared.schema, self.projection.as_deref())?;
         let schema = Arc::new(
             shared
@@ -237,7 +376,9 @@ impl Scan {
         let filters: Vec<&str> = clause.as_deref().into_iter().collect();
         let statement = Statement::rows(&shared.options, &selects, &filters);
         let columns: Vec<ReadAs> = read.iter().map(|column| column.read).collect();
-        reader
+        let granted = shared.connections.grant().await?;
+        let Opened { reader, mut lease } = granted.open(&shared.allowed, Receive(receive)).await?;
+        let rows = reader
             .rows(
                 &shared.options,
                 &statement,
@@ -246,8 +387,11 @@ impl Scan {
                 batch_rows,
                 BATCH_BYTES,
             )
-            .await
-            .map_err(|error| failed(&shared.target, &error))
+            .await;
+        match rows {
+            Ok(rows) => Ok(Reading { rows, lease }),
+            Err(error) => Err(lease.failed(&error).into()),
+        }
     }
 }
 
@@ -402,13 +546,17 @@ impl Source for Scan {
                     return Ok(None);
                 };
                 let clock = Clock::new(self.shared.zone.as_ref(), self.shared.line);
-                let next = partition
-                    .next_batch(&clock)
-                    .await
-                    .map_err(|error| failed(&self.shared.target, &error))?;
-                let Some(batch) = next else {
-                    local.partition = None;
-                    continue;
+                let batch = match partition.rows.next_batch(&clock).await {
+                    Ok(Some(batch)) => batch,
+                    Ok(None) => {
+                        local.partition = None;
+                        continue;
+                    }
+                    Err(error) => {
+                        let error = partition.lease.failed(&error);
+                        local.partition = None;
+                        return Err(error.into());
+                    }
                 };
                 local.memory.try_grow(batch.get_array_memory_size())?;
                 let batch = match &self.projection {

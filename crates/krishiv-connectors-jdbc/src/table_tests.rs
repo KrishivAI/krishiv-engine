@@ -18,6 +18,7 @@ fn target() -> Target {
         settings: Vec::new(),
         ssl_mode: SslMode::Disable,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: 1 << 20,
         timeout: Duration::from_secs(20),

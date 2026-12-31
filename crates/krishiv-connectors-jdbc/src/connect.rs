@@ -44,6 +44,9 @@ pub struct Target {
     pub ssl_mode: SslMode,
     /// Root certificates in PEM form, for `verify-ca` and `verify-full`.
     pub roots: Vec<u8>,
+    /// Whether the certificates this machine trusts count as roots too, as libpq's
+    /// `sslrootcert=system`.
+    pub system_roots: bool,
     /// Whether only SCRAM is answered, as for a registered connection.
     pub scram_only: bool,
     /// The longest message taken after sign-in.
@@ -310,7 +313,7 @@ async fn transport(
     allowed: &impl Fn(IpAddr) -> bool,
 ) -> Result<(Transport, SocketAddr, Option<Vec<u8>>), ConnectError> {
     let tls = match check {
-        Some(check) => Some(client_config(check, &target.roots)?),
+        Some(check) => Some(client_config(check, &target.roots, target.system_roots)?),
         None => None,
     };
     // As pgjdbc: these two go on without TLS when the server has none or the handshake fails.
@@ -392,7 +395,7 @@ pub(crate) async fn cancel(
         let transport = match check {
             None => Transport::Plain(stream),
             Some(check) => {
-                let tls = client_config(check, &target.roots)?;
+                let tls = client_config(check, &target.roots, target.system_roots)?;
                 if !request_tls(&mut stream).await.map_err(ConnectError::Tls)? {
                     return Err(ConnectError::NoTls);
                 }

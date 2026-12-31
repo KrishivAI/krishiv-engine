@@ -18,7 +18,7 @@ use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::connect::Target;
 use krishiv_connectors_jdbc::options::{OptionError, Options};
-use krishiv_connectors_jdbc::partition::{self, Partitions};
+use krishiv_connectors_jdbc::partition::Partitions;
 use krishiv_connectors_jdbc::read::Reader;
 use krishiv_connectors_jdbc::sql::Statement;
 use krishiv_connectors_jdbc::table::{AddressRule, JdbcTable, describe_error, failed, schema_of};
@@ -183,20 +183,14 @@ impl JdbcReads {
                 ))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
-        let one: Partitions = partition::partitions(
-            None,
-            None,
-            &[],
-            &partition::Session {
-                release,
-                case_sensitive: false,
-                zone: zone.as_ref(),
-                today: 0,
-            },
-        )
-        .map_err(|e| invalid("numPartitions", &e.to_string()))?;
         let table = Arc::new(JdbcTable::new(
-            target, allowed, parsed, &described, one, zone, line,
+            target,
+            allowed,
+            parsed,
+            &described,
+            Partitions::whole(),
+            zone,
+            line,
         ));
 
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);

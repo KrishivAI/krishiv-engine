@@ -74,6 +74,7 @@ pub fn target(props: &Properties, roots: Vec<u8>) -> Result<Target, PropertyErro
         settings,
         ssl_mode: ssl_mode(props).map_err(|_| PropertyError::Invalid("sslmode"))?,
         roots,
+        system_roots: false,
         scram_only: false,
         max_message: MAX_MESSAGE,
         timeout: timeout(props)?,

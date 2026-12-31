@@ -33,6 +33,7 @@ fn target(port: u16, ssl_mode: SslMode) -> Target {
         settings: vec![("DateStyle".to_owned(), "ISO".to_owned())],
         ssl_mode,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: 1 << 20,
         timeout: Duration::from_secs(20),

@@ -128,7 +128,7 @@ pub fn partitions(
     columns: &[Column<'_>],
     session: &Session<'_>,
 ) -> Result<Partitions, PartitionError> {
-    let whole = Ok(Partitions { split: None });
+    let whole = Ok(Partitions::whole());
     // `Options` refuses a partition column without `numPartitions`.
     let (Some(wanted), Some(count)) = (column, num_partitions) else {
         return whole;
@@ -255,6 +255,12 @@ fn bound(value: &str, column: &Column<'_>, session: &Session<'_>) -> Result<i64,
 }
 
 impl Partitions {
+    /// The whole table as one partition: a read without a `partitionColumn`.
+    #[must_use]
+    pub fn whole() -> Self {
+        Self { split: None }
+    }
+
     /// How many partitions the read has: at least one.
     #[must_use]
     pub fn count(&self) -> i32 {

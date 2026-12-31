@@ -68,6 +68,7 @@ fn an_ipv6_host_is_bracketed_in_the_place_the_policy_is_asked_about() {
         settings: Vec::new(),
         ssl_mode: SslMode::Disable,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: MAX_MESSAGE,
         timeout: std::time::Duration::from_secs(1),
