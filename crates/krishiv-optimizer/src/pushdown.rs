@@ -144,13 +144,13 @@ pub(crate) fn eliminate_outer_joins(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> 
                     return None;
                 }
                 let below = go(input, preds, false)?;
-                Some(Arc::new(LogicalPlan {
-                    node: PlanNode::Filter {
+                Some(Arc::new(
+                    LogicalPlan::new(PlanNode::Filter {
                         input: below,
                         predicate: Arc::clone(predicate),
-                    },
-                    origin: p.origin,
-                }))
+                    })
+                    .with_origin(p.origin),
+                ))
             }
             PlanNode::Join {
                 left,
@@ -160,15 +160,15 @@ pub(crate) fn eliminate_outer_joins(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> 
             } => {
                 let narrowed = eliminate_outer(*kind, preds, left, right, &ids(left), &ids(right));
                 (narrowed != *kind).then(|| {
-                    Arc::new(LogicalPlan {
-                        node: PlanNode::Join {
+                    Arc::new(
+                        LogicalPlan::new(PlanNode::Join {
                             left: Arc::clone(left),
                             right: Arc::clone(right),
                             kind: narrowed,
                             condition: condition.clone(),
-                        },
-                        origin: p.origin,
-                    })
+                        })
+                        .with_origin(p.origin),
+                    )
                 })
             }
             _ => None,
@@ -231,16 +231,16 @@ pub(crate) fn push_as_of_condition(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         return node;
     }
     let condition = and_all(stay).map_or(JoinCondition::None, JoinCondition::On);
-    Arc::new(LogicalPlan {
-        node: PlanNode::AsOfJoin {
+    Arc::new(
+        LogicalPlan::new(PlanNode::AsOfJoin {
             left: into(left, l, &mut Guard::default()),
             right: into(right, r, &mut Guard::default()),
             kind: *kind,
             condition,
             as_of: Arc::clone(as_of),
-        },
-        origin: node.origin,
-    })
+        })
+        .with_origin(node.origin),
+    )
 }
 
 /// The rule at a `Join`: moves one-sided condition conjuncts into the side
@@ -536,16 +536,13 @@ fn push(
             if l.is_empty() {
                 (Arc::clone(plan), stay)
             } else {
-                let out = Arc::new(LogicalPlan {
-                    node: PlanNode::AsOfJoin {
+                let out = Arc::new(LogicalPlan::new(PlanNode::AsOfJoin {
                         left: into(left, l, g),
                         right: Arc::clone(right),
                         kind: *kind,
                         condition: condition.clone(),
                         as_of: Arc::clone(as_of),
-                    },
-                    origin: plan.origin,
-                });
+                    }).with_origin(plan.origin));
                 (out, stay)
             }
         }
@@ -804,15 +801,15 @@ fn join(
         (JoinKind::Cross, JoinCondition::On(_)) => JoinKind::Inner,
         _ => kind,
     };
-    Arc::new(LogicalPlan {
-        node: PlanNode::Join {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Join {
             left,
             right,
             kind,
             condition,
-        },
-        origin: node.origin,
-    })
+        })
+        .with_origin(node.origin),
+    )
 }
 
 /// The join type after a filter `preds` above it: an outer side whose
@@ -1094,12 +1091,12 @@ fn wrap(
     g.rest(&plan, &preds);
     match and_all(preds) {
         None => plan,
-        Some(predicate) => Arc::new(LogicalPlan {
-            node: PlanNode::Filter {
+        Some(predicate) => Arc::new(
+            LogicalPlan::new(PlanNode::Filter {
                 input: plan,
                 predicate,
-            },
-            origin: like.origin,
-        }),
+            })
+            .with_origin(like.origin),
+        ),
     }
 }

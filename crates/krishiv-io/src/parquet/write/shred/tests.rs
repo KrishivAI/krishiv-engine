@@ -7,7 +7,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema};
 use krishiv_kernels::variant::VariantColumnBuilder;
 
-use super::{SAMPLE_ROWS, Shredding, Step, row_bytes};
+use super::{ICEBERG_ROWS, SAMPLE_ROWS, Shredding, Step, row_bytes};
 use crate::FileFormat as _;
 use crate::parquet::ParquetFormat;
 
@@ -161,4 +161,120 @@ fn boolean_and_decimal_values_are_sized_as_spark_sizes_them() {
     assert_eq!(list(38, false), 80);
     // a null element adds nothing to its 8-byte slot or its 16 bytes
     assert_eq!(list(38, true), 80 - 16);
+}
+
+/// Spark's `UnsafeMapData`: the key array's size in 8 bytes, then the array of the
+/// keys and that of the values.
+#[test]
+fn a_map_is_sized_as_spark_sizes_it() {
+    use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
+
+    let mut b = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    b.keys().append_value("a");
+    b.values().append_value(1);
+    b.keys().append_value("123456789");
+    b.values().append_null();
+    b.append(true).unwrap();
+    b.append(true).unwrap();
+    b.append(false).unwrap();
+    let maps = one(Arc::new(b.finish()));
+    // keys: count 8 + bitset 8 + slots 16 + pad(1) + pad(9); values: 8 + 8 + pad(2 * 4)
+    assert_eq!(row_bytes(&maps, 0), 16 + 8 + 56 + 24);
+    // an empty map holds two counts
+    assert_eq!(row_bytes(&maps, 1), 16 + 8 + 8 + 8);
+    assert_eq!(row_bytes(&maps, 2), 16);
+}
+
+/// Iceberg's `fixed(n)` counts as the binary value it is to Spark, at the top level and in a map.
+/// Its nulls count too: the array holds their bytes.
+#[test]
+fn a_fixed_size_binary_is_sized_by_its_length() {
+    use arrow_array::builder::{FixedSizeBinaryBuilder, Int32Builder, MapBuilder};
+
+    let mut b = FixedSizeBinaryBuilder::new(1001);
+    b.append_value([7; 1001]).unwrap();
+    b.append_null();
+    let values = one(Arc::new(b.finish()));
+    // bitset 8 + slot 8 + pad(1001)
+    assert_eq!(row_bytes(&values, 0), 16 + 1008);
+    assert_eq!(row_bytes(&values, 1), 16 + 1008);
+
+    let mut b = MapBuilder::new(None, Int32Builder::new(), FixedSizeBinaryBuilder::new(1001));
+    b.keys().append_values(&[1, 2], &[true, true]);
+    b.values().append_value([7; 1001]).unwrap();
+    b.values().append_null();
+    b.append(true).unwrap();
+    // keys: 8 + 8 + pad(2 * 4); values: 8 + 8 + slots 16 + pad(1001) for each
+    assert_eq!(
+        row_bytes(&one(Arc::new(b.finish())), 0),
+        16 + 8 + 24 + 32 + 2 * 1008
+    );
+}
+
+/// A null struct holds the bytes of its fixed-size children.
+#[test]
+fn a_null_struct_is_sized_by_its_fixed_size_children() {
+    use arrow_array::{Array as _, FixedSizeBinaryArray, Int64Array, StructArray};
+
+    let fixed = FixedSizeBinaryArray::try_from(vec![&[7_u8; 1001][..]]).unwrap();
+    let fields = vec![
+        Field::new("f", fixed.data_type().clone(), true),
+        Field::new("n", arrow_schema::DataType::Int64, true),
+    ];
+    let s = StructArray::new(
+        fields.into(),
+        vec![Arc::new(fixed), Arc::new(Int64Array::from(vec![1]))],
+        Some(vec![false].into()),
+    );
+    assert_eq!(row_bytes(&one(Arc::new(s)), 0), 16 + 1008);
+}
+
+/// The other list carriers count as a list, a null of a fixed-size one as the values it holds.
+#[test]
+fn every_list_is_sized() {
+    use arrow_array::builder::{FixedSizeListBuilder, Int64Builder, LargeListBuilder};
+
+    let mut b = LargeListBuilder::new(Int64Builder::new());
+    b.append_value([Some(1), Some(2)]);
+    assert_eq!(row_bytes(&one(Arc::new(b.finish())), 0), 16 + 8 + 8 + 16);
+
+    let mut b = FixedSizeListBuilder::new(Int64Builder::new(), 2);
+    b.values().append_slice(&[1, 2]);
+    b.append(true);
+    b.values().append_nulls(2);
+    b.append(false);
+    let lists = one(Arc::new(b.finish()));
+    assert_eq!(row_bytes(&lists, 0), 16 + 8 + 8 + 16);
+    assert_eq!(row_bytes(&lists, 1), 16 + 16);
+}
+
+/// Iceberg's sample is counted in rows, and ends at the byte limit too.
+#[test]
+fn an_iceberg_sample_ends_at_the_size_limit() {
+    let variants = batch(&[b'a'; 100]);
+    // 100 views of one MiB: counted per row, held once.
+    let big = "x".repeat(1 << 20);
+    let one = arrow_array::StringViewArray::from(vec![big.as_str()]);
+    let text = arrow_select::take::take(&one, &arrow_array::UInt32Array::from(vec![0; 100]), None)
+        .unwrap();
+    let fields = vec![
+        variants.schema().field(0).clone(),
+        Field::new("t", text.data_type().clone(), false),
+    ];
+    let columns = vec![Arc::clone(variants.column(0)), text];
+    let b = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    let options = ParquetFormat
+        .options()
+        .parse(
+            &std::iter::once((
+                ICEBERG_ROWS.to_owned(),
+                krishiv_common::secret::OptionValue::from_user(ICEBERG_ROWS, "1000000".to_owned()),
+            ))
+            .collect(),
+            &krishiv_common::config::Config::new(),
+        )
+        .unwrap()
+        .0;
+    let mut s = Shredding::new(&b.schema(), &options).unwrap().unwrap();
+    assert_eq!(started(&mut s, &b).1, 100);
 }

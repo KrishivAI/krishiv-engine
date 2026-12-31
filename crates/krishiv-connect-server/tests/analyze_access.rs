@@ -137,7 +137,9 @@ async fn parquet_dir() -> (tempfile::TempDir, String) {
     .expect("batch");
     s.register_batches("t", schema, vec![batch])
         .expect("register");
-    s.table("t").write().parquet(&dir).await.expect("write");
+    Box::pin(s.table("t").write().parquet(&dir))
+        .await
+        .expect("write");
     (tmp, dir)
 }
 

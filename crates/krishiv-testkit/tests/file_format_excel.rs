@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Excel format (read only) passes the file-format conformance suite on
+//! The Excel format passes the file-format conformance suite on
 //! krishiv-io's `people` workbooks, directly and through the executor.
 
 #![expect(clippy::expect_used, reason = "fixtures fail the test loudly")]
@@ -10,6 +10,7 @@ use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, RecordBatch, StringViewArray,
     TimestampMicrosecondArray,
 };
+use arrow_schema::DataType;
 use krishiv_io::{FileFormat, FormatRegistry};
 use krishiv_testkit::file_format::drive::ThroughExecutor;
 use krishiv_testkit::file_format::{FormatFixture, ReadOnlyFixture, Sample, SuiteResult};
@@ -18,6 +19,33 @@ use krishiv_testkit::file_format::{FormatFixture, ReadOnlyFixture, Sample, Suite
 struct ExcelFixture;
 
 impl FormatFixture for ExcelFixture {
+    fn supports(&self, dt: &DataType) -> bool {
+        // A cell holds one scalar value: no binary or nested columns.
+        !matches!(
+            dt,
+            DataType::Binary
+                | DataType::LargeBinary
+                | DataType::BinaryView
+                | DataType::FixedSizeBinary(_)
+                | DataType::Struct(_)
+                | DataType::List(_)
+                | DataType::LargeList(_)
+                | DataType::FixedSizeList(..)
+                | DataType::Map(..)
+        )
+    }
+
+    fn caches_footer(&self) -> bool {
+        false
+    }
+
+    fn metadata_has_schema(&self) -> bool {
+        false
+    }
+    fn writes_on_close(&self) -> bool {
+        true
+    }
+
     fn format(&self) -> Arc<dyn FileFormat> {
         FormatRegistry::with_defaults()
             .get("excel")
@@ -136,5 +164,27 @@ impl ReadOnlyFixture for ExcelFixture {
     }
 }
 
-krishiv_testkit::file_format_conformance!(read_only excel, ExcelFixture);
-krishiv_testkit::file_format_conformance!(read_only excel_exec, ThroughExecutor(ExcelFixture));
+krishiv_testkit::file_format_conformance!(excel, ExcelFixture);
+krishiv_testkit::file_format_conformance!(excel_exec, ThroughExecutor(ExcelFixture));
+
+/// The files other writers made (see the module docs).
+mod samples {
+    use krishiv_testkit::file_format::{read_projection, read_samples, read_selection};
+
+    use super::ExcelFixture;
+
+    #[test]
+    fn rows_and_counts() {
+        read_samples(&ExcelFixture).expect("samples read");
+    }
+
+    #[test]
+    fn projection() {
+        read_projection(&ExcelFixture).expect("samples project");
+    }
+
+    #[test]
+    fn selection_and_row_index() {
+        read_selection(&ExcelFixture).expect("samples select");
+    }
+}
