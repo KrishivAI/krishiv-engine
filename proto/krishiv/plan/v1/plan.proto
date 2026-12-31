@@ -857,6 +857,8 @@ message PythonInitialState {
 message PythonInitialStateInput {
   uint32 input = 1;
   repeated uint64 keys = 2;
+  // The Arrow IPC schema of its rows.
+  bytes schema = 3;
 }
 
 // feature: stateful_python
