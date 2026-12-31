@@ -26,7 +26,6 @@
   "from_avro": "Refuses with DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE where Spark has AVRO_NOT_LOADED_SQL_FUNCTIONS_UNUSABLE. Spark 4.0.5, 4.1.4, 4.2.1, 4.3.0.",
   "from_protobuf": "Refuses with KRISHIV_UNSUPPORTED_FEATURE where Spark has PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND; refuses with DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE where Spark has PROTOBUF_NOT_LOADED_SQL_FUNCTIONS_UNUSABLE. Spark 4.0.5, 4.1.4, 4.2.1, 4.3.0.",
   "get": "Refuses with DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE a call Spark accepts; result type or nullability differs; accepts a call Spark refuses with UNCLASSIFIED.AnalysisException; and 1 other difference. Spark 3.5.9, 4.0.5, 4.1.4, 4.2.1, 4.3.0.",
-  "get_json_object": "Accepts a call Spark refuses with DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE; accepts a call Spark refuses with UNCLASSIFIED.AnalysisException. Spark 3.5.9, 4.0.5, 4.1.4, 4.2.1, 4.3.0.",
   "histogram_numeric": "Refuses with CAST_INVALID_INPUT a call Spark accepts. Spark 3.5.9, 4.0.5, 4.1.4, 4.2.1, 4.3.0.",
   "int": "Result type or nullability differs. Spark 3.5.9.",
   "jaro_winkler_similarity": "Result type or nullability differs. Spark 4.3.0.",

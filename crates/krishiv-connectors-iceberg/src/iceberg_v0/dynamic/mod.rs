@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The dynamic Iceberg sink: one streaming query that writes each row to the table it names.
+//!
+//! Only [`records`] does IO. [`route`] turns a table name from the data into a table below the
+//! configured namespace. [`evolve`] fits the row's columns to that table. [`intent`] is the
+//! durable record that the sink writes before it tries to commit to a table. [`decide`] reads a
+//! table's history against that record and says what happens to each section of prepared files,
+//! so that every row lands once in its table. [`defer`] keeps the sections of a table that cannot
+//! take them now. [`clean`] says which files of dead attempts and which old records may go.
+//! [`records`] writes, lists and deletes the sink's own records in the checkpoint folder.
+//! [`limits`] holds back calls to the catalog and new tables. [`attempt`] commits one table's
+//! sections once, [`group`] all tables of a group side by side, and [`intent_writer`] puts the
+//! intents of tables that commit together into one record. [`writer`] writes one task's rows with
+//! a limit on open files, over the Parquet files of [`files`] and the spill runs of [`runs`].
+//! [`shares`] runs table commits in other tasks. [`requests`] joins the requests to create or change one table.
+//! [`resolve`] keeps a task's tables and the way each type of row is written to them, and
+//! [`convert`] makes the table's columns out of the rows.
+//! [`create`] creates the tables that are missing and changes those that the rows do not fit;
+//! [`partition_by`] reads the partition fields of new tables from their option.
+//! [`task`] takes a task's batches to the tables they name and registers the files it wrote, and
+//! [`progress`] reports the deferred tables.
+
+pub(crate) mod attempt;
+pub(crate) mod clean;
+pub(crate) mod convert;
+pub(crate) mod create;
+pub(crate) mod dead_letter;
+pub(crate) mod decide;
+pub(crate) mod defer;
+pub(crate) mod evolve;
+pub(crate) mod files;
+pub(crate) mod group;
+pub(crate) mod intent;
+pub(crate) mod intent_writer;
+pub(crate) mod limits;
+pub(crate) mod options;
+pub(crate) mod partition_by;
+pub(crate) mod payload;
+pub(crate) mod progress;
+pub(crate) mod records;
+pub(crate) mod requests;
+pub(crate) mod resolve;
+pub(crate) mod retry;
+pub(crate) mod route;
+pub(crate) mod runs;
+pub(crate) mod shares;
+pub(crate) mod spread;
+pub(crate) mod staged;
+pub(crate) mod table;
+pub(crate) mod tables;
+pub(crate) mod task;
+pub(crate) mod writer;

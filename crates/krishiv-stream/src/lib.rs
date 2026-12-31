@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod aggregate;
 pub mod bad_records;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
@@ -20,9 +21,14 @@ pub mod coordinator;
 pub mod data_loss;
 pub mod dedup;
 pub mod delivery;
+pub mod delta_join;
+pub mod delta_scan;
+pub mod distinct;
 pub mod future_rows;
 pub mod generation;
 pub mod guarantee;
+pub mod ivm;
+mod ivm_state;
 pub mod join;
 pub mod join_bounds;
 pub mod join_key_first;
@@ -37,12 +43,14 @@ pub mod lower;
 pub mod manifest;
 pub mod marked;
 pub mod marker;
+pub mod match_join;
 pub mod metadata;
 pub mod operator;
 pub mod output_mode;
 pub mod plan_check;
 pub mod propagate;
 pub mod query;
+pub mod recompute;
 pub mod record;
 pub mod recovery;
 pub mod released;
