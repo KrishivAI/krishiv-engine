@@ -4,6 +4,7 @@
 //! A view is due one interval after the start of its newest refresh, whatever asked for that refresh and
 //! however it ended; the history says when that was, so the cadence survives a restart. Refreshes that were
 //! missed (the server was down, or one took longer than the interval) are made up by one, not by one each.
+//! Of the servers over one store, one at a time runs the schedule (`mv/lease.rs`).
 //! A refresh runs in a session of its own, as the view's owner, and goes through `MvRefresher` like any other.
 
 use std::collections::HashMap;
@@ -20,11 +21,13 @@ use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::mv::data_time::now_us;
+use crate::mv::lease::Lease;
 use crate::mv::refresh::{quoted, unsupported};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{MvEntry, MvName, MvOwner, MvStorage, RefreshTrigger};
 use crate::runtime::EngineRuntime;
 use crate::session::Session;
+use crate::store::CatalogStore;
 
 /// How many scheduled refreshes run at once. The others wait, the longest due first.
 const MOST_AT_ONCE: usize = 4;
@@ -86,6 +89,7 @@ impl Session {
             due: HashMap::new(),
             running: HashMap::new(),
             tasks: JoinSet::new(),
+            lease: Lease::new(),
         };
         let task = runtime
             .executor()
@@ -150,6 +154,7 @@ struct Schedule {
     due: HashMap<MvName, Due>,
     running: HashMap<MvName, AbortHandle>,
     tasks: JoinSet<()>,
+    lease: Lease,
 }
 
 impl Schedule {
@@ -158,9 +163,7 @@ impl Schedule {
         loop {
             while self.tasks.try_join_next().is_some() {}
             self.running.retain(|_, task| !task.is_finished());
-            if !self.on.0.is_draining()
-                && let Err(e) = self.start_due(now_us())
-            {
+            if let Err(e) = self.look(now_us()) {
                 tracing::warn!(target: "krishiv::mv", error = %e,
                     "cannot read which materialized views to refresh");
             }
@@ -170,6 +173,16 @@ impl Schedule {
             }
         }
         self.tasks.shutdown().await;
+        self.lease.release(&*self.on.0.mvs.store, now_us());
+    }
+
+    /// Starts what is due, unless another server runs the schedule or this one is shutting down. While it
+    /// shuts down it keeps the lease, for the refreshes that still run.
+    fn look(&mut self, now: i64) -> Result<(), KrishivError> {
+        if self.lease.hold(&*self.on.0.mvs.store, now)? && !self.on.0.is_draining() {
+            self.start_due(now)?;
+        }
+        Ok(())
     }
 
     /// Starts the refreshes that are due at `now`, as many as there is room for.
@@ -250,9 +263,7 @@ fn table_dropped(session: &Session, entry: &MvEntry) -> bool {
     let [_, namespace, table] = entry.name.as_slice() else {
         return false;
     };
-    let MvStorage::Lake { location, .. } = &entry.storage else {
-        return false;
-    };
+    let MvStorage::Lake { location, .. } = &entry.storage;
     let files = url::Url::parse(location)
         .ok()
         .and_then(|url| url.to_file_path().ok());

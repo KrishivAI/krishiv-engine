@@ -161,6 +161,23 @@ fn a_view_whose_table_was_dropped_is_left_alone() {
 }
 
 #[test]
+fn a_schedule_waits_while_another_server_runs_one() {
+    let w = world();
+    let store = &w.session.runtime().mvs.store;
+    let lease = |length| store.lease_schedule("another", now_us(), length).unwrap();
+    assert!(lease(HOUR_US));
+    let schedule = start(&w);
+    w.ok("CREATE MATERIALIZED VIEW v REFRESH EVERY '100 milliseconds' AS SELECT a FROM src");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(scheduled(&w, "v"), 0);
+    assert!(lease(0));
+    wait_until("the schedule takes over", || scheduled(&w, "v") > 0);
+    assert!(!lease(HOUR_US));
+    stop(schedule);
+    assert!(lease(HOUR_US));
+}
+
+#[test]
 fn an_engine_has_one_schedule() {
     let w = world();
     let schedule = start(&w);

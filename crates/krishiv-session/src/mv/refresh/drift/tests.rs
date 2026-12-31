@@ -330,6 +330,10 @@ impl MvStore for NoChecks {
     fn checks(&self, _: &[String]) -> Result<Vec<CheckRecord>, KrishivError> {
         Err(unavailable())
     }
+
+    fn lease_schedule(&self, holder: &str, now: i64, length: i64) -> Result<bool, KrishivError> {
+        self.0.lease_schedule(holder, now, length)
+    }
 }
 
 #[test]

@@ -162,6 +162,23 @@ fn a_disabled_statement_api_is_not_served() {
     assert!(!results_dir(spill.path(), &server).exists());
 }
 
+/// The setting is the operator's: the server passes it to the sessions it opens.
+#[test]
+fn a_server_can_refuse_the_view_statements_of_its_sessions() {
+    const DISABLED: &str = "KRISHIV_MV_SESSION_STATEMENTS_DISABLED";
+    let refresh = r#"{"statement": "REFRESH MATERIALIZED VIEW missing"}"#;
+    for (conf, refused) in [
+        (&[][..], false),
+        (&["krishiv.ivm.sessionStatements.enabled=false"][..], true),
+    ] {
+        let spill = tempfile::tempdir().expect("tempdir");
+        let server = start(spill.path(), conf);
+        let answer = post(&server, "/api/sql/v1/statements", refresh);
+        assert!(answer.contains("missing") || refused, "{answer}");
+        assert_eq!(answer.contains(DISABLED), refused, "{answer}");
+    }
+}
+
 /// HQ-E3 on the served routes: a preflight from an origin in the file is answered without a token,
 /// one from any other origin gets no `Access-Control-*` header. SIGHUP reads the file again, and a
 /// bad file leaves the last good list.

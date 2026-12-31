@@ -15,6 +15,7 @@ use super::{extra_provider, flag};
 /// Starts the schedule. `None`, with a line on standard error when stored views wait for one, where the
 /// server cannot tell what a view's owner may do without the role in the owner's token, or where only
 /// pipelines refresh views.
+#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 pub(super) fn start(
     base: &Session,
     config: &Config,

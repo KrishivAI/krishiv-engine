@@ -69,6 +69,8 @@ CREATE MATERIALIZED VIEW hourly_sales
 - A scheduled refresh runs as the owner of the view, with the owner's privileges at that moment. When it fails, the
   view keeps its rows, and it is tried again one interval later. Other views are not held up.
 - At most four scheduled refreshes run at once.
+- Of the servers that share one `krishiv.materializedViews.catalog` file, one at a time runs the schedule. When it
+  stops, another goes on at once; when it crashes, about half a minute later.
 - After a restart, tables of `spark_catalog` are unknown until they are created again. A view that reads one by name
   fails to refresh until then; one that reads by path or from an external catalog goes on.
 
@@ -79,8 +81,7 @@ The clause is refused where nothing would refresh the view:
 - on a server with `krishiv.ivm.sessionStatements.enabled=false`;
 - in Krishiv as a library, unless the program calls `Session::start_view_schedule`.
 
-There, use `REFRESH MANUAL` and run `REFRESH MATERIALIZED VIEW` from your own scheduler. Do not let two servers
-refresh the same view.
+There, use `REFRESH MANUAL` and run `REFRESH MATERIALIZED VIEW` from your own scheduler.
 
 ## Keeping views across restarts
 

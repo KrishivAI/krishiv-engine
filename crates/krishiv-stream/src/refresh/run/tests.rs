@@ -71,7 +71,7 @@ impl ChangeSource for Changes {
     }
 
     fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>> {
-        let left = (self.readable).fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+        let left = (self.readable).try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
             left.checked_sub(1)
         });
         if self.broken.load(Ordering::Relaxed) || left.is_err() {

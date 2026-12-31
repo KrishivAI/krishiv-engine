@@ -1925,6 +1925,8 @@ Krishiv raises.
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
+| [`KRISHIV_MV_REFRESH_INTERVAL_TOO_SHORT`](krishiv.md#krishiv_mv_refresh_interval_too_short) | `22023` |
+| [`KRISHIV_MV_SESSION_STATEMENTS_DISABLED`](krishiv.md#krishiv_mv_session_statements_disabled) | `0A000` |
 | [`KRISHIV_MV_TABLE_HISTORY_EXPIRED`](krishiv.md#krishiv_mv_table_history_expired) | `55000` |
 | [`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`](krishiv.md#krishiv_mv_table_metadata_unsupported) | `55000` |
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
