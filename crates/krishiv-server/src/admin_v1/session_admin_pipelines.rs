@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_common::names::{NameRule, quote_if_needed};
-use krishiv_session::auth::{Authenticated, Role, RolePolicy};
+use krishiv_session::auth::{Authenticated, Role, RolePolicy, is_name};
 use krishiv_session::pipelines::{
     MemberRun, PipelineKey, PipelineStatus, RunRecord, RunRequest, RunTrigger,
 };
@@ -97,9 +97,12 @@ fn new_owner(request: &TransferPipelineRequest) -> AdminResult<(PrincipalKind, &
         }
     };
     let name = request.owner_name.as_str();
-    if name.is_empty() || name.trim() != name {
+    // `is_name` refuses control characters, so no transfer reaches the name that stands for a
+    // caller without an identity.
+    if !is_name(name) || name.trim() != name {
         return Err(AdminError::invalid_argument(
-            "ownerName must name the new owner, without spaces around it",
+            "ownerName must name the new owner: at most 256 bytes, without control or invisible \
+             characters and without spaces around it",
         ));
     }
     Ok((kind, name))
@@ -420,17 +423,22 @@ impl SessionAdmin {
         request: &TransferPipelineRequest,
     ) -> AdminResult<TransferPipelineResponse> {
         const RPC: &str = "TransferPipeline";
-        let (kind, name) = new_owner(request)?;
         let (who, id) = (Who::of(call), &request.pipeline_id);
-        let session = self.session_for(call, &who).await?;
+        // A call refused before it reaches the pipeline is in the action log too. The record leaves
+        // out a refused owner name.
+        let refused = |e: AdminError| {
+            self.log(call, RPC, id, false, "failed", &e.error_class);
+            e
+        };
+        let (kind, name) = new_owner(request).map_err(refused)?;
+        let session = self.session_for(call, &who).await.map_err(refused)?;
         let pipelines = session.pipelines();
         let key = PipelineKey::Id(id.clone());
         // Read before the change: afterwards the pipeline is the new owner's.
-        let before = pipelines
-            .status(&key)
+        let own = pipelines
+            .is_owner(&key)
             .await
             .map_err(|e| self.change_error(call, &who, RPC, id, false, &e))?;
-        let own = before.owner == who.principal.name;
         // The record names the new owner too, as who holds the pipeline is what the call changes.
         let target = format!("{id} to {} {name}", request.owner_kind);
         let status = pipelines

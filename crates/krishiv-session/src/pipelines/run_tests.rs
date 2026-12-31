@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{PrincipalKind, Privilege};
+use krishiv_plan::analyzer::{Principal, PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
 use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
@@ -1050,6 +1050,31 @@ async fn a_new_owner_cannot_resume_over_the_previous_owners_code() {
     let status = heir.pipelines().status(&by_id).await.unwrap();
     assert!(status.awaiting_owner);
     assert_eq!(status.state, LifecycleState::Stopped);
+}
+
+/// A user, a service and a user of another tenant may share a name. Only one of them is the owner.
+#[tokio::test]
+async fn an_owner_is_not_everyone_of_that_name() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let as_principal = |principal| {
+        let policy = Arc::clone(&f.session.state.policy);
+        f.session.new_session_as(principal, policy)
+    };
+    let user = Principal::new("owner", PrincipalKind::User);
+    let service = Principal::new("owner", PrincipalKind::Service);
+    let mut elsewhere = user.clone();
+    elsewhere.tenant = Some("other".to_owned());
+    for (principal, owns) in [(user, true), (service, false), (elsewhere, false)] {
+        let session = as_principal(principal);
+        assert_eq!(session.pipelines().is_owner(&key).await.unwrap(), owns);
+    }
+    // Who may not see the pipeline is told that there is none.
+    let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
+    fails_with(
+        plain.pipelines().is_owner(&key).await,
+        "KRISHIV_PIPELINE_NOT_FOUND",
+    );
 }
 
 #[tokio::test]

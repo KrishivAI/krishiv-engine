@@ -41,4 +41,4 @@ Paths are relative to this crate.
 - `tests/serve.rs` server tests
 - `tests/auth.rs` (features `session` + `metrics-prometheus`) the admin listener with configured tokens: per-role access, 401 / throttle 503, open probes
 - `tests/metrics.rs` `/metrics` exposition tests (feature `metrics-prometheus` only)
-- `tests/admin_v1_pipelines.rs` the pipeline calls of `krishiv.admin.v1` over REST: who sees a pipeline, one answer for a hidden and a missing one, run records and triggers, selections, stop / pause / resume, a transfer by id (needs `Manage`, one of two pipelines with one display name, waits for the new owner), a repeated `requestId`, and a refused session admission (features `admin-api` and `session`)
+- `tests/admin_v1_pipelines.rs` the pipeline calls of `krishiv.admin.v1` over REST: who sees a pipeline, one answer for a hidden and a missing one, run records and triggers, selections, stop / pause / resume, a transfer by id (needs `Manage`, one of two pipelines with one display name, waits for the new owner, one audit event per attempt, refused ones too), a repeated `requestId`, and a refused session admission (features `admin-api` and `session`)

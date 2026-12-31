@@ -8,7 +8,7 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -19,6 +19,7 @@ use krishiv_common::error::{KrishivComputeAccessCheckUnavailable, KrishivCompute
 use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
 use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
 use krishiv_session::auth::{Authenticated, Method, Role};
+use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use krishiv_session::pipelines::{
     Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
 };
@@ -429,7 +430,8 @@ async fn a_transferred_pipeline_waits_for_its_new_owner() {
     assert_ne!(body["pipeline"]["awaitingOwner"], true, "{body}");
 }
 
-/// A first `run` by the new owner accepts the pipeline as `resume` does, and the run is theirs.
+/// A first `run` by the new owner accepts the pipeline as `resume` does, and the run is theirs: it is recorded as
+/// theirs and has their rights. A viewer may not write the pipeline's storage, so this one ends there.
 #[tokio::test]
 async fn a_run_by_the_new_owner_accepts_the_pipeline() {
     let server = Server::new().await;
@@ -437,6 +439,15 @@ async fn a_run_by_the_new_owner_accepts_the_pipeline() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = server.post(HEIR, "run", "{}").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let run = server.ended(HEIR, body["runId"].as_str().unwrap()).await;
+    assert_eq!(run["trigger"], "manual", "{run}");
+    assert_eq!(run["triggeredBy"], "heir", "{run}");
+    assert_eq!(run["runAs"], "heir", "{run}");
+    assert_eq!(run["status"], "failed", "{run}");
+    assert_eq!(
+        run["errorClass"], "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED",
+        "{run}"
+    );
     let (status, body) = server.get(HEIR, &format!("/pipelines/{}", server.id)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pipeline"]["state"], "active", "{body}");
@@ -473,6 +484,9 @@ async fn a_transfer_names_a_pipeline_and_a_principal() {
         r#"{"ownerKind": "group", "ownerName": "heir"}"#,
         r#"{"ownerKind": "user"}"#,
         r#"{"ownerKind": "user", "ownerName": " heir"}"#,
+        r#"{"ownerKind": "user", "ownerName": "he\u0007ir"}"#,
+        // The name a caller without an identity runs under.
+        r#"{"ownerKind": "user", "ownerName": "\u0000anonymous"}"#,
     ] {
         let (status, body) = server.post(ADMIN, "transfer", bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
@@ -519,6 +533,92 @@ async fn a_repeated_transfer_changes_nothing() {
     assert_eq!(status, StatusCode::OK, "{resumed}");
     let (status, again) = server.post(ADMIN, "transfer", body).await;
     assert_eq!(status, StatusCode::OK, "{again}");
+    // The first answer, stopped and waiting. A second transfer would answer with the resumed pipeline.
+    assert_eq!(first["pipeline"]["state"], "stopped", "{first}");
+    assert_eq!(first["pipeline"]["awaitingOwner"], true, "{first}");
+    assert_eq!(again["pipeline"], first["pipeline"]);
     let (_, now) = server.get(HEIR, &format!("/pipelines/{}", server.id)).await;
     assert_eq!(now["pipeline"]["state"], "active", "{now}");
+}
+
+/// Keeps the admin operations of the runtime's audit events: who, what, on what and how it ended.
+#[derive(Default)]
+struct Operations(Mutex<Vec<[String; 4]>>);
+
+impl EventSink for Operations {
+    fn name(&self) -> &str {
+        "operations"
+    }
+
+    fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+        for event in batch {
+            if let EngineEvent::Audit(audit) = &**event
+                && let AuditEventKind::AdminOperation {
+                    principal,
+                    operation,
+                    target,
+                    outcome,
+                } = &audit.kind
+            {
+                let target = target.clone().unwrap_or_default();
+                self.0.lock().unwrap().push([
+                    principal.clone(),
+                    operation.clone(),
+                    target,
+                    outcome.clone(),
+                ]);
+            }
+        }
+    }
+}
+
+/// A transfer refused before it reaches the pipeline, for its owner name or by the session check, leaves an audit
+/// event as one that went through does.
+#[tokio::test]
+async fn every_transfer_is_an_audit_event() {
+    let operations = Arc::new(Operations::default());
+    let sink = Arc::clone(&operations) as Arc<dyn EventSink>;
+    let server = Server::with(|admin, runtime| {
+        runtime.events().register(sink);
+        admin
+            .with_sessions(Arc::new(move |who: &Authenticated| {
+                Session::builder()
+                    .runtime(Arc::clone(&runtime))
+                    .principal(who.principal.clone())
+                    .build()
+            }))
+            .with_session_admission(Arc::new(|who, _| {
+                let refusal = (who.principal.name == "other").then(|| {
+                    KrishivComputeRunRequired {
+                        compute_id: "cmp-1".to_owned(),
+                    }
+                    .into()
+                });
+                Box::pin(async move { refusal.map_or(Ok(()), Err) })
+            }))
+    })
+    .await;
+    let nobody = r#"{"ownerKind": "user", "ownerName": "\u0000anonymous"}"#;
+    for (who, body, expected) in [
+        (ADMIN, nobody, StatusCode::BAD_REQUEST),
+        ("other:admin", TO_HEIR, StatusCode::FORBIDDEN),
+        (ADMIN, TO_HEIR, StatusCode::OK),
+    ] {
+        let (status, body) = server.post(who, "transfer", body).await;
+        assert_eq!(status, expected, "{who}: {body}");
+    }
+
+    let seen = || operations.0.lock().unwrap().clone();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while seen().len() < 3 && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = server.id.as_str();
+    let moved = format!("{id} to user heir");
+    let expected = [
+        ["root", "TransferPipeline", id, "failed"],
+        ["other", "TransferPipeline", id, "failed"],
+        ["root", "TransferPipeline", moved.as_str(), "allowed"],
+    ];
+    assert_eq!(seen(), expected.map(|event| event.map(str::to_owned)));
 }
