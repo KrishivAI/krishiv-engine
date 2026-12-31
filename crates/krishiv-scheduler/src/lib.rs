@@ -3,12 +3,14 @@
 //! stages at its exchanges ([`fragment()`]), and [`StageRunner`], which runs
 //! the stages as tasks in this process over a local shuffle (design
 //! P2-T176 unit 1). The coordinator across simulated and real hosts, AQE
-//! and fault tolerance build on these (P2-T176 unit 2, P5).
+//! and fault tolerance build on these (P2-T176 unit 2, P5). What a cluster
+//! remembers when its leader is replaced is in [`metadata`].
 
 #![forbid(unsafe_code)]
 
 mod deal;
 mod fragment;
+pub mod metadata;
 mod split;
 mod stages;
 

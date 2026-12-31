@@ -35,6 +35,21 @@ Paths are relative to this crate.
   `krishiv.exec.join.sharedBroadcastBytes`); a build past it falls back to one build per task (`broadcast_fallbacks`
   counts those). A map task's metrics end with it, so the runner sums its spill bytes (`task_spill_bytes`) and its
   operators' named counters (`task_counter`, e.g. `broadcast_shared` / `broadcast_fallback`, `spilled_partitions`).
+- `src/metadata/` the cluster's metadata: what a new coordinator needs to go on after the old one is lost. Records in
+  a fenced log, and one pure function that applies them. Rust types only so far: the stored form is not written yet.
+  - `record.rs` `Record` (kinds 100 to 112: terms, origin, workers, queries, catalog, quotas, keys, notices); `query.rs`
+    `Submit` and `QueryChange`, all that can happen to one query; `ids.rs` ids, `Secret` and `Opaque` (their `Debug`
+    prints no content), `PayloadRef` (large values stay outside of the log).
+  - `state.rs` `ClusterState::check` / `apply`: the rules of the cluster, `Refusal` and `Effect`; `rules.rs` the rules of
+    one query: one winner per map and stage attempt, nothing but the outcome after a commit intent, a restore ends
+    every query and keeps writes with an unknown outcome to look up. A refused record changes nothing.
+  - `ledger.rs` `Ledger`: the state that is saved and the state ahead of it. A new record is checked against the latter,
+    so it meets the ones on their way; one batch is in flight at a time.
+  - `store.rs` `MetaStore`: the log with its terms, `StoreError` (`Unknown`: the batch may be saved, send the same one
+    again), `Replica` (the store's own copy of the state, for snapshots).
+  - `testing/` (feature `testing`) for the tests of every store: `suite.rs` `check_store` (random steps with faults from a
+    seed), `memory.rs` a store in memory with `Defect`s that the suite has to find, `faulty.rs` lost and late answers,
+    `events.rs` random records. Tests: `src/metadata/tests/`.
 - `tests/tpch_stages.rs` TPC-H SF0.01 on stages (4 partitions, whole and dealt scans; 8 partitions under a 16 MiB
   pool) equals one worker.
 - `tests/split_dealing.rs` every dealable source at several tasks: each row read once, a retried task reads the same
