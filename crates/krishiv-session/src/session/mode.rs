@@ -79,4 +79,6 @@ pub(super) struct SessionParts {
     pub(super) data_only: bool,
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
     pub(super) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
+    /// Whether `policy` also refuses the query history ([`super::Session::clone_read_only`]).
+    pub(super) hides_history: bool,
 }

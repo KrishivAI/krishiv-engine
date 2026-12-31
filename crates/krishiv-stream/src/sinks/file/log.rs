@@ -77,6 +77,9 @@ pub enum FileLogError {
         "the file sink log's only compaction id {0} is too large to derive the compact interval from"
     )]
     IdTooLarge(u64),
+    /// The newest file has the largest id a log file can have.
+    #[error("the file sink log has no id left after {0}")]
+    NoIdLeft(u64),
 }
 
 impl From<FileLogError> for KrishivError {
@@ -502,9 +505,18 @@ impl LogListing {
     }
 
     /// The id of the next commit.
-    #[must_use]
-    pub fn next_id(&self) -> u64 {
-        self.newest().map_or(0, |id| id + 1)
+    ///
+    /// # Errors
+    /// [`FileLogError::NoIdLeft`] when the newest file has the largest id Spark reads, a
+    /// signed 64-bit number.
+    pub fn next_id(&self) -> Result<u64, FileLogError> {
+        match self.newest() {
+            None => Ok(0),
+            Some(newest) if newest >= i64::MAX.unsigned_abs() => {
+                Err(FileLogError::NoIdLeft(newest))
+            }
+            Some(newest) => Ok(newest + 1),
+        }
     }
 
     /// Whether `id` is written as a compaction file.

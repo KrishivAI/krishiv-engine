@@ -40,6 +40,24 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_ASSISTANT_FAILED" : {
+    "message" : [
+      "The assistant could not run the question: <reason>."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_ASSISTANT_SESSION_STORE" : {
+    "message" : [
+      "The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory."
+    ],
+    "sqlState" : "58030"
+  },
+  "KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED" : {
+    "message" : [
+      "This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_AUTH_IMPERSONATION_DENIED" : {
     "message" : [
       "The caller may not act for this user. An administrator grants acting for others with \"krishiv.auth.principals.CALLER.privileges\" = impersonate and lists whom in \"krishiv.auth.principals.CALLER.impersonates\", where CALLER is the caller's principal name; the server's audit log has the reason."

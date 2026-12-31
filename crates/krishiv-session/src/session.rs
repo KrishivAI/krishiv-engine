@@ -163,6 +163,9 @@ pub(crate) struct SessionState {
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
     /// What the declared catalogs told a check session (ADR 0077).
     pub(crate) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -463,6 +466,7 @@ impl SessionBuilder {
             data_only: false,
             managed: None,
             check: None,
+            hides_history: false,
         };
         // With declared catalogs an unknown default already stopped the runtime.
         let declared: Vec<String> = runtime
@@ -1654,6 +1658,10 @@ impl Session {
         // The view side table: where each view the query and its functions' bodies inlined landed.
         inlined.extend(env.sql_functions.body_views());
         keeps.extend(env.sql_functions.body_keeps());
+        // A read-only session makes no view, so an observation one carries is another session's.
+        if self.state.mode.reads_only() {
+            keeps.clear();
+        }
         analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
         for view in views {
             let securable = krishiv_plan::analyzer::Securable::View(view);

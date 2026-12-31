@@ -1,0 +1,297 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [channel#1694 ASC NULLS FIRST, i_brand_id#1695 ASC NULLS FIRST, i_class_id#1696 ASC NULLS FIRST, i_category_id#1697 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [channel#1694 ASC NULLS FIRST, i_brand_id#1695 ASC NULLS FIRST, i_class_id#1696 ASC NULLS FIRST, i_category_id#1697 ASC NULLS FIRST]
+      +- Project [channel#1694, i_brand_id#1695, i_class_id#1696, i_category_id#1697, sum(sales#1554)#4611686018427389327 AS sum_sales#1692, sum(number_sales#1555)#4611686018427389328 AS sum_number_sales#1693]
+         +- HashAggregate keys=[channel#1694, i_brand_id#1695, i_class_id#1696, i_category_id#1697, spark_grouping_id#1691], functions=[sum(sales#1554), sum(number_sales#1555)]
+            +- Exchange hashpartitioning(channel#1694, i_brand_id#1695, i_class_id#1696, i_category_id#1697, spark_grouping_id#1691)
+               +- PartialHashAggregate keys=[channel#1694, i_brand_id#1695, i_class_id#1696, i_category_id#1697, spark_grouping_id#1691], functions=[sum(sales#1554), sum(number_sales#1555)]
+                  +- Expand 5 projections [sales, number_sales, channel, i_brand_id, i_class_id, i_category_id, spark_grouping_id]
+                     +- Union channel#1553, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1554, number_sales#1555
+                        :- Project channel#1553, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1554, number_sales#1555
+                        :  +- Union channel#1553, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1554, number_sales#1555
+                        :     :- Project channel#1553, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1554, number_sales#1555
+                        :     :  +- Filter (CAST(sales#1554 AS DECIMAL(32,6)) > CAST(scalar-subquery AS DECIMAL(32,6)))
+                        :     :     :- Project ['store' AS channel#1553, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sum((CAST(ss_quantity#1489 AS DECIMAL(10,0)) * ss_list_price#1491))#4611686018427388201 AS sales#1554, count(1)#4611686018427388202 AS number_sales#1555]
+                        :     :     :  +- HashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(ss_quantity#1489 AS DECIMAL(10,0)) * ss_list_price#1491)), count(1)]
+                        :     :     :     +- Exchange hashpartitioning(i_brand_id#1509, i_class_id#1511, i_category_id#1513)
+                        :     :     :        +- PartialHashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(ss_quantity#1489 AS DECIMAL(10,0)) * ss_list_price#1491)), count(1)]
+                        :     :     :           +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, (CAST(ss_quantity#1489 AS DECIMAL(10,0)) * ss_list_price#1491)]
+                        :     :     :              +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, ss_quantity#1489, ss_list_price#1491]
+                        :     :     :                 +- HashJoin LeftSemi, [ss_item_sk#1481] = [ss_item_sk#1552], RuntimeFilter #18: ss_item_sk#1481 -> spark_catalog.default.store_sales.ss_item_sk (bloom), RuntimeFilter #19: ss_item_sk#1481 -> spark_catalog.default.item.i_item_sk
+                        :     :     :                    :- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, ss_item_sk#1481, ss_quantity#1489, ss_list_price#1491]
+                        :     :     :                    :  +- HashJoin Inner, [i_item_sk#1502] = [ss_item_sk#1481], RuntimeFilter #2: i_item_sk#1502 -> spark_catalog.default.item.i_item_sk
+                        :     :     :                    :     :- Scan spark_catalog.default.item [i_item_sk#1502, i_brand_id#1509, i_class_id#1511, i_category_id#1513], PushedFilters: [isnotnull(i_item_sk#1502)]
+                        :     :     :                    :     +- BroadcastExchange
+                        :     :     :                    :        +- Project [ss_item_sk#1481, ss_quantity#1489, ss_list_price#1491]
+                        :     :     :                    :           +- HashJoin Inner, [ss_sold_date_sk#1479] = [d_date_sk#1524], RuntimeFilter #1: ss_sold_date_sk#1479 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                        :     :     :                    :              :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#1479, ss_item_sk#1481, ss_quantity#1489, ss_list_price#1491], PushedFilters: [(isnotnull(ss_sold_date_sk#1479) and isnotnull(ss_item_sk#1481))]
+                        :     :     :                    :              +- BroadcastExchange
+                        :     :     :                    :                 +- Project [d_date_sk#1524]
+                        :     :     :                    :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1524, d_year#1530, d_moy#1532], PushedFilters: [((isnotnull(d_date_sk#1524) and (d_moy#1532 == 11)) and (d_year#1530 == 2001))]
+                        :     :     :                    +- BroadcastExchange
+                        :     :     :                       +- Project [ss_item_sk#3050 AS ss_item_sk#1552]
+                        :     :     :                          +- Project [i_item_sk#0 AS ss_item_sk#1352] (ids +1698)
+                        :     :     :                             +- HashJoin Inner, [i_brand_id#7, i_class_id#9, i_category_id#11] = [brand_id#749, class_id#750, category_id#751], RuntimeFilter #15: i_brand_id#7 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #16: i_class_id#9 -> spark_catalog.default.item.i_class_id, RuntimeFilter #17: i_category_id#11 -> spark_catalog.default.item.i_category_id
+                        :     :     :                                :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7))]
+                        :     :     :                                +- BroadcastExchange
+                        :     :     :                                   +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#345, i_class_id#347, i_category_id#349], RuntimeFilter #12: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #13: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #14: category_id#75 -> spark_catalog.default.item.i_category_id (ids +676)
+                        :     :     :                                      :- Project [brand_id#73, class_id#74, category_id#75]
+                        :     :     :                                      :  +- HashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                        :     :     :                                      :     +- Exchange hashpartitioning(brand_id#73, class_id#74, category_id#75)
+                        :     :     :                                      :        +- PartialHashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                        :     :     :                                      :           +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#145, i_class_id#147, i_category_id#149], RuntimeFilter #7: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #8: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #9: category_id#75 -> spark_catalog.default.item.i_category_id
+                        :     :     :                                      :              :- Project [i_brand_id#7 AS brand_id#73, i_class_id#9 AS class_id#74, i_category_id#11 AS category_id#75]
+                        :     :     :                                      :              :  +- HashJoin Inner, [i_item_sk#0] = [ss_item_sk#24], RuntimeFilter #4: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :     :     :                                      :              :     :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [(((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7)) and isnotnull(i_item_sk#0))]
+                        :     :     :                                      :              :     +- BroadcastExchange
+                        :     :     :                                      :              :        +- Project [ss_item_sk#24]
+                        :     :     :                                      :              :           +- HashJoin Inner, [ss_sold_date_sk#22] = [d_date_sk#45], RuntimeFilter #3: ss_sold_date_sk#22 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                        :     :     :                                      :              :              :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#22, ss_item_sk#24], PushedFilters: [(isnotnull(ss_sold_date_sk#22) and isnotnull(ss_item_sk#24))]
+                        :     :     :                                      :              :              +- BroadcastExchange
+                        :     :     :                                      :              :                 +- Project [d_date_sk#45]
+                        :     :     :                                      :              :                    +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [((isnotnull(d_date_sk#45) and (d_year#51 <= 2001)) and (d_year#51 >= 1999))]
+                        :     :     :                                      :              +- BroadcastExchange
+                        :     :     :                                      :                 +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +138)
+                        :     :     :                                      :                    +- HashJoin Inner, [i_item_sk#0] = [cs_item_sk#91], RuntimeFilter #6: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :     :     :                                      :                       :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                        :     :     :                                      :                       +- BroadcastExchange
+                        :     :     :                                      :                          +- Project [cs_item_sk#91]
+                        :     :     :                                      :                             +- HashJoin Inner, [cs_sold_date_sk#76] = [d_date_sk#110], RuntimeFilter #5: cs_sold_date_sk#76 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                        :     :     :                                      :                                :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#76, cs_item_sk#91], PushedFilters: [(isnotnull(cs_sold_date_sk#76) and isnotnull(cs_item_sk#91))]
+                        :     :     :                                      :                                +- BroadcastExchange
+                        :     :     :                                      :                                   +- Project [d_date_sk#110]
+                        :     :     :                                      :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +65)
+                        :     :     :                                      +- BroadcastExchange
+                        :     :     :                                         +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +338)
+                        :     :     :                                            +- HashJoin Inner, [i_item_sk#0] = [ws_item_sk#279], RuntimeFilter #11: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :     :     :                                               :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                        :     :     :                                               +- BroadcastExchange
+                        :     :     :                                                  +- Project [ws_item_sk#279]
+                        :     :     :                                                     +- HashJoin Inner, [ws_sold_date_sk#276] = [d_date_sk#310], RuntimeFilter #10: ws_sold_date_sk#276 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                        :     :     :                                                        :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#276, ws_item_sk#279], PushedFilters: [(isnotnull(ws_sold_date_sk#276) and isnotnull(ws_item_sk#279))]
+                        :     :     :                                                        +- BroadcastExchange
+                        :     :     :                                                           +- Project [d_date_sk#310]
+                        :     :     :                                                              +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +265)
+                        :     :     +- Subquery scalar
+                        :     :        +- Project [average_sales#4529 AS average_sales#1556]
+                        :     :           +- Project [avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))#4611686018427388367 AS average_sales#1478] (ids +3051)
+                        :     :              +- HashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                        :     :                 +- Exchange SinglePartition
+                        :     :                    +- PartialHashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                        :     :                       +- Project [(CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405)]
+                        :     :                          +- Union quantity#1404, list_price#1405
+                        :     :                             :- Project quantity#1404, list_price#1405
+                        :     :                             :  +- Union quantity#1404, list_price#1405
+                        :     :                             :     :- Project quantity#1404, list_price#1405
+                        :     :                             :     :  +- Project [ss_quantity#1363 AS quantity#1404, ss_list_price#1365 AS list_price#1405]
+                        :     :                             :     :     +- HashJoin Inner, [ss_sold_date_sk#1353] = [d_date_sk#1376], RuntimeFilter #20: ss_sold_date_sk#1353 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                        :     :                             :     :        :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#1353, ss_quantity#1363, ss_list_price#1365], PushedFilters: [isnotnull(ss_sold_date_sk#1353)]
+                        :     :                             :     :        +- BroadcastExchange
+                        :     :                             :     :           +- Project [d_date_sk#1376]
+                        :     :                             :     :              +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        :     :                             :     +- Project quantity#1440, list_price#1441
+                        :     :                             :        +- Project [cs_quantity#1424 AS quantity#1440, cs_list_price#1426 AS list_price#1441]
+                        :     :                             :           +- HashJoin Inner, [cs_sold_date_sk#1406] = [d_date_sk#1376], RuntimeFilter #21: cs_sold_date_sk#1406 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                        :     :                             :              :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#1406, cs_quantity#1424, cs_list_price#1426], PushedFilters: [isnotnull(cs_sold_date_sk#1406)]
+                        :     :                             :              +- BroadcastExchange
+                        :     :                             :                 +- Project [d_date_sk#1376]
+                        :     :                             :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        :     :                             +- Project quantity#1476, list_price#1477
+                        :     :                                +- Project [ws_quantity#1460 AS quantity#1476, ws_list_price#1462 AS list_price#1477]
+                        :     :                                   +- HashJoin Inner, [ws_sold_date_sk#1442] = [d_date_sk#1376], RuntimeFilter #22: ws_sold_date_sk#1442 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                        :     :                                      :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#1442, ws_quantity#1460, ws_list_price#1462], PushedFilters: [isnotnull(ws_sold_date_sk#1442)]
+                        :     :                                      +- BroadcastExchange
+                        :     :                                         +- Project [d_date_sk#1376]
+                        :     :                                            +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        :     +- Project channel#1620, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1621, number_sales#1622
+                        :        +- Filter (CAST(sales#1621 AS DECIMAL(32,6)) > CAST(scalar-subquery AS DECIMAL(32,6)))
+                        :           :- Project ['catalog' AS channel#1620, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sum((CAST(cs_quantity#1575 AS DECIMAL(10,0)) * cs_list_price#1577))#4611686018427388679 AS sales#1621, count(1)#4611686018427388680 AS number_sales#1622]
+                        :           :  +- HashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(cs_quantity#1575 AS DECIMAL(10,0)) * cs_list_price#1577)), count(1)]
+                        :           :     +- Exchange hashpartitioning(i_brand_id#1509, i_class_id#1511, i_category_id#1513)
+                        :           :        +- PartialHashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(cs_quantity#1575 AS DECIMAL(10,0)) * cs_list_price#1577)), count(1)]
+                        :           :           +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, (CAST(cs_quantity#1575 AS DECIMAL(10,0)) * cs_list_price#1577)]
+                        :           :              +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, cs_quantity#1575, cs_list_price#1577]
+                        :           :                 +- HashJoin LeftSemi, [cs_item_sk#1572] = [ss_item_sk#1619], RuntimeFilter #40: cs_item_sk#1572 -> spark_catalog.default.catalog_sales.cs_item_sk (bloom), RuntimeFilter #41: cs_item_sk#1572 -> spark_catalog.default.item.i_item_sk
+                        :           :                    :- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, cs_item_sk#1572, cs_quantity#1575, cs_list_price#1577]
+                        :           :                    :  +- HashJoin Inner, [i_item_sk#1502] = [cs_item_sk#1572], RuntimeFilter #24: i_item_sk#1502 -> spark_catalog.default.item.i_item_sk
+                        :           :                    :     :- Scan spark_catalog.default.item [i_item_sk#1502, i_brand_id#1509, i_class_id#1511, i_category_id#1513], PushedFilters: [isnotnull(i_item_sk#1502)]
+                        :           :                    :     +- BroadcastExchange
+                        :           :                    :        +- Project [cs_item_sk#1572, cs_quantity#1575, cs_list_price#1577]
+                        :           :                    :           +- HashJoin Inner, [cs_sold_date_sk#1557] = [d_date_sk#1591], RuntimeFilter #23: cs_sold_date_sk#1557 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                        :           :                    :              :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#1557, cs_item_sk#1572, cs_quantity#1575, cs_list_price#1577], PushedFilters: [(isnotnull(cs_sold_date_sk#1557) and isnotnull(cs_item_sk#1572))]
+                        :           :                    :              +- BroadcastExchange
+                        :           :                    :                 +- Project [d_date_sk#1591]
+                        :           :                    :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1524, d_year#1530, d_moy#1532], PushedFilters: [(((d_year#1530 == 2001) and (d_moy#1532 == 11)) and isnotnull(d_date_sk#1524))] (ids +67)
+                        :           :                    +- BroadcastExchange
+                        :           :                       +- Project [ss_item_sk#3050 AS ss_item_sk#1552] (ids +67)
+                        :           :                          +- Project [i_item_sk#0 AS ss_item_sk#1352] (ids +1698)
+                        :           :                             +- HashJoin Inner, [i_brand_id#7, i_class_id#9, i_category_id#11] = [brand_id#749, class_id#750, category_id#751], RuntimeFilter #37: i_brand_id#7 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #38: i_class_id#9 -> spark_catalog.default.item.i_class_id, RuntimeFilter #39: i_category_id#11 -> spark_catalog.default.item.i_category_id
+                        :           :                                :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7))]
+                        :           :                                +- BroadcastExchange
+                        :           :                                   +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#345, i_class_id#347, i_category_id#349], RuntimeFilter #34: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #35: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #36: category_id#75 -> spark_catalog.default.item.i_category_id (ids +676)
+                        :           :                                      :- Project [brand_id#73, class_id#74, category_id#75]
+                        :           :                                      :  +- HashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                        :           :                                      :     +- Exchange hashpartitioning(brand_id#73, class_id#74, category_id#75)
+                        :           :                                      :        +- PartialHashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                        :           :                                      :           +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#145, i_class_id#147, i_category_id#149], RuntimeFilter #29: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #30: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #31: category_id#75 -> spark_catalog.default.item.i_category_id
+                        :           :                                      :              :- Project [i_brand_id#7 AS brand_id#73, i_class_id#9 AS class_id#74, i_category_id#11 AS category_id#75]
+                        :           :                                      :              :  +- HashJoin Inner, [i_item_sk#0] = [ss_item_sk#24], RuntimeFilter #26: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :           :                                      :              :     :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [(((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7)) and isnotnull(i_item_sk#0))]
+                        :           :                                      :              :     +- BroadcastExchange
+                        :           :                                      :              :        +- Project [ss_item_sk#24]
+                        :           :                                      :              :           +- HashJoin Inner, [ss_sold_date_sk#22] = [d_date_sk#45], RuntimeFilter #25: ss_sold_date_sk#22 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                        :           :                                      :              :              :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#22, ss_item_sk#24], PushedFilters: [(isnotnull(ss_sold_date_sk#22) and isnotnull(ss_item_sk#24))]
+                        :           :                                      :              :              +- BroadcastExchange
+                        :           :                                      :              :                 +- Project [d_date_sk#45]
+                        :           :                                      :              :                    +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [((isnotnull(d_date_sk#45) and (d_year#51 <= 2001)) and (d_year#51 >= 1999))]
+                        :           :                                      :              +- BroadcastExchange
+                        :           :                                      :                 +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +138)
+                        :           :                                      :                    +- HashJoin Inner, [i_item_sk#0] = [cs_item_sk#91], RuntimeFilter #28: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :           :                                      :                       :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                        :           :                                      :                       +- BroadcastExchange
+                        :           :                                      :                          +- Project [cs_item_sk#91]
+                        :           :                                      :                             +- HashJoin Inner, [cs_sold_date_sk#76] = [d_date_sk#110], RuntimeFilter #27: cs_sold_date_sk#76 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                        :           :                                      :                                :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#76, cs_item_sk#91], PushedFilters: [(isnotnull(cs_sold_date_sk#76) and isnotnull(cs_item_sk#91))]
+                        :           :                                      :                                +- BroadcastExchange
+                        :           :                                      :                                   +- Project [d_date_sk#110]
+                        :           :                                      :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +65)
+                        :           :                                      +- BroadcastExchange
+                        :           :                                         +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +338)
+                        :           :                                            +- HashJoin Inner, [i_item_sk#0] = [ws_item_sk#279], RuntimeFilter #33: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                        :           :                                               :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                        :           :                                               +- BroadcastExchange
+                        :           :                                                  +- Project [ws_item_sk#279]
+                        :           :                                                     +- HashJoin Inner, [ws_sold_date_sk#276] = [d_date_sk#310], RuntimeFilter #32: ws_sold_date_sk#276 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                        :           :                                                        :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#276, ws_item_sk#279], PushedFilters: [(isnotnull(ws_sold_date_sk#276) and isnotnull(ws_item_sk#279))]
+                        :           :                                                        +- BroadcastExchange
+                        :           :                                                           +- Project [d_date_sk#310]
+                        :           :                                                              +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +265)
+                        :           +- Subquery scalar
+                        :              +- Project [average_sales#4529 AS average_sales#1556] (ids +67)
+                        :                 +- Project [avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))#4611686018427388845 AS average_sales#1478] (ids +3051)
+                        :                    +- HashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                        :                       +- Exchange SinglePartition
+                        :                          +- PartialHashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                        :                             +- Project [(CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405)]
+                        :                                +- Union quantity#1404, list_price#1405
+                        :                                   :- Project quantity#1404, list_price#1405
+                        :                                   :  +- Union quantity#1404, list_price#1405
+                        :                                   :     :- Project quantity#1404, list_price#1405
+                        :                                   :     :  +- Project [ss_quantity#1363 AS quantity#1404, ss_list_price#1365 AS list_price#1405]
+                        :                                   :     :     +- HashJoin Inner, [ss_sold_date_sk#1353] = [d_date_sk#1376], RuntimeFilter #42: ss_sold_date_sk#1353 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                        :                                   :     :        :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#1353, ss_quantity#1363, ss_list_price#1365], PushedFilters: [isnotnull(ss_sold_date_sk#1353)]
+                        :                                   :     :        +- BroadcastExchange
+                        :                                   :     :           +- Project [d_date_sk#1376]
+                        :                                   :     :              +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        :                                   :     +- Project quantity#1440, list_price#1441
+                        :                                   :        +- Project [cs_quantity#1424 AS quantity#1440, cs_list_price#1426 AS list_price#1441]
+                        :                                   :           +- HashJoin Inner, [cs_sold_date_sk#1406] = [d_date_sk#1376], RuntimeFilter #43: cs_sold_date_sk#1406 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                        :                                   :              :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#1406, cs_quantity#1424, cs_list_price#1426], PushedFilters: [isnotnull(cs_sold_date_sk#1406)]
+                        :                                   :              +- BroadcastExchange
+                        :                                   :                 +- Project [d_date_sk#1376]
+                        :                                   :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        :                                   +- Project quantity#1476, list_price#1477
+                        :                                      +- Project [ws_quantity#1460 AS quantity#1476, ws_list_price#1462 AS list_price#1477]
+                        :                                         +- HashJoin Inner, [ws_sold_date_sk#1442] = [d_date_sk#1376], RuntimeFilter #44: ws_sold_date_sk#1442 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                        :                                            :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#1442, ws_quantity#1460, ws_list_price#1462], PushedFilters: [isnotnull(ws_sold_date_sk#1442)]
+                        :                                            +- BroadcastExchange
+                        :                                               +- Project [d_date_sk#1376]
+                        :                                                  +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                        +- Project channel#1687, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sales#1688, number_sales#1689
+                           +- Filter (CAST(sales#1688 AS DECIMAL(32,6)) > CAST(scalar-subquery AS DECIMAL(32,6)))
+                              :- Project ['web' AS channel#1687, i_brand_id#1509, i_class_id#1511, i_category_id#1513, sum((CAST(ws_quantity#1642 AS DECIMAL(10,0)) * ws_list_price#1644))#4611686018427389157 AS sales#1688, count(1)#4611686018427389158 AS number_sales#1689]
+                              :  +- HashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(ws_quantity#1642 AS DECIMAL(10,0)) * ws_list_price#1644)), count(1)]
+                              :     +- Exchange hashpartitioning(i_brand_id#1509, i_class_id#1511, i_category_id#1513)
+                              :        +- PartialHashAggregate keys=[i_brand_id#1509, i_class_id#1511, i_category_id#1513], functions=[sum((CAST(ws_quantity#1642 AS DECIMAL(10,0)) * ws_list_price#1644)), count(1)]
+                              :           +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, (CAST(ws_quantity#1642 AS DECIMAL(10,0)) * ws_list_price#1644)]
+                              :              +- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, ws_quantity#1642, ws_list_price#1644]
+                              :                 +- HashJoin LeftSemi, [ws_item_sk#1627] = [ss_item_sk#1686], RuntimeFilter #62: ws_item_sk#1627 -> spark_catalog.default.web_sales.ws_item_sk (bloom), RuntimeFilter #63: ws_item_sk#1627 -> spark_catalog.default.item.i_item_sk
+                              :                    :- Project [i_brand_id#1509, i_class_id#1511, i_category_id#1513, ws_item_sk#1627, ws_quantity#1642, ws_list_price#1644]
+                              :                    :  +- HashJoin Inner, [i_item_sk#1502] = [ws_item_sk#1627], RuntimeFilter #46: i_item_sk#1502 -> spark_catalog.default.item.i_item_sk
+                              :                    :     :- Scan spark_catalog.default.item [i_item_sk#1502, i_brand_id#1509, i_class_id#1511, i_category_id#1513], PushedFilters: [isnotnull(i_item_sk#1502)]
+                              :                    :     +- BroadcastExchange
+                              :                    :        +- Project [ws_item_sk#1627, ws_quantity#1642, ws_list_price#1644]
+                              :                    :           +- HashJoin Inner, [ws_sold_date_sk#1624] = [d_date_sk#1658], RuntimeFilter #45: ws_sold_date_sk#1624 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                              :                    :              :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#1624, ws_item_sk#1627, ws_quantity#1642, ws_list_price#1644], PushedFilters: [(isnotnull(ws_sold_date_sk#1624) and isnotnull(ws_item_sk#1627))]
+                              :                    :              +- BroadcastExchange
+                              :                    :                 +- Project [d_date_sk#1658]
+                              :                    :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1524, d_year#1530, d_moy#1532], PushedFilters: [(((d_year#1530 == 2001) and (d_moy#1532 == 11)) and isnotnull(d_date_sk#1524))] (ids +134)
+                              :                    +- BroadcastExchange
+                              :                       +- Project [ss_item_sk#3050 AS ss_item_sk#1552] (ids +134)
+                              :                          +- Project [i_item_sk#0 AS ss_item_sk#1352] (ids +1698)
+                              :                             +- HashJoin Inner, [i_brand_id#7, i_class_id#9, i_category_id#11] = [brand_id#749, class_id#750, category_id#751], RuntimeFilter #59: i_brand_id#7 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #60: i_class_id#9 -> spark_catalog.default.item.i_class_id, RuntimeFilter #61: i_category_id#11 -> spark_catalog.default.item.i_category_id
+                              :                                :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7))]
+                              :                                +- BroadcastExchange
+                              :                                   +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#345, i_class_id#347, i_category_id#349], RuntimeFilter #56: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #57: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #58: category_id#75 -> spark_catalog.default.item.i_category_id (ids +676)
+                              :                                      :- Project [brand_id#73, class_id#74, category_id#75]
+                              :                                      :  +- HashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                              :                                      :     +- Exchange hashpartitioning(brand_id#73, class_id#74, category_id#75)
+                              :                                      :        +- PartialHashAggregate keys=[brand_id#73, class_id#74, category_id#75], functions=[]
+                              :                                      :           +- HashJoin LeftSemi, [brand_id#73, class_id#74, category_id#75] = [i_brand_id#145, i_class_id#147, i_category_id#149], RuntimeFilter #51: brand_id#73 -> spark_catalog.default.item.i_brand_id, RuntimeFilter #52: class_id#74 -> spark_catalog.default.item.i_class_id, RuntimeFilter #53: category_id#75 -> spark_catalog.default.item.i_category_id
+                              :                                      :              :- Project [i_brand_id#7 AS brand_id#73, i_class_id#9 AS class_id#74, i_category_id#11 AS category_id#75]
+                              :                                      :              :  +- HashJoin Inner, [i_item_sk#0] = [ss_item_sk#24], RuntimeFilter #48: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                              :                                      :              :     :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [(((isnotnull(i_category_id#11) and isnotnull(i_class_id#9)) and isnotnull(i_brand_id#7)) and isnotnull(i_item_sk#0))]
+                              :                                      :              :     +- BroadcastExchange
+                              :                                      :              :        +- Project [ss_item_sk#24]
+                              :                                      :              :           +- HashJoin Inner, [ss_sold_date_sk#22] = [d_date_sk#45], RuntimeFilter #47: ss_sold_date_sk#22 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                              :                                      :              :              :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#22, ss_item_sk#24], PushedFilters: [(isnotnull(ss_sold_date_sk#22) and isnotnull(ss_item_sk#24))]
+                              :                                      :              :              +- BroadcastExchange
+                              :                                      :              :                 +- Project [d_date_sk#45]
+                              :                                      :              :                    +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [((isnotnull(d_date_sk#45) and (d_year#51 <= 2001)) and (d_year#51 >= 1999))]
+                              :                                      :              +- BroadcastExchange
+                              :                                      :                 +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +138)
+                              :                                      :                    +- HashJoin Inner, [i_item_sk#0] = [cs_item_sk#91], RuntimeFilter #50: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                              :                                      :                       :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                              :                                      :                       +- BroadcastExchange
+                              :                                      :                          +- Project [cs_item_sk#91]
+                              :                                      :                             +- HashJoin Inner, [cs_sold_date_sk#76] = [d_date_sk#110], RuntimeFilter #49: cs_sold_date_sk#76 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                              :                                      :                                :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#76, cs_item_sk#91], PushedFilters: [(isnotnull(cs_sold_date_sk#76) and isnotnull(cs_item_sk#91))]
+                              :                                      :                                +- BroadcastExchange
+                              :                                      :                                   +- Project [d_date_sk#110]
+                              :                                      :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +65)
+                              :                                      +- BroadcastExchange
+                              :                                         +- Project [i_brand_id#7, i_class_id#9, i_category_id#11] (ids +338)
+                              :                                            +- HashJoin Inner, [i_item_sk#0] = [ws_item_sk#279], RuntimeFilter #55: i_item_sk#0 -> spark_catalog.default.item.i_item_sk
+                              :                                               :- Scan spark_catalog.default.item [i_item_sk#0, i_brand_id#7, i_class_id#9, i_category_id#11], PushedFilters: [isnotnull(i_item_sk#0)]
+                              :                                               +- BroadcastExchange
+                              :                                                  +- Project [ws_item_sk#279]
+                              :                                                     +- HashJoin Inner, [ws_sold_date_sk#276] = [d_date_sk#310], RuntimeFilter #54: ws_sold_date_sk#276 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                              :                                                        :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#276, ws_item_sk#279], PushedFilters: [(isnotnull(ws_sold_date_sk#276) and isnotnull(ws_item_sk#279))]
+                              :                                                        +- BroadcastExchange
+                              :                                                           +- Project [d_date_sk#310]
+                              :                                                              +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_year#51], PushedFilters: [(((d_year#51 >= 1999) and (d_year#51 <= 2001)) and isnotnull(d_date_sk#45))] (ids +265)
+                              +- Subquery scalar
+                                 +- Project [average_sales#4529 AS average_sales#1556] (ids +134)
+                                    +- Project [avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))#4611686018427389323 AS average_sales#1478] (ids +3051)
+                                       +- HashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                                          +- Exchange SinglePartition
+                                             +- PartialHashAggregate keys=[], functions=[avg((CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405))]
+                                                +- Project [(CAST(quantity#1404 AS DECIMAL(10,0)) * list_price#1405)]
+                                                   +- Union quantity#1404, list_price#1405
+                                                      :- Project quantity#1404, list_price#1405
+                                                      :  +- Union quantity#1404, list_price#1405
+                                                      :     :- Project quantity#1404, list_price#1405
+                                                      :     :  +- Project [ss_quantity#1363 AS quantity#1404, ss_list_price#1365 AS list_price#1405]
+                                                      :     :     +- HashJoin Inner, [ss_sold_date_sk#1353] = [d_date_sk#1376], RuntimeFilter #64: ss_sold_date_sk#1353 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                                                      :     :        :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#1353, ss_quantity#1363, ss_list_price#1365], PushedFilters: [isnotnull(ss_sold_date_sk#1353)]
+                                                      :     :        +- BroadcastExchange
+                                                      :     :           +- Project [d_date_sk#1376]
+                                                      :     :              +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                                                      :     +- Project quantity#1440, list_price#1441
+                                                      :        +- Project [cs_quantity#1424 AS quantity#1440, cs_list_price#1426 AS list_price#1441]
+                                                      :           +- HashJoin Inner, [cs_sold_date_sk#1406] = [d_date_sk#1376], RuntimeFilter #65: cs_sold_date_sk#1406 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                                                      :              :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#1406, cs_quantity#1424, cs_list_price#1426], PushedFilters: [isnotnull(cs_sold_date_sk#1406)]
+                                                      :              +- BroadcastExchange
+                                                      :                 +- Project [d_date_sk#1376]
+                                                      :                    +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
+                                                      +- Project quantity#1476, list_price#1477
+                                                         +- Project [ws_quantity#1460 AS quantity#1476, ws_list_price#1462 AS list_price#1477]
+                                                            +- HashJoin Inner, [ws_sold_date_sk#1442] = [d_date_sk#1376], RuntimeFilter #66: ws_sold_date_sk#1442 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                                               :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#1442, ws_quantity#1460, ws_list_price#1462], PushedFilters: [isnotnull(ws_sold_date_sk#1442)]
+                                                               +- BroadcastExchange
+                                                                  +- Project [d_date_sk#1376]
+                                                                     +- Scan spark_catalog.default.date_dim [d_date_sk#1376, d_year#1382], PushedFilters: [((isnotnull(d_date_sk#1376) and (d_year#1382 <= 2001)) and (d_year#1382 >= 1999))]
