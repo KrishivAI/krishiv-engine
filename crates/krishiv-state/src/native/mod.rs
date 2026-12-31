@@ -36,3 +36,8 @@ mod rows;
 #[cfg(test)]
 mod testing;
 pub mod types;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "under construction: lane C will use it")
+)]
+pub(crate) mod verify;

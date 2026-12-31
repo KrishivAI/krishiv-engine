@@ -327,3 +327,6 @@ pub(crate) async fn merge(
     }
     out.finish().await
 }
+
+#[cfg(test)]
+mod tests;

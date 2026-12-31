@@ -82,6 +82,11 @@ impl Reader {
             None => {}
         }
         let _permit = permit().await?;
+        self.load(entry).await
+    }
+
+    /// Opens the file of `entry` from the storage, also when the cache has it. The caller has a permit.
+    pub(super) async fn load(&self, entry: &FileEntry) -> Result<Arc<DataFile>, StoreError> {
         let file = Arc::new(DataFile::open(self.files(), entry).await?);
         self.cache
             .put(&entry.name, OPEN_FILE, Part::File(Arc::clone(&file)));
@@ -436,7 +441,8 @@ fn want(id: usize, file: &DataFile, at: Range<u64>) -> Want {
     }
 }
 
-async fn permit() -> Result<tokio::sync::SemaphorePermit<'static>, StoreError> {
+/// Waits until a request may go out.
+pub(super) async fn permit() -> Result<tokio::sync::SemaphorePermit<'static>, StoreError> {
     let closed = |_| internal("the limit on state reads is closed".to_owned()).into();
     REQUESTS.acquire().await.map_err(closed)
 }

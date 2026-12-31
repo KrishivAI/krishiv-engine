@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The check of the data files before a start uses them, and the pins that keep files from being deleted while
+//! something still reads them.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::stream::{self, StreamExt, TryStreamExt};
+use krishiv_common::error::{CannotLoadStateStoreUnexpectedVersion, KrishivError};
+
+use super::file::reader::AHEAD_BYTES;
+use super::files::StoreError;
+use super::read::{Reader, permit};
+use super::types::FileEntry;
+use crate::backend::internal;
+use crate::verify::{VerifyDepth, VerifyError};
+
+/// Files checked at a time: half of the requests, so that a check in the background leaves the rest to the readers.
+/// Each holds about three times [`AHEAD_BYTES`] at most.
+const MAX_FILES: usize = 8;
+
+impl From<StoreError> for VerifyError {
+    fn from(e: StoreError) -> Self {
+        let text = e.to_string();
+        match e {
+            StoreError::Damaged { file, cause } => Self::Damaged {
+                file: file.to_string(),
+                cause,
+            },
+            StoreError::Missing { file } => Self::Missing {
+                file: file.to_string(),
+            },
+            // Intact, so a start must not discard it for an older checkpoint.
+            StoreError::Version { version, .. } => Self::Store(
+                KrishivError::from(CannotLoadStateStoreUnexpectedVersion {
+                    version: version.to_string(),
+                })
+                .with_cause(internal(text)),
+            ),
+            StoreError::Exists { .. } => Self::Store(internal(text)),
+            StoreError::Store(e) => Self::Store(e),
+        }
+    }
+}
+
+/// Whether two manifests say the same of the file they both name. Its level and its valid part are the manifest's
+/// own business.
+fn same_file(a: &FileEntry, b: &FileEntry) -> bool {
+    let b = FileEntry {
+        level: a.level,
+        valid: a.valid.clone(),
+        ..b.clone()
+    };
+    *a == b
+}
+
+/// Checks the files of `entries`, each once however many manifests name it, and returns the first error in their
+/// order. `Structure`: size, footer and index, and the index stays in the cache. `Full`: also every other byte. It
+/// always reads the storage, never the cache. The caller keeps the files [pinned](Pins) until this ends.
+pub(crate) async fn verify(
+    reader: &Reader,
+    entries: impl IntoIterator<Item = Arc<FileEntry>>,
+    depth: VerifyDepth,
+) -> Result<(), StoreError> {
+    let mut seen: HashMap<Arc<str>, Arc<FileEntry>> = HashMap::new();
+    let (mut files, mut large) = (Vec::new(), Vec::new());
+    for entry in entries {
+        if let Some(other) = seen.get(&entry.name) {
+            if same_file(other, &entry) {
+                continue;
+            }
+            return Err(StoreError::Damaged {
+                file: Arc::clone(&entry.name),
+                cause: "two manifests describe it differently".to_owned(),
+            });
+        }
+        seen.insert(Arc::clone(&entry.name), Arc::clone(&entry));
+        // A block of one large row is read whole: such files go one by one, or eight rows would be in memory.
+        if depth == VerifyDepth::Full && u64::from(entry.largest_block) > AHEAD_BYTES {
+            large.push(entry);
+        } else {
+            files.push(entry);
+        }
+    }
+    check_all(reader, files, depth, MAX_FILES).await?;
+    check_all(reader, large, depth, 1).await
+}
+
+async fn check_all(
+    reader: &Reader,
+    entries: Vec<Arc<FileEntry>>,
+    depth: VerifyDepth,
+    at_once: usize,
+) -> Result<(), StoreError> {
+    stream::iter(entries)
+        .map(|entry| async move { check_file(reader, &entry, depth).await })
+        .buffered(at_once)
+        .try_collect()
+        .await
+}
+
+async fn check_file(
+    reader: &Reader,
+    entry: &FileEntry,
+    depth: VerifyDepth,
+) -> Result<(), StoreError> {
+    let _permit = permit().await?;
+    let size = reader.files().size(&entry.name).await?;
+    if size != entry.size {
+        return Err(StoreError::Damaged {
+            file: Arc::clone(&entry.name),
+            cause: format!("it has {size} bytes instead of {}", entry.size),
+        });
+    }
+    let file = reader.load(entry).await?;
+    match depth {
+        VerifyDepth::Structure => Ok(()),
+        VerifyDepth::Full => file.check(reader.files(), entry).await,
+    }
+}
+
+/// The files in use, by name: a reader, a merge or a check pins its files, and nobody deletes a pinned one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Pins(Arc<Mutex<HashMap<Arc<str>, usize>>>);
+
+impl Pins {
+    /// Pins `files` until the answer is dropped. The caller makes sure that none of them is being deleted: it pins
+    /// while a version or a manifest it holds still names them.
+    pub(crate) fn pin(&self, files: impl IntoIterator<Item = Arc<str>>) -> Pinned {
+        let files: Vec<_> = files.into_iter().collect();
+        let mut pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for file in &files {
+            *pins.entry(Arc::clone(file)).or_default() += 1;
+        }
+        drop(pins);
+        Pinned {
+            pins: self.clone(),
+            files,
+        }
+    }
+
+    /// Whether something uses `file`.
+    pub(crate) fn has(&self, file: &str) -> bool {
+        let pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        pins.contains_key(file)
+    }
+}
+
+/// Files that stay until this is dropped.
+#[derive(Debug)]
+pub(crate) struct Pinned {
+    pins: Pins,
+    files: Vec<Arc<str>>,
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        let mut pins = self.pins.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for file in &self.files {
+            if let Some(count) = pins.get_mut(file) {
+                *count -= 1;
+                if *count == 0 {
+                    pins.remove(file);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
