@@ -19,6 +19,9 @@ pub struct Reservation {
     /// Shrinking parks the bytes as the handle's credit instead of
     /// returning them to the pool ([`Reservation::releasing_to_credit`]).
     to_credit: bool,
+    /// The handle's credit above which released bytes go to the pool after
+    /// all ([`Reservation::releasing_to_credit_up_to`]).
+    credit_cap: usize,
     /// Growth may take the pools' spill-scratch floors
     /// ([`Reservation::for_spill_scratch`]).
     scratch: bool,
@@ -36,6 +39,7 @@ impl Reservation {
             bytes: 0,
             handle: None,
             to_credit: false,
+            credit_cap: usize::MAX,
             scratch: false,
             unguarded: false,
         }
@@ -49,6 +53,7 @@ impl Reservation {
             bytes,
             handle: None,
             to_credit: false,
+            credit_cap: usize::MAX,
             scratch: false,
             unguarded: false,
         }
@@ -61,6 +66,7 @@ impl Reservation {
             bytes: 0,
             handle: Some(handle),
             to_credit: false,
+            credit_cap: usize::MAX,
             scratch: false,
             unguarded: false,
         }
@@ -79,6 +85,18 @@ impl Reservation {
     pub fn releasing_to_credit(mut self) -> Self {
         self.to_credit = self.handle.is_some();
         self
+    }
+
+    /// [`releasing_to_credit`](Self::releasing_to_credit) while the
+    /// consumer's credit is below `cap`; what would raise it above goes to
+    /// the pool at once. For scratch that may grow past the bytes its owner
+    /// lent (a frame larger than the headroom, drawn from the spill-scratch
+    /// floor every spill under the pool shares): only the loan stays with
+    /// the consumer between frames.
+    #[must_use]
+    pub fn releasing_to_credit_up_to(mut self, cap: usize) -> Self {
+        self.credit_cap = cap;
+        self.releasing_to_credit()
     }
 
     /// Makes `try_grow` take what credit does not cover with
@@ -210,7 +228,7 @@ impl Reservation {
     pub fn shrink(&mut self, bytes: usize) {
         let bytes = bytes.min(self.bytes);
         self.bytes -= bytes;
-        self.release(bytes, self.to_credit);
+        self.release(bytes, self.credit_cap());
     }
 
     /// Moves up to `bytes` of this reservation to its consumer's grant
@@ -225,26 +243,40 @@ impl Reservation {
     pub fn shrink_to_credit(&mut self, bytes: usize) {
         let bytes = bytes.min(self.bytes);
         self.bytes -= bytes;
-        self.release(bytes, true);
+        self.release(bytes, Some(usize::MAX));
     }
 
     /// Returns `bytes` the reservation no longer counts: to the handle's
-    /// credit when asked to (and it has a handle), else to the pool.
-    fn release(&self, bytes: usize, to_credit: bool) {
+    /// credit up to `cap` when given (and it has a handle), the rest to the
+    /// pool.
+    fn release(&self, bytes: usize, cap: Option<usize>) {
         match &self.handle {
-            Some(h) if to_credit => {
-                h.shrank(bytes);
-                h.add_credit(bytes);
-            }
             Some(h) => {
                 // Subtract before the pool frees the bytes: another consumer
                 // may reserve them at once, and the shared peak must not
                 // count both holders.
                 h.shrank(bytes);
-                self.pool.release(self.id, bytes);
+                let parked = cap.map_or(0, |cap| h.add_credit_up_to(bytes, cap));
+                if bytes > parked {
+                    self.release_to_pool(bytes - parked);
+                }
             }
-            None => self.pool.release(self.id, bytes),
+            None => self.release_to_pool(bytes),
         }
+    }
+
+    /// Spill scratch goes back exactly, as it was granted.
+    fn release_to_pool(&self, bytes: usize) {
+        if self.scratch {
+            self.pool.release_scratch(self.id, bytes);
+        } else {
+            self.pool.release(self.id, bytes);
+        }
+    }
+
+    /// The credit cap of a shrink, `None` when it releases to the pool.
+    fn credit_cap(&self) -> Option<usize> {
+        self.to_credit.then_some(self.credit_cap)
     }
 
     /// Bytes currently reserved.
@@ -267,13 +299,14 @@ impl Reservation {
             bytes,
             handle: self.handle.clone(),
             to_credit: self.to_credit,
+            credit_cap: self.credit_cap,
             scratch: self.scratch,
             unguarded: self.unguarded,
         }
     }
 
     /// Moves all of `other`, a reservation of the same consumer and the same
-    /// kind (equal `to_credit`, `scratch` and `unguarded` flags, as two plain
+    /// kind (equal `to_credit`, `credit_cap`, `scratch` and `unguarded` flags, as two plain
     /// reservations have), into this one without touching the pool: for
     /// state that joins other state (pending runs moved into a hash table
     /// that a spill then writes). Bytes of another kind would be released
@@ -290,6 +323,7 @@ impl Reservation {
         }
         debug_assert!(
             other.to_credit == self.to_credit
+                && other.credit_cap == self.credit_cap
                 && other.scratch == self.scratch
                 && other.unguarded == self.unguarded,
             "absorb joins reservations of one kind"
@@ -345,7 +379,7 @@ impl fmt::Debug for Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.bytes > 0 {
-            self.release(self.bytes, self.to_credit);
+            self.release(self.bytes, self.credit_cap());
         }
     }
 }
