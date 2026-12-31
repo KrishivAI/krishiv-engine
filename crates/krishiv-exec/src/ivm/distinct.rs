@@ -22,6 +22,7 @@ use super::recompute::OutputRow;
 use super::variants::{KeyVariants, VariantsState};
 use super::weighted::{LateRetraction, PreparedDelta};
 use crate::error::Result;
+use crate::rows::norm_key::NormKeyEncoder;
 
 /// `DistinctOp`'s state: the `distinct` multiset and the `distinct_rep` representatives.
 #[derive(Debug)]
@@ -65,6 +66,34 @@ impl DistinctRows {
     /// The `distinct_rep` entries: (`norm(key)`, the emitted representative), in key order.
     pub fn reps(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         self.variants.reps()
+    }
+
+    /// The key encoder, for the `norm(key)` of the keys to load.
+    #[must_use]
+    pub fn encoder(&self) -> &NormKeyEncoder {
+        self.variants.encoder()
+    }
+
+    /// Takes a stored `distinct` entry, as [`KeyVariants::load_row`].
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.variants.load_row(state_key, weight);
+    }
+
+    /// Takes a stored `distinct_rep` entry, as [`KeyVariants::load_rep`].
+    pub fn load_rep(&mut self, norm_key: Vec<u8>, rep: Vec<u8>) {
+        self.variants.load_rep(norm_key, rep);
+    }
+
+    /// The weight of a `distinct` entry after [`Self::apply`]; `0` when it left.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.variants.weight(state_key)
+    }
+
+    /// The representative of `norm_key`, if the key has a row.
+    #[must_use]
+    pub fn rep(&self, norm_key: &[u8]) -> Option<&[u8]> {
+        self.variants.rep(norm_key)
     }
 
     /// Consolidates a Δ batch (the key columns, one weight per row) and checks it against `distinct` (check before

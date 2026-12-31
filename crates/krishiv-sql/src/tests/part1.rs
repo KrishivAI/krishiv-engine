@@ -588,6 +588,11 @@ fn escaped_string_literals_keep_the_body_verbatim() {
     // quotes included.
     assert_eq!(unescape_string("'it''s'", false, false), "it''s");
     assert_eq!(unescape_string(r"'a\nb'", false, false), r"a\nb");
+    // Spark cuts the token's first and last character, so a raw literal keeps its quote.
+    assert_eq!(unescape_string("r'a'", false, false), "'a");
+    // The legacy flag still drops doubled quotes, but not escaped ones.
+    assert_eq!(unescape_string("'it''s'", false, true), "its");
+    assert_eq!(unescape_string(r"'a\'''b'", false, true), r"a\'b");
 }
 
 #[test]
@@ -620,7 +625,34 @@ fn consecutive_string_literals_parse_like_spark() {
     // Typed literals are not string expressions: the doubled quote collapses.
     // (the value is invalid as a date, but is reported as written, collapsed).
     let err = parse_named_expression("DATE 'a''b'", &legacy).unwrap_err();
-    assert!(format!("{err:?}").contains("'a'b'"), "{err:?}");
+    assert!(format!("{err:?}").contains(r"'a\\'b'"), "{err:?}");
+    // Before Spark 4.1 the lexer reads two literals there: joined where several may stand,
+    // whether escapes are decoded or not, and a syntax error after a type name.
+    for escaped_string_literals in [false, true] {
+        let old = ParserOptions {
+            adjacent_quoted_literals: true,
+            escaped_string_literals,
+            ..legacy
+        };
+        assert_eq!(value("'it''s'", &old), "its");
+        assert_eq!(value("\"a\"\"b\"", &old), "ab");
+        assert_eq!(value("''''", &old), "");
+        assert_eq!(value("'S' 'par''k'", &old), "Spark");
+        let err = parse_named_expression("DATE'2024-01-01'''", &old).unwrap_err();
+        // An empty literal is shown as Spark shows it; one with text is only described.
+        assert!(format!("{err:?}").contains("extra input ''''"), "{err:?}");
+        let err = parse_named_expression("DATE'2024-01-01''x'", &old).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("extra input a string literal"),
+            "{err:?}"
+        );
+    }
+    let old = ParserOptions {
+        adjacent_quoted_literals: true,
+        ..legacy
+    };
+    assert_eq!(value(r"'a\'b''c'", &old), "a'bc");
+    assert_eq!(value("r'a'", &old), "a");
 }
 
 #[test]

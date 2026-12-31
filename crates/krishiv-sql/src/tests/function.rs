@@ -779,3 +779,34 @@ fn builtin_qualifiers_follow_the_grammar() {
         );
     }
 }
+
+#[test]
+fn the_source_of_a_function_in_another_language_follows_as() {
+    let f = create(
+        "CREATE OR REPLACE TEMPORARY FUNCTION slug(s STRING) RETURNS STRING \
+         LANGUAGE JAVASCRIPT NOT DETERMINISTIC AS $$ return s + ';' + '$1'; $$",
+    );
+    let FunctionBodyKind::Source(source) = &f.body.kind else {
+        panic!("{:?}", f.body.kind);
+    };
+    assert_eq!(source, " return s + ';' + '$1'; ");
+    assert_eq!(f.characteristics.deterministic, Some(false));
+
+    let f = create("CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE WASM AS 'AGFzbQ=='");
+    assert_eq!(f.body.kind, FunctionBodyKind::Source("AGFzbQ==".to_owned()));
+}
+
+#[test]
+fn a_sql_function_has_no_as_body() {
+    for sql in [
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT AS $$ a $$",
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE SQL AS $$ a $$",
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE WASM AS $$$$",
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE WASM AS a",
+    ] {
+        assert!(
+            parse_statement(sql, &ParserOptions::default()).is_err(),
+            "{sql}"
+        );
+    }
+}
