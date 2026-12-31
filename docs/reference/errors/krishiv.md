@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -1281,7 +1305,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> has <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read or write less per query or batch (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -2082,6 +2106,14 @@ SQLSTATE `42K0E`.
 
 ~~~text
 <message>
+~~~
+
+## KRISHIV_UDF_LANGUAGE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+Functions written in <language> are not allowed on this server. The operator can allow them with "krishiv.udf.wasm.enabled".
 ~~~
 
 ## KRISHIV_UDF_NOT_AVAILABLE

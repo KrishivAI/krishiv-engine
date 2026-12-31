@@ -11,6 +11,9 @@
 //! - anywhere, the credential parts of a URL in a string literal or a
 //!   quoted identifier (`parquet.`s3://k:secret@b/p``), as `SecretUrl`
 //!   splits them;
+//! - the source of a function in another language (`CREATE FUNCTION ...
+//!   LANGUAGE WASM AS $$...$$`): it can hold credentials, and a module is
+//!   megabytes of base64;
 //! - comments, which are free text, through the pattern `redact` (defence
 //!   in depth only).
 //!
@@ -76,6 +79,7 @@ fn marks(sql: &str) -> Vec<Mark> {
     }
     set_value(sql, &code, &mut marks);
     aes_key_marks(sql, &code, &mut marks);
+    function_source_marks(sql, &code, &mut marks);
     let mut depth = 0_usize;
     // The depth of the option list being read, and what it is reading.
     let mut list: Option<usize> = None;
@@ -248,6 +252,31 @@ fn aes_key_marks(sql: &str, code: &[&Token], marks: &mut Vec<Mark>) {
         }
         if let Some((a, b)) = range {
             marks.push(Mark::Secret(a..b));
+        }
+    }
+}
+
+/// The source in `CREATE ... FUNCTION ... LANGUAGE <not SQL> ... AS <string>`:
+/// from the string to the end of the text (fail-safe, as in [`set_value`]: a
+/// source that itself holds its closing `$$` goes on past the token).
+fn function_source_marks(sql: &str, code: &[&Token], marks: &mut Vec<Mark>) {
+    let word = |t: &Token, k: &str| t.kind == TokenKind::Word && is_keyword(t.span.text(sql), k);
+    for stmt in code.split(|t| t.kind == TokenKind::Sym(Sym::Semi)) {
+        let mut wanted = ["CREATE", "FUNCTION", "LANGUAGE"].iter().peekable();
+        for pair in stmt.windows(2) {
+            let (t, next) = (pair[0], pair[1]);
+            match wanted.peek() {
+                // `LANGUAGE SQL` is not another language; a parameter may be named `language`.
+                Some(&&"LANGUAGE") if word(t, "LANGUAGE") && word(next, "SQL") => {}
+                Some(k) if word(t, k) => {
+                    wanted.next();
+                }
+                None if word(t, "AS") && next.kind.is_string_like() => {
+                    marks.push(Mark::Secret(next.span.start..sql.len()));
+                    return;
+                }
+                _ => {}
+            }
         }
     }
 }

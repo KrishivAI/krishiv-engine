@@ -11,13 +11,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
   the committed state),
   `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
-  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  evict whole buckets at every barrier, commit at a checkpoint; a slice reads up to 16 ranges at once, each with an equal
+  share of the budget left, then the rests of those that passed it one by one, and joins them in row order) with `symmetric/input.rs` (a side's key, event time and
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/probes.rs`: the reads of a slice run together and give what reading in turn gives.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
@@ -190,6 +192,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
   `watermarks` are `EpochFacts::watermarks`.
+  A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
+  (`BatchSinkHook::call`), so its ack may hold a staged one; another sink's is still refused.
 - `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. Tells the loop which source each task reads (`LoopConfig::task_sources`), so
   `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`), and which of the query's

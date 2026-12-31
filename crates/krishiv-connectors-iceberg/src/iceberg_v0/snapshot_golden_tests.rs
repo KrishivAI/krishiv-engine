@@ -16,7 +16,6 @@ use krishiv_plan::procedure::{
 use krishiv_types::DataType;
 use serde_json::{Map, Value, json};
 
-use super::add_files_golden_tests::refuses_the_format;
 use super::add_files_golden_tests::{
     SOURCE, arguments, files, fixtures, metadata, now_ms, parens, result_rows,
 };
@@ -573,7 +572,6 @@ fn compare_table(
             got.sort();
             differs("data", json!(got), json!(want));
         }
-        Err(e) if refuses_the_format(name, &e.to_string()) => {}
         Err(e) => differs("reading fails", json!(e.to_string()), json!(want)),
     }
 }

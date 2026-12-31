@@ -8,7 +8,8 @@
 # message when uv is not installed (KRISHIV_UVX overrides the command).
 # Scoped checks (merge pipeline; pr-flow "Merge speed" 4): `cargo xtask workflow-lint` when .github changed, then
 # `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `cargo nextest` for the CHANGED crates only:
-# those the branch changes since it left its base (origin/main or an origin/release/* branch, whichever is nearest),
+# those the branch changes since it left its base (origin/main or an origin/release/* or origin/dev/* branch,
+# whichever is nearest),
 # without their dependents (`cargo xtask hook-scope`). Dependents are tested by CI and the merge queue. No workspace
 # build: documentation, scripts, workflows, tests/, the toolchain, .cargo/ and proto/ alone run no Rust checks, and a
 # change of the root Cargo.toml, Cargo.lock or deny.toml runs `cargo deny check` (before the changed crates' checks).
@@ -57,12 +58,13 @@ ruff_check() {
     return 1
   fi
 }
-# nearest_base <local sha>: where the branch left origin/main or an origin/release/* branch, whichever merge
-# base has the fewest commits up to <local sha>, so a branch cut from a release branch is not scoped from main.
+# nearest_base <local sha>: where the branch left origin/main or an origin/release/* or origin/dev/* branch,
+# whichever merge base has the fewest commits up to <local sha>, so a branch cut from one of those is not scoped
+# from main.
 nearest_base() {
   best=
   best_count=
-  for ref in refs/remotes/origin/main $(git for-each-ref --format='%(refname)' refs/remotes/origin/release); do
+  for ref in refs/remotes/origin/main $(git for-each-ref --format='%(refname)' refs/remotes/origin/release refs/remotes/origin/dev); do
     mb=$(git merge-base "$1" "$ref" 2>/dev/null) || continue
     count=$(git rev-list --count "$mb..$1" 2>/dev/null) || continue
     if [ -z "$best" ] || [ "$count" -lt "$best_count" ]; then
@@ -184,7 +186,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
     if [ -z "$base" ]; then
-      echo "pre-push: no merge base with origin/main or a release branch (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
+      echo "pre-push: no merge base with origin/main, a release or a dev branch (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
       echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, SKIP_CLIPPY=1 clippy; fmt and workflow-lint always run; CI runs everything)" >&2
