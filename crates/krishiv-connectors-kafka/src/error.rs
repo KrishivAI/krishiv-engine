@@ -124,7 +124,7 @@ mod tests {
     /// The adapter rebuilds the engine's own error from the class and its parameters: the state and
     /// the parameters given here must be the registry's.
     #[test]
-    fn every_error_becomes_the_registrys() {
+    fn every_error_matches_the_registry() {
         let partitions = [("partitions", "Set(t-0)")];
         let errors = [
             invalid_option("'x'", "\"o\"", "\"kafka\"", "why"),
