@@ -1165,6 +1165,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
                 | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. }
                 | FunctionId::Ai(_) => None,
             };
             // The model and the options are not arguments: only an identity shows them.
@@ -1175,7 +1176,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             }
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));

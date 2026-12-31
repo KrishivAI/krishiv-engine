@@ -23,6 +23,9 @@ krishiv-connectors-iceberg
 krishiv-connectors-delta
 krishiv-metadata
 krishiv-connectors-jdbc
+krishiv-ext-guest
+krishiv-ext-wasm
+krishiv-ext-js
 krishiv-udf-pool
 krishiv-sql
 krishiv-session

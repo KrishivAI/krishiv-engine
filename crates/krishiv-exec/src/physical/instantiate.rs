@@ -146,6 +146,8 @@ pub struct WorkerContext {
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     /// Resolves the models the AI functions of a plan name.
     ai: Option<Arc<dyn crate::ai_eval::AiRuntime>>,
+    /// Resolves the WebAssembly UDFs a plan names.
+    wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -251,6 +253,7 @@ impl WorkerContext {
             udfs: None,
             python: None,
             ai: None,
+            wasm: None,
             relations: None,
             spill: None,
             scopes: None,

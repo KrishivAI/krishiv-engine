@@ -108,10 +108,9 @@ impl PlanFeatures {
     }
 }
 
-/// The epoch and features of an encoded plan, read from its header without
-/// decoding the plan (the header is checked against the plan on decode, so
-/// it can be trusted). A plan written before the header existed is decoded
-/// under the default [`Limits`] to find its features.
+/// The epoch and features of an encoded plan, read from its header without decoding the plan (the
+/// header is checked against the plan on decode, so it can be trusted). A plan written before the
+/// header existed is decoded under the default [`Limits`] to find its features.
 ///
 /// # Errors
 /// [`CodecError::Corrupt`] for a malformed header,
@@ -1160,6 +1159,7 @@ impl Decoder {
                 thread_safe: u.thread_safe,
                 arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
+            pb::function::Id::WasmUdf(u) => crate::decode_udf::wasm(u)?,
         };
         let names = id.arg_names().len();
         if names != 0 && names != f.args.len() {

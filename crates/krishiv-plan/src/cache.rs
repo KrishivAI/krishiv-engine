@@ -692,6 +692,16 @@ impl Encoder {
             // A native UDF's version is the implementation's own: part of its definition.
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
             crate::FunctionId::Ai(call) => self.text(&call.identity()),
+            // The digest is the definition; the version only tells registrations apart.
+            crate::FunctionId::WasmUdf {
+                version, digest, ..
+            } => {
+                if !self.fingerprint {
+                    self.num(u64::from(*version));
+                }
+                self.out.extend_from_slice(digest);
+                self.flag(f.deterministic);
+            }
             _ => self.num(0),
         }
         self.num(u64::from(f.kind.code()));

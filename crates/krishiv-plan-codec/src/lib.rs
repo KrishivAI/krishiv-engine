@@ -81,6 +81,7 @@ mod decode_scan;
 mod decode_sketch;
 mod decode_stream;
 mod decode_tail;
+mod decode_udf;
 mod decode_udt;
 mod decode_variant;
 mod decode_window;

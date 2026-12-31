@@ -695,9 +695,10 @@ fn call(
             registry(name, f, kids, conf)
         }
         FunctionId::Udf { name, version } => udf(name, *version, f, conf, memo, functions),
-        // Python code never runs at analysis, as in Spark (design P2-T059 §2.2).
-        // Nor does analysis send a request to a model.
-        FunctionId::PythonUdf { .. } | FunctionId::Ai(_) => None,
+        // Python code never runs at analysis, as in Spark (design P2-T059 §2.2), and
+        // neither does WebAssembly: it runs under the task's limits only. Nor does
+        // analysis send a request to a model.
+        FunctionId::PythonUdf { .. } | FunctionId::WasmUdf { .. } | FunctionId::Ai(_) => None,
     }
 }
 

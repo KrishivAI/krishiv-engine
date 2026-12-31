@@ -2447,7 +2447,7 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12, 13")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
@@ -2466,8 +2466,11 @@ pub mod function {
         /// feature: python_udf
         #[prost(message, tag = "11")]
         PythonUdf(super::PythonUdfFunction),
-        /// feature: ai_functions
+        /// feature: wasm_udf
         #[prost(message, tag = "12")]
+        WasmUdf(super::WasmUdfFunction),
+        /// feature: ai_functions
+        #[prost(message, tag = "13")]
         Ai(super::AiFunctionCall),
     }
 }
@@ -2537,6 +2540,21 @@ pub struct AiFunctionCall {
     /// The named options, in key order, each key once.
     #[prost(message, repeated, tag = "6")]
     pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
+}
+/// A session-registered WebAssembly UDF (Rust, JavaScript or any language
+/// compiled to a module), by name and registration version. The plan never
+/// carries the module; the worker resolves it through its UDF runtime.
+/// feature: wasm_udf
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WasmUdfFunction {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub version: u64,
+    /// SHA-256 (32 bytes) of the module and its setup payload: a worker holding
+    /// other code under this name and version refuses the call.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

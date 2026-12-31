@@ -1168,6 +1168,15 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         call.model.push('x');
                         FunctionId::Ai(call)
                     }
+                    FunctionId::WasmUdf {
+                        name,
+                        version,
+                        digest,
+                    } => FunctionId::WasmUdf {
+                        name: name.clone(),
+                        version: version.wrapping_add(1),
+                        digest: *digest,
+                    },
                 };
                 site!(w, *id = other);
                 // The same arguments under another name are another call.

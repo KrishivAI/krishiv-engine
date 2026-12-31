@@ -79,7 +79,7 @@ use crate::{
     ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind, YearMonthField,
 };
 
-mod function_id;
+mod function;
 mod source;
 mod tags;
 mod time_travel;

@@ -191,7 +191,10 @@ impl<'a> Walker<'a> {
             self.record(FilterKind::Filter, &v);
         }
         let step = match &f.id {
-            FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } | FunctionId::Ai(_) => {
+            FunctionId::Udf { .. }
+            | FunctionId::PythonUdf { .. }
+            | FunctionId::WasmUdf { .. }
+            | FunctionId::Ai(_) => {
                 self.warnings.insert(LineageWarning::LineageOpaqueUdf);
                 Transform::Opaque
             }
@@ -311,6 +314,7 @@ fn conditions(f: &ResolvedFunction) -> Vec<usize> {
         | FunctionId::Registry { .. }
         | FunctionId::Udf { .. }
         | FunctionId::PythonUdf { .. }
+        | FunctionId::WasmUdf { .. }
         | FunctionId::Ai(_) => Vec::new(),
     }
 }

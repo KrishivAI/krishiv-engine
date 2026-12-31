@@ -35,6 +35,7 @@ mod state;
 mod statement;
 mod stream;
 mod stream_joins;
+mod udf;
 mod ui_embed;
 
 pub use access::*;
@@ -64,6 +65,7 @@ pub use state::*;
 pub use statement::*;
 pub use stream::*;
 pub use stream_joins::*;
+pub use udf::*;
 pub use ui_embed::*;
 
 const MIB: u64 = 1024 * 1024;
@@ -97,6 +99,7 @@ const TOPICS: &[&[&ConfigEntry]] = &[
     statement::ENTRIES,
     stream::ENTRIES,
     stream_joins::ENTRIES,
+    udf::ENTRIES,
     ui_embed::ENTRIES,
     super::agg_output_filter::ENTRIES,
     super::agg_sorted_runs::ENTRIES,

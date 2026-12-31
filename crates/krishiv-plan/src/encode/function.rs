@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A function's identity in the canonical encoding.
+//! The canonical encoding of a function's identity.
 
 use krishiv_common::secret::{OptionValue, SecretUrl};
 
 use super::Encoder;
 use crate::{AiCall, FunctionId};
 
-/// The tag of a Python UDF's identity: no native UDF version reaches it.
-const PYTHON_TAG: u32 = u32::MAX;
-/// The tag of a model call's identity.
-const AI_TAG: u32 = u32::MAX - 1;
+/// The tag of a model call's identity: neither a WebAssembly nor a Python UDF key has it.
+const AI_TAG: u32 = u32::MAX - 2;
 
 impl Encoder<'_, '_> {
     /// A function's identity in a key: its canonical name, never a registry
@@ -29,7 +27,7 @@ impl Encoder<'_, '_> {
                 ..
             } => {
                 // A tag no Rust UDF key has, so the two never share a key.
-                self.u32(PYTHON_TAG);
+                self.u32(u32::MAX);
                 self.u32(*version);
                 self.u32(eval_type.code().unsigned_abs());
                 self.u32(u32::from(*thread_safe));
@@ -44,6 +42,14 @@ impl Encoder<'_, '_> {
                         self.str(name.as_deref().unwrap_or_default());
                     }
                 }
+            }
+            FunctionId::WasmUdf {
+                version, digest, ..
+            } => {
+                // A tag neither a Rust nor a Python UDF key has.
+                self.u32(u32::MAX - 1);
+                self.u32(*version);
+                self.bytes(digest);
             }
             FunctionId::Ai(call) => {
                 self.u32(AI_TAG);

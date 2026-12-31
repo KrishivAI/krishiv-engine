@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Wire `krishiv.udf.wire.v1` (design `P3-T014-connect-udfs-sandbox.md` §3.3; the worker side is
+//! Wire `krishiv.udf.wire.v2` (design `P3-T014-connect-udfs-sandbox.md` §3.3; the worker side is
 //! `python/krishiv/_udf/pool_worker.py`, whose module doc lists the messages).
 //!
 //! Control messages are JSON objects, one per `SOCK_SEQPACKET` message, with descriptors attached as
