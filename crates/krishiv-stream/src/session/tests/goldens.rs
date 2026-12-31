@@ -44,12 +44,17 @@ fn list<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
     value[name].as_array().unwrap_or_else(|| panic!("{name}"))
 }
 
+/// The number in a gap such as `10 seconds`.
+fn gap_seconds(text: &str) -> i64 {
+    let seconds = text.strip_suffix(" seconds").expect("seconds");
+    seconds.parse().expect("a number")
+}
+
 /// The gap of an input row of the run `name`, in seconds.
 fn gap(name: &str, row: &Value) -> Option<i64> {
     if name.ends_with("_gap_column") {
         let text = row["g"].as_str()?;
-        let seconds = text.strip_suffix(" seconds").expect("seconds");
-        return Some(seconds.parse().expect("a number"));
+        return Some(gap_seconds(text));
     }
     Some(match name {
         "session_append_dynamic_gap_expr" if row["k"] != "a" => 10,
