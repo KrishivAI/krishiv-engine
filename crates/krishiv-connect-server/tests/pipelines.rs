@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use krishiv_common::error::KrishivError;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
 use krishiv_connect::proto::v4_3::expression::{ExprType, UnresolvedAttribute};
@@ -27,6 +28,8 @@ use krishiv_connect::proto::v4_3::pipeline_command_result::ResultType;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{ConnectServer, ConnectServerConfig, SessionLimits, SessionManager};
+use krishiv_plan::FunctionId;
+use krishiv_plan::analyzer::{BuiltinFunctions, FunctionLookup, FunctionRegistry, SparkProfile};
 use krishiv_session::Session;
 use prost::Message;
 use tokio::net::TcpListener;
@@ -42,10 +45,16 @@ struct Running {
 }
 
 async fn start() -> Running {
-    let factory =
-        |_: &krishiv_session::auth::Authenticated,
-         _: krishiv_session::Transport,
-         _: Option<krishiv_plan::analyzer::SparkProfile>| Session::new();
+    start_with(Session::new).await
+}
+
+/// A server whose sessions `session` makes.
+async fn start_with(
+    session: impl Fn() -> Result<Session, KrishivError> + Send + Sync + 'static,
+) -> Running {
+    let factory = move |_: &krishiv_session::auth::Authenticated,
+                        _: krishiv_session::Transport,
+                        _: Option<SparkProfile>| session();
     let manager = Arc::new(SessionManager::new(
         Box::new(factory),
         SessionLimits::default(),
@@ -641,4 +650,117 @@ async fn a_graph_is_started_once() {
         "{}",
         error_classes(&again)
     );
+}
+
+/// The plan of a dry run of `graph`, by the last part of each member's name.
+async fn dry_run(run: &Running, graph: &str) -> BTreeMap<String, serde_json::Value> {
+    let responses = responses_in(run, SESSION, run_of(graph, |r| r.dry = Some(true)))
+        .await
+        .expect("a dry run");
+    responses
+        .iter()
+        .filter_map(|response| match response {
+            ResponseType::PipelineEventResult(r) => r.event.as_ref()?.message.as_deref(),
+            other => panic!("{other:?}"),
+        })
+        .filter_map(|message| message.strip_prefix("Plan: "))
+        .map(|plan| {
+            let plan: serde_json::Value = serde_json::from_str(plan).expect("JSON");
+            let name = plan["name"].as_str().expect("a name");
+            let last = name.rsplit('.').next().expect("a part").to_owned();
+            (last, plan)
+        })
+        .collect()
+}
+
+/// The four fields of a member, each of which must be there.
+fn fields(plan: &serde_json::Value) -> serde_json::Value {
+    let field = |name: &str| plan.get(name).expect(name).clone();
+    serde_json::json!([
+        field("user_code"),
+        field("auto_cdc"),
+        field("check_actions"),
+        field("connections")
+    ])
+}
+
+/// The built-ins and `my_udf`, a function a user wrote.
+struct WithUserFunction(BuiltinFunctions);
+
+impl FunctionRegistry for WithUserFunction {
+    fn lookup(&self, name: &[String], profile: SparkProfile) -> FunctionLookup {
+        if let [only] = name
+            && only.eq_ignore_ascii_case("my_udf")
+            && let FunctionLookup::Found(mut entry) = self.0.lookup(&["abs".to_owned()], profile)
+        {
+            entry.id = FunctionId::Udf {
+                name: "my_udf".to_owned(),
+                version: 1,
+            };
+            return FunctionLookup::Found(entry);
+        }
+        self.0.lookup(name, profile)
+    }
+
+    fn version(&self) -> u64 {
+        1
+    }
+}
+
+/// Every member of a dry run says whether it runs user code, whether an Auto CDC flow writes it, which checks it
+/// declares and what it uses outside the catalog. A graph with an Auto CDC flow has no plan yet
+/// (`an_auto_cdc_flow_is_defined_and_its_run_is_refused`), so `auto_cdc` is false on every member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dry_run_says_what_each_member_runs_and_uses() {
+    let run = start_with(|| {
+        Session::builder()
+            .functions(Arc::new(WithUserFunction(BuiltinFunctions::new())))
+            .build()
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("rows.json");
+    std::fs::write(&file, "{\"a\": 1}\n").expect("a file");
+    let g = create(&run).await;
+    let text = format!(
+        "CREATE MATERIALIZED VIEW plain AS SELECT 1 AS a;
+         CREATE MATERIALIZED VIEW coded AS SELECT my_udf(1) AS a;
+         CREATE MATERIALIZED VIEW checked
+           TBLPROPERTIES ('krishiv.check.known.expr' = 'a > 0', 'krishiv.check.known.action' = 'warn')
+           AS SELECT 1 AS a;
+         CREATE MATERIALIZED VIEW loaded AS SELECT a FROM json.`{}`",
+        file.display()
+    );
+    pipeline(&run, sql(&g, &text)).await.expect("sql");
+    let sink = wire::DefineOutput {
+        dataflow_graph_id: Some(g.clone()),
+        output_name: Some("out".to_owned()),
+        output_type: Some(pb::OutputType::Sink as i32),
+        details: Some(wire::define_output::Details::SinkDetails(
+            wire::define_output::SinkDetails {
+                options: BTreeMap::new(),
+                format: Some("kafka".to_owned()),
+            },
+        )),
+        ..Default::default()
+    };
+    pipeline(&run, CommandType::DefineOutput(Box::new(sink)))
+        .await
+        .expect("a sink");
+    pipeline(&run, define(flow(&g, "to_out", "out")))
+        .await
+        .expect("a flow");
+    let plans = dry_run(&run, &g).await;
+    let got: BTreeMap<_, _> = plans
+        .iter()
+        .map(|(name, plan)| (name.as_str(), fields(plan)))
+        .collect();
+    let expected = BTreeMap::from([
+        ("plain", serde_json::json!([false, false, [], []])),
+        ("coded", serde_json::json!([true, false, [], []])),
+        ("checked", serde_json::json!([false, false, ["warn"], []])),
+        ("loaded", serde_json::json!([false, false, [], ["json"]])),
+        ("out", serde_json::json!([false, false, [], ["kafka"]])),
+    ]);
+    assert_eq!(got, expected);
 }
