@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use k8s_openapi::api::core::v1::Toleration;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::{CustomResource, CustomResourceExt, KubeSchema};
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// The revision of the definition. Raise it with every change of the types here: the chart never replaces a newer
 /// definition with an older one, and the operator does not start on an older one than its own.
-pub const CRD_REVISION: u32 = 4;
+pub const CRD_REVISION: u32 = 5;
 
 /// The annotation that carries [`CRD_REVISION`].
 pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
@@ -118,6 +119,43 @@ pub struct KrishivClusterSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16), inner(length(min = 1, max = 253)))]
     pub environment_secrets: Vec<String>,
+    /// Where the pods run and what runs them. A change replaces the pod, as a change of `resources` does.
+    #[serde(default, skip_serializing_if = "PodSettings::is_default")]
+    pub pod: PodSettings,
+}
+
+/// Settings of a pod that a Kubernetes cluster with several kinds of nodes asks for. They are passed to the pod as they
+/// are, except those that would break what the operator promises.
+#[derive(KubeSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PodSettings {
+    /// The labels a node must have to run the pod. While no node has them all, the pod waits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(extend("maxProperties" = 32))]
+    pub node_selector: BTreeMap<String, String>,
+    /// The taints of nodes that do not keep the pod away. One that tolerates `node.kubernetes.io/unschedulable` with the
+    /// effect `NoSchedule` is refused, and so is one without a key unless its effect is `PreferNoSchedule`: the pod
+    /// would return to a node that is being drained, or stay on one that is going away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    #[x_kube(validation = Rule::new("self.all(t, has(t.key) && t.key != '' || has(t.effect) && t.effect == 'PreferNoSchedule')").message("a toleration must name the key of its taint, unless its effect is PreferNoSchedule"))]
+    #[x_kube(validation = Rule::new("self.all(t, !(has(t.key) && t.key == 'node.kubernetes.io/unschedulable' && (!has(t.effect) || t.effect in ['', 'NoSchedule'])))").message("node.kubernetes.io/unschedulable cannot be tolerated with the effect NoSchedule: the pod would return to a node that is being drained"))]
+    pub tolerations: Vec<Toleration>,
+    /// The `RuntimeClass` that runs the pod's containers, for example a sandbox. The Kubernetes cluster must have it; its
+    /// own node selector and tolerations are added to those here. Unset, the nodes' default runs them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 253),
+        regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
+    )]
+    pub runtime_class_name: Option<String>,
+}
+
+impl PodSettings {
+    /// Whether nothing is set. `pod: {}` is the same as no `pod`, so that it has the same spec hash.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// CPU, memory and disk of the node, each both requested and the limit.
@@ -356,5 +394,6 @@ mod tests {
         assert_eq!(spec.drain_grace_seconds, 300);
         assert_eq!((spec.coordinators, spec.embedded_worker), (1, true));
         assert!(!spec.suspend);
+        assert_eq!(spec.pod, PodSettings::default());
     }
 }

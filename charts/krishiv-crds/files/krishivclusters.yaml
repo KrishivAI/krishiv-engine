@@ -4,7 +4,7 @@
   "metadata": {
     "annotations": {
       "helm.sh/resource-policy": "keep",
-      "krishiv.ai/crd-revision": "4"
+      "krishiv.ai/crd-revision": "5"
     },
     "name": "krishivclusters.cluster.krishiv.ai"
   },
@@ -121,6 +121,70 @@
                     "minLength": 1,
                     "nullable": true,
                     "type": "string"
+                  },
+                  "pod": {
+                    "description": "Where the pods run and what runs them. A change replaces the pod, as a change of `resources` does.",
+                    "properties": {
+                      "nodeSelector": {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "description": "The labels a node must have to run the pod. While no node has them all, the pod waits.",
+                        "maxProperties": 32,
+                        "type": "object"
+                      },
+                      "runtimeClassName": {
+                        "description": "The `RuntimeClass` that runs the pod's containers, for example a sandbox. The Kubernetes cluster must have it; its\nown node selector and tolerations are added to those here. Unset, the nodes' default runs them.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "nullable": true,
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                        "type": "string"
+                      },
+                      "tolerations": {
+                        "description": "The taints of nodes that do not keep the pod away. One that tolerates `node.kubernetes.io/unschedulable` with the\neffect `NoSchedule` is refused, and so is one without a key unless its effect is `PreferNoSchedule`: the pod\nwould return to a node that is being drained, or stay on one that is going away.",
+                        "items": {
+                          "description": "The pod this Toleration is attached to tolerates any taint that matches the triple <key,value,effect> using the matching operator <operator>.",
+                          "properties": {
+                            "effect": {
+                              "description": "Effect indicates the taint effect to match. Empty means match all taint effects. When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.",
+                              "type": "string"
+                            },
+                            "key": {
+                              "description": "Key is the taint key that the toleration applies to. Empty means match all taint keys. If the key is empty, operator must be Exists; this combination means to match all values and all keys.",
+                              "type": "string"
+                            },
+                            "operator": {
+                              "description": "Operator represents a key's relationship to the value. Valid operators are Exists and Equal. Defaults to Equal. Exists is equivalent to wildcard for value, so that a pod can tolerate all taints of a particular category.",
+                              "type": "string"
+                            },
+                            "tolerationSeconds": {
+                              "description": "TolerationSeconds represents the period of time the toleration (which must be of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default, it is not set, which means tolerate the taint forever (do not evict). Zero and negative values will be treated as 0 (evict immediately) by the system.",
+                              "format": "int64",
+                              "type": "integer"
+                            },
+                            "value": {
+                              "description": "Value is the taint value the toleration matches to. If the operator is Exists, the value should be empty, otherwise just a regular string.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "maxItems": 16,
+                        "type": "array",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "a toleration must name the key of its taint, unless its effect is PreferNoSchedule",
+                            "rule": "self.all(t, has(t.key) && t.key != '' || has(t.effect) && t.effect == 'PreferNoSchedule')"
+                          },
+                          {
+                            "message": "node.kubernetes.io/unschedulable cannot be tolerated with the effect NoSchedule: the pod would return to a node that is being drained",
+                            "rule": "self.all(t, !(has(t.key) && t.key == 'node.kubernetes.io/unschedulable' && (!has(t.effect) || t.effect in ['', 'NoSchedule'])))"
+                          }
+                        ]
+                      }
+                    },
+                    "type": "object"
                   },
                   "resources": {
                     "description": "The CPU, memory and node disk of each coordinator pod.",

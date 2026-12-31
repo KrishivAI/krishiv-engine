@@ -7,4 +7,4 @@ version: 0.1.0-dev
 kubeVersion: ">=1.33.0-0"
 annotations:
   # The revision of the KrishivCluster definition the operator needs. A test holds it equal to CRD_REVISION.
-  krishiv.ai/crd-revision: "4"
+  krishiv.ai/crd-revision: "5"

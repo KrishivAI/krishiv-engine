@@ -13,7 +13,7 @@ use k8s_openapi::api::core::v1::{
     EnvFromSource, EnvVar, HTTPGetAction, KeyToPath, PersistentVolumeClaim,
     PersistentVolumeClaimSpec, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
     ResourceRequirements, SeccompProfile, SecretEnvSource, SecretVolumeSource, SecurityContext,
-    Service, ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
+    Service, ServicePort, ServiceSpec, Toleration, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
@@ -22,7 +22,7 @@ use kube::Resource;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::crd::{KrishivCluster, KrishivClusterSpec, Storage, WhenDeleted};
+use crate::crd::{KrishivCluster, KrishivClusterSpec, PodSettings, Storage, WhenDeleted};
 use crate::settings::{Allowed, Settings, Version};
 
 /// The value of the `app.kubernetes.io/managed-by` label.
@@ -91,6 +91,9 @@ const KEEP_SECURITY: &str = "KRISHIV_KEEP_SECURITY";
 /// The time a pod has past its drain grace. The server needs 15 seconds of it.
 const STOP_MARGIN: i64 = 30;
 
+/// The taint of a node that takes no new pods, because it is being drained.
+const UNSCHEDULABLE: &str = "node.kubernetes.io/unschedulable";
+
 /// A spec that cannot be run although the API server accepted it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpecError {
@@ -117,6 +120,11 @@ pub enum SpecError {
         "`{0}` cannot be named: this operator allows only Secrets and ConfigMaps named `{1}-` and one more part without a hyphen"
     )]
     Name(String, String),
+    /// A toleration that would undo a drain, by its place in the list.
+    #[error(
+        "spec.pod.tolerations[{0}] would put the pod back on a node that is being drained, or keep it on one that is going away: name the key of the taint that is meant"
+    )]
+    Toleration(usize),
     /// An object that was not read from the API server.
     #[error("the object has no name or uid")]
     NoIdentity,
@@ -127,7 +135,9 @@ impl SpecError {
     #[must_use]
     pub fn reason(&self) -> &'static str {
         match self {
-            Self::Reserved(_) | Self::NotASetting(_) | Self::NoIdentity => "InvalidSpec",
+            Self::Reserved(_) | Self::NotASetting(_) | Self::Toleration(_) | Self::NoIdentity => {
+                "InvalidSpec"
+            }
             Self::Image(_) => "ImageNotAllowed",
             Self::Version(..) => "VersionNotSupported",
             Self::Name(..) => "NameNotAllowed",
@@ -171,6 +181,7 @@ pub fn pod_name(cluster: &str) -> String {
 /// The install refuses a setting, the image, the version or a name, or the object has no identity.
 pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired, SpecError> {
     check_settings(&cluster.spec.settings, settings)?;
+    check_tolerations(&cluster.spec.pod.tolerations)?;
     let owner = cluster
         .controller_owner_ref(&())
         .ok_or(SpecError::NoIdentity)?;
@@ -290,6 +301,23 @@ fn check_settings(given: &BTreeMap<String, String>, settings: &Settings) -> Resu
         }
     }
     Ok(())
+}
+
+/// The definition has the same rules; this holds them under an older one too.
+fn check_tolerations(tolerations: &[Toleration]) -> Result<(), SpecError> {
+    let undoes_a_drain = |toleration: &Toleration| {
+        // Kubernetes reads an empty text as an absent one.
+        let effect = toleration.effect.as_deref().unwrap_or_default();
+        match toleration.key.as_deref().unwrap_or_default() {
+            "" => effect != "PreferNoSchedule",
+            UNSCHEDULABLE => matches!(effect, "" | "NoSchedule"),
+            _ => false,
+        }
+    };
+    match tolerations.iter().position(undoes_a_drain) {
+        Some(index) => Err(SpecError::Toleration(index)),
+        None => Ok(()),
+    }
 }
 
 /// Checks what the install decides: images, versions and the names of Secrets and `ConfigMap`s.
@@ -464,6 +492,11 @@ fn template(
     names: &str,
 ) -> PodTemplateSpec {
     let drain = spec.drain_grace_seconds;
+    let PodSettings {
+        node_selector,
+        tolerations,
+        runtime_class_name,
+    } = spec.pod.clone();
     let version = BTreeMap::from([(VERSION_ANNOTATION.to_owned(), spec.version.clone())]);
     PodTemplateSpec {
         metadata: Some(ObjectMeta {
@@ -489,6 +522,10 @@ fn template(
             termination_grace_period_seconds: Some(drain.saturating_add(STOP_MARGIN)),
             automount_service_account_token: Some(false),
             enable_service_links: Some(false),
+            // Left out when empty: an empty one would change the template of every pod.
+            node_selector: (!node_selector.is_empty()).then_some(node_selector),
+            tolerations: (!tolerations.is_empty()).then_some(tolerations),
+            runtime_class_name,
             ..PodSpec::default()
         }),
     }
@@ -1163,6 +1200,84 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(reason(fields.clone()), Some(expected), "{fields}");
+        }
+    }
+
+    #[test]
+    fn the_pod_gets_its_placement() {
+        let tolerations = json!([
+            {"key": "example.com/group", "operator": "Equal", "value": "a", "effect": "NoSchedule"},
+            {"key": "example.com/spot", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 60},
+        ]);
+        let placed = cluster_with(&json!({"pod": {
+            "nodeSelector": {"example.com/group": "a"},
+            "tolerations": tolerations,
+            "runtimeClassName": "sandbox",
+        }}));
+        let pod = pod_of(&placed, &settings());
+        let selector = pod.node_selector.unwrap();
+        assert_eq!(
+            selector,
+            [("example.com/group".to_owned(), "a".to_owned())].into()
+        );
+        assert_eq!(json!(pod.tolerations), tolerations);
+        assert_eq!(pod.runtime_class_name.as_deref(), Some("sandbox"));
+        // The default account's token stays out of the pod wherever it runs.
+        assert_eq!(pod.automount_service_account_token, Some(false));
+    }
+
+    /// The golden file holds the hashes of a cluster without `pod`; an empty one is the same.
+    #[test]
+    fn each_placement_field_needs_a_new_pod_and_an_empty_one_does_not() {
+        let hashes = |pod: serde_json::Value| {
+            let all = desired(&cluster_with(&json!({ "pod": pod })), &settings()).unwrap();
+            (all.spec_hash, all.template_hash)
+        };
+        let first = hashes(json!(null));
+        for same in [
+            json!({}),
+            json!({"nodeSelector": {}, "tolerations": [], "runtimeClassName": null}),
+        ] {
+            assert_eq!(hashes(same), first);
+        }
+        for pod in [
+            json!({"nodeSelector": {"a": "b"}}),
+            json!({"tolerations": [{"key": "a", "operator": "Exists"}]}),
+            json!({"runtimeClassName": "sandbox"}),
+        ] {
+            let (spec, template) = hashes(pod.clone());
+            assert_ne!(spec, first.0, "{pod}");
+            assert_ne!(template, first.1, "{pod}");
+        }
+    }
+
+    #[test]
+    fn a_toleration_that_undoes_a_drain_is_refused() {
+        let check = |toleration: serde_json::Value| {
+            let good = json!({"key": "example.com/a", "operator": "Exists"});
+            let fields = json!({"pod": {"tolerations": [good, toleration]}});
+            desired(&cluster_with(&fields), &settings()).map(|_| ())
+        };
+        let node = UNSCHEDULABLE;
+        for refused in [
+            json!({"key": node, "operator": "Exists", "effect": "NoSchedule"}),
+            json!({"key": node, "operator": "Exists"}),
+            json!({"key": node, "operator": "Exists", "effect": ""}),
+            json!({"operator": "Exists"}),
+            json!({"key": "", "operator": "Exists"}),
+            json!({"operator": "Exists", "effect": "NoSchedule"}),
+            json!({"operator": "Exists", "effect": "NoExecute"}),
+        ] {
+            let error = check(refused.clone()).unwrap_err();
+            assert_eq!(error, SpecError::Toleration(1), "{refused}");
+            assert_eq!(error.reason(), "InvalidSpec");
+        }
+        for allowed in [
+            json!({"key": "example.com/a", "operator": "Exists"}),
+            json!({"key": node, "operator": "Exists", "effect": "NoExecute"}),
+            json!({"operator": "Exists", "effect": "PreferNoSchedule"}),
+        ] {
+            assert_eq!(check(allowed.clone()), Ok(()), "{allowed}");
         }
     }
 

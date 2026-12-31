@@ -31,10 +31,14 @@ spec:
 - Kubernetes makes the folder `data` and gives it to group 10001, but not on a volume that ignores `fsGroup`, such as
   NFS, many file shares and `hostPath`. There the folder belongs to root and the server cannot write to it, although
   the pod is ready. On such a volume, make the folder `data` and give it to user 10001 before the cluster's first start.
+- `pod` says where the pod runs: `nodeSelector`, `tolerations` and `runtimeClassName`, each as in a pod. A change replaces
+  the pod like any other; a pod that no node can take waits. A toleration needs the key of its taint, and
+  `node.kubernetes.io/unschedulable` cannot be tolerated with the effect `NoSchedule`: the pod would return to a node
+  that is being drained. A volume can tie the pod to a node or zone that the selector does not allow; it then waits too.
 - `suspend: true` removes the pod and keeps the volume; `suspendReason` is one word that says why.
 - Deleting the resource also keeps the volume: a new cluster with the same name in the same namespace takes it over, so
   delete the claim yourself when the data must go.
-- A change that needs a new pod (version, resources, settings) replaces the pod at once: the server takes no new
+- A change that needs a new pod (version, resources, settings, `pod`) replaces the pod at once: the server takes no new
   queries, running ones have `drainGraceSeconds` to finish, and then the new pod starts on the same volume. Clients
   cannot connect from the moment the old pod is told to stop until the new one is ready, so let them retry. The
   `Upgrading` condition is true until the new pod is there. Its reason is:
