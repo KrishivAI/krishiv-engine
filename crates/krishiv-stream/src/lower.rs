@@ -18,17 +18,17 @@ use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::aggregate::observes_order;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
-    StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
-    stream_operators_over,
+    StreamExchangePlan, StreamSourcePlan, StreamWatermarkPlan, WorkerContext,
+    stream_aggregate_rules, stream_operators_over,
 };
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
-use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
+use krishiv_types::stream::{EdgeId, QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
@@ -85,6 +85,10 @@ pub struct StatefulStage {
     /// What in it can give other rows, or keep other state, when the same rows come in another
     /// order; `None` when nothing does.
     pub order_dependent: Option<String>,
+    /// The columns of its input whose hash is the key group of a row's state, in hash order; empty
+    /// when every row has the same one. `None` when no whole columns give it, so the rows cannot be
+    /// sent to several partitions.
+    pub keys: Option<Vec<usize>>,
     /// Makes the operator, once per run.
     pub build: StageFactory,
 }
@@ -102,14 +106,15 @@ impl fmt::Debug for StatefulStage {
 #[derive(Clone)]
 enum StagePlan {
     Stateless(Arc<dyn Operator>),
-    Stateful(StatefulStage),
+    /// With the columns of its input.
+    Stateful(StatefulStage, SchemaRef),
 }
 
 impl StagePlan {
     fn name(&self) -> &'static str {
         match self {
             Self::Stateless(op) => op.name(),
-            Self::Stateful(stage) => stage.name,
+            Self::Stateful(stage, _) => stage.name,
         }
     }
 }
@@ -338,6 +343,7 @@ fn aggregate_stage(
             .with_lineage(hashes.lineage)
             .with_detail(hashes.detail),
         order_dependent,
+        keys: Some(node.aggregate.group_by.clone()),
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -418,11 +424,16 @@ fn dedup_stage(
         }
         .to_owned()
     });
+    let keys = (node.keys.iter())
+        .map(|k| k.field.is_none().then_some(k.column))
+        .collect();
     let node = node.clone();
     let stage = StatefulStage {
         name: "StreamDedup",
         descriptor,
         order_dependent,
+        // A window's part is hashed by itself, which an exchange by whole columns cannot do.
+        keys,
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
             let mut spec = dedup_spec(&node, schema, state.backend, state.restore)?;
@@ -524,8 +535,8 @@ impl LoweredQuery {
     /// The query with `stage` between its last stage and the sink, which then gets rows of `schema`.
     #[must_use]
     pub fn then(mut self, stage: StatefulStage, schema: SchemaRef) -> Self {
-        self.stages.push(StagePlan::Stateful(stage));
-        self.schema = schema;
+        let input = std::mem::replace(&mut self.schema, schema);
+        self.stages.push(StagePlan::Stateful(stage, input));
         self.definition = None;
         self
     }
@@ -537,7 +548,7 @@ impl LoweredQuery {
         (self.stages.iter().rev())
             .filter_map(|stage| match stage {
                 StagePlan::Stateless(_) => None,
-                StagePlan::Stateful(stage) => Some(stage.descriptor.clone()),
+                StagePlan::Stateful(stage, _) => Some(stage.descriptor.clone()),
             })
             .collect()
     }
@@ -549,7 +560,7 @@ impl LoweredQuery {
     pub fn fall_back_facts(&self, source: &str) -> FallBackFacts {
         let order_dependent = (self.stages.iter()).find_map(|stage| match stage {
             StagePlan::Stateless(_) => None,
-            StagePlan::Stateful(stage) => stage.order_dependent.clone(),
+            StagePlan::Stateful(stage, _) => stage.order_dependent.clone(),
         });
         let read = &self.source;
         let named = |yes: bool| yes.then(|| source.to_owned());
@@ -563,13 +574,16 @@ impl LoweredQuery {
         }
     }
 
-    /// The query's tasks: partitions `0..count` of fragment 0, whose stateful stages go on from what
-    /// `state` gave them.
+    /// The query's tasks. `count` tasks read the source, and without state they run every stage.
+    /// State in one partition is kept by the one task that reads the source. State in more
+    /// partitions cuts the stages before each stateful one: a fragment per piece, with a task per
+    /// state partition from the first stateful stage on, each getting the rows of its key groups
+    /// over an exchange. The stateful stages go on from what `state` gave them.
     ///
     /// # Errors
-    /// Those of a stage's factory; `UNSUPPORTED_FEATURE` for a query with state in more than one
-    /// task or over more than one state partition; `INTERNAL_ERROR` when `state` is not of this
-    /// query.
+    /// Those of a stage's factory; `UNSUPPORTED_FEATURE` for a query with state whose source is read
+    /// by more than one task, or whose state is in several partitions that its rows cannot be sent
+    /// to by whole columns; `INTERNAL_ERROR` when `state` is not of this query.
     pub fn tasks(
         &self,
         run: &TaskRun,
@@ -578,46 +592,102 @@ impl LoweredQuery {
     ) -> Result<Vec<LocalTask>, KrishivError> {
         let stages = self.build(state)?;
         let stateful = !state.operators.is_empty();
-        if stateful && (count != 1 || state.partitions != 1) {
-            return Err(KrishivUnsupportedFeature {
-                feature: format!(
-                    "a streaming query with state in {count} tasks and {} state partitions",
-                    state.partitions
-                ),
-            }
-            .into());
+        if stateful && count != 1 {
+            return Err(unsupported(format!(
+                "a streaming query with state whose source is read by {count} tasks"
+            )));
         }
-        // A task without state owns no key group; the one task with state owns them all.
-        let key_groups = if stateful { 0..KEY_GROUPS } else { 0..0 };
-        let task = |partition| {
-            let task = TaskId {
-                fragment: 0,
-                partition,
-            };
-            let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
-            let exec = TaskContext::for_stream(query, executor, OperatorId(0), "StreamTask");
-            LocalTask {
-                ctx: StreamTaskContext {
-                    query: run.query_id,
-                    task,
-                    generation: run.generation,
-                    writer: run.writer,
-                    conf: Arc::clone(&run.conf),
-                    key_groups: key_groups.clone(),
-                    exec: Arc::new(exec),
-                    released: run.released.clone(),
-                },
-                input: LocalInput::Source(self.source.id()),
-                output: LocalOutput::Sink,
-                stages: stages.clone(),
-                guards: self.guards.clone(),
-                contexts: stage_contexts(
-                    self.stages.iter().map(StagePlan::name).collect(),
-                    run.clone(),
-                ),
-            }
+        let cuts = if stateful && state.partitions != 1 {
+            self.cuts()?
+        } else {
+            Vec::new()
         };
-        Ok((0..count).map(task).collect())
+        let mut tasks = Vec::new();
+        let mut from = 0;
+        for fragment in 0..=cuts.len() {
+            let cut = cuts.get(fragment);
+            let to = cut.map_or(stages.len(), |(at, _)| *at);
+            // The first fragment's tasks read the source; each later one reads the edge before it.
+            let edge = fragment.checked_sub(1).map(edge_id).transpose()?;
+            let partitions = if edge.is_some() {
+                state.partitions
+            } else {
+                count
+            };
+            for partition in 0..partitions {
+                let task = TaskId {
+                    fragment: edge_id(fragment)?.0,
+                    partition,
+                };
+                let keeps_state = edge.is_some() || (stateful && cuts.is_empty());
+                let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
+                let exec = TaskContext::for_stream(query, executor, OperatorId(0), "StreamTask");
+                tasks.push(LocalTask {
+                    ctx: StreamTaskContext {
+                        query: run.query_id,
+                        task,
+                        generation: run.generation,
+                        writer: run.writer,
+                        conf: Arc::clone(&run.conf),
+                        // A task without state owns no key group.
+                        key_groups: if keeps_state {
+                            key_group_range(partition, partitions)
+                        } else {
+                            0..0
+                        },
+                        exec: Arc::new(exec),
+                        released: run.released.clone(),
+                    },
+                    input: edge.map_or_else(
+                        || LocalInput::Source(self.source.id()),
+                        |edge| LocalInput::Edges(vec![edge]),
+                    ),
+                    output: cut.map_or(LocalOutput::Sink, |(_, exchange)| {
+                        LocalOutput::Exchange(Arc::clone(exchange))
+                    }),
+                    stages: stages.get(from..to).unwrap_or_default().to_vec(),
+                    guards: (self.guards.iter())
+                        .filter(|(at, _)| (from..to).contains(at))
+                        .map(|(at, guard)| (at - from, *guard))
+                        .collect(),
+                    contexts: stage_contexts(
+                        (self.stages.iter().map(StagePlan::name))
+                            .skip(from)
+                            .take(to - from)
+                            .collect(),
+                        run.clone(),
+                    ),
+                });
+            }
+            from = to;
+        }
+        Ok(tasks)
+    }
+
+    /// Where the stages are cut when the state is in several partitions: each stateful stage, and
+    /// the exchange that brings its rows. The first stage reads the source, so no piece is empty.
+    fn cuts(&self) -> Result<Vec<(usize, Arc<StreamExchangePlan>)>, KrishivError> {
+        let mut cuts = Vec::new();
+        for (at, stage) in self.stages.iter().enumerate() {
+            let StagePlan::Stateful(stage, input) = stage else {
+                continue;
+            };
+            let keys = stage.keys.clone().ok_or_else(|| {
+                unsupported(format!(
+                    "the operator {} with a part of a column as key, in several state partitions",
+                    stage.name
+                ))
+            })?;
+            let exchange = StreamExchangePlan {
+                edge: edge_id(cuts.len())?,
+                // The stages before the cut are the input; nothing reads this one.
+                input: Box::new(PhysNode::OneRow),
+                keys,
+                schema: Arc::clone(input),
+            };
+            cuts.push((at, Arc::new(exchange)));
+        }
+        Ok(cuts)
     }
 
     /// The stages, source side first, each stateful one built from its entry in `state`, whose
@@ -635,7 +705,7 @@ impl LoweredQuery {
         for stage in &self.stages {
             stages.push(match stage {
                 StagePlan::Stateless(op) => Stage::Stateless(Arc::clone(op)),
-                StagePlan::Stateful(stage) => {
+                StagePlan::Stateful(stage, _) => {
                     let given = assigned.next().filter(|a| a.descriptor == stage.descriptor);
                     let (Some(given), Some(backend)) = (given, &state.backend) else {
                         return Err(other().into());
@@ -653,6 +723,16 @@ impl LoweredQuery {
             None => Ok(stages),
         }
     }
+}
+
+/// The edge after the fragment `at`, which has the same number.
+fn edge_id(at: usize) -> Result<EdgeId, KrishivError> {
+    u32::try_from(at).map(EdgeId).map_err(|_| {
+        InternalError {
+            message: format!("a streaming query of {at} fragments"),
+        }
+        .into()
+    })
 }
 
 /// The context of each stage, by its name, for one epoch, whose batch time is the clock of the stage's

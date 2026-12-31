@@ -199,6 +199,7 @@ impl Process {
             schema_check: true,
             on_definition_change: OnDefinitionChange::Spark,
             partitions: 1,
+            repartition: None,
             fall_back: self.facts.clone(),
             sources: Vec::new(),
         };
@@ -230,6 +231,7 @@ impl Process {
                 name: "RunningSum",
                 descriptor: descriptor(),
                 order_dependent: None,
+                keys: Some(Vec::new()),
                 build: Arc::new(move |state| {
                     Ok(Arc::new(RunningSum {
                         state,

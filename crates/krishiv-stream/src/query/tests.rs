@@ -3,6 +3,7 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 mod fall_back;
+mod partitions;
 mod stateful;
 mod watermark;
 

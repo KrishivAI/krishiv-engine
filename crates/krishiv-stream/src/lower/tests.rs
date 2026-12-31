@@ -128,8 +128,17 @@ pub(crate) fn lowered(
     source: Arc<dyn StreamSource>,
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
+    lowered_as(root, source, columns, OutputMode::Append)
+}
+
+pub(crate) fn lowered_as(
+    root: PhysNode,
+    source: Arc<dyn StreamSource>,
+    columns: Vec<usize>,
+    mode: OutputMode,
+) -> Result<LoweredQuery, KrishivError> {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
+    lower(&plan(root), &worker, mode, |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding { source, columns })
     })
@@ -422,7 +431,7 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
         count(watermark(0, leaf(), 9)),
     );
     assert_eq!(guards(&short), [(1, 0, EventTimeColumn::Timestamp(0))]);
-    assert!(matches!(short.stages[1], StagePlan::Stateful(_)));
+    assert!(matches!(short.stages[1], StagePlan::Stateful(..)));
     let hashes = |query: &LoweredQuery| {
         let stage = query.stateful().remove(0);
         (stage.lineage, stage.detail)
@@ -452,7 +461,7 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     };
     let query = lowered(dedup(5_000), typed(micros()), vec![0]).unwrap();
     assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
-    assert!(matches!(query.stages[1], StagePlan::Stateful(_)));
+    assert!(matches!(query.stages[1], StagePlan::Stateful(..)));
     let stage = query.stateful().remove(0);
     assert!(stage.lineage != 0 && stage.detail != 0);
     // A restart restores the declared states only, so the expiry index is one of them.
@@ -486,7 +495,7 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
 }
 
 /// An aggregate over the longs of `leaf`.
-fn aggregated(aggregates: Vec<AggregateExpr>) -> PhysNode {
+pub(crate) fn aggregated(aggregates: Vec<AggregateExpr>) -> PhysNode {
     PhysNode::StreamIncAggregate(StreamAggregatePlan {
         input: Box::new(leaf()),
         operator_id: krishiv_exec::physical::OperatorId(7),
@@ -553,4 +562,81 @@ fn equal_floats_and_nested_values_are_not_always_identical() {
     for unknown in [DataType::Float, DataType::Double] {
         assert!(!equal_is_identical(&unknown), "{unknown:?}");
     }
+}
+
+/// `query` in tasks over `partitions` state partitions, whose operators start empty.
+fn in_partitions(query: &LoweredQuery, partitions: u32) -> Result<Vec<LocalTask>, KrishivError> {
+    let state = StateAssignment {
+        operators: (query.stateful().into_iter().zip(0..))
+            .map(|(descriptor, id)| crate::recovery::AssignedState {
+                id: StateOperatorId(id),
+                descriptor,
+                restore: Vec::new(),
+            })
+            .collect(),
+        partitions,
+        backend: Some(Arc::new(krishiv_state::MemoryBackend::new())),
+        ..StateAssignment::stateless()
+    };
+    query.tasks(&task_run(), 1, &state)
+}
+
+/// Several state partitions put a task per partition behind an exchange by the key. A watermark goes
+/// with the stage that reads it.
+#[test]
+fn state_in_several_partitions_is_kept_behind_an_exchange_by_its_key() {
+    let dedup = |field: Option<usize>, input: PhysNode| {
+        PhysNode::StreamDedup(StreamDedupPlan {
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            input: Box::new(input),
+            keys: vec![StreamDedupKey {
+                column: 0,
+                field,
+                data_type: DataType::Timestamp,
+            }],
+            time: None,
+            kind: StreamDedupKind::Keys,
+        })
+    };
+    let root = dedup(None, watermark(0, leaf(), 5));
+    let query = lowered(root, typed(micros()), vec![0]).unwrap();
+
+    let one = in_partitions(&query, 1).unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!((one[0].stages.len(), one[0].guards.len()), (2, 1));
+    assert_eq!(one[0].ctx.key_groups, 0..4096);
+
+    let tasks = in_partitions(&query, 3).unwrap();
+    let ids: Vec<_> = (tasks.iter().map(|t| t.ctx.task))
+        .map(|t| (t.fragment, t.partition))
+        .collect();
+    assert_eq!(ids, [(0, 0), (1, 0), (1, 1), (1, 2)]);
+    assert_eq!(tasks[0].input, LocalInput::Source(SourceId(0)));
+    assert_eq!(tasks[0].ctx.key_groups, 0..0);
+    assert!(tasks[0].guards.is_empty());
+    let LocalOutput::Exchange(exchange) = &tasks[0].output else {
+        panic!("the source task writes to the sink");
+    };
+    assert_eq!((exchange.edge, &exchange.keys[..]), (EdgeId(0), &[0][..]));
+    let mut next = 0;
+    for task in &tasks[1..] {
+        assert_eq!(task.input, LocalInput::Edges(vec![EdgeId(0)]));
+        assert!(matches!(task.output, LocalOutput::Sink));
+        assert_eq!(task.stages.len(), 1);
+        assert_eq!(task.guards[0].0, 0);
+        assert_eq!(task.ctx.key_groups.start, next);
+        next = task.ctx.key_groups.end;
+    }
+    assert_eq!(next, 4096);
+
+    // Each stateful operator gets its own exchange.
+    let twice = dedup(None, dedup(None, leaf()));
+    let query = lowered(twice, typed(micros()), vec![0]).unwrap();
+    assert_eq!(in_partitions(&query, 2).unwrap().len(), 1 + 2 + 2);
+
+    let window = ArrowType::Struct(vec![Field::new("start", micros(), true)].into());
+    let query = lowered(dedup(Some(0), leaf()), typed(window), vec![0]).unwrap();
+    assert!(in_partitions(&query, 1).is_ok());
+    let error = in_partitions(&query, 2).unwrap_err().to_string();
+    assert!(error.contains("StreamDedup"), "{error}");
 }

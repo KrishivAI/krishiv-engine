@@ -114,7 +114,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
-  restart. `StateStart::assign` -> `StateAssignment` (operator ids, the snapshots each restores, the claim) is for
+  restart, unless `StatePlan::repartition` (tests only in 0.4: no setting reaches it) asks for another: then each partition
+  opens every snapshot that holds its key groups, and a fall-back at the same time is refused. `StateStart::assign` -> `StateAssignment` (operator ids, the snapshots each restores, the claim) is for
   operators that open their own state; `give_back` returns the claim.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
@@ -178,8 +179,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
   `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::fall_back_facts`
-  says what of the plan and its source may give other rows when an epoch runs again (`StatefulStage::order_dependent`); `LoweredQuery::tasks` refuses state
-  in more than one task or partition.
+  says what of the plan and its source may give other rows when an epoch runs again (`StatefulStage::order_dependent`); `LoweredQuery::tasks` lets one
+  task read the source of a query with state; state in several partitions cuts the stages before each stateful one, with an
+  exchange by `StatefulStage::keys` (`cuts`), and is refused for a dedup by a part of a column.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its

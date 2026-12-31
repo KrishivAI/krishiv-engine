@@ -54,6 +54,7 @@ fn plan(partitions: u32) -> StatePlan {
         schema_check: true,
         on_definition_change: OnDefinitionChange::Spark,
         partitions,
+        repartition: None,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
     }
@@ -387,6 +388,111 @@ async fn a_restart_keeps_the_partition_count_of_the_checkpoint() {
     }
 }
 
+/// A plan that names another count gets it: every partition opens the snapshots that hold its key
+/// groups, whatever the configured count is.
+#[tokio::test]
+async fn a_restart_with_another_partition_count_finds_every_row() {
+    for (before, after) in [(3, 8), (8, 3), (3, 1), (1, 3)] {
+        let state = QueryState::memory();
+        let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(before), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        let m = manifest(1, started.generation, before, snapshots.clone());
+        append(&log, &m).await;
+        drop(open.close().await);
+
+        let changed = StatePlan {
+            repartition: Some(after),
+            ..plan(5)
+        };
+        let checks = starting(&state, changed, &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let assigned = checks.assign(&started).unwrap();
+        assert_eq!(
+            (assigned.partitions, assigned.partitions_kept),
+            (after, None)
+        );
+        // Each once, though several partitions may open the same one.
+        assert_eq!(assigned.operators[0].restore, snapshots);
+
+        let open = checks.open(&started).await.unwrap();
+        let handles = open.handles.values().next().unwrap();
+        assert_eq!(handles.len(), usize::try_from(after).unwrap());
+        for p in 0..before {
+            let group = key_group_range(p, before).start;
+            let owner = (0..after)
+                .position(|q| key_group_range(q, after).contains(&group))
+                .unwrap();
+            let key = key_of(p, before);
+            let keys = [KeyRef(&key)];
+            let got = handles[owner].multi_get(&keys, EpochId(1)).await.unwrap();
+            assert_eq!(got[0].as_deref(), Some(format!("v{p}@1").as_bytes()));
+        }
+    }
+}
+
+/// A snapshot that is missing is missing for any count, and a fall-back does not change the count.
+#[test]
+fn another_partition_count_needs_every_snapshot_and_no_fall_back() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let to = |count| {
+        let changed = StatePlan {
+            repartition: Some(count),
+            ..plan(4)
+        };
+        starting(&state, changed, &budget, &pool)
+    };
+    let whole = manifest(3, 0, 4, made_up(4));
+    let mut short = made_up(4);
+    let gone = short.remove(2).groups;
+    for count in [1, 3, 9] {
+        assert!(to(count).check_plan(&whole).is_ok());
+        let r = to(count).check_plan(&manifest(3, 0, 4, short.clone()));
+        assert_eq!(class(&r), Some(ErrorClass::InternalError));
+        let groups = format!("key groups {}..{}", gone.start, gone.end);
+        assert!(message(r).contains(&groups));
+
+        let refused = message(to(count).check_fall_back(&whole, false));
+        assert!(refused.contains("state partitions"), "{refused}");
+    }
+    assert!(to(4).check_fall_back(&whole, false).is_ok());
+}
+
+/// The whole checkpoint is checked before anything opens: a doubled snapshot, one over other key
+/// groups, and a gap in an operator the plan no longer has are all refused.
+#[test]
+fn a_checkpoint_with_extra_snapshots_or_a_gap_in_a_dropped_operator_is_refused() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    for repartition in [None, Some(3)] {
+        let changed = StatePlan {
+            repartition,
+            ..plan(4)
+        };
+        let checks = starting(&state, changed, &budget, &pool);
+        for extra in [made_up(4).remove(1), made_up(2).remove(0)] {
+            let mut snapshots = made_up(4);
+            snapshots.push(extra);
+            let r = checks.check_plan(&manifest(3, 0, 4, snapshots));
+            assert_eq!(class(&r), Some(ErrorClass::InternalError));
+            let message = message(r);
+            assert!(message.contains("has 5 snapshots of state"), "{message}");
+        }
+    }
+    let mut short = made_up(4);
+    short.remove(2);
+    let r = check_snapshots(&manifest(3, 0, 4, short));
+    assert!(message(r).contains("has no snapshot of state"));
+    for count in [0, KEY_GROUPS + 1] {
+        let r = check_snapshots(&manifest(3, 0, count, made_up(4)));
+        assert!(message(r).contains("state partitions"));
+    }
+}
+
 /// F23: a restart over a topic created again is refused, though an older checkpoint exists; the
 /// refusal opens no state. With `failOnDataLoss = false` it starts and warns.
 #[tokio::test]
@@ -609,7 +715,7 @@ fn a_state_added_to_a_stored_operator_needs_no_snapshot() {
     assert_eq!(openings.len(), 8);
     for o in &openings {
         let stored = &*o.ns.name == OperatorDescriptor::DEFAULT_STATE;
-        assert_eq!(o.from.is_some(), stored, "{}", o.ns.name);
+        assert_eq!(!o.from.is_empty(), stored, "{}", o.ns.name);
     }
     let mut short = made_up(4);
     short.remove(2);

@@ -420,6 +420,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         schema_check: true,
         on_definition_change: OnDefinitionChange::Spark,
         partitions: PARTITIONS,
+        repartition: None,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
     };

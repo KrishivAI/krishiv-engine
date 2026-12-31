@@ -87,6 +87,7 @@ pub fn state_plan(
         // `Matching::Lineage` refuses a changed definition whatever this says.
         on_definition_change: OnDefinitionChange::Error,
         partitions,
+        repartition: None,
         fall_back: FallBackFacts::default(),
         sources,
     }

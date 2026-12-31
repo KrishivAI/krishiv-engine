@@ -273,12 +273,13 @@ pub(super) async fn start(
                 .is_none_or(|v| !v.eq_ignore_ascii_case("false")),
             on_definition_change: OnDefinitionChange::from_config(&config),
             partitions: 1,
+            repartition: None,
             fall_back,
             // `run_query` compares the source with the checkpoint's itself.
             sources: Vec::new(),
         };
         let budget = instance_budget(&config);
-        // One task owns every key group until the driver has a keyed exchange.
+        // One task reads the source and keeps the state.
         (
             1,
             Some(StateStart::new(query_state, plan, budget, pool, None)),

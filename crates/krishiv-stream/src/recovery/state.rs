@@ -223,6 +223,10 @@ pub struct StatePlan {
     /// The partitions of a stateful operator (`spark.sql.shuffle.partitions`). A checkpoint's
     /// count wins over it.
     pub partitions: u32,
+    /// The partitions a restart changes to, over the checkpoint's count as well: each partition
+    /// opens the snapshots that hold its key groups. `None` keeps the checkpoint's count. No
+    /// setting of a session reaches this.
+    pub repartition: Option<u32>,
     /// What stands in the way of a fall-back.
     pub fall_back: FallBackFacts,
     /// The query's sources with what they hold now; a restart compares them with the checkpoint's.
@@ -300,11 +304,14 @@ impl StateStart {
         }
     }
 
-    /// The partitions of the stateful operators: the checkpoint's, unless it has none of them.
+    /// The partitions of the stateful operators: the count the plan changes to, else the
+    /// checkpoint's, unless it has none of them.
     fn partitions(&self, manifest: Option<&Manifest>) -> u32 {
-        manifest
-            .filter(|m| !m.operators.is_empty())
-            .map_or(self.plan.partitions, |m| m.key_group_ranges)
+        self.plan.repartition.unwrap_or_else(|| {
+            manifest
+                .filter(|m| !m.operators.is_empty())
+                .map_or(self.plan.partitions, |m| m.key_group_ranges)
+        })
     }
 
     /// Claims the instances and memory of `partitions` partitions, all or nothing. A claim of
@@ -399,7 +406,7 @@ impl StateStart {
     }
 
     /// Every instance to open: the operator's states over the partitions' key groups, with the
-    /// snapshot each restores. A state the stored operator does not declare starts empty; one it
+    /// snapshots each restores. A state the stored operator does not declare starts empty; one it
     /// declares must have its snapshots.
     fn openings<'m>(
         &self,
@@ -407,6 +414,9 @@ impl StateStart {
         partitions: u32,
         manifest: Option<&'m Manifest>,
     ) -> Result<Vec<Opening<'m>>, KrishivError> {
+        if let Some(manifest) = manifest {
+            check_snapshots(manifest)?;
+        }
         let mut openings = Vec::new();
         for (op, (id, restored)) in self.plan.operators.iter().zip(ids) {
             let stored = manifest
@@ -420,8 +430,9 @@ impl StateStart {
                 for p in 0..partitions {
                     let groups = key_group_range(p, partitions);
                     let from = from
-                        .map(|(m, _)| snapshot_of(m, *id, &name, &groups))
-                        .transpose()?;
+                        .map(|(m, _)| snapshots_of(m, *id, &name, &groups))
+                        .transpose()?
+                        .unwrap_or_default();
                     openings.push(Opening {
                         ns: StateNamespace {
                             query: self.plan.query,
@@ -467,7 +478,8 @@ impl StateStart {
 
     /// What the run must say when a restart kept the checkpoint's partition count.
     fn partitions_kept(&self, partitions: u32) -> Option<PartitionsKept> {
-        (partitions != self.plan.partitions).then_some(PartitionsKept {
+        let kept = self.plan.repartition.is_none() && partitions != self.plan.partitions;
+        kept.then_some(PartitionsKept {
             configured: self.plan.partitions,
             checkpointed: partitions,
         })
@@ -503,10 +515,16 @@ impl StateStart {
         let mut claim = None;
         if backend.is_some() {
             for opening in self.openings(&ids, partitions, manifest)? {
-                if let Some(from) = opening.from
-                    && let Some(op) = operators.iter_mut().find(|op| op.id == opening.ns.operator)
-                {
-                    op.restore.push(from.clone());
+                let id = opening.ns.operator;
+                let Some(op) = operators.iter_mut().find(|op| op.id == id) else {
+                    continue;
+                };
+                for from in opening.from {
+                    // Both are in the order of the key groups, so a snapshot that several
+                    // partitions share comes up again right after itself.
+                    if op.restore.last() != Some(from) {
+                        op.restore.push(from.clone());
+                    }
                 }
             }
             claim = self
@@ -565,12 +583,12 @@ impl StateStart {
                 .take();
             let mut opened = futures::stream::iter(&openings)
                 .map(|o| {
-                    backend.open(
-                        &o.ns,
-                        started.generation,
-                        o.groups.clone(),
-                        o.from.map_or(&[], std::slice::from_ref),
-                    )
+                    let from: Vec<_> = o.from.iter().copied().cloned().collect();
+                    let backend = &backend;
+                    async move {
+                        let groups = o.groups.clone();
+                        backend.open(&o.ns, started.generation, groups, &from).await
+                    }
                 })
                 .buffered(OPEN_AT_ONCE);
             let mut failed = None;
@@ -613,8 +631,8 @@ pub struct AssignedState {
     pub id: StateOperatorId,
     /// What it keeps.
     pub descriptor: OperatorDescriptor,
-    /// Its snapshots in the restored manifest, one per state and partition; empty when it starts
-    /// with no state.
+    /// Its snapshots in the restored manifest, one per state and partition of the checkpoint;
+    /// empty when it starts with no state.
     pub restore: Vec<StateSnapshot>,
 }
 
@@ -625,7 +643,8 @@ pub struct StateAssignment {
     pub operators: Vec<AssignedState>,
     /// The next id to give, for the manifest.
     pub next_operator_id: u32,
-    /// The partition count the run uses: the checkpoint's, else the plan's.
+    /// The partition count the run uses: [`StatePlan::repartition`], else the checkpoint's, else
+    /// the plan's.
     pub partitions: u32,
     /// Set when the checkpoint's partition count won over the configured one.
     pub partitions_kept: Option<PartitionsKept>,
@@ -654,7 +673,71 @@ impl StateAssignment {
 struct Opening<'m> {
     ns: StateNamespace,
     groups: Range<u32>,
-    from: Option<&'m StateSnapshot>,
+    /// In the order of their key groups; empty for a state that starts empty.
+    from: Vec<&'m StateSnapshot>,
+}
+
+/// Refuses a manifest in which a state of a stored operator does not have exactly one snapshot over
+/// the key groups of each of the checkpoint's partitions. An instance opened over a gap would start
+/// empty, and one opened from two snapshots of a key group could mix their rows.
+fn check_snapshots(manifest: &Manifest) -> Result<(), KrishivError> {
+    if manifest.operators.is_empty() {
+        return Ok(());
+    }
+    let epoch = manifest.epoch.0;
+    let stored = manifest.key_group_ranges;
+    if stored == 0 || stored > KEY_GROUPS {
+        return Err(InternalError {
+            message: format!("the checkpoint of epoch {epoch} has {stored} state partitions"),
+        }
+        .into());
+    }
+    for (id, operator) in &manifest.operators {
+        let snapshots = manifest.state.get(id).map_or(&[][..], Vec::as_slice);
+        for name in operator.descriptor.states.keys() {
+            let mut held: Vec<_> = snapshots
+                .iter()
+                .filter(|s| *s.namespace.name == **name)
+                .map(|s| (s.groups.start, s.groups.end))
+                .collect();
+            held.sort_unstable();
+            for groups in (0..stored).map(|p| key_group_range(p, stored)) {
+                if held.binary_search(&(groups.start, groups.end)).is_err() {
+                    snapshot_of(manifest, *id, name, &groups)?;
+                }
+            }
+            // Every partition has one, so any more are doubled or over other key groups.
+            if held.len() > stored as usize {
+                return Err(InternalError {
+                    message: format!(
+                        "the checkpoint of epoch {epoch} has {} snapshots of state `{name}` of \
+                         operator {} for {stored} state partitions",
+                        held.len(),
+                        id.0
+                    ),
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The snapshots in `manifest` of state `name` of operator `id` that hold key groups of `groups`, in
+/// the order of their key groups: the one over exactly `groups` when the partition count did not
+/// change. [`check_snapshots`] has passed the manifest.
+fn snapshots_of<'m>(
+    manifest: &'m Manifest,
+    id: StateOperatorId,
+    name: &str,
+    groups: &Range<u32>,
+) -> Result<Vec<&'m StateSnapshot>, KrishivError> {
+    let stored = manifest.key_group_ranges;
+    (0..stored)
+        .map(|p| key_group_range(p, stored))
+        .filter(|held| held.start < groups.end && held.end > groups.start)
+        .map(|held| snapshot_of(manifest, id, name, &held))
+        .collect()
 }
 
 /// The snapshot in `manifest` of state `name` of operator `id` over exactly `groups`.
@@ -739,12 +822,22 @@ impl StartChecks for StateStart {
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
         check_plan_names(&self.plan.operators)?;
-        self.claim(self.plan.partitions)
+        self.claim(self.partitions(None))
     }
 
     fn check_fall_back(&self, restored: &Manifest, cleaned_past: bool) -> Result<(), KrishivError> {
         self.plan.fall_back.check(restored.epoch, cleaned_past)?;
         let refuse = |why: String| Err(cannot_fall_back(restored.epoch, &why));
+        let stored = restored.key_group_ranges;
+        if let Some(asked) = self.plan.repartition
+            && asked != stored
+            && !restored.operators.is_empty()
+        {
+            return refuse(format!(
+                "the start also changes its {stored} state partitions to {asked}; start it with \
+                 {stored} first"
+            ));
+        }
         let ids = self.restored_ids(restored)?;
         if let Some((op, _)) = (self.plan.operators.iter().zip(&ids)).find(|(_, id)| id.is_none()) {
             return refuse(format!(
@@ -793,8 +886,8 @@ impl StartChecks for StateStart {
     }
 }
 
-/// A checkpoint kept its partition count over the configured one: a stateful query cannot change
-/// it. Reported once per start.
+/// A checkpoint kept its partition count over the configured one, which only
+/// [`StatePlan::repartition`] changes. Reported once per start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartitionsKept {
     /// `spark.sql.shuffle.partitions` now.
