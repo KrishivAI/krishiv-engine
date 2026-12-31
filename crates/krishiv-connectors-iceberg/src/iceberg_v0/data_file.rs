@@ -235,10 +235,11 @@ pub(crate) fn check_partition(
 
 /// The name of the `n`th data file (from 1, as Java's counter) task `task` of
 /// the write `write_id` wrote (design note §7.1, Java's `OutputFileFactory`
-/// shape: `<partition>-<task>-<write id>-<n>.parquet`, the numbers zero-padded
-/// to five digits as Java's).
-pub(crate) fn file_name(partition: u64, task: u64, write_id: &str, n: u32) -> String {
-    format!("{partition:05}-{task}-{write_id}-{n:05}.parquet")
+/// shape: `<partition>-<task>-<write id>-<n>.<ext>`, the numbers zero-padded
+/// to five digits as Java's). `ext` is the file's format, which
+/// [`written_format`] reads back.
+pub(crate) fn file_name(partition: u64, task: u64, write_id: &str, n: u32, ext: &str) -> String {
+    format!("{partition:05}-{task}-{write_id}-{n:05}.{ext}")
 }
 
 /// The name of the `n`th delete file (from 1) task `task` of the write
@@ -326,7 +327,17 @@ pub(crate) fn data_file(
     file: &WrittenDataFile,
     schema: &SchemaRef,
 ) -> Result<DataFile, KrishivError> {
-    data_file_as(file, schema, DataFileFormat::Parquet)
+    data_file_as(file, schema, written_format(&file.location))
+}
+
+/// The format of the data file Krishiv wrote at `location`: its name says it
+/// ([`file_name`]).
+fn written_format(location: &str) -> DataFileFormat {
+    if location.ends_with(".avro") {
+        DataFileFormat::Avro
+    } else {
+        DataFileFormat::Parquet
+    }
 }
 
 /// [`data_file`] of a file in `format`: `add_files` also imports ORC and Avro.

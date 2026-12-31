@@ -48,6 +48,7 @@ mod connector_splits;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
+mod order;
 pub mod splits;
 mod stream;
 mod task_secrets;
