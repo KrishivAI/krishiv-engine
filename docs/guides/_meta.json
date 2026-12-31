@@ -37,6 +37,7 @@
   "openlineage": "OpenLineage events",
   "python-udf-tenants": "Python UDFs per tenant",
   "vector-search": "Vector search with SQL",
+  "robot-datasets": "Robot datasets (LeRobot)",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",
   "streaming-queries-rust": "Streaming queries from Rust (preview)",
