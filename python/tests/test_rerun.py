@@ -220,6 +220,24 @@ def test_does_not_follow_a_folder_swapped_for_a_link_during_the_export(tmp_path:
         to_rrd(reader, folder / "out.rrd")
     assert (other / "out.rrd").read_bytes() == b"unrelated"
     assert list(other.iterdir()) == [other / "out.rrd"]
+    assert [left.stat().st_size for left in (tmp_path / "moved").iterdir()] == [0]
+
+
+def test_a_replaced_staging_file_is_not_moved_into_place(tmp_path: Path) -> None:
+    out = tmp_path / "out.rrd"
+    out.write_bytes(b"an older recording")
+
+    def batches() -> Iterator[Any]:
+        (staged,) = tmp_path.glob(".to_rrd-*")
+        other = tmp_path / "other"
+        other.write_bytes(b"not the export")
+        other.replace(staged)
+        yield pa.record_batch({"v": [1]})
+
+    reader = pa.RecordBatchReader.from_batches(pa.schema({"v": pa.int64()}), batches())
+    with pytest.raises(OSError, match="was replaced"):
+        to_rrd(reader, out)
+    assert out.read_bytes() == b"an older recording"
 
 
 @pytest.mark.parametrize(

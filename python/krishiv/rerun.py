@@ -102,6 +102,9 @@ def to_rrd(
             finally:
                 recording.disconnect()
             # If Rerun wrote nothing this raises, and an existing recording stays as it was.
+            # The name must still be this file. If not, nothing is copied: no recording is left in a moved folder.
+            if not os.path.samestat(os.fstat(out.fileno()), os.lstat(staged)):
+                raise OSError(f"to_rrd: {staged} was replaced during the export")
             with open(written, "rb") as source:
                 shutil.copyfileobj(source, out)
         os.replace(staged, target)
