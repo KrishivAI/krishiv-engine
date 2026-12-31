@@ -50,9 +50,12 @@ impl Connector for Range {
         req: &'a OpenRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
         Box::pin(async move {
-            let n = req
-                .options
-                .require("n")?
+            // The host may pass `n` as a secret: a connector reads that one with `secret`.
+            let n = match req.options.secret("n") {
+                Some(n) => n.expose(),
+                None => req.options.require("n")?,
+            };
+            let n = n
                 .parse::<i64>()
                 .map_err(|e| ConnectorError::invalid_option("n", e.to_string()))?;
             Ok(Arc::new(RangeTable(n)) as Arc<dyn Table>)
@@ -1186,12 +1189,12 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
     );
 }
 
-/// A provider a host registers, with one secret: `rows` = `6`.
 /// The secret `rows` of [`Vault`]: six, written as no plan or message writes it by chance.
 const ROWS: &str = "0000000006";
 /// The secret `words` of [`Vault`], which is no number.
 const WORDS: &str = "hunter-forty-two";
 
+/// A provider a host registers, with the secrets `rows` and `words`.
 #[derive(Debug)]
 struct Vault;
 
