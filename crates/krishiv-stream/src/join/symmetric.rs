@@ -7,14 +7,14 @@
 //! passed. An outer join returns its unmatched rows as they are evicted (`outer`); a left semi join returns a left row
 //! at its first match and keeps it no longer. Built for joins whose state is laid out by time buckets.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array};
 use arrow_schema::{FieldRef, Schema, SchemaRef};
 use bytes::Bytes;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, try_join_all};
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::physical::StreamJoinType;
@@ -144,6 +144,13 @@ struct SideState {
 /// buckets are all empty takes several slices too.
 const SCAN_BYTES: usize = 256;
 
+/// The most reads of the other side's state in flight at once. Most of a read of a remote store is waiting.
+const PROBE_CONCURRENCY: usize = 16;
+
+/// The least budget a read gets when several run at once. What does not fit a share is read again alone, so a slice with
+/// little budget left reads one range at a time.
+const PROBE_SHARE: usize = 4 << 10;
+
 /// How far the current batch got.
 struct Cursor {
     side: JoinSide,
@@ -152,9 +159,10 @@ struct Cursor {
     at: usize,
     /// The buckets the row has yet to read; `None` before its first.
     buckets: Option<Box<dyn Iterator<Item = i64> + Send>>,
-    /// The scan under way.
-    scan: Option<(Bytes, Bytes, i64)>,
-    /// The pairs to join next.
+    /// The scans to do next, in the order of the rows and their buckets: either ones that no read has begun, or the
+    /// rests of ones that did not fit their share of the budget.
+    scans: VecDeque<Probe>,
+    /// The pairs to join next, in the order of the rows and then of the stored keys once the slice is read.
     pinned: Vec<Pinned>,
     /// What the slice's reads cost so far, against its budget: the bytes read, and [`SCAN_BYTES`] for each read.
     work: usize,
@@ -162,6 +170,17 @@ struct Cursor {
     matched: Vec<bool>,
     /// Rows of the batch to return without a match.
     rejected: Vec<u32>,
+}
+
+/// A range of the other side's state that a row of the batch reads.
+struct Probe {
+    /// The place in [`Cursor::rows`].
+    at: usize,
+    from: Bytes,
+    to: Bytes,
+    bucket: i64,
+    /// Whether this is the rest of a range whose first part was read.
+    rest: bool,
 }
 
 /// A row of the batch and a stored row of the other side.
@@ -432,7 +451,7 @@ impl SymmetricJoin {
         cursor: &mut Cursor,
         other: &SideState,
         late_us: i64,
-    ) -> Result<Option<(Bytes, Bytes, i64)>> {
+    ) -> Result<Option<Probe>> {
         while let Some(row) = cursor.rows.get(cursor.at) {
             let bound = self.spec.bounds.side(cursor.side.other());
             let by_key = matches!(bound, SideBound::KeyWatermark { .. });
@@ -469,8 +488,14 @@ impl SymmetricJoin {
                 }
             });
             if let Some(bucket) = buckets.next() {
-                let (start, end) = probe_scan(row.group, bucket, &row.key, from, to);
-                return Ok(Some((start, end, bucket)));
+                let (from, to) = probe_scan(row.group, bucket, &row.key, from, to);
+                return Ok(Some(Probe {
+                    at: cursor.at,
+                    from,
+                    to,
+                    bucket,
+                    rest: false,
+                }));
             }
             cursor.buckets = None;
             cursor.at += 1;
@@ -518,17 +543,24 @@ impl SymmetricJoin {
                     rows,
                     at: 0,
                     buckets: None,
-                    scan: None,
+                    scans: VecDeque::new(),
                     pinned: Vec::new(),
                     work: 0,
                 }
             }
         };
         let step = self.fill(&mut cursor, budget, task).await;
+        // The rest of a range is read after the ranges behind it.
+        cursor
+            .pinned
+            .sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
         task.cursor = Some(cursor);
         step
     }
 
+    /// Reads the next slice. Ranges are read several at a time, each with an equal share of what is left of the budget;
+    /// the rest of one that does not fit its share is then read alone with all that is left, before any new range.
+    /// Only a read alone may pass the budget, by one entry, so a slice does too.
     async fn fill(
         &self,
         cursor: &mut Cursor,
@@ -540,58 +572,89 @@ impl SymmetricJoin {
         let unstored = self.unstored_us(task, cursor.side);
         let epoch = task.epoch.map(|epoch| epoch.0);
         loop {
-            if cursor.scan.is_none() {
-                cursor.scan = self.next_scan(cursor, &task.sides[other], late_us)?;
+            if cursor.scans.is_empty() {
+                let next = self.next_scan(cursor, &task.sides[other], late_us)?;
+                cursor.scans.extend(next);
             }
-            let Some((from, to, bucket)) = cursor.scan.clone() else {
+            let Some(first) = cursor.scans.front() else {
                 return Ok(PrefetchStep::Ready);
             };
             if cursor.work >= budget.max(1) {
                 return Ok(PrefetchStep::More);
             }
-            let row = cursor
-                .rows
-                .get(cursor.at)
-                .ok_or_else(|| internal("a stream join scans for no row"))?;
-            let (group, at) = (row.group, cursor.at);
-            // Such a row matches the other side's rows of earlier epochs only: see `unstored_us`.
-            let passed = unstored.is_some_and(|expired| row.event_us <= expired);
-            let chunk = {
-                let state = &task.sides[other];
-                let evicted = state
-                    .meta
-                    .get(&group)
-                    .is_some_and(|meta| bucket <= meta.evicted_us);
-                let span = Span {
-                    from: &from,
-                    to: &to,
-                    committed_from: if evicted { &to } else { &from },
-                };
-                let left = budget.saturating_sub(cursor.work);
-                state
-                    .overlay
-                    .read(state.handle.as_ref(), LAST_COMMIT, span, left)
-            };
-            let chunk = chunk.await?;
-            let counters = &mut task.counters.sides[index(cursor.side)];
-            counters.scans += 1;
-            cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
-            let mut entries = chunk.entries.into_iter().peekable();
-            while let Some((key, value)) = entries.next() {
-                counters.probed_rows += 1;
-                // A read never parts a row from the marker behind it.
-                let marker = entries.next_if(|(next, _)| next.starts_with(&key));
-                if passed && RowKey::decode(&key).is_none_or(|row| Some(row.epoch) == epoch) {
-                    continue;
+            let left = budget.saturating_sub(cursor.work);
+            let mut at_once = 1;
+            if !first.rest {
+                let most = (left / PROBE_SHARE).clamp(1, PROBE_CONCURRENCY);
+                while cursor.scans.len() < most {
+                    let Some(next) = self.next_scan(cursor, &task.sides[other], late_us)? else {
+                        break;
+                    };
+                    cursor.scans.push_back(next);
                 }
-                cursor.pinned.push(Pinned {
-                    at,
-                    key,
-                    value,
-                    marked: marker.is_some(),
-                });
+                at_once = cursor.scans.len().min(most);
             }
-            cursor.scan = chunk.next.map(|next| (next, to, bucket));
+            let reads = {
+                let state = &task.sides[other];
+                let mut reads = Vec::with_capacity(at_once);
+                for probe in cursor.scans.iter().take(at_once) {
+                    let evicted = cursor
+                        .rows
+                        .get(probe.at)
+                        .and_then(|row| state.meta.get(&row.group))
+                        .is_some_and(|meta| probe.bucket <= meta.evicted_us);
+                    let span = Span {
+                        from: &probe.from,
+                        to: &probe.to,
+                        committed_from: if evicted { &probe.to } else { &probe.from },
+                    };
+                    let handle = state.handle.as_ref();
+                    reads.push(if at_once == 1 {
+                        state.overlay.read(handle, LAST_COMMIT, span, left)
+                    } else {
+                        let share = left / at_once;
+                        state.overlay.read_within(handle, LAST_COMMIT, span, share)
+                    });
+                }
+                try_join_all(reads)
+            };
+            let chunks = reads.await?;
+            let counters = &mut task.counters.sides[index(cursor.side)];
+            let read: Vec<Probe> = cursor.scans.drain(..at_once).collect();
+            let mut rests = VecDeque::new();
+            for (probe, chunk) in read.into_iter().zip(chunks) {
+                // Such a row matches the other side's rows of earlier epochs only: see `unstored_us`.
+                let passed = unstored.is_some_and(|expired| {
+                    let row = cursor.rows.get(probe.at);
+                    row.is_some_and(|row| row.event_us <= expired)
+                });
+                counters.scans += 1;
+                cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
+                let mut entries = chunk.entries.into_iter().peekable();
+                while let Some((key, value)) = entries.next() {
+                    counters.probed_rows += 1;
+                    // A read never parts a row from the marker behind it.
+                    let marker = entries.next_if(|(next, _)| next.starts_with(&key));
+                    if passed && RowKey::decode(&key).is_none_or(|row| Some(row.epoch) == epoch) {
+                        continue;
+                    }
+                    cursor.pinned.push(Pinned {
+                        at: probe.at,
+                        key,
+                        value,
+                        marked: marker.is_some(),
+                    });
+                }
+                if let Some(from) = chunk.next {
+                    rests.push_back(Probe {
+                        from,
+                        rest: true,
+                        ..probe
+                    });
+                }
+            }
+            rests.append(&mut cursor.scans);
+            cursor.scans = rests;
         }
     }
 
@@ -943,7 +1006,7 @@ impl StreamStateOp for SymmetricJoin {
         if cursor.side.input() != input {
             return Err(internal("a stream join's batch changed between slices"));
         }
-        let last = cursor.scan.is_none() && cursor.at >= cursor.rows.len();
+        let last = cursor.scans.is_empty() && cursor.at >= cursor.rows.len();
         let (side, own) = (cursor.side, index(cursor.side));
         let joined = self.join(batch.data(), cursor)?;
         let mut matched = cursor.matched.clone();
@@ -1011,11 +1074,14 @@ impl StreamStateOp for SymmetricJoin {
         } else if let Some(cursor) = &mut task.cursor {
             cursor.pinned.clear();
             cursor.work = 0;
-            if self.returned_at_match(side) && matched.get(cursor.at) == Some(&true) {
-                // The row under way is returned: it reads no further.
-                cursor.scan = None;
-                cursor.buckets = None;
-                cursor.at += 1;
+            if self.returned_at_match(side) {
+                // A returned row reads no further.
+                let returned = |at: usize| matched.get(at) == Some(&true);
+                cursor.scans.retain(|probe| !returned(probe.at));
+                if returned(cursor.at) {
+                    cursor.buckets = None;
+                    cursor.at += 1;
+                }
             }
             cursor.matched = matched;
         }
