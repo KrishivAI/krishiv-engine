@@ -58,7 +58,7 @@ use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
 use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, expired_buckets};
-use crate::join::overlay::{Overlay, Span};
+use crate::join::overlay::{Overlay, Span, flush_when_full};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 
@@ -76,8 +76,6 @@ const STEP_BYTES: usize = 1 << 20;
 const SCAN_BYTES: usize = 256;
 /// Rows of an output batch at most.
 const OUTPUT_ROWS: usize = 8_192;
-/// Buffered deletes are flushed at this size.
-const FLUSH_BYTES: usize = 8 << 20;
 /// What one held row or prefix costs beyond its bytes.
 const HELD_OVERHEAD: usize = 64;
 
@@ -262,9 +260,7 @@ impl TopNTask {
         for group in self.groups.clone() {
             let (from, to) = expired_buckets(key_group(group)?, self.closed_us);
             self.handle.delete_range(KeyRef(&from), KeyRef(&to));
-            if self.handle.buffered_bytes() >= FLUSH_BYTES {
-                self.handle.flush().await?;
-            }
+            flush_when_full(self.handle.as_mut()).await?;
         }
         Ok(())
     }
@@ -958,7 +954,7 @@ impl StreamTopN {
             task.delete_closed().await?;
             task.deleted_us = task.closed_us;
         }
-        task.overlay.drain_into(task.handle.as_mut());
+        task.overlay.drain_into(task.handle.as_mut()).await?;
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshot = commit.await?;
         task.settle_memory();

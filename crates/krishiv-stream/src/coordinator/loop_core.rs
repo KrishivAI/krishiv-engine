@@ -23,13 +23,13 @@ use super::retention::{Checkpoint, Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome, PutOutcome};
-use super::write::{Write, WriteDone, WriteKind, WriteLane};
+use super::write::{CheckpointWrite, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::concurrent_update;
 use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
 use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
-use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
+use crate::log_entry::{EntryHeader, entry_path};
 use crate::record::{cut_path, record_path};
 use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
@@ -565,7 +565,7 @@ impl<'a> LoopCore<'a> {
     /// this run. The manifest in it holds the epoch's acks and the ended tasks' carried ones (R15),
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
-    /// it ([`Handover`]).
+    /// it ([`Handover`]). Only the state snapshots are still open: the lane seals them.
     pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
         let carried = self
             .tracker
@@ -583,10 +583,8 @@ impl<'a> LoopCore<'a> {
             key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
         };
         io.epoch_facts(epoch, &facts);
-        let mut manifest = self
-            .io
-            .writer()
-            .manifest(epoch, &acks, &self.ended_splits)?;
+        let writer = io.writer();
+        let mut manifest = writer.manifest(epoch, &acks, &self.ended_splits)?;
         manifest.kept_from = Some(self.retention.stamp(epoch));
         let (last, previous) = &self.log_end;
         let slot = last
@@ -594,15 +592,13 @@ impl<'a> LoopCore<'a> {
             .ok_or_else(|| internal("the checkpoint log is full".to_string()))?;
         let header =
             EntryHeader::checkpoint(previous, previous.token, self.config.generation, epoch);
-        let body = EntryBody::Checkpoint(Box::new(manifest));
-        let bytes = encode_entry(&header, &body, self.config.writer)
-            .map_err(|e| internal(format!("epoch {} checkpoint: {e}", epoch.0)))?;
         self.position.begin(slot);
-        self.lane.push(Write {
-            epoch,
-            kind: WriteKind::Manifest,
+        self.lane.push_checkpoint(CheckpointWrite {
             path: entry_path(slot),
-            bytes,
+            header: header.clone(),
+            manifest: Box::new(manifest),
+            writer: self.config.writer,
+            sealer: writer,
         })?;
         self.log_end = (slot, header);
         let _none = self.slots.insert(epoch, slot);

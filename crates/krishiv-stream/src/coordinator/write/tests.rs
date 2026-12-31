@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The write lane (S2 R12; T11's and T13's lane part).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use krishiv_common::error::KrishivError;
-use krishiv_types::stream::EpochId;
+use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
+use krishiv_types::stream::{EpochId, SourceSplit};
 use tokio::sync::Notify;
 
-use super::{Write, WriteKind, WriteLane};
+use super::{CheckpointWrite, Write, WriteKind, WriteLane};
+use crate::ack::BarrierAck;
+use crate::checkpoint_file::WriterId;
+use crate::coordinator::io::CheckpointWriter;
 use crate::coordinator::store::{
     CheckpointStore, CreateOutcome, MemoryCheckpointStore, PutFault, PutOutcome,
 };
+use crate::log_entry::{EntryBody, EntryHeader, decode_entry};
+use crate::manifest::Manifest;
+use crate::manifest::tests::sample;
 
 fn write(epoch: u64, kind: WriteKind) -> Write {
     Write {
@@ -195,4 +203,173 @@ async fn an_idle_lane_stays_pending() {
     assert!(woke.is_err());
     assert_eq!(lane.in_flight(), None);
     assert!(format!("{lane:?}").contains("queued: 0"));
+}
+
+/// A backend whose seal turns a snapshot `x` into `x sealed in <epoch>` and gives back one that is
+/// already sealed. Logs what each call was given.
+#[derive(Default)]
+struct Sealer {
+    calls: Mutex<Vec<(u64, Vec<String>)>>,
+    /// The epoch whose seal fails.
+    fails: Option<u64>,
+    /// The epoch whose seal loses a snapshot.
+    loses: Option<u64>,
+}
+
+fn handle(snapshot: &StateSnapshot) -> String {
+    String::from_utf8(snapshot.handle.to_vec()).unwrap()
+}
+
+impl CheckpointWriter for Sealer {
+    fn manifest(
+        &self,
+        _epoch: EpochId,
+        _acks: &[&BarrierAck],
+        _ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Manifest, KrishivError> {
+        panic!("the lane builds no manifest");
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        mut snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async move {
+            let given = snapshots.iter().map(handle).collect();
+            self.calls.lock().unwrap().push((epoch.0, given));
+            if self.fails == Some(epoch.0) {
+                return Err(InternalError {
+                    message: "no storage space".to_owned(),
+                }
+                .into());
+            }
+            if self.loses == Some(epoch.0) {
+                let _lost = snapshots.pop();
+            }
+            for s in &mut snapshots {
+                let old = handle(s);
+                if !old.contains("sealed") {
+                    let new = format!("{old} sealed in {}", epoch.0);
+                    *s = StateSnapshot::new(
+                        s.namespace.clone(),
+                        s.groups.clone(),
+                        "memory",
+                        1,
+                        new.as_bytes(),
+                    );
+                }
+            }
+            Ok(snapshots)
+        })
+    }
+
+    fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        panic!("the lane commits no sink");
+    }
+}
+
+/// Checkpoint `epoch` at the path `<epoch>`, whose two handles acked the snapshots `acked`.
+fn checkpoint<'s>(sealer: &'s Sealer, epoch: u64, acked: [&str; 2]) -> CheckpointWrite<'s> {
+    let mut manifest = sample();
+    manifest.epoch = EpochId(epoch);
+    for (s, handle) in manifest.state.values_mut().flatten().zip(acked) {
+        let (namespace, groups) = (s.namespace.clone(), s.groups.clone());
+        *s = StateSnapshot::new(namespace, groups, "memory", 1, handle.as_bytes());
+    }
+    let start = EntryHeader::start(None, None, manifest.generation);
+    CheckpointWrite {
+        path: epoch.to_string(),
+        header: EntryHeader::checkpoint(&start, None, manifest.generation, manifest.epoch),
+        manifest: Box::new(manifest),
+        writer: WriterId([7; 16]),
+        sealer,
+    }
+}
+
+/// The snapshots checkpoint `epoch` names in `store`.
+fn stored(store: &MemoryCheckpointStore, epoch: u64) -> Vec<String> {
+    let entry = decode_entry(&store.get(&epoch.to_string()).unwrap()).unwrap();
+    let Ok(EntryBody::Checkpoint(manifest)) = entry.body else {
+        panic!("no checkpoint");
+    };
+    manifest.state.values().flatten().map(handle).collect()
+}
+
+/// The first handle's task has ended after epoch 1: every later checkpoint carries its last ack. The
+/// lane puts the sealed snapshot in its place, also when other files are written in between.
+#[tokio::test]
+async fn an_ended_tasks_snapshot_goes_on_as_it_was_sealed() {
+    let store = MemoryCheckpointStore::new();
+    let sealer = Sealer::default();
+    let mut lane = WriteLane::new(&store);
+    for (epoch, acked) in [(1, ["a1", "b1"]), (2, ["a1", "b2"]), (4, ["a1", "b4"])] {
+        lane.push(write(epoch, WriteKind::Record)).unwrap();
+        lane.push_checkpoint(checkpoint(&sealer, epoch, acked))
+            .unwrap();
+        lane.push(write(epoch, WriteKind::Commit)).unwrap();
+    }
+    while !lane.is_quiet() {
+        assert!(lane.next().await.created());
+    }
+    let calls = sealer.calls.lock().unwrap().clone();
+    let given = BTreeMap::from([
+        (1, vec!["a1".to_owned(), "b1".to_owned()]),
+        (2, vec!["a1 sealed in 1".to_owned(), "b2".to_owned()]),
+        (4, vec!["a1 sealed in 1".to_owned(), "b4".to_owned()]),
+    ]);
+    assert_eq!(calls, given.into_iter().collect::<Vec<_>>());
+    assert_eq!(stored(&store, 1), ["a1 sealed in 1", "b1 sealed in 1"]);
+    assert_eq!(stored(&store, 2), ["a1 sealed in 1", "b2 sealed in 2"]);
+    assert_eq!(stored(&store, 4), ["a1 sealed in 1", "b4 sealed in 4"]);
+}
+
+#[tokio::test]
+async fn a_checkpoint_whose_seal_fails_or_loses_a_snapshot_is_not_made() {
+    let failing = Sealer {
+        fails: Some(1),
+        ..Sealer::default()
+    };
+    let losing = Sealer {
+        loses: Some(1),
+        ..Sealer::default()
+    };
+    for (sealer, text) in [
+        (failing, "no storage space"),
+        (losing, "did not return the 2 snapshots"),
+    ] {
+        let store = MemoryCheckpointStore::new();
+        let mut lane = WriteLane::new(&store);
+        lane.push_checkpoint(checkpoint(&sealer, 1, ["a1", "b1"]))
+            .unwrap();
+        lane.push_checkpoint(checkpoint(&sealer, 2, ["a2", "b2"]))
+            .unwrap();
+        let done = lane.next().await;
+        let CreateOutcome::Unknown(error) = &done.outcome else {
+            panic!("{done:?}");
+        };
+        assert!(error.to_string().contains(text), "{error}");
+        assert!(lane.failed() && lane.is_quiet());
+        assert_eq!(sealer.calls.lock().unwrap().len(), 1);
+        assert_eq!((store.get("1"), store.get("2")), (None, None));
+    }
+}
+
+/// The other arm of the loop's `select` may win while a seal runs: it is not started again.
+#[tokio::test]
+async fn a_dropped_next_does_not_seal_twice() {
+    let store = GatedStore::default();
+    let sealer = Sealer::default();
+    let mut lane = WriteLane::new(&store);
+    lane.push_checkpoint(checkpoint(&sealer, 1, ["a1", "b1"]))
+        .unwrap();
+    tokio::select! {
+        biased;
+        _ = lane.next() => panic!("the gated write finished"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert_eq!(lane.in_flight(), Some((EpochId(1), WriteKind::Manifest)));
+    store.release.notify_one();
+    assert!(lane.next().await.created());
+    assert_eq!(sealer.calls.lock().unwrap().len(), 1);
 }

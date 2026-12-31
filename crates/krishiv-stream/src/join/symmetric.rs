@@ -897,7 +897,7 @@ impl SymmetricJoin {
                 }
             }
             state.held.clear();
-            state.overlay.drain_into(state.handle.as_mut());
+            state.overlay.drain_into(state.handle.as_mut()).await?;
             let commit = task.released.commit(state.handle.as_mut(), frame.epoch);
             snapshots.push(commit.await?);
         }
