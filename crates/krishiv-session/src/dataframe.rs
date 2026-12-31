@@ -35,6 +35,7 @@ pub(crate) mod checkpoint;
 mod fill_stream;
 mod generators;
 mod geo_gate;
+mod input_files;
 mod keeping;
 mod observe;
 mod python_relations;
@@ -42,13 +43,16 @@ mod refreshing;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
+mod changes;
 mod count;
 mod metadata;
 mod methods;
+mod pairs;
 mod pivot;
 mod relist;
 pub(crate) mod show;
 mod stat;
+mod subquery;
 mod summary;
 mod temp_view;
 mod traced;
@@ -702,20 +706,6 @@ impl DataFrame {
         let mut out = self.derive(node);
         out.hold(other);
         out
-    }
-
-    /// Takes over what `other`, read by this frame's plan, holds: its deferred error and the
-    /// tables it keeps.
-    fn hold(&mut self, other: &Self) {
-        if self.invalid.is_none() {
-            self.invalid.clone_from(&other.invalid);
-        }
-        // A handle both frames hold (a join of a frame with one derived from it) is kept once.
-        for k in &other.keep {
-            if !self.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
-                self.keep.push(Arc::clone(k));
-            }
-        }
     }
 
     /// [`Self::intersect`], [`Self::intersect_all`],
@@ -1996,3 +1986,5 @@ pub use reader::DataFrameReader;
 pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};
+mod merge;
+pub use merge::{MergeIntoWriter, WhenMatched, WhenNotMatched, WhenNotMatchedBySource};
