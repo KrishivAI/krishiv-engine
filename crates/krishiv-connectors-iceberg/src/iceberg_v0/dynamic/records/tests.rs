@@ -12,16 +12,16 @@ use super::super::defer::Files;
 use super::super::intent::Landed;
 use super::*;
 
-struct Sink {
+pub(crate) struct Sink {
     dir: tempfile::TempDir,
     runtime: tokio::runtime::Runtime,
     sched: Arc<IoScheduler>,
     paths: LocalPaths,
-    records: Records,
+    pub(crate) records: Records,
 }
 
 impl Sink {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let sched = IoScheduler::with_runtime(IoConfig::default(), runtime.handle().clone());
@@ -40,15 +40,15 @@ impl Sink {
         }
     }
 
-    fn run<T>(&self, work: impl Future<Output = T>) -> T {
+    pub(crate) fn run<T>(&self, work: impl Future<Output = T>) -> T {
         self.runtime.block_on(work)
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub(crate) fn file(&self, name: &str) -> PathBuf {
         self.dir.path().join("cp/sinks/s1").join(name)
     }
 
-    fn put(&self, name: &str, bytes: &[u8]) {
+    pub(crate) fn put(&self, name: &str, bytes: &[u8]) {
         let file = self.file(name);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, bytes).unwrap();

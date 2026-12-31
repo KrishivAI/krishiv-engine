@@ -275,7 +275,12 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   outside the sink's namespace, and neither `dynamicMaxTables` nor `dynamicMaxColumnsPerTable` refuses it.
   `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
   `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
-  `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
+  `prepared.rs`: the payload of a task's prepared transaction, a JSON list of `Section`s with a format version: up to
+  64 KiB in the manifest, else in `sinks/<sink id>/txns/`, written once. `volumes` sums it per table for `Spread::after`.
+  `sink_writer.rs`: `SinkWriter`, the engine's `StreamSinkWriter`: one `Task` per checkpoint, opened by its first rows.
+  `start_epoch` must be called before the rows of an epoch, and the engine has no call for it yet. An epoch number starts
+  only once per writer, since file names contain it. After a failed call every further one is refused.
+  `task.rs`: `Task`, one task from one checkpoint to the next: takes each batch through router, payload reader, `Resolver`, `convert` and
   `TaskWriter`. A section is one table uuid at one schema and one spec, so a table that changes in the epoch gets a
   second one. Refused rows go to the dead-letter table, or fail the query without one. The copies made of the batch at
   hand are not charged to the pool. Not wired to a query yet.

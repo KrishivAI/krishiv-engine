@@ -20,7 +20,8 @@
 //! [`partition_by`] reads the partition fields of new tables from their option.
 //! [`exchange`] sends each table's rows to one task, or to several when [`spread`] says it is large.
 //! [`task`] takes a task's batches to the tables they name and registers the files it wrote, and
-//! [`progress`] reports the deferred tables.
+//! [`progress`] reports the deferred tables. [`sink_writer`] is the engine's writer over the tasks,
+//! one from each checkpoint to the next, and [`prepared`] is what it hands to the commit.
 
 pub(crate) mod attempt;
 pub(crate) mod catalog;
@@ -40,6 +41,7 @@ pub(crate) mod limits;
 pub(crate) mod options;
 pub(crate) mod partition_by;
 pub(crate) mod payload;
+pub(crate) mod prepared;
 pub(crate) mod progress;
 pub(crate) mod records;
 pub(crate) mod requests;
@@ -48,6 +50,7 @@ pub(crate) mod retry;
 pub(crate) mod route;
 pub(crate) mod runs;
 pub(crate) mod shares;
+pub(crate) mod sink_writer;
 pub(crate) mod spread;
 pub(crate) mod staged;
 pub(crate) mod table;

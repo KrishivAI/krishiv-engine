@@ -29,7 +29,7 @@ const RULES: Rules = Rules {
 };
 
 /// Tables by name, lower case. A change adds columns; a column of another type is a conflict.
-struct Tables {
+pub(crate) struct Tables {
     folder: String,
     registered: Registered,
     tables: Mutex<HashMap<String, TableMetadata>>,
@@ -122,7 +122,8 @@ impl Changer for Arc<Tables> {
 }
 
 /// Spilled runs kept in memory.
-struct VecRuns;
+#[derive(Clone)]
+pub(crate) struct VecRuns;
 
 impl Runs for VecRuns {
     type Writer = Vec<RecordBatch>;
@@ -153,15 +154,16 @@ impl Runs for VecRuns {
     fn release(&self, _: &mut Self::Reader) {}
 }
 
+type TestResolver = Resolver<Arc<Tables>, Arc<Tables>>;
 type TestTask = Task<Arc<Tables>, Arc<Tables>, VecRuns>;
 
-struct World {
-    env: Env,
-    tables: Arc<Tables>,
+pub(crate) struct World {
+    pub(crate) env: Env,
+    pub(crate) tables: Arc<Tables>,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let env = env();
         let tables = Arc::new(Tables {
             folder: format!("file://{}/dynamic", env.dir.path().display()),
@@ -171,8 +173,8 @@ impl World {
         Self { env, tables }
     }
 
-    /// A task that keeps `max_open` files open, with the dead-letter table `db.dead` when asked.
-    fn task(&self, input: Input, dead_letter: bool, max_open: usize) -> TestTask {
+    /// What a task gets, with the dead-letter table `db.dead` when asked.
+    pub(crate) fn parts(&self, dead_letter: bool) -> (Arc<TestResolver>, Arc<Settings>) {
         let dead_letter = dead_letter.then(|| Target {
             namespace: vec!["db".to_owned()],
             table: "dead".to_owned(),
@@ -185,7 +187,7 @@ impl World {
             dead_letter.clone(),
             Duration::from_secs(3600),
         );
-        let settings = Settings {
+        let settings = Arc::new(Settings {
             router: Router::new(vec!["db".to_owned()], 1, dead_letter.clone()),
             dead_letter,
             in_flight: 4,
@@ -194,16 +196,25 @@ impl World {
             write_id: "w".to_owned(),
             json: JsonOptions::default(),
             zone: Arc::new(FixedOffset(0)),
-        };
+        });
+        (Arc::new(resolver), settings)
+    }
+
+    /// A task that keeps `max_open` files open.
+    fn task(&self, input: Input, dead_letter: bool, max_open: usize) -> TestTask {
+        let (resolver, settings) = self.parts(dead_letter);
         let epoch = Epoch {
             number: 7,
             at_micros: 1_000_000,
         };
-        let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-        let consumer = ConsumerHandle::register(pool, "dynamic", None);
-        let resolver = Arc::new(resolver);
         Task::new(
-            resolver, input, settings, epoch, VecRuns, max_open, consumer,
+            resolver,
+            input,
+            settings,
+            epoch,
+            VecRuns,
+            max_open,
+            consumer(),
         )
     }
 
@@ -217,12 +228,12 @@ impl World {
             for batch in batches {
                 task.write(batch).await?;
             }
-            task.finish().await
+            Ok(task.finish(7).await?.0)
         })
     }
 
     /// The Parquet files that the tables' folders hold.
-    fn files(&self) -> Vec<PathBuf> {
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
         let mut folders = vec![self.env.dir.path().to_path_buf()];
         let mut found = Vec::new();
         while let Some(folder) = folders.pop() {
@@ -239,8 +250,13 @@ impl World {
     }
 }
 
+pub(crate) fn consumer() -> Arc<ConsumerHandle> {
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    ConsumerHandle::register(pool, "dynamic", None)
+}
+
 /// Rows `(t string, id long)`: the table's name and one value.
-fn typed(rows: &[(Option<&str>, Option<i64>)]) -> RecordBatch {
+pub(crate) fn typed(rows: &[(Option<&str>, Option<i64>)]) -> RecordBatch {
     let names: StringArray = rows.iter().map(|(name, _)| *name).collect();
     let ids: Int64Array = rows.iter().map(|(_, id)| *id).collect();
     let schema = Schema::new(vec![
@@ -250,7 +266,7 @@ fn typed(rows: &[(Option<&str>, Option<i64>)]) -> RecordBatch {
     RecordBatch::try_new(Arc::new(schema), vec![Arc::new(names), Arc::new(ids)]).unwrap()
 }
 
-fn typed_input() -> Input {
+pub(crate) fn typed_input() -> Input {
     Input::typed(&typed(&[]).schema(), 0).unwrap()
 }
 
