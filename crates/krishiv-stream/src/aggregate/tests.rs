@@ -264,7 +264,7 @@ impl Run {
             kind,
         };
         let mut batches = Vec::new();
-        // One step may both emit and clear: count before it, and after it for the group that a barrier seeds.
+        // One step may both emit and clear: count before it, and after it for the group without keys that a barrier touches.
         let mut updated = self.task().touched.len();
         loop {
             let step = self.emit(EmitTrigger::Barrier(frame)).await;
@@ -523,12 +523,9 @@ fn check_against_the_reference(
         for (batches, checkpoint, restart) in epochs {
             run.begin().await;
             let mut touched = BTreeSet::new();
-            if !keyed && model.is_empty() {
-                model.insert(None, (0, None));
-                touched.insert(None);
-            }
-            // Spark's partial aggregate without keys makes a row of any batch, one without rows too.
-            if !keyed && !batches.is_empty() {
+            // Spark's partial aggregate without keys makes a row of any input, also of none.
+            if !keyed {
+                model.entry(None).or_insert((0, None));
                 touched.insert(None);
             }
             for batch in batches {

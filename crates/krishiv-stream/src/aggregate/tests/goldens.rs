@@ -121,7 +121,10 @@ async fn replay(name: &str, case: &Value, checkpoint_every: u64) {
             continue;
         };
         run.begin().await;
-        run.push(input(step)).await;
+        // A source hands on no batch without rows.
+        if !list(step, "input").is_empty() {
+            run.push(input(step)).await;
+        }
         let checkpoint = run.epoch.is_multiple_of(checkpoint_every);
         let out = run
             .barrier(if checkpoint {
