@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use futures::future::BoxFuture;
+use futures::future::{self, BoxFuture};
 use krishiv_plan::TableVersion;
 use krishiv_types::batch::Batch;
 
@@ -24,6 +24,13 @@ pub trait ChangeSource: Send + Sync + fmt::Debug {
     /// Whether the rows read are exactly those the scan's filter keeps. If not, a filter above must remove
     /// the others.
     fn filters_exactly(&self) -> bool;
+
+    /// Whether the history of `to` holds `from`, so that the changes between them can be asked for; a version
+    /// is in its own history. The default is for versions that count up. A format whose versions are not in
+    /// the order of their numbers walks its history.
+    fn reaches(&self, from: TableVersion, to: TableVersion) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(future::ready(Ok(from.0 <= to.0)))
+    }
 
     /// The units that together hold the changes after `from` up to and including `to`; with no `from`, the
     /// whole table at `to`. The same versions always give the same units.

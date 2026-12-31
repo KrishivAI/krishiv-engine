@@ -11,6 +11,9 @@
 //! A unit names a snapshot and a slice, not the files: a snapshot never changes, so the reader finds the same
 //! files again.
 //!
+//! Snapshot ids are in no order, so whether one follows another is a walk through the parents
+//! ([`ChangeSource::reaches`]).
+//!
 //! All rows are read under the table's current schema. Whether a range can be applied at all (another table, a
 //! changed schema, an expired snapshot) is the refresh's to decide before it reads; here a range whose
 //! snapshots are not all there, or whose first is no ancestor of its last, is an error.
@@ -23,7 +26,7 @@ use std::sync::Arc;
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
-use futures::future::BoxFuture;
+use futures::future::{self, BoxFuture};
 use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
@@ -262,6 +265,22 @@ impl IcebergChanges {
     }
 }
 
+/// Whether `from` is `to` or one of its ancestors; `parent` gives a snapshot's parent, `None` for a snapshot
+/// that is not there. An expired snapshot ends the walk, `from` itself too, since its files are needed. At
+/// most `snapshots` steps, so a cycle of parents ends.
+fn descends(
+    from: i64,
+    to: i64,
+    snapshots: usize,
+    parent: impl Fn(i64) -> Option<Option<i64>>,
+) -> bool {
+    from == to
+        || parent(from).is_some()
+            && std::iter::successors(Some(to), |id| parent(*id).flatten())
+                .take(snapshots)
+                .any(|id| id == from)
+}
+
 /// The units of the `files` files that `snapshot` changed, at most `most` in each.
 fn slices(snapshot: i64, files: usize, most: usize) -> impl Iterator<Item = Unit> {
     (0..files).step_by(most).map(move |first| Unit::Changes {
@@ -278,6 +297,17 @@ impl ChangeSource for IcebergChanges {
 
     fn filters_exactly(&self) -> bool {
         false
+    }
+
+    fn reaches(
+        &self,
+        from: TableVersion,
+        to: TableVersion,
+    ) -> BoxFuture<'_, krishiv_exec::Result<bool>> {
+        let metadata = self.table.table.metadata();
+        let parent = |id| metadata.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
+        let reached = descends(from.0, to.0, metadata.snapshots().len(), parent);
+        Box::pin(future::ready(Ok(reached)))
     }
 
     fn units(

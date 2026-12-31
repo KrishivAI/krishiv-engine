@@ -261,6 +261,55 @@ fn a_backward_range_and_an_unknown_snapshot_are_refused() {
     }
 }
 
+/// What `reaches` says of two snapshots is whether their range can be planned.
+#[test]
+fn a_range_is_reached_when_it_can_be_planned() {
+    for name in ["basic", "pos_deletes"] {
+        let o = open_table(name, &expected());
+        let changes = changes(&o, &[]);
+        let mut ids = ids(name);
+        ids.push(1);
+        for (f, from) in ids.iter().enumerate() {
+            for (t, to) in ids.iter().enumerate() {
+                let (from, to) = (TableVersion(*from), TableVersion(*to));
+                let reached = o.rt.block_on(changes.reaches(from, to)).unwrap();
+                let unknown = ids.len() - 1;
+                assert_eq!(
+                    reached,
+                    f == t || (f < t && t != unknown),
+                    "{name}: {f} {t}"
+                );
+                if f != t {
+                    let planned = o.rt.block_on(changes.units(Some(from), to));
+                    assert_eq!(planned.is_ok(), reached, "{name}: {f} {t}");
+                }
+            }
+        }
+    }
+}
+
+/// Newer snapshots may have smaller ids; a rolled back or expired one is not reached.
+#[test]
+fn a_walk_follows_parents_not_numbers() {
+    // 9 <- 5 <- 2 is the history now; 7 was made on 5 and rolled back. 4's parent 3 expired.
+    let parents = BTreeMap::from([
+        (9, None),
+        (5, Some(9)),
+        (2, Some(5)),
+        (7, Some(5)),
+        (4, Some(3)),
+    ]);
+    let reaches = |from, to| descends(from, to, parents.len(), |id| parents.get(&id).copied());
+    for (from, to) in [(9, 5), (9, 2), (5, 2), (5, 7), (2, 2)] {
+        assert!(reaches(from, to), "{from} {to}");
+    }
+    for (from, to) in [(2, 5), (5, 9), (7, 2), (2, 7), (9, 4), (3, 4), (9, 8)] {
+        assert!(!reaches(from, to), "{from} {to}");
+    }
+    let circle = BTreeMap::from([(1, Some(2)), (2, Some(1)), (3, None)]);
+    assert!(!descends(3, 1, 3, |id| circle.get(&id).copied()));
+}
+
 #[test]
 fn a_snapshot_with_many_files_is_cut_into_slices() {
     let cut: Vec<_> = slices(7, 5, 2)
