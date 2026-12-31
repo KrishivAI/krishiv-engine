@@ -115,7 +115,7 @@ impl<'s> Parser<'s> {
 
     /// `kw`, or a syntax error here with ANTLR's "missing" hint when the
     /// token here could follow it (`follows`).
-    fn expect_kw_or_missing(
+    pub(super) fn expect_kw_or_missing(
         &mut self,
         kw: &'static str,
         display: &'static str,

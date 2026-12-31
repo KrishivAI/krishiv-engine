@@ -2224,6 +2224,7 @@ dependencies = [
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
+ "icu_normalizer",
  "jiff",
  "krishiv-common",
  "krishiv-types",
@@ -2234,6 +2235,7 @@ dependencies = [
  "sha2 0.11.1",
  "simdutf8",
  "thiserror",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -2391,15 +2393,18 @@ dependencies = [
  "arrow-buffer",
  "arrow-cast",
  "arrow-data",
+ "arrow-row",
  "arrow-schema",
  "arrow-select",
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-kernels",
  "krishiv-memory",
+ "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-state",
  "krishiv-store",
@@ -2426,6 +2431,7 @@ dependencies = [
  "futures",
  "jiff",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
@@ -4142,6 +4148,12 @@ name = "unicode-properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "universal-hash"

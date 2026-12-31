@@ -7,6 +7,10 @@ use std::time::Duration;
 
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file, for the registry.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] =
+    &[&SECRETS_REFRESH_INTERVAL, &SECRETS_MAX_STALE_INTERVALS];
+
 const fn startup(
     key: &'static str,
     value_type: ValueType,

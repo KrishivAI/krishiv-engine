@@ -405,16 +405,100 @@ fn a_removed_field_against_the_base_fails_unless_allowed_while_preview() {
         run(root, &["--base", "base", "--allow-breaking-before-release"]),
         Ok(())
     );
-    // Once the surface is released the flag is refused.
-    std::fs::write(
-        &source,
-        text.replace("PREVIEW: bool = true;", "PREVIEW: bool = false;"),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let err = run(root, &["--base", "base", "--allow-breaking-before-release"])
-        .err()
-        .unwrap_or_default();
-    assert!(err.contains("no longer `preview`"), "{err}");
+}
+
+fn git_in(root: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Commits the descriptor snapshot as `change` leaves it, one revision older than the head's, lets
+/// `name` point at that commit, and puts the head's snapshot back.
+fn older_snapshot(root: &std::path::Path, name: &[&str], change: impl FnOnce(&mut Value)) {
+    let snapshot = root.join("crates/krishiv-server/admin-v1/descriptor.json");
+    let head = std::fs::read_to_string(&snapshot).unwrap_or_else(|e| panic!("{e}"));
+    let mut old: Value = serde_json::from_str(&head).unwrap_or_else(|e| panic!("{e}"));
+    old["revision"] = json!(old["revision"].as_i64().unwrap_or_default() - 1);
+    change(&mut old);
+    std::fs::write(&snapshot, old.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    git_in(root, &["commit", "-q", "--allow-empty", "-am", "old"]);
+    git_in(root, name);
+    std::fs::write(&snapshot, head).unwrap_or_else(|e| panic!("{e}"));
+}
+
+const LABEL: &[&str] = &["--base", "base", "--allow-breaking-before-release"];
+
+/// An edit of a committed snapshot.
+type Edit = fn(&mut Value);
+
+#[test]
+fn the_label_covers_only_what_the_newest_release_does_not_have() {
+    let changes: [(&str, Edit); 3] = [
+        ("call", |v| {
+            v["methods"]["GetVersion"]["response"] = json!("Other");
+        }),
+        ("field", |v| {
+            v["messages"]["GetVersionResponse"]["fields"]["gone"] = json!({"number": 99});
+        }),
+        ("path", |v| {
+            v["methods"]["GetVersion"]["http"]["path"] = json!("/other");
+        }),
+    ];
+    for (what, change) in changes {
+        // Released: the newest tag has the old shape, and so has the base.
+        let dir = scratch();
+        older_snapshot(dir.path(), &["tag", "v0.10.0"], change);
+        older_snapshot(dir.path(), &["branch", "-f", "base"], change);
+        // Neither a release candidate nor a lower version is the newest release.
+        git_in(dir.path(), &["tag", "v0.11.0-rc1", "main"]);
+        git_in(dir.path(), &["tag", "v0.9.0", "main~2"]);
+        let err = run(dir.path(), LABEL).err().unwrap_or_default();
+        assert!(err.contains("v0.10.0 released"), "{what}: {err}");
+
+        // Unreleased: only the base has it. The tag is not an ancestor of the head.
+        let dir = scratch();
+        git_in(dir.path(), &["checkout", "-q", "-b", "release"]);
+        git_in(dir.path(), &["commit", "-q", "--allow-empty", "-m", "rel"]);
+        git_in(dir.path(), &["tag", "v0.10.0"]);
+        git_in(dir.path(), &["checkout", "-q", "main"]);
+        older_snapshot(dir.path(), &["branch", "-f", "base"], change);
+        assert_eq!(run(dir.path(), LABEL), Ok(()), "{what}");
+        let err = run(dir.path(), &["--base", "base"])
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("not additive"), "{what}: {err}");
+    }
+}
+
+#[test]
+fn the_label_fails_without_a_release_to_compare_with() {
+    let dir = scratch();
+    git_in(dir.path(), &["tag", "v0.11.0-rc1"]);
+    let err = run(dir.path(), LABEL).err().unwrap_or_default();
+    assert!(err.contains("no release tag"), "{err}");
+    // A release without the snapshots is no comparison either.
+    git_in(dir.path(), &["checkout", "-q", "--orphan", "empty"]);
+    git_in(dir.path(), &["rm", "-rq", "--cached", "."]);
+    git_in(dir.path(), &["commit", "-q", "--allow-empty", "-m", "none"]);
+    git_in(dir.path(), &["tag", "v0.1.0"]);
+    let err = run(dir.path(), LABEL).err().unwrap_or_default();
+    assert!(err.contains("at the release tag v0.1.0"), "{err}");
 }
 
 #[test]

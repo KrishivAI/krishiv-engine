@@ -24,6 +24,7 @@ fn tpcds() -> Vec<(String, String)> {
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .expect("bench/queries/tpcds")
         .map(|e| e.expect("directory entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
         .collect();
     files.sort();
     let mut out = vec![];
