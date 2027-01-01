@@ -8,6 +8,7 @@
 
 use krishiv_common::error::{KrishivError, TableOrViewNotFound};
 use krishiv_common::names::quote_parts;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{NameForm, Privilege, Securable, TableIdent, TableKind};
 
 use super::s;
@@ -54,7 +55,7 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        let meta = match built.load_table(&id, None, form).await {
+        let meta = match built.load_table(&id, TableRead::Current, form).await {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 return Some(Err(TableOrViewNotFound {

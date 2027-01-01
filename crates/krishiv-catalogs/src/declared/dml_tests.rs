@@ -17,7 +17,7 @@ use super::write_tests::{Fault, LEASE_LOST, catalog};
 use crate::iceberg_rest::test_server::Server;
 
 /// An embedded session with the writable declared catalog `lake` on `server`.
-fn writable(server: &Server) -> Session {
+pub(super) fn writable(server: &Server) -> Session {
     writable_under(server, None)
 }
 
@@ -39,12 +39,12 @@ fn writable_under(
     )
 }
 
-fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await }).map(|_| ())
 }
 
 /// The `operation` of each snapshot the catalog was sent, in order.
-fn operations(server: &Server) -> Vec<String> {
+pub(super) fn operations(server: &Server) -> Vec<String> {
     server
         .seen()
         .iter()
@@ -67,7 +67,7 @@ fn operations(server: &Server) -> Vec<String> {
         .collect()
 }
 
-fn read_back(s: &Session) -> Vec<(i64, String)> {
+pub(super) fn read_back(s: &Session) -> Vec<(i64, String)> {
     rows(s, "SELECT id, name FROM lake.db.t ORDER BY id")
 }
 
