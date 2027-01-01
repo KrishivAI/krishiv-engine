@@ -126,8 +126,8 @@ impl Finalizer {
                 Err(e) => return Err(e),
             }
         }
-        // With no partial states nothing has reserved what the empty group's result builds.
-        reservation.try_grow(table.memory_size().saturating_sub(reservation.size()))?;
+        // Nothing has reserved what the group's result builds.
+        reservation.try_grow(table.size_with_output().saturating_sub(reservation.size()))?;
         let results = table.output_batch(&[0])?;
         let out = self.post.project(&Batch::new(results), 0)?;
         Ok(out.data().clone())
@@ -235,11 +235,20 @@ struct Local {
 }
 
 impl Local {
+    /// Reserves what the table's states build beside it.
+    fn reserve_states(&mut self) -> Result<()> {
+        let want = self.table.size_with_output();
+        self.reservation
+            .try_grow(want.saturating_sub(self.reservation.size()))?;
+        Ok(())
+    }
+
     /// Sends the states to the query, once.
     fn send(&mut self) -> Result<()> {
         if std::mem::replace(&mut self.sent, true) {
             return Ok(());
         }
+        self.reserve_states()?;
         let last = self.table.state_batch(&[0])?;
         let key = (self.open.unwrap_or(self.partition), self.lane);
         // The states move to the query's own charge: release the driver's first.
@@ -255,6 +264,7 @@ impl Local {
     fn switch_to(&mut self, split: u32) -> Result<()> {
         match self.open {
             Some(open) if open != split => {
+                self.reserve_states()?;
                 let fresh = AggTable::new(&self.core, &HashSeed::new(self.seed))?;
                 let done = std::mem::replace(&mut self.table, fresh);
                 let states = done.state_batch(&[0])?;

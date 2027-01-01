@@ -344,9 +344,78 @@ fn the_text_lists_cause_evidence_and_fix() {
          Driver time involved: at most 900 ms\n   \
          Fix: Raise krishiv.memory.limit or run fewer queries at once.\n\
          Driver time, summed over drivers: compute 100 ms, waiting for I/O or other drivers 0 ms, \
-         waiting for memory 900 ms, spilling 0 ms.\n\
+         waiting for memory 900 ms, freeing memory 0 ms.\n\
          Most of it was in:\n\
          - Sort (node 0): compute 100 ms, waiting for I/O or other drivers 0 ms, waiting for memory 900 ms, \
-         spilling 0 ms\n"
+         freeing memory 0 ms\n"
     );
+}
+
+/// A spill's time is given as recorded, also when none was; an operator that freed nothing is not marked.
+#[test]
+fn written_data_marks_its_operator_and_the_sum() {
+    // Below the advisor's threshold, so no finding tells of it.
+    let untimed = OperatorMetrics {
+        spill_write_bytes: MB,
+        spill_time: Duration::ZERO,
+        blocked_on_memory: millis(900),
+        ..spilling()
+    };
+    // Asked for memory, it had nothing to write.
+    let asked = OperatorMetrics {
+        spills: 1,
+        ..skewed()
+    };
+    let operators = vec![
+        ("Sort", untimed),
+        ("HashAggregate", spilling()),
+        ("Scan", asked),
+    ];
+    let d = diagnose(&profile("Sort", None, operators), &HintSettings::default());
+    let marked: Vec<_> = d
+        .slowest
+        .iter()
+        .map(|o| (o.name.as_str(), o.time.spill, o.time.spill_incomplete))
+        .collect();
+    let expected = [
+        ("Scan", Duration::ZERO, false),
+        ("Sort", Duration::ZERO, true),
+        ("HashAggregate", millis(700), true),
+    ];
+    assert_eq!(marked, expected);
+    assert!(d.time.spill_incomplete);
+    let text = d.to_string();
+    assert!(
+        text.contains("Driver time spent freeing memory when asked: 700 ms"),
+        "{text}"
+    );
+    assert!(text.contains("freeing memory 0 ms recorded"), "{text}");
+    assert!(text.contains("freeing memory 700 ms recorded."), "{text}");
+}
+
+/// The oldest profiles count the spills and the freed bytes, but neither the written files nor the time.
+#[test]
+fn freed_memory_without_its_time_is_marked() {
+    let oldest = OperatorMetrics {
+        spills: 1,
+        spill_files: 0,
+        spill_write_bytes: 0,
+        spill_time: Duration::ZERO,
+        ..spilling()
+    };
+    let d = diagnose(
+        &profile("HashAggregate", None, vec![("HashAggregate", oldest)]),
+        &HintSettings::default(),
+    );
+    assert!(d.time.spill_incomplete);
+    // With its time recorded and no file written, the time is complete.
+    let dropped = OperatorMetrics {
+        spill_write_bytes: 0,
+        ..spilling()
+    };
+    let d = diagnose(
+        &profile("HashAggregate", None, vec![("HashAggregate", dropped)]),
+        &HintSettings::default(),
+    );
+    assert!(!d.time.spill_incomplete);
 }
