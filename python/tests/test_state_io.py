@@ -41,8 +41,7 @@ def test_the_messages_are_those_of_the_proto_file() -> None:
             if not message:
                 continue
             ours = getattr(messages, message).FIELDS[field[3]]
-            of = {"bytes": "bytes", "string": "text", "int32": "int", "int64": "int", "uint32": "int", "bool": "int"}
-            kind = of.get(field[2], "int" if field[2] == "HandleState" else field[2])
+            kind = {"string": "text", "HandleState": "int32"}.get(field[2], field[2])
             assert (ours.number, ours.of.__name__ if ours.of else ours.kind) == (int(field[4]), kind), line
             assert ours.repeated == ((field[1] or "").strip() == "repeated"), line
             seen += 1
