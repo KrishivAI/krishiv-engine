@@ -382,3 +382,22 @@ fn only_an_instance_path_of_this_state_is_opened() {
         assert!(!own(&other), "{other}");
     }
 }
+
+/// A manifest does not store the size of a snapshot, and a run that goes on may stay idle.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_run_that_goes_on_still_tells_its_size() {
+    let b = backend();
+    let mut h = open(&b, 1, 0..16, None).await;
+    let s1 = commit(&mut h, 1, "a").await;
+    assert_eq!(h.close().await.as_ref(), Some(&s1));
+    let mut read_back = s1.clone();
+    read_back.stored_bytes = None;
+
+    let mut h = go_on(&b, 2, &read_back).await;
+    let s2 = idle(&mut h, 2).await;
+    assert_eq!(
+        s2, s1,
+        "an idle commit returns the snapshot it went on from"
+    );
+    assert!(s2.stored_bytes.is_some_and(|bytes| bytes > 0), "{s2:?}");
+}

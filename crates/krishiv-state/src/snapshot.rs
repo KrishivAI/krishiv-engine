@@ -3,6 +3,7 @@
 //! only thing a restore needs.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -68,8 +69,9 @@ pub struct StateNamespace {
 }
 
 /// The snapshot of one state handle at a checkpoint (S0 §4, §5.2): namespace, key-group range,
-/// backend, format version, opaque handle bytes and their checksum.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// backend, format version, opaque handle bytes and their checksum. Two snapshots are equal when all but
+/// [`Self::stored_bytes`] is, so one from a backend equals the same one read back from a manifest.
+#[derive(Debug, Clone)]
 pub struct StateSnapshot {
     /// The operator.
     pub namespace: StateNamespace,
@@ -87,9 +89,50 @@ pub struct StateSnapshot {
     /// CRC32C of `epoch`, `backend`, `format_version` and `handle` ([`StateSnapshot::digest`]), so a
     /// flipped version reads as damage, never as a newer format (S6/S7 design D5).
     pub checksum: u32,
+    /// About how many bytes of storage the handle's state takes, for reports only: `None` from a backend
+    /// that does not know it and for a snapshot read back from a manifest, which does not store it. Not
+    /// under the checksum.
+    pub stored_bytes: Option<u64>,
+}
+
+impl PartialEq for StateSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for StateSnapshot {}
+
+impl Hash for StateSnapshot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
 }
 
 impl StateSnapshot {
+    /// What makes it this snapshot. A new field has to be named here: in the tuple, or as left out.
+    fn identity(&self) -> impl Eq + Hash + '_ {
+        let Self {
+            namespace,
+            groups,
+            epoch,
+            backend,
+            format_version,
+            handle,
+            checksum,
+            stored_bytes: _,
+        } = self;
+        (
+            namespace,
+            groups,
+            epoch,
+            backend,
+            format_version,
+            handle,
+            checksum,
+        )
+    }
+
     /// A snapshot whose checksum is computed from `epoch`, `backend`, `format_version` and `handle`.
     #[must_use]
     pub fn new(
@@ -108,7 +151,15 @@ impl StateSnapshot {
             format_version,
             handle: Arc::from(handle),
             checksum: Self::digest(epoch, backend, format_version, handle),
+            stored_bytes: None,
         }
+    }
+
+    /// The snapshot with [`Self::stored_bytes`] set.
+    #[must_use]
+    pub fn with_stored_bytes(mut self, bytes: u64) -> Self {
+        self.stored_bytes = Some(bytes);
+        self
     }
 
     /// CRC32C of `epoch` (little-endian), `backend`, a zero byte, `format_version` (little-endian) and
@@ -221,7 +272,25 @@ pub(crate) fn check_sources(
 
 #[cfg(test)]
 mod tests {
+    use std::hash::BuildHasher as _;
+
     use super::*;
+
+    #[test]
+    fn the_size_for_reports_does_not_tell_snapshots_apart() {
+        let namespace = StateNamespace {
+            query: QueryId(1),
+            operator: StateOperatorId(0),
+        };
+        let read_back = StateSnapshot::new(namespace, 0..8, EpochId(3), "slatedb", 1, b"h");
+        let live = read_back.clone().with_stored_bytes(7);
+        assert_eq!(live, read_back);
+        let hasher = std::hash::RandomState::new();
+        assert_eq!(hasher.hash_one(&live), hasher.hash_one(&read_back));
+        let mut later = read_back.clone();
+        later.epoch = EpochId(4);
+        assert_ne!(later, read_back);
+    }
 
     #[test]
     fn restore_sources() {

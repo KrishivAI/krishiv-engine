@@ -568,6 +568,7 @@ fn the_newest_progress_reports_are_kept() {
         query(&unique(), Some("reports")),
         |l: Launch| {
             l.set_plan("the plan".to_owned());
+            l.state_size(4_096);
             for batch in 0..3 {
                 l.progress(
                     batch,
@@ -597,6 +598,7 @@ fn the_newest_progress_reports_are_kept() {
     let row = row(s.runtime(), "reports");
     assert_eq!(row.last_progress_ms, Some(1_007));
     assert_eq!(row.epoch_latency_ms, Some(7));
+    assert_eq!(row.state_size_bytes, Some(4_096));
     block_on(q.stop()).unwrap();
 }
 

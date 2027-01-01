@@ -1504,3 +1504,61 @@ fn an_error_names_the_cause_below_the_one_that_slatedb_shows() {
         assert!(cause.is_some_and(|c| c.contains(&text)), "{err:?}");
     }
 }
+
+/// Puts one row in each of two key groups under keys of `epoch`, and commits it.
+async fn put_and_commit(h: &mut Box<dyn StateHandle>, epoch: u64, value: Bytes) -> StateSnapshot {
+    h.put(key(1, &format!("a{epoch}")), value.clone());
+    h.put(key(9, &format!("b{epoch}")), value);
+    h.commit_epoch(EpochId(epoch))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_tells_about_how_much_storage_the_state_takes() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Bytes that do not compress, so a file is at least as large as its values.
+    let noise = |seed: u32| -> Bytes {
+        let mut x = seed;
+        (0..64 * 1024)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                x.to_be_bytes()[0]
+            })
+            .collect()
+    };
+    let bytes = |s: &StateSnapshot| s.stored_bytes.unwrap_or_else(|| panic!("no size"));
+    let first = put_and_commit(&mut h, 1, noise(1)).await;
+    let one = bytes(&first);
+    assert!((128 * 1024..256 * 1024).contains(&one), "{one}");
+    let second = put_and_commit(&mut h, 2, noise(2)).await;
+    let two = bytes(&second);
+    assert!((256 * 1024..512 * 1024).contains(&two), "{two}");
+    let idle = h
+        .commit_epoch(EpochId(3))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bytes(&idle), two, "an idle commit repeats the size");
+
+    // A clone lists the files of its source.
+    let mut clone = b
+        .open(
+            &ns,
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&second)),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let restored = clone
+        .commit_epoch(EpochId(3))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(bytes(&restored) >= two, "{} < {two}", bytes(&restored));
+}

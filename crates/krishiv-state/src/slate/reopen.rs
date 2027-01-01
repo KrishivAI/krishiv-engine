@@ -93,7 +93,7 @@ impl SlateDbBackend {
         // The instance still holds the rows of these ranges: without them, deleted rows would come back.
         let pending = src.pending.clone();
         let hidden = Arc::new(pending.clone());
-        Some(SlateDbHandle {
+        let mut handle = SlateDbHandle {
             db,
             admin,
             releasing: None,
@@ -104,7 +104,7 @@ impl SlateDbBackend {
             retire: true,
             snapshots: VecDeque::from([(epoch, View { snap, hidden })]),
             called: VecDeque::from([epoch]),
-            stored: Some(snapshot.clone()),
+            stored: None,
             checkpoints: checkpoints.into(),
             history_complete: false,
             depth: src.depth,
@@ -121,7 +121,11 @@ impl SlateDbBackend {
             invalid: None,
             broken: None,
             closed: false,
-        })
+        };
+        // A snapshot from a manifest has no size, and an idle commit returns it again.
+        let bytes = handle.stored_bytes();
+        handle.stored = Some(snapshot.clone().with_stored_bytes(bytes));
+        Some(handle)
     }
 }
 

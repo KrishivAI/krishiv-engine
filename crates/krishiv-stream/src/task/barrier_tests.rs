@@ -200,6 +200,7 @@ fn snapshot() -> StateSnapshot {
         format_version: 1,
         handle: Arc::from(&b"h"[..]),
         checksum: 0,
+        stored_bytes: None,
     }
 }
 
