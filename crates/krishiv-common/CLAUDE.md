@@ -14,7 +14,7 @@ Paths are relative to this crate.
 - `src/config/registry/memory.rs` the `krishiv.memory.*` entries and the session memory limit
 - `src/config/registry/observability.rs` the query history, event log, system table, metrics and web UI entries
 - `src/config/registry/query.rs` the query limit, table cache, checkpoint, network and agent entries
-- `src/config/registry/files.rs` the file source and sink entries: split sizes, bucketing, commit protocol, overwrite mode and Avro
+- `src/config/registry/files.rs` the file source and sink entries: split sizes, bucketing, commit protocol, overwrite mode, Avro and the ORC codec
 - `src/config/registry/sql.rs` the `krishiv.sql.*` entries that are not about files or the optimizer, with Spark's legacy switches
 - `src/config/registry/optimizer.rs` the optimizer entries
 - `src/config/registry/experimental.rs` the `krishiv.experimental.*` switches that belong to no other topic

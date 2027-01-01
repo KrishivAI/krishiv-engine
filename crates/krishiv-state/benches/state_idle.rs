@@ -9,13 +9,13 @@
 #![expect(clippy::print_stdout, reason = "the bench's result is its output")]
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use krishiv_state::key::encode_key;
 use krishiv_state::{
     KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateNamespace, StateOperatorId,
+    StateSlot, StateSlots,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 
@@ -53,19 +53,19 @@ async fn main() {
     let group = KeyGroup::new(0).unwrap_or_else(|| unreachable!("valid key group"));
     let mut open = Vec::new();
     let mut opened = 0;
+    let slot = StateSlot(0);
     println!("instances  rss_mib  tasks  idle_cpu_percent_of_one_core");
     for step in STEPS {
         for operator in opened..step {
             let ns = StateNamespace {
                 query: QueryId(1),
                 operator: StateOperatorId(operator),
-                name: Arc::from("idle"),
             };
             let mut handle = backend
-                .open(&ns, 1, 0..1, &[])
+                .open(&ns, 1, 0..1, &StateSlots::new([slot], []), None)
                 .await
                 .unwrap_or_else(|e| panic!("open: {e}"));
-            handle.put(encode_key(group, b"k"), Bytes::from_static(b"v"));
+            handle.put(encode_key(group, slot, b"k"), Bytes::from_static(b"v"));
             handle
                 .commit_epoch(EpochId(1))
                 .await

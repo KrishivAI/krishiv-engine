@@ -1873,6 +1873,10 @@ mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_target;
 #[cfg(feature = "delta")]
+mod subscribe;
+#[cfg(feature = "delta")]
+pub use subscribe::{ChangeCommit, TableSubscription};
+#[cfg(feature = "delta")]
 mod delta_vacuum;
 #[cfg(feature = "delta")]
 mod delta_writes;
@@ -1882,6 +1886,7 @@ pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;
 mod pipeline;

@@ -151,6 +151,19 @@ async fn one_commit_holds_every_group_without_partial_progress() {
     assert_eq!(outcome, expected);
 }
 
+/// A byte count too large to hold stops at the largest one: the commit it counts is made.
+#[tokio::test]
+async fn rewritten_bytes_saturate() {
+    let mut huge = groups(2);
+    for group in &mut huge {
+        group.input_bytes = i64::MAX;
+    }
+    let run = |_| -> BoxFuture<'static, Result<()>> { Box::pin(async { Ok(()) }) };
+    let batch = Recorder::new(1, None);
+    let outcome = run_rewrite(&batch, &huge, run, || Ok(())).await.unwrap();
+    assert_eq!(outcome.rewritten_bytes, i64::MAX);
+}
+
 #[tokio::test]
 async fn a_failed_group_commits_nothing_without_partial_progress() {
     let batch = Recorder::new(1, None).dangling();

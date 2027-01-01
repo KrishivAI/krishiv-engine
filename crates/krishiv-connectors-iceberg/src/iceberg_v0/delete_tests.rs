@@ -59,8 +59,11 @@ enum Content {
     PositionsRaw {
         rows: Vec<(Option<String>, Option<i64>)>,
     },
-    /// A delete file in ORC (never written), of positions or equality.
-    Orc { equality: bool },
+    /// A delete file of 10 bytes that are no file of `format`, of positions or equality.
+    Garbage {
+        format: DataFileFormat,
+        equality: bool,
+    },
     /// An equality delete file on `id` with chosen `equality_ids`.
     EqualityRaw {
         ids: Vec<Option<i64>>,
@@ -234,14 +237,15 @@ pub(super) fn build_in(env: Env, files: &[File], partitioned: bool) -> Table {
                 );
                 delete_files.push((d.build().unwrap(), f.seq));
             }
-            Content::Orc { equality } => {
+            Content::Garbage { format, equality } => {
+                std::fs::write(super::sink_tests::local_path(&path), b"0123456789").unwrap();
                 let mut d = builder(
                     if *equality {
                         DataContentType::EqualityDeletes
                     } else {
                         DataContentType::PositionDeletes
                     },
-                    DataFileFormat::Orc,
+                    *format,
                     10,
                     1,
                 );
@@ -1312,21 +1316,45 @@ fn bad_position_delete_rows_fail() {
     assert_eq!(t.query_err().message(), "Invalid position: -3");
 }
 
+/// ORC delete files are read (`file_format_tests` applies those Spark wrote), so one that is no ORC file fails
+/// the query; it is never skipped.
 #[test]
-fn orc_delete_files_are_unsupported() {
-    for (equality, what) in [(false, "position"), (true, "equality")] {
-        let t = table_with(raw("d.orc", 2, Content::Orc { equality }));
+fn a_corrupt_orc_delete_file_fails_the_query() {
+    for equality in [false, true] {
+        let format = DataFileFormat::Orc;
+        let t = table_with(raw("d.orc", 2, Content::Garbage { format, equality }));
         let e = t.query_err();
-        assert_eq!(
-            e.error_class(),
+        assert!(e.message().contains("d.orc"), "{e}");
+        for class in [
             ErrorClass::KrishivUnsupportedFeature,
-            "{e}"
-        );
-        assert!(
-            e.message().contains(&format!("Orc {what} delete files (")),
-            "{e}"
-        );
+            ErrorClass::InternalError,
+        ] {
+            assert_ne!(e.error_class(), class, "{e}");
+        }
     }
+}
+
+/// A Puffin file holds no rows, so it cannot be an equality delete file.
+#[test]
+fn puffin_equality_delete_files_are_unsupported() {
+    let t = table_with(raw(
+        "d.puffin",
+        2,
+        Content::Garbage {
+            format: DataFileFormat::Puffin,
+            equality: true,
+        },
+    ));
+    let e = t.query_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(
+        e.message().contains("Puffin equality delete files ("),
+        "{e}"
+    );
 }
 
 #[test]

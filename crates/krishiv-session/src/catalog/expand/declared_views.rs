@@ -11,6 +11,7 @@ use super::*;
 use crate::catalog_registry::{DeclaredLoads, RecordedView};
 use crate::metric_view::{MetricViewColumn, MetricViewSpec};
 use krishiv_common::secret::OptionValue;
+use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::{LoadedMetricView, MetricViewContent, ResolvedIn};
 use krishiv_sql::ParserOptions;
 
@@ -283,7 +284,8 @@ impl Expander<'_> {
         let parser = ParserOptions::from_conf(option);
         let ansi =
             option("spark.sql.ansi.enabled").is_none_or(|v| v.trim().eq_ignore_ascii_case("true"));
-        let (spec, source) = metric_source(&content.yaml, &parser, ansi, stored)?;
+        let (spec, source, id) = metric_source(&content.yaml, &parser, ansi, stored)?;
+        self.metrics.push(MetricSource::new(name.to_vec(), id));
         // None of the reader's context reaches the source: not its path, namespace or temporary views.
         let scope = SourceScope {
             resolved: content.resolved_in.clone(),
@@ -322,27 +324,28 @@ impl Expander<'_> {
     }
 }
 
-/// The YAML of a metric view read again, and its source with its filter as a plan.
+/// The YAML of a metric view read again, its source with its filter as a plan, and the number that
+/// source was lowered under.
 pub(super) fn metric_source(
     yaml: &str,
     parser: &ParserOptions,
     ansi: bool,
     stored: &StoredViews<'_>,
-) -> Result<(MetricViewSpec, Arc<LogicalPlan>), KrishivError> {
+) -> Result<(MetricViewSpec, Arc<LogicalPlan>, SourceId), KrishivError> {
     let mut spec = crate::metric_view::parse_metric_view_yaml(yaml, parser)?;
     crate::metric_view::bare_expressions(&mut spec, parser);
     let mut text = String::from("SELECT *");
     spec.push_from(&mut text);
     let query = krishiv_sql::parse_query(&text, parser).map_err(|e| e.error)?;
-    let lowered =
-        krishiv_sql::lower_identified(&query, (stored.next_source)(), parser.case_sensitive, &[])
-            .map_err(|e| e.error)?;
+    let id = (stored.next_source)();
+    let lowered = krishiv_sql::lower_identified(&query, id, parser.case_sensitive, &[])
+        .map_err(|e| e.error)?;
     // The source with its filter: below the `SELECT *`.
     let source = match &lowered.root().node {
         PlanNode::Project { input, .. } => Arc::clone(input),
         _ => Arc::clone(lowered.root()),
     };
-    Ok((spec, with_cast_modes(&source, ansi)))
+    Ok((spec, with_cast_modes(&source, ansi), id))
 }
 
 /// The read, in place of `read`, of the metric view `spec` named `name` over its expanded `source`.

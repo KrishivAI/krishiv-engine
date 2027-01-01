@@ -4,13 +4,15 @@
 //! the spill headroom lent to a writer and taken back; what a driver's
 //! spill would free, published and judged against a refusal.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
-use krishiv_memory::{Reservation, Spillable as _};
+use krishiv_memory::{ConsumerHandle, Reservation, SpillError, SpillWriter, Spillable as _};
 
-use super::{HEADROOM, HashAggregate, Local, global, sorted_runs};
+use super::{HEADROOM, HashAggregate, Local, Run, Spiller, global, sorted_runs};
 use crate::aggregate::table::Table;
 use crate::context::TaskContext;
+use crate::error::Result;
 
 /// Grows `r` to `want` bytes; `Err(missing)` if the pool refuses.
 pub(super) fn reserve_to(r: &mut Reservation, want: usize) -> Result<(), usize> {
@@ -73,6 +75,74 @@ pub(super) fn charged_to_writer(
         }
     }
     own.spilling()
+}
+
+/// A table's headroom lent to the writer of its run, as the consumer's
+/// credit and not through the pool: another driver could take it there
+/// before the writer's first frame or between two, and under a small limit
+/// the pool's spill-scratch floor alone is less than one frame's scratch, so
+/// the write, and with it the query, failed (issue #1150). What the writer
+/// leaves goes back to the pool when this drops; scratch a frame needed
+/// beyond the loan goes back when that frame ends, since it may come from
+/// that floor, which other drivers' frames wait for. Credit the consumer held
+/// before stays.
+pub(super) struct LentHeadroom {
+    consumer: Arc<ConsumerHandle>,
+    before: usize,
+}
+
+impl LentHeadroom {
+    /// Lends the headroom of `r` to the run writers of the returned spiller.
+    /// A reservation another consumer kept (a refused transfer) gives it to
+    /// the pool: credit is its consumer's own.
+    pub(super) fn lend(s: &Spiller, r: &mut Reservation) -> (Spiller, Self) {
+        let consumer = Arc::clone(&s.consumer);
+        let before = consumer.credit();
+        let lent = if r.consumer() == consumer.id() {
+            let lent = HEADROOM.min(r.size());
+            r.shrink_to_credit(lent);
+            lent
+        } else {
+            r.shrink(HEADROOM);
+            0
+        };
+        let mut s = s.clone();
+        s.lent_credit = Some(before.saturating_add(lent));
+        (s, Self { consumer, before })
+    }
+}
+
+impl Drop for LentHeadroom {
+    fn drop(&mut self) {
+        let left = self.consumer.credit().saturating_sub(self.before);
+        drop(self.consumer.reservation_from_credit(left));
+    }
+}
+
+impl Spiller {
+    /// [`run_writer`](Self::run_writer) with the spill's own error.
+    pub(super) fn floor_writer(&self) -> std::result::Result<SpillWriter, SpillError> {
+        let mut scratch = self.consumer.reservation().for_spill_scratch();
+        if let Some(cap) = self.lent_credit {
+            scratch = scratch.releasing_to_credit_up_to(cap);
+        }
+        self.scope
+            .writer(Arc::clone(&self.core.state_schema), scratch)
+    }
+
+    /// [`write_run`](Self::write_run) of a table whose reservation `r`
+    /// lends its headroom to the writer, for the whole run.
+    pub(super) fn write_run_lent(
+        &self,
+        table: &Table,
+        r: &mut Reservation,
+        from: usize,
+        level: u32,
+        partition: u32,
+    ) -> Result<Run> {
+        let (s, _lent) = LentHeadroom::lend(self, r);
+        s.write_run(table, from, level, partition)
+    }
 }
 
 /// Releases the headroom of `r` for a spill file's scratch memory (see

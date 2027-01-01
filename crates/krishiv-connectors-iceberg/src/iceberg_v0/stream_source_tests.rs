@@ -301,7 +301,8 @@ fn a_delete_or_overwrite_snapshot_is_refused_unless_skipped() {
     let ok = cut(&g, &from, &ReadLimit::All);
     assert_ne!(decode(&ok), decode(&from));
     assert!(!files(&g, &from, Some(&ok)).is_empty());
-    // The next cut walks over what is left without a file and ends on the current snapshot.
+    // The cut also walks over the skipped snapshots after its last file.
+    assert_eq!(cut(&g, &ok, &ReadLimit::All), ok);
     let end = cut(&g, &ok, &ReadLimit::All);
     let current = g
         .table
@@ -417,6 +418,39 @@ fn a_timestamp_bound_holds_while_waiting_for_it() {
     assert!(files(&f, &start, Some(&end)).is_empty());
     let again = cut(&f, &end, &ReadLimit::All);
     assert!(files(&f, &end, Some(&again)).is_empty());
+}
+
+#[test]
+fn a_cut_with_files_ends_after_the_skipped_snapshots_behind_them() {
+    let options = IcebergStreamOptions {
+        skip_delete: true,
+        skip_overwrite: true,
+        ..IcebergStreamOptions::default()
+    };
+    let expired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&expired);
+    let expire: Edit = Arc::new(move |t| {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let current = t.table.metadata().current_snapshot_id().unwrap();
+            let ids = t.table.metadata().snapshots().map(|s| s.snapshot_id());
+            let old: Vec<i64> = ids.filter(|id| *id != current).collect();
+            with_metadata(t, |b| b.remove_snapshots(&old));
+        }
+    });
+    let f = open_edited("pos_deletes", options, expire);
+    let start = initial(&f);
+    let current = f.table.table.metadata().current_snapshot_id().unwrap();
+    let end = cut(&f, &start, &ReadLimit::All);
+    // The files are of an older snapshot; the offset is past it, at the skipped one.
+    let read = units(&f, &start, Some(&end));
+    assert!(!read.is_empty() && read.iter().all(|u| u.0 != current));
+    assert_eq!(decode(&end).snapshot_id, current);
+    // A replay up to that offset reads the same files, and nothing is left after it.
+    assert_eq!(units(&f, &start, None), read);
+    assert!(units(&f, &end, None).is_empty());
+    // Expiring the snapshot the files came from does not stop the stream.
+    expired.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(cut(&f, &end, &ReadLimit::All), end);
 }
 
 #[test]
