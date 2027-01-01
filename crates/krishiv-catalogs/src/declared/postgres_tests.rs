@@ -287,6 +287,32 @@ fn a_grant_that_cannot_be_read_is_ended() {
     }
 }
 
+/// The first answer is lost after the platform may have opened a session; the second is a refusal.
+#[test]
+fn a_grant_whose_answer_was_lost_is_ended_after_a_later_refusal() {
+    let calls = AtomicUsize::new(0);
+    let server = platform(move |_| match calls.fetch_add(1, Ordering::SeqCst) {
+        0 => Reply::Json(504, String::new()),
+        _ => refusal(500, "internal"),
+    });
+    let s = session(&server, "alice", |setup| setup);
+    error(&s, "SELECT * FROM crm.public.orders");
+    assert_eq!(ends(&server, 1), [json!({"outcome": "done"})]);
+    let (asked, ended) = identifiers(&server);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], asked[1]);
+    assert_eq!(ended, asked[..1]);
+}
+
+/// With a path, the next catalog may hold the table and the version.
+#[test]
+fn a_version_of_a_missing_table_is_not_found() {
+    let server = platform(|_| refusal(404, "not_found"));
+    let s = session(&server, "alice", |setup| setup);
+    let e = error(&s, "SELECT * FROM crm.public.t VERSION AS OF 1");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+}
+
 /// A database that has no TLS: it answers `N` and records what else it is sent.
 fn without_tls() -> (u16, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

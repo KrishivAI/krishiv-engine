@@ -226,8 +226,6 @@ fn values(kind: &Type) -> (&Type, bool) {
 /// so without `exact` another precision is rounded, as Spark does.
 fn readable(expected: Decoder, now: Decoder, exact: bool) -> bool {
     match (expected, now) {
-        // The statement asks for the text, whatever the type is.
-        (Decoder::ServerText, Decoder::Text) => true,
         (Decoder::Numeric { .. }, Decoder::Numeric { .. }) if !exact => true,
         _ => expected == now,
     }
@@ -408,18 +406,24 @@ impl Reader {
         Ok(usize::try_from(found).unwrap_or(0).max(1))
     }
 
-    /// Refuses a statement whose columns `found` are not read as `expected` any more.
+    /// Refuses a statement whose columns `found` are not read as `expected` any more. `converted`
+    /// says that it asks for the text of a column without a decoder, rather than for the column.
     fn check(
         &self,
         found: &[tokio_postgres::Column],
         expected: &[ReadAs],
+        converted: bool,
     ) -> Result<(), ReadError> {
         let same = found.len() == expected.len()
             && found.iter().zip(expected).all(|(column, read)| {
                 let (kind, array) = values(column.type_());
                 let now = Decoder::of(kind.oid(), column.type_modifier(), array);
+                let expected = match read.decoder {
+                    Decoder::ServerText if converted => Decoder::Text,
+                    decoder => decoder,
+                };
                 array == (read.dimensions > 0)
-                    && readable(read.decoder, now, self.guard.limits_server())
+                    && readable(expected, now, self.guard.limits_server())
             });
         if same {
             Ok(())
@@ -445,8 +449,9 @@ impl Reader {
     /// ends at `max_rows` rows or about `max_bytes` bytes.
     ///
     /// The text is parsed alone, in the transaction that then runs it, and must return rows of the
-    /// types `columns` were described with: they may have changed since. The parsed statement locks
-    /// its tables, so they do not change before the `COPY`.
+    /// types `columns` were described with: they may have changed since. A column asked for as text
+    /// hides its type, so the source's own columns are parsed before. What is parsed locks its
+    /// tables, so they do not change before the `COPY`.
     ///
     /// # Errors
     /// [`ReadError`].
@@ -473,13 +478,17 @@ impl Reader {
                 self.client.execute(init.as_str(), &[]).await?;
             }
             self.client.batch_execute(&self.guard.begin()).await?;
+            if let Some(source) = statement.source() {
+                let source = self.client.prepare(source).await?;
+                self.check(source.columns(), columns, false)?;
+            }
             let parsed = self.client.prepare(statement.inner()).await?;
             if parsed.columns().is_empty() {
                 return Err(ReadError::NotRows);
             }
             // With no column of its own, as for a count, the statement still returns a row each.
             if !columns.is_empty() {
-                self.check(parsed.columns(), columns)?;
+                self.check(parsed.columns(), columns, true)?;
             }
             if let Some(limit) = self.guard.max_estimated_rows {
                 let estimated = self.estimate(statement).await?;

@@ -166,9 +166,26 @@ fn the_limits_of_the_platform_hold() {
 }
 
 /// The first session describes `numbers.i` as an integer, the second finds a `real`: its bits are no integer.
+/// `spans.span` was an `interval[]` and is a `text` that looks like an array.
 #[test]
 #[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
 fn a_column_that_changes_its_type_before_the_scan_is_an_error() {
+    for sql in [
+        "SELECT i FROM crm.public.numbers",
+        "SELECT span FROM crm.public.spans",
+    ] {
+        refused_after_a_change(sql);
+    }
+    let same = live(|_| {});
+    let s = session(&same, "alice", |setup| setup);
+    let rows = shown(&s, "SELECT span FROM crm.public.spans");
+    assert!(
+        rows.contains("1 day") && rows.contains("02:00:00"),
+        "{rows}"
+    );
+}
+
+fn refused_after_a_change(sql: &str) {
     let (before, after) = (
         database(|_| {}),
         database(|database| database.name = "crm_later".to_owned()),
@@ -178,7 +195,7 @@ fn a_column_that_changes_its_type_before_the_scan_is_an_error() {
         0 => granted(r, &before),
         _ => granted(r, &after),
     });
-    let e = failed(&server, "SELECT i FROM crm.public.numbers");
+    let e = failed(&server, sql);
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure, "{e}");
     assert!(e.to_string().contains("columns changed"), "{e}");
     let told = ends(&server, 2);

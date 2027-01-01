@@ -8,7 +8,7 @@ ADR 0068 (krishiv-internal).
 - `column.rs`: the Arrow builder of one column, filled from the `COPY` fields (design 3).
 - `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has.
 - `read.rs` (feature `postgres`): one read on one session: the schema probe, then the `COPY` as batches,
-  with a cancel request when it stops early (design 3, 3.1). `Guard` limits a lent session (read-only, time, rows, end), which then runs no `sessionInitStatement`; `rows` refuses columns whose types are not the described ones any more (`ColumnsChanged`); `ReadError::reason` is the fixed word for a caller that shows no server text.
+  with a cancel request when it stops early (design 3, 3.1). `Guard` limits a lent session (read-only, time, rows, end), which then runs no `sessionInitStatement`; `rows` refuses columns whose types are not the described ones any more (`ColumnsChanged`), for a column asked for as text by the source's own type (`Statement::source`); `ReadError::reason` is the fixed word for a caller that shows no server text.
 - `table.rs` (feature `postgres`): the engine table and its scan; the only reading module that names engine types. Sessions come from `Connections`, one `Granted` each, with a `Lease` dropped when the session is closed.
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).

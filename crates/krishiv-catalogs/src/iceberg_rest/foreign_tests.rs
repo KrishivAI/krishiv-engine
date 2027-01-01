@@ -41,11 +41,41 @@ fn answer() -> Value {
 }
 
 fn read(server: &Server) -> Result<Grant, ForeignError> {
-    client(server).foreign_read(&RestCaller::server(), ID, "public", "orders")
+    client(server)
+        .foreign_read(&RestCaller::server(), ID, "public", "orders")
+        .map_err(|refused| refused.error)
 }
 
 fn always(status: u16, body: String) -> Server {
     serve(move |_| Reply::Json(status, body.clone()))
+}
+
+/// Whether the platform may hold a grant after it answered `answers`, one a request.
+fn may_be_held(answers: &'static [u16]) -> bool {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let server = serve(move |_| {
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Reply::Json(answers[call], "{}".to_owned())
+    });
+    let answer = client(&server).foreign_read(&RestCaller::server(), ID, "public", "orders");
+    assert_eq!(server.seen().len(), answers.len());
+    answer.err().unwrap().may_be_held
+}
+
+#[test]
+fn a_lost_answer_may_have_left_a_grant_whatever_came_after_it() {
+    for answers in [
+        &[504, 500],
+        &[502, 403],
+        &[503, 429],
+        &[504, 504],
+        &[504, 200],
+    ] {
+        assert!(may_be_held(answers), "{answers:?}");
+    }
+    for answers in [&[500], &[403], &[409], &[429]] {
+        assert!(!may_be_held(answers), "{answers:?}");
+    }
 }
 
 /// The error of `result`; a grant has no `Debug`.

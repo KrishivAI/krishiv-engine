@@ -38,6 +38,8 @@ fn from_item(source: &Source) -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Statement {
     inner: String,
+    /// The same columns unconverted, when `inner` asks for the text of one of them.
+    source: Option<String>,
 }
 
 impl Statement {
@@ -50,6 +52,7 @@ impl Statement {
                 options.prepare_query,
                 from_item(&options.source)
             ),
+            source: None,
         }
     }
 
@@ -57,6 +60,25 @@ impl Statement {
     /// for a count, selects `1` for each row.
     #[must_use]
     pub fn rows(options: &Options, columns: &[Select<'_>], filters: &[&str]) -> Self {
+        let converted = columns
+            .iter()
+            .any(|column| !matches!(column, Select::Column(_)));
+        let source = converted.then(|| {
+            let names: Vec<String> = columns
+                .iter()
+                .map(|column| match *column {
+                    Select::Column(name) | Select::ServerText(name) | Select::ArrayText(name) => {
+                        quote(name)
+                    }
+                })
+                .collect();
+            format!(
+                "{}SELECT {} FROM {}\nWHERE 1=0",
+                options.prepare_query,
+                names.join(","),
+                from_item(&options.source)
+            )
+        });
         let columns: Vec<String> = columns
             .iter()
             .map(|column| match *column {
@@ -87,7 +109,14 @@ impl Statement {
             // Writing to a `String` does not fail.
             let _ = write!(inner, "\n{keyword} (\n{filter}\n)");
         }
-        Self { inner }
+        Self { inner, source }
+    }
+
+    /// The text whose columns are the source's own, to parse before [`Statement::inner`]: a column
+    /// asked for as text is text there, whatever its type has become. `None` when none is.
+    #[must_use]
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 
     /// The text to parse on its own.

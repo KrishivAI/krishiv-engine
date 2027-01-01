@@ -50,10 +50,38 @@ pub(crate) enum ForeignError {
     Rest(RestError),
 }
 
+/// A request for a grant that gave none to use.
+#[derive(Debug)]
+pub(crate) struct NoGrant {
+    /// Why the last answer was no use.
+    pub(crate) error: ForeignError,
+    /// Whether the platform may hold a grant under the identifier all the same, which then has to
+    /// be ended: an answer was lost, also by a proxy and also before the last one, could not be
+    /// read or was too large. After nothing but refusals there is none.
+    pub(crate) may_be_held: bool,
+}
+
 impl From<RestError> for ForeignError {
     fn from(error: RestError) -> Self {
         Self::Rest(error)
     }
+}
+
+/// Whether the platform may have given a grant although its answer came to `error`.
+fn may_follow_grant(error: &ForeignError) -> bool {
+    matches!(
+        error,
+        ForeignError::Rest(
+            RestError::Timeout
+                | RestError::Transport(_)
+                | RestError::Protocol(_)
+                | RestError::Limit(_)
+                | RestError::Status {
+                    status: 502..=504,
+                    ..
+                }
+        )
+    )
 }
 
 /// What one session with the database is opened with. It has no `Debug`: it holds the password.
@@ -148,18 +176,35 @@ impl RestClient {
     /// Credentials for one session that reads `schema.table`, under the identifier `read_id`.
     ///
     /// # Errors
-    /// [`ForeignError`].
+    /// [`NoGrant`].
     pub(crate) fn foreign_read(
         &self,
         caller: &RestCaller,
         read_id: &str,
         schema: &str,
         table: &str,
+    ) -> Result<Grant, NoGrant> {
+        let mut lost = false;
+        self.ask_grant(caller, read_id, schema, table, &mut lost)
+            .map_err(|error| NoGrant {
+                may_be_held: lost || may_follow_grant(&error),
+                error,
+            })
+    }
+
+    /// [`RestClient::foreign_read`]; `lost` tells whether an answer before the last one was lost.
+    fn ask_grant(
+        &self,
+        caller: &RestCaller,
+        read_id: &str,
+        schema: &str,
+        table: &str,
+        lost: &mut bool,
     ) -> Result<Grant, ForeignError> {
         check_names(&[schema.to_owned()], Some(table))?;
         let url = self.foreign_url(&["reads"])?;
         let body = json!({"read_id": read_id, "schema": schema, "table": table});
-        let (mut answer, asked) = self.foreign_post(caller, &url, &body)?;
+        let (mut answer, asked) = self.foreign_post(caller, &url, &body, lost)?;
         if answer.status != 200 && answer.status != 201 {
             return Err(self.foreign_refused(&answer));
         }
@@ -196,7 +241,7 @@ impl RestClient {
                 None => json!({"outcome": "failed", "reason": reason}),
             },
         };
-        let (answer, _) = self.foreign_post(caller, &url, &body)?;
+        let (answer, _) = self.foreign_post(caller, &url, &body, &mut false)?;
         match answer.status {
             200 | 204 => Ok(()),
             _ => Err(self.foreign_refused(&answer)),
@@ -217,12 +262,13 @@ impl RestClient {
     }
 
     /// Sends `body`, and once more when the answer is lost; also when the first request began. The
-    /// platform may have acted on that one, so what it gives lasts from there.
+    /// platform may have acted on that one, so what it gives lasts from there, and `lost` is set.
     fn foreign_post(
         &self,
         caller: &RestCaller,
         url: &Url,
         body: &Value,
+        lost: &mut bool,
     ) -> Result<(Response, Instant), RestError> {
         let body = serde_json::to_vec(body)
             .map_err(|_| RestError::Protocol("the request is not JSON".to_owned()))?;
@@ -237,6 +283,7 @@ impl RestClient {
                     ..
                 })
         ) {
+            *lost = true;
             answer = self.metric_view_call(caller, Verb::Post, url, Some(&body), deadline);
         }
         Ok((answer?, asked))

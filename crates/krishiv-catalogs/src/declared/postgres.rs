@@ -303,24 +303,6 @@ impl About {
     }
 }
 
-/// Whether the platform may have given a grant although `error` came back: after an answer that was
-/// lost, also by a proxy, or that could not be read or was too large. After a refusal it has not.
-fn may_hold_grant(error: &ForeignError) -> bool {
-    matches!(
-        error,
-        ForeignError::Rest(
-            RestError::Timeout
-                | RestError::Transport(_)
-                | RestError::Protocol(_)
-                | RestError::Limit(_)
-                | RestError::Status {
-                    status: 502..=504,
-                    ..
-                }
-        )
-    )
-}
-
 /// The sessions with one table of a catalog, for one person.
 #[derive(Clone)]
 struct Platform {
@@ -371,11 +353,11 @@ impl Platform {
                 );
                 match answer {
                     Ok(grant) => Ok((grant, session)),
-                    Err(error) => {
-                        if !may_hold_grant(&error) {
+                    Err(refused) => {
+                        if !refused.may_be_held {
                             session.outcome = None;
                         }
-                        Err(error)
+                        Err(refused.error)
                     }
                 }
             })
@@ -753,13 +735,6 @@ impl CallerCatalog for PostgresDeclared {
             if form.temporary_only {
                 return Ok(None);
             }
-            pin_without_time_travel(id, &read)?;
-            if read.pin().is_some() {
-                return Err(unsupported(format!(
-                    "time travel on the postgres catalog {}",
-                    quoted(&self.name)
-                )));
-            }
             let about = self.about(&[schema, &id.name]);
             let runtime = runtime(inputs.as_ref())?;
             let platform = Platform {
@@ -782,6 +757,14 @@ impl CallerCatalog for PostgresDeclared {
             let Some(table) = table else {
                 return Ok(None);
             };
+            // Only a table that exists is refused: a missing one is looked for further along the path.
+            pin_without_time_travel(id, &read)?;
+            if read.pin().is_some() {
+                return Err(unsupported(format!(
+                    "time travel on the postgres catalog {}",
+                    quoted(&self.name)
+                )));
+            }
             let meta = TableMeta {
                 ident: TableIdent {
                     catalog: id.catalog.clone(),

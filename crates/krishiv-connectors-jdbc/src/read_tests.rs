@@ -28,6 +28,9 @@ impl Memory for Free {
 
 const INT4: u32 = 23;
 const TEXT: u32 = 25;
+const TEXT_ARRAY: u32 = 1009;
+const INTERVAL: u32 = 1186;
+const INTERVAL_ARRAY: u32 = 1187;
 /// What the server says it expects of every statement.
 const PLAN: &[u8] = b"Seq Scan on \"x rows=9 y\"  (cost=0.00..1.05 rows=5 width=4)";
 const CANCEL: u32 = 80_877_102;
@@ -77,7 +80,8 @@ fn copy_data(script: Script, out: &mut Vec<u8>) {
     }
 }
 
-/// One column `n` of `int4` for every statement that returns rows, of `text` for a plan.
+/// One column `n` for every statement that returns rows: of `text` for a plan, of the type a
+/// conversion gives, or else of the type its name in `query` stands for, `int4` by default.
 fn description(query: &str, out: &mut Vec<u8>) {
     frame(out, b't', &0_i16.to_be_bytes());
     if query.contains("TO PROGRAM") {
@@ -88,6 +92,14 @@ fn description(query: &str, out: &mut Vec<u8>) {
     body.extend_from_slice(&[0; 6]);
     let (oid, width) = if query.starts_with("EXPLAIN") {
         (TEXT, -1_i16)
+    } else if query.contains("::text[]") {
+        (TEXT_ARRAY, -1)
+    } else if query.contains("format(") || query.contains("\"words\"") {
+        (TEXT, -1)
+    } else if query.contains("\"spans\"") {
+        (INTERVAL_ARRAY, -1)
+    } else if query.contains("\"span\"") {
+        (INTERVAL, 16)
     } else {
         (INT4, 4)
     };
@@ -332,13 +344,24 @@ async fn expecting(
     options: &Options,
     read: ReadAs,
 ) -> Result<Rows, ReadError> {
+    selecting(target, guard, options, Select::Column("n"), read).await
+}
+
+/// A read of `select` from `t`, which was described as `read` tells.
+async fn selecting(
+    target: &Target,
+    guard: Guard,
+    options: &Options,
+    select: Select<'_>,
+    read: ReadAs,
+) -> Result<Rows, ReadError> {
     let reader = Reader::open_with(target, |_| true, Free, guard).await?;
     let data_type = match read.dimensions {
         0 => read.decoder.arrow_type(false),
         dimensions => crate::array::arrow_type(read.decoder, false, dimensions),
     };
     let schema = Arc::new(Schema::new(vec![Field::new("n", data_type, true)]));
-    let statement = Statement::rows(options, &[Select::Column("n")], &[]);
+    let statement = Statement::rows(options, &[select], &[]);
     reader
         .rows(options, &statement, schema, &[read], 2, 1 << 20)
         .await
@@ -373,6 +396,48 @@ async fn a_column_whose_type_changed_since_it_was_described_is_not_read() {
     assert!(!all(&mut seen).iter().any(copies));
 }
 
+/// A column asked for as text is text in the answer whatever it is now: `'{a,b}'` in a `text`
+/// column that was an `interval[]` would be read as an array.
+#[tokio::test]
+async fn a_column_read_as_text_is_checked_by_its_own_type() {
+    let lent = Guard {
+        read_only: true,
+        ..Guard::default()
+    };
+    let cases = [
+        (Select::ArrayText("spans"), 1, true),
+        (Select::ArrayText("span"), 1, false),
+        (Select::ArrayText("words"), 1, false),
+        (Select::ServerText("span"), 0, true),
+        (Select::ServerText("spans"), 0, false),
+        (Select::ServerText("words"), 0, false),
+        (Select::ServerText("number"), 0, false),
+    ];
+    for guard in [Guard::default(), lent] {
+        for (select, dimensions, same) in cases {
+            let (target, mut seen) = server(Script {
+                rows: 1,
+                ends: true,
+            })
+            .await;
+            let read = ReadAs {
+                decoder: Decoder::ServerText,
+                dimensions,
+            };
+            let started = selecting(&target, guard, &options(&[]), select, read).await;
+            match started {
+                Ok(_) => assert!(same, "{select:?}"),
+                Err(ReadError::ColumnsChanged) => assert!(!same, "{select:?}"),
+                Err(error) => panic!("{select:?}: {error}"),
+            }
+            let copied = all(&mut seen)
+                .iter()
+                .any(|event| matches!(event, Seen::Parsed(text) if text.starts_with("COPY")));
+            assert_eq!(copied, same, "{select:?}");
+        }
+    }
+}
+
 #[test]
 fn only_a_lent_session_refuses_another_precision() {
     let numeric = |precision, scale| Decoder::Numeric { precision, scale };
@@ -380,7 +445,7 @@ fn only_a_lent_session_refuses_another_precision() {
     assert!(!readable(numeric(10, 2), numeric(12, 4), true));
     assert!(readable(numeric(10, 2), numeric(10, 2), true));
     assert!(!readable(numeric(10, 2), Decoder::Float8, false));
-    assert!(readable(Decoder::ServerText, Decoder::Text, true));
+    assert!(!readable(Decoder::ServerText, Decoder::Text, true));
     assert!(!readable(Decoder::Timestamp, Decoder::TimestampTz, false));
 }
 
