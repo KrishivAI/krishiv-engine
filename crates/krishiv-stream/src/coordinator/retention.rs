@@ -257,6 +257,19 @@ impl Retention {
         Self::new(keep, found, Inherited::of(view))
     }
 
+    /// Counts the checkpoints in `slots` as unreadable: the run fell back past them, so no later
+    /// start can use one, also when its manifest is whole and only its state is damaged.
+    #[must_use]
+    pub fn passed_over(mut self, slots: impl IntoIterator<Item = u64>) -> Self {
+        let slots: BTreeSet<u64> = slots.into_iter().collect();
+        for ((_, slot), state) in &mut self.manifests {
+            if slots.contains(slot) {
+                *state = ManifestState::Unreadable;
+            }
+        }
+        self
+    }
+
     /// Pins every manifest retained now, for as long as the background `Full` check of
     /// §5.4 step 3a runs (r28).
     pub fn pin_start(&mut self) {

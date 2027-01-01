@@ -449,7 +449,7 @@ fn any_files(txns: &[PreparedTxn]) -> bool {
 
 /// The restored manifest's cleanup floor, widened by every fall-back after it (S0 §5.4 step 3a
 /// (e)): the generation before the one that fell back, through the highest manifest it saw.
-async fn floor(
+pub(crate) async fn floor(
     log: &CheckpointLog,
     started: &Started,
 ) -> Result<Option<(u32, EpochId)>, KrishivError> {

@@ -303,7 +303,7 @@ fn no_store(store: &str, recorded: Option<&RecordedStore>) -> KrishivError {
 
 /// What a plan says about running epochs again after a fall-back (S0 §5.4 step 3a). The default is
 /// a plan with nothing in the way.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FallBackFacts {
     /// The first expression or operator that may give other rows on a second run.
     pub non_deterministic: Option<String>,
@@ -865,6 +865,28 @@ fn snapshot_of<'m>(
         })
 }
 
+impl FallBackFacts {
+    /// Refuses a fall-back to the checkpoint of `epoch` when the epochs after it might not give the
+    /// same rows again (S0 §5.4 step 3a (ii), (iv) and (v)).
+    pub(crate) fn check(&self, epoch: EpochId, cleaned_past: bool) -> Result<(), KrishivError> {
+        let refuse = |why: String| Err(cannot_fall_back(epoch, &why));
+        if let Some(what) = &self.non_deterministic {
+            return refuse(format!("`{what}` can give other rows when it runs again"));
+        }
+        if cleaned_past && let Some(source) = self.destructive_sources.first() {
+            return refuse(format!(
+                "the source `{source}` may have removed its input after that epoch"
+            ));
+        }
+        if let Some((source, option)) = self.lossy_sources.first() {
+            return refuse(format!(
+                "the source `{source}` skips lost input (option `{option}`)"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The refusal of a fall-back whose replay could give other results than the lost epochs did
 /// (S0 §5.4 step 3a).
 fn cannot_fall_back(epoch: EpochId, why: &str) -> KrishivError {
@@ -904,21 +926,8 @@ impl StartChecks for StateStart {
     }
 
     fn check_fall_back(&self, restored: &Manifest, cleaned_past: bool) -> Result<(), KrishivError> {
-        let facts = &self.plan.fall_back;
+        self.plan.fall_back.check(restored.epoch, cleaned_past)?;
         let refuse = |why: String| Err(cannot_fall_back(restored.epoch, &why));
-        if let Some(what) = &facts.non_deterministic {
-            return refuse(format!("`{what}` can give other rows when it runs again"));
-        }
-        if cleaned_past && let Some(source) = facts.destructive_sources.first() {
-            return refuse(format!(
-                "the source `{source}` may have removed its input after that epoch"
-            ));
-        }
-        if let Some((source, option)) = facts.lossy_sources.first() {
-            return refuse(format!(
-                "the source `{source}` skips lost input (option `{option}`)"
-            ));
-        }
         let ids = self.restored_ids(restored)?;
         if let Some((op, _)) = (self.plan.operators.iter().zip(&ids)).find(|(_, id)| id.is_none()) {
             return refuse(format!(

@@ -596,6 +596,10 @@ impl StreamSource for IcebergStreamSource {
         self.options.skip_overwrite
     }
 
+    fn loss_option(&self) -> &'static str {
+        "streaming-skip-overwrite-snapshots"
+    }
+
     fn splits(&self) -> BoxFuture<'_, krishiv_exec::Result<Vec<SplitId>>> {
         async { Ok(vec![SplitId::new(SPLIT)]) }.boxed()
     }

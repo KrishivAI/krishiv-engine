@@ -138,23 +138,35 @@ fn descriptor() -> OperatorDescriptor {
 }
 
 /// What outlives one run: the state backend and what a start reserves from.
-struct Process {
-    state: QueryState,
-    budget: Arc<InstanceBudget>,
-    pool: Arc<dyn MemoryPool>,
+pub(super) struct Process {
+    pub(super) state: QueryState,
+    pub(super) budget: Arc<InstanceBudget>,
+    pub(super) pool: Arc<dyn MemoryPool>,
+    pub(super) facts: FallBackFacts,
+    /// `krishiv.stream.minEpochsToRetain`; `None` leaves the default.
+    pub(super) retain: Option<u32>,
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(QueryState::memory(), 1)
     }
 
     /// Durable state over an in-memory object store, in a process that may hold `instances`.
     #[cfg(all(feature = "slatedb", feature = "test-store"))]
-    fn durable(instances: usize) -> Self {
+    pub(super) fn durable(instances: usize) -> Self {
+        Self::durable_over(Arc::new(object_store::memory::InMemory::new()), instances)
+    }
+
+    /// The same over `store`.
+    #[cfg(all(feature = "slatedb", feature = "test-store"))]
+    pub(super) fn durable_over(
+        store: Arc<dyn object_store::ObjectStore>,
+        instances: usize,
+    ) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
         let backend = SlateDbBackend::new(
-            StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
+            StateStore::for_tests(store),
             object_store::path::Path::from("q"),
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
@@ -173,6 +185,8 @@ impl Process {
                 limit: Some(1 << 28),
                 ..MemoryConfig::default()
             }),
+            facts: FallBackFacts::default(),
+            retain: None,
         }
     }
 
@@ -184,7 +198,7 @@ impl Process {
             schema_check: true,
             on_definition_change: OnDefinitionChange::Spark,
             partitions: 1,
-            fall_back: FallBackFacts::default(),
+            fall_back: self.facts.clone(),
             sources: Vec::new(),
         };
         StateStart::new(
@@ -196,23 +210,29 @@ impl Process {
         )
     }
 
-    /// One `AvailableNow` run of `query` with the running sum above its projection.
-    async fn run(
+    /// One `AvailableNow` run of `query` with the running sum above its projection. Returns the
+    /// warnings.
+    pub(super) async fn run(
         &self,
         query: &Query,
         calls: &Arc<Calls>,
         tasks: u32,
-    ) -> std::result::Result<(), KrishivError> {
+    ) -> std::result::Result<Vec<String>, KrishivError> {
         let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
         run.parallelism = tasks;
         run.key_group_ranges = tasks;
         run.start.state_backends = self.state.names();
+        if let Some(retain) = self.retain {
+            let key = "krishiv.stream.minEpochsToRetain".to_owned();
+            run.settings.insert(key, retain.to_string());
+        }
         let schema = rows(&[]).schema();
         let out = Arc::clone(&schema);
         run.lowered = run.lowered.then(
             StatefulStage {
                 name: "RunningSum",
                 descriptor: descriptor(),
+                order_dependent: None,
                 build: Arc::new(move |state| {
                     Ok(Arc::new(RunningSum {
                         state,
@@ -222,13 +242,13 @@ impl Process {
             },
             schema,
         );
-        run_query(run, &self.checks(), &Env::default(), |_| {})
-            .await
-            .map(|_| ())
+        let env = Env::default();
+        run_query(run, &self.checks(), &env, |_| {}).await?;
+        Ok(env.warns.into_inner().unwrap())
     }
 }
 
-async fn newest_manifest(query: &Query) -> Manifest {
+pub(super) async fn newest_manifest(query: &Query) -> Manifest {
     let log = CheckpointLog::new(query.root.clone(), WriterId::random());
     let view = log.view().await.unwrap();
     view.entries()

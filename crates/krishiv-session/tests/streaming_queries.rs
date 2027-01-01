@@ -342,6 +342,63 @@ fn a_restart_from_a_checkpoint_location_goes_on_as_the_same_query() {
     .unwrap();
 }
 
+/// Damages the last byte but two of the newest checkpoint manifest of the location `at`.
+fn damage_the_newest_checkpoint(at: &Path) {
+    let entries = std::fs::read_dir(at.join("log")).unwrap();
+    let mut entries: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+    entries.sort_unstable();
+    let checkpoint = entries.iter().rev().find_map(|path| {
+        let bytes = std::fs::read(path).unwrap();
+        let kind = br#""kind":"checkpoint""#;
+        let found = bytes.windows(kind.len()).any(|w| w == kind);
+        found.then_some((path, bytes))
+    });
+    let (path, mut bytes) = checkpoint.unwrap();
+    let byte = bytes.len() - 3;
+    bytes[byte] ^= 1;
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_damaged_checkpoint_stops_the_start_unless_the_session_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("checkpoint");
+    let location = at.to_str().unwrap();
+    block_on(async {
+        let s = Session::new()?;
+        let (first, batches_of_first) = told(&s, location).await?;
+        batches(&batches_of_first, 3);
+        first.stop().await?;
+        let last = batches_of_first.try_iter().last().map_or(2, |b| b.0);
+        damage_the_newest_checkpoint(&at);
+
+        // Spark's behaviour is the default of a query started through its API.
+        let refused = match told(&s, location).await {
+            Err(e) => Some(e),
+            Ok((query, batches)) => {
+                let ended = query.await_termination().await;
+                assert_eq!(batches.try_iter().count(), 0);
+                ended.err()
+            }
+        };
+        let refused = refused.unwrap();
+        // The class is Spark's; the cause names the file.
+        let cause = std::error::Error::source(&refused).unwrap().to_string();
+        assert!(cause.contains("log/"), "{refused}: {cause}");
+
+        s.conf()
+            .set("krishiv.stream.recovery.onCorruptCheckpoint", "previous")?;
+        let (second, batches_of_second) = told(&s, location).await?;
+        assert_eq!(second.id(), first.id());
+        // At least the batch of the damaged checkpoint comes again, then new ones without a gap.
+        let ids = batches(&batches_of_second, 4);
+        assert!(ids[0] <= last, "{last} then {ids:?}");
+        assert!(ids.windows(2).all(|w| w[1] == w[0] + 1), "{ids:?}");
+        second.stop().await
+    })
+    .unwrap();
+}
+
 /// A batch as [`valued`] tells it: its id, its column names and its sorted `value`s.
 type Valued = (u64, Vec<String>, Vec<i64>);
 

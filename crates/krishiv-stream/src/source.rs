@@ -36,6 +36,11 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The option that makes [`may_lose`](Self::may_lose) true, for messages.
+    fn loss_option(&self) -> &'static str {
+        crate::data_loss::FAIL_ON_DATA_LOSS
+    }
+
     /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
     /// at the start of such a run its messages are still at the broker, so the query would succeed
     /// and read nothing (design 0.4-queues §3). The query's start then fails with

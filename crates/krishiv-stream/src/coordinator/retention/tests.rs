@@ -102,6 +102,14 @@ fn an_unreadable_manifest_takes_no_slot_and_leaves_with_its_neighbours() {
 }
 
 /// A start fell back past the damaged checkpoint 3 and made it again: both entries leave.
+/// The newest manifest reads, but its state is damaged, so the run started from the one before it.
+#[test]
+fn a_checkpoint_passed_over_for_its_state_takes_no_slot() {
+    let slot = at(5).slot;
+    let r = Retention::new(2, usable(&[3, 4, 5]), Inherited::FRESH).passed_over([slot]);
+    assert_eq!(retained(&r), [3, 4]);
+}
+
 #[test]
 fn an_epoch_made_again_after_a_fall_back_counts_once_and_both_entries_leave() {
     let again = Checkpoint {

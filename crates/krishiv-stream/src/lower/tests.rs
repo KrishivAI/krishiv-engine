@@ -6,7 +6,7 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
-use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
+use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
     AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamDedupKey, StreamDedupKind,
     StreamDedupPlan, StreamDedupTime, StreamSourcePlan, StreamWatermarkPlan,
@@ -483,4 +483,74 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     assert_ne!(stages[0].lineage, stages[1].lineage);
     let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
     assert_eq!(states.iter().sum::<usize>(), 3);
+}
+
+/// An aggregate over the longs of `leaf`.
+fn aggregated(aggregates: Vec<AggregateExpr>) -> PhysNode {
+    PhysNode::StreamIncAggregate(StreamAggregatePlan {
+        input: Box::new(leaf()),
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        aggregate: AggregatePlan {
+            group_by: vec![0],
+            distinct: vec![false; aggregates.len()],
+            aggregates,
+            output: AggregateOutput::Final,
+            unsorted_map_keys_from: None,
+            unique_keys: false,
+            sorted_key: None,
+        },
+    })
+}
+
+/// What a fall-back is told about a query: an aggregate that keeps the row it saw first, a
+/// deduplication whose rows can differ below their key, and nothing for the others.
+#[test]
+fn what_depends_on_the_order_of_the_rows_is_named_for_a_fall_back() {
+    let facts = |root: PhysNode| {
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: abc(),
+                columns: vec![0],
+            })
+        })
+        .unwrap()
+        .fall_back_facts("memory")
+    };
+    assert_eq!(facts(leaf()), FallBackFacts::default());
+    let count = AggregateExpr::count_star("c");
+    let counted = facts(aggregated(vec![count.clone()]));
+    assert_eq!(counted, FallBackFacts::default());
+    let function = AggregateFunction::First {
+        ignore_nulls: false,
+    };
+    let first = AggregateExpr::new(function, 0, ArrowType::Int64, "first(v)");
+    let named = facts(aggregated(vec![count, first])).non_deterministic;
+    assert_eq!(named.as_deref(), Some("first(v)"));
+
+    let dedup = |data_type: DataType| {
+        PhysNode::StreamDedup(StreamDedupPlan {
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            input: Box::new(leaf()),
+            keys: vec![StreamDedupKey {
+                column: 0,
+                field: None,
+                data_type,
+            }],
+            time: None,
+            kind: StreamDedupKind::Keys,
+        })
+    };
+    assert_eq!(facts(dedup(DataType::Long)), FallBackFacts::default());
+}
+
+/// Equal keys of these types are the same bytes, so it does not matter which row passes.
+#[test]
+fn equal_floats_and_nested_values_are_not_always_identical() {
+    for same in [DataType::Long, DataType::String, DataType::Timestamp] {
+        assert!(equal_is_identical(&same), "{same:?}");
+    }
+    for unknown in [DataType::Float, DataType::Double] {
+        assert!(!equal_is_identical(&unknown), "{unknown:?}");
+    }
 }

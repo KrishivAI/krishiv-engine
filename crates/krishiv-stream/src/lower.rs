@@ -15,6 +15,7 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
+use krishiv_exec::aggregate::observes_order;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
     StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
@@ -41,7 +42,7 @@ use crate::late::EventTimeColumn;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
-use crate::recovery::StateAssignment;
+use crate::recovery::{FallBackFacts, StateAssignment};
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
@@ -81,6 +82,9 @@ pub struct StatefulStage {
     pub name: &'static str,
     /// Its kind and state schemas, which a restart checks against the checkpoint's.
     pub descriptor: OperatorDescriptor,
+    /// What in it can give other rows, or keep other state, when the same rows come in another
+    /// order; `None` when nothing does.
+    pub order_dependent: Option<String>,
     /// Makes the operator, once per run.
     pub build: StageFactory,
 }
@@ -323,6 +327,9 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
+    let order_dependent = (aggregate.aggregates.iter())
+        .find(|a| observes_order(a))
+        .map(|a| a.name.clone());
     let state_name = StreamAggregate::state_name(&key_types)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
@@ -330,6 +337,7 @@ fn aggregate_stage(
             .with_state_name(state_name)
             .with_lineage(hashes.lineage)
             .with_detail(hashes.detail),
+        order_dependent,
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -402,10 +410,23 @@ fn dedup_stage(
         .with_lineage(hashes.lineage)
         .with_detail(hashes.detail);
     descriptor.states.extend(index);
+    // The first row of a key passes and the others do not, which only shows when they differ.
+    let whole_row = (0..schema.fields().len()).all(|at| {
+        (node.keys.iter())
+            .any(|k| k.column == at && k.field.is_none() && equal_is_identical(&k.data_type))
+    });
+    let order_dependent = (!whole_row).then(|| {
+        match node.kind {
+            StreamDedupKind::Keys => "dropDuplicates",
+            StreamDedupKind::WithinWatermark { .. } => "dropDuplicatesWithinWatermark",
+        }
+        .to_owned()
+    });
     let node = node.clone();
     let stage = StatefulStage {
         name: "StreamDedup",
         descriptor,
+        order_dependent,
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
             let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
@@ -414,6 +435,25 @@ fn dedup_stage(
         }),
     };
     Ok((stage, definition))
+}
+
+/// Whether two equal values of the type are the same bytes. Not so for the two zeros and the NaNs of
+/// a float, nor for strings under a collation; a type not listed here counts as unknown.
+fn equal_is_identical(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Boolean
+            | DataType::Byte
+            | DataType::Short
+            | DataType::Integer
+            | DataType::Long
+            | DataType::Decimal(_)
+            | DataType::Date
+            | DataType::Timestamp
+            | DataType::TimestampNtz
+            | DataType::String
+            | DataType::Binary
+    )
 }
 
 fn unsupported(feature: String) -> KrishivError {
@@ -504,6 +544,27 @@ impl LoweredQuery {
                 StagePlan::Stateful(stage) => Some(stage.descriptor.clone()),
             })
             .collect()
+    }
+
+    /// What a start needs to know of the query before it falls back to an older checkpoint and runs
+    /// epochs again. `source` is what messages call the source. The filters, projections and
+    /// generators are deterministic: [`lower`] refuses others.
+    #[must_use]
+    pub fn fall_back_facts(&self, source: &str) -> FallBackFacts {
+        let order_dependent = (self.stages.iter()).find_map(|stage| match stage {
+            StagePlan::Stateless(_) => None,
+            StagePlan::Stateful(stage) => stage.order_dependent.clone(),
+        });
+        let read = &self.source;
+        let named = |yes: bool| yes.then(|| source.to_owned());
+        FallBackFacts {
+            non_deterministic: named(!read.replayable()).or(order_dependent),
+            destructive_sources: named(read.committed_is_destructive()).into_iter().collect(),
+            lossy_sources: named(read.may_lose())
+                .map(|name| (name, read.loss_option().to_owned()))
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// The query's tasks: partitions `0..count` of fragment 0, whose stateful stages go on from what
