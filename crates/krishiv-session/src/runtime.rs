@@ -33,6 +33,17 @@ use crate::history::QueryHistory;
 use crate::result_cache::ResultCache;
 use crate::store::{InMemoryCatalogStore, Warehouse};
 
+/// The answer of [`EngineRuntime::running_by_tag`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunningStatements {
+    /// No matched statement has work left, blocking work included.
+    pub ended: bool,
+    /// The ids of the matched statements that have not ended, sorted. A
+    /// statement that has no id yet is not listed, and still clears `ended`.
+    pub query_ids: Vec<QueryId>,
+}
+
 /// The process-wide part of the engine, shared by the sessions built on it
 /// (always behind an `Arc`). It ends when the last session, the last result
 /// stream and the last `Arc<EngineRuntime>` are dropped.
@@ -48,6 +59,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// The run lock of each pipeline.
+    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -112,8 +125,12 @@ pub struct EngineRuntime {
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The streaming queries (`system.streams`).
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The push ingest calls (`system.ingest_streams`).
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// The push ingest streams by table, which share commits.
+    pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -127,14 +144,18 @@ pub struct EngineRuntime {
     egress: Arc<krishiv_io::egress::EgressPolicy>,
     /// The declared catalogs (design P3-T067 §2.3), shared by every session.
     pub(crate) catalogs: Arc<crate::catalog_registry::CatalogRegistry>,
+    /// The connectors' streaming sources, by `readStream` format.
+    #[cfg(feature = "streaming")]
+    pub(crate) stream_sources: crate::stream_sources::StreamSources,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
-    /// Lance's file metadata, kept across queries.
-    pub(crate) lance: Arc<crate::lance::LanceCache>,
+    /// The materialized views ([`crate::mv`]).
+    #[cfg(feature = "delta")]
+    pub(crate) mvs: crate::mv::Mvs,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -221,6 +242,10 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(feature = "streaming")]
+    stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
+    #[cfg(feature = "delta")]
+    mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
     table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
 }
 
@@ -277,29 +302,33 @@ impl EngineRuntimeBuilder {
         self
     }
 
-    /// Registers a table format that reads and writes `format(<name>)` for every session of
-    /// the runtime ([`crate::table_format`]). A later format of the same name replaces the
-    /// earlier one.
-    pub fn table_format(mut self, format: Arc<dyn crate::table_format::TableFormat>) -> Self {
-        self.table_formats.push(format);
-        self
-    }
-
     /// The runtime.
     ///
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start; every startup refusal of a catalog declaration
-    /// ([`Self::catalogs`]).
+    /// ([`Self::catalogs`]); `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(
-            self.pairs,
-            self.executor,
-            false,
-            self.catalogs,
-            self.sinks,
-            self.table_formats,
-        )
+        EngineRuntime::new(self, false)
+    }
+
+    /// Registers a connector's streaming source ([`crate::stream_sources`]): `readStream.format`
+    /// finds it under its name in every session of the runtime.
+    #[cfg(feature = "streaming")]
+    pub fn stream_source(
+        mut self,
+        factory: Arc<dyn crate::stream_sources::StreamSourceFactory>,
+    ) -> Self {
+        self.stream_sources.push(factory);
+        self
+    }
+
+    /// Where materialized view definitions and refresh history are kept; without one they stay
+    /// in memory and end with the process.
+    #[cfg(feature = "delta")]
+    pub fn mv_store(mut self, store: Arc<dyn crate::mv::store::MvStore>) -> Self {
+        self.mv_store = Some(store);
+        self
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -307,6 +336,14 @@ impl EngineRuntimeBuilder {
     /// (and counts) rather than slow a query.
     pub fn event_sink(mut self, sink: Arc<dyn crate::events::EventSink>) -> Self {
         self.sinks.push(sink);
+        self
+    }
+
+    /// Registers a table format that reads and writes `format(<name>)` for every session of
+    /// the runtime ([`crate::table_format`]). A later format of the same name replaces the
+    /// earlier one.
+    pub fn table_format(mut self, format: Arc<dyn crate::table_format::TableFormat>) -> Self {
+        self.table_formats.push(format);
         self
     }
 }
@@ -353,6 +390,25 @@ impl EngineRuntime {
         }
     }
 
+    /// The store registry of one query over `config`. The only place that lets a registry open
+    /// `hdfs://`: an embedded runtime, whose one caller is the process owner. A server
+    /// ([`DeclMode::Server`](crate::catalog_decl::DeclMode)) refuses it whatever its egress
+    /// settings say (ADR 0080).
+    pub(crate) fn query_stores(&self, config: Arc<Config>) -> krishiv_io::StoreRegistry {
+        let registry = krishiv_io::query_registry(config, &self.io);
+        #[cfg(feature = "hdfs")]
+        if self.opens_hdfs() {
+            return registry.with_local_hdfs();
+        }
+        registry
+    }
+
+    /// Whether this runtime's registries may open `hdfs://` (see [`Self::query_stores`]).
+    #[cfg(feature = "hdfs")]
+    pub(crate) fn opens_hdfs(&self) -> bool {
+        self.catalogs.mode() == crate::catalog_decl::DeclMode::Embedded
+    }
+
     /// The egress policy fixed at startup (design P3-T067 §5): catalog clients scope it to
     /// their own declared hosts.
     #[must_use]
@@ -367,6 +423,10 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(feature = "streaming")]
+            stream_sources: Vec::new(),
+            #[cfg(feature = "delta")]
+            mv_store: None,
             table_formats: Vec::new(),
         }
     }
@@ -375,6 +435,13 @@ impl EngineRuntime {
     #[must_use]
     pub fn compute_id(&self) -> &str {
         self.history.events().compute_id()
+    }
+
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
     }
 
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
@@ -418,17 +485,25 @@ impl EngineRuntime {
         executor: Option<Arc<dyn Executor>>,
         table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new(), table_formats)
+        let mut builder = Self::builder();
+        builder.table_formats = table_formats;
+        builder.pairs = pairs;
+        builder.executor = executor;
+        Self::new(builder, true)
     }
 
-    fn new(
-        pairs: Vec<(String, String)>,
-        executor: Option<Arc<dyn Executor>>,
-        private: bool,
-        catalogs: Option<crate::catalog_registry::CatalogSetup>,
-        sinks: Vec<Arc<dyn crate::events::EventSink>>,
-        table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
-    ) -> Result<Arc<Self>, KrishivError> {
+    fn new(builder: EngineRuntimeBuilder, private: bool) -> Result<Arc<Self>, KrishivError> {
+        let EngineRuntimeBuilder {
+            pairs,
+            executor,
+            catalogs,
+            sinks,
+            #[cfg(feature = "streaming")]
+            stream_sources,
+            #[cfg(feature = "delta")]
+            mv_store,
+            table_formats,
+        } = builder;
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
         krishiv_exec::maybe_init_tokio_console();
@@ -457,6 +532,16 @@ impl EngineRuntime {
         // `krishiv.io.egress.privateAddresses = deny` (the server's default).
         let egress = crate::egress::egress_policy(&config, |k| std::env::var(k).ok())?;
         let io = Self::io_scheduler(&config, &executor, &egress)?;
+        #[cfg(feature = "streaming")]
+        let stream_sources = {
+            let mode = catalogs.as_ref().map_or(
+                crate::catalog_decl::DeclMode::Embedded,
+                crate::catalog_registry::CatalogSetup::mode,
+            );
+            let mut deps = crate::stream_sources::StreamSourceDeps::new(mode, Arc::clone(&egress));
+            deps.proxy = crate::egress::egress_proxy(&config);
+            crate::stream_sources::StreamSources::build(stream_sources, deps)?
+        };
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
@@ -524,7 +609,7 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks)?);
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let interval = config
             .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
             .and_then(krishiv_common::config::ConfigValue::as_duration)
@@ -540,7 +625,8 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
-        let lance = Arc::new(crate::lance::LanceCache::from_config(&config));
+        // A root that is no storage location fails the start, not every deploy after it.
+        crate::pipelines::managed_root(&config)?;
         let resource_groups = match config
             .get(&krishiv_common::config::WORKLOAD_RESOURCE_GROUPS_FILE)
             .and_then(krishiv_common::config::ConfigValue::as_str)
@@ -558,14 +644,13 @@ impl EngineRuntime {
         let admission = resource_groups
             .clone()
             .map(|g| g as Arc<dyn crate::admission::AdmissionController>);
-        let formats = Arc::new(FormatRegistry::with_defaults());
-        let table_formats =
-            crate::table_format::TableFormats::new(table_formats, &formats.names())?;
         let history = Arc::new(QueryHistory::new(capacity).with_events(events));
         let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let work = Arc::new(crate::work_clock::WorkClock::default());
+        let formats = Arc::new(crate::vortex::formats()?);
+        let table_formats =
+            crate::table_format::TableFormats::new(table_formats, &formats.names())?;
         let runtime = Self {
-            table_formats,
             pairs,
             config: Arc::new(config),
             runner: QueryRunner::new(Arc::clone(&executor)),
@@ -574,6 +659,8 @@ impl EngineRuntime {
             metrics,
             spill: Arc::new(Mutex::new(None)),
             formats,
+            table_formats,
+            pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
@@ -594,16 +681,21 @@ impl EngineRuntime {
             streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
                 &work,
             ))),
+            ingest_streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            pushes: Arc::default(),
             io,
             egress,
             catalogs,
+            #[cfg(feature = "streaming")]
+            stream_sources,
             private,
             delta,
-            lance,
+            #[cfg(feature = "delta")]
+            mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
@@ -697,9 +789,10 @@ impl EngineRuntime {
         self.session_seq.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A worker-local index outside the registry (tests that run a task
-    /// directly, with no `system.queries` row).
-    #[cfg(test)]
+    /// A worker-local index outside the registry: a streaming query, which
+    /// `system.streams` lists, and tests that run a task directly. Neither
+    /// has a `system.queries` row.
+    #[cfg(any(test, feature = "streaming"))]
     pub(crate) fn next_index(&self) -> u64 {
         self.query_index.fetch_add(1, Ordering::Relaxed)
     }
@@ -722,11 +815,12 @@ impl EngineRuntime {
     ) -> u64 {
         let index = self.query_index.fetch_add(1, Ordering::Relaxed);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        // Entries of ended queries go as new ones arrive.
+        // Entries of ended queries go as new ones arrive: not before the blocking
+        // work they counted returns, which [`Self::running_by_tag`] reports.
         live.queries.retain(|_, l| {
             l.query
                 .as_ref()
-                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_finished()))
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
         });
         live.queries.insert(
             index,
@@ -869,6 +963,53 @@ impl EngineRuntime {
         self.finish_cancel(reason, ids, actions).0
     }
 
+    /// Whether the statements `selector` matches have ended, the blocking
+    /// work they counted included, and the ids of those that have not.
+    /// Statements are matched as [`Self::cancel_by_tag`] matches them:
+    /// `caller`'s own, or every principal's with `all_principals`.
+    ///
+    /// The answer is a snapshot: a statement that arrives later is not in it.
+    /// In any doubt it says "not ended".
+    #[must_use]
+    pub fn running_by_tag(
+        &self,
+        selector: &str,
+        caller: &crate::Principal,
+        all_principals: bool,
+    ) -> RunningStatements {
+        let owner = crate::sessions::owner_key(caller);
+        let matches = |t: &crate::action::Tagging| {
+            (all_principals || *t.owner == *owner)
+                && t.tags
+                    .iter()
+                    .any(|(k, v)| crate::resource_groups::tag_matches(selector, k, v))
+        };
+        // The actions first, then the queries: a query is reserved before its
+        // action ends, so a statement moving between them is seen in one.
+        let actions = self.actions.unfinished(|_, t| matches(t));
+        let mut ended = actions.is_empty();
+        let mut query_ids: Vec<QueryId> = actions
+            .into_iter()
+            .flatten()
+            .map(|id| QueryId::minted(id.to_string()))
+            .collect();
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        for l in live.queries.values().filter(|l| matches(&l.tagging)) {
+            // No handle yet: reserved, about to run.
+            if l.query
+                .as_ref()
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
+            {
+                ended = false;
+                query_ids.push(QueryId::minted(l.id.to_string()));
+            }
+        }
+        drop(live);
+        query_ids.sort();
+        query_ids.dedup();
+        RunningStatements { ended, query_ids }
+    }
+
     /// Cancels the queries and statements, of any session of the runtime, that carry a tag
     /// matching `selector`: a bare `k` matches a pair with key `k`, `k=v` the exact pair, and a
     /// Connect request tag (an opaque string, stored as the key of a pair) matches as written
@@ -995,6 +1136,7 @@ impl EngineRuntime {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
             streams: Arc::clone(&self.streams),
+            ingest_streams: Arc::clone(&self.ingest_streams),
         })
     }
 
@@ -1013,6 +1155,8 @@ impl EngineRuntime {
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        #[cfg(feature = "streaming")]
+        state.streams.request_close();
         let n = self.cancel_session(number, reason);
         self.sessions.retire(number, || {
             crate::sessions::SessionRow::of(&state, Some(end), 0)
@@ -1108,11 +1252,12 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        catalogs: &crate::catalog_registry::CatalogRegistry,
     ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
@@ -1151,7 +1296,10 @@ impl EngineRuntime {
             )));
         }
         Self::register_http_sender(config, &bus)?;
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
         Ok(bus)
@@ -1262,6 +1410,9 @@ impl EngineRuntime {
                 Some(slot.as_ref().map_or(0, SpillManager::used_bytes))
             })?;
         }
+        metrics.add_gauge("krishiv.iceberg.signer.calls", Vec::new(), || {
+            Some(krishiv_io::signer_calls::total())
+        })?;
         #[cfg(feature = "delta")]
         {
             use krishiv_connectors_delta::engine::pool::LogPool;

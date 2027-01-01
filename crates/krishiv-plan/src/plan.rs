@@ -13,13 +13,18 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod keep;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+mod pin;
+pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
+
+use keep::KeepAlive;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    without_generated_marker,
+    ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    VersionClause, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
@@ -88,6 +93,8 @@ pub struct LogicalPlan {
     pub node: PlanNode,
     /// Where it came from.
     pub origin: Origin,
+    /// See [`LogicalPlan::keeping`].
+    keep: KeepAlive,
 }
 
 /// What joins the parts of a qualified table-function name in
@@ -653,6 +660,8 @@ pub enum PlanNode {
         /// analyzer-assigned id.
         output: BoundColumn,
     },
+    /// A streaming read (`readStream`).
+    StreamScan(StreamScan),
     /// A recursive common table expression (Spark's `UnionLoop`): `anchor`
     /// runs once; `recursive` then runs again and again, reading in its
     /// [`PlanNode::UnionLoopRef`] (the same `id`) the rows the previous round
@@ -1031,6 +1040,7 @@ impl LogicalPlan {
         Self {
             node,
             origin: Origin::UNKNOWN,
+            keep: KeepAlive(None),
         }
     }
 
@@ -1194,6 +1204,7 @@ impl LogicalPlan {
             PlanNode::Read(_)
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::InlineTable { .. }
             | PlanNode::TableFunction { .. }
@@ -1266,6 +1277,7 @@ impl LogicalPlan {
             PlanNode::Read(_)
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::InlineTable { .. }
             | PlanNode::TableFunction { .. }
@@ -1338,7 +1350,7 @@ impl LogicalPlan {
     pub fn for_each_expr<'a>(&'a self, f: &mut impl FnMut(&'a Arc<Expr>)) {
         match &self.node {
             PlanNode::Read(_)
-            | PlanNode::Scan(_)
+            | PlanNode::Scan(_) | PlanNode::StreamScan(_)
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::WithCte { .. }
             | PlanNode::CteRef(_)
@@ -1466,7 +1478,7 @@ impl LogicalPlan {
     fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Arc<Expr>)) {
         match &mut self.node {
             PlanNode::Read(_)
-            | PlanNode::Scan(_)
+            | PlanNode::Scan(_) | PlanNode::StreamScan(_)
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::WithCte { .. }
             | PlanNode::CteRef(_)
@@ -1627,7 +1639,17 @@ impl LogicalPlan {
                 | PlanNode::Repartition { input, .. }
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
+                | PlanNode::Distinct { input }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
+                PlanNode::SetOp {
+                    left, right, op, ..
+                } => {
+                    let mut out = left.resolved_output()?;
+                    for (c, d) in out.iter_mut().zip(right.resolved_output()?) {
+                        c.nullable &= *op == SetOperation::Except || d.nullable;
+                    }
+                    return Some(out);
+                }
                 PlanNode::Union { inputs, .. } => {
                     let mut out = inputs.first()?.resolved_output()?;
                     for i in &inputs[1..] {
@@ -1673,7 +1695,9 @@ impl LogicalPlan {
                     return Some(out);
                 }
                 PlanNode::Range { output, .. } => return Some(vec![output.clone()]),
-                PlanNode::UnionLoop { output, .. }
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. })
+                | PlanNode::UnionLoop { output, .. }
                 | PlanNode::UnionLoopRef { output, .. }
                 | PlanNode::MetricViewRead { output, .. }
                 | PlanNode::MapPartitions { output, .. }
@@ -1695,7 +1719,6 @@ impl LogicalPlan {
                     out.extend(output.iter().cloned());
                     return Some(out);
                 }
-                PlanNode::Scan(s) => return Some(s.output.clone()),
                 PlanNode::CteRef(r) => return Some(r.output.clone()),
                 PlanNode::Shift { input, offset } => {
                     let out = input.resolved_output()?;
@@ -1788,13 +1811,11 @@ impl LogicalPlan {
                 | PlanNode::Hint { .. }
                 | PlanNode::ColumnNames { .. }
                 | PlanNode::PipeOperator { .. }
-                | PlanNode::SetOp { .. }
                 | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }
                 | PlanNode::InlineTable { .. }
-                | PlanNode::TableFunction { .. }
-                | PlanNode::Distinct { .. } => {
+                | PlanNode::TableFunction { .. } => {
                     return None;
                 }
             }

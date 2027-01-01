@@ -118,7 +118,7 @@ async fn write_as(
         input: Arc::new(Leaf(Arc::new(source))),
         sink,
     };
-    let runner = QueryRunner::new(TokioExecutor::deterministic(2).unwrap());
+    let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
     let mut stream = runner.execute(Arc::new(node), Arc::clone(&query)).await?;
     let mut failed = None;
     while let Some(next) = futures::StreamExt::next(&mut stream).await {
@@ -253,8 +253,28 @@ async fn an_append_adds_its_rows_in_one_snapshot() {
     ];
     store(&folder, WriteMode::Append, batches).await.unwrap();
     let after = latest(&folder).await;
-    assert_eq!(after.snapshot_id(), Some(before + 1));
+    // The library compacts the small files in a snapshot of its own after the commit.
+    assert_eq!(after.snapshot_id(), Some(before + 2));
+    let kind = |id: i64| {
+        let file = folder.join(format!("snapshot/snapshot-{id}"));
+        let text = std::fs::read_to_string(file).unwrap();
+        ["APPEND", "COMPACT"]
+            .into_iter()
+            .find(|kind| text.contains(&format!("\"{kind}\"")))
+    };
+    assert_eq!(
+        (kind(before + 1), kind(before + 2)),
+        (Some("APPEND"), Some("COMPACT"))
+    );
     let added = f64::from((10_000..10_030).sum::<i32>());
+    let appended = (before + 1).to_string();
+    let appended = open_folder(&folder, &[("scan.snapshot-id", &appended)])
+        .await
+        .unwrap();
+    assert_eq!(
+        sums(&appended, &["id"]).await,
+        (1530, vec![1_124_250.0 + added])
+    );
     assert_eq!(
         sums(&after, &["id", "amt"]).await,
         (1530, vec![1_124_250.0 + added, 1_686_375.0 + 30.0])
@@ -274,20 +294,20 @@ async fn a_row_with_a_known_key_replaces_the_old_one() {
     let (_dir, folder) = copy("pk");
     let mut want = pk_pairs(&latest(&folder).await).await;
     for (k, n) in &mut want {
-        if (0..50).contains(k) {
+        if (100..150).contains(k) {
             *n = -7;
         }
     }
     want.extend((90_000..90_010).map(|k| (k, -7)));
     want.sort_unstable();
-    let batches = vec![pk_rows(0..50, -7), pk_rows(90_000..90_010, -7)];
+    let batches = vec![pk_rows(100..150, -7), pk_rows(90_000..90_010, -7)];
     store(&folder, WriteMode::Append, batches).await.unwrap();
     assert_eq!(pk_pairs(&latest(&folder).await).await, want);
     // A later write wins over the one before it.
-    let again = vec![pk_rows(0..50, -8)];
+    let again = vec![pk_rows(100..150, -8)];
     store(&folder, WriteMode::Append, again).await.unwrap();
     for (k, n) in &mut want {
-        if (0..50).contains(k) {
+        if (100..150).contains(k) {
             *n = -8;
         }
     }

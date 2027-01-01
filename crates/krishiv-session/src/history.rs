@@ -160,6 +160,15 @@ impl QueryOptions {
         self
     }
 
+    /// The same options without the operation id, for the queries a request runs beside its own
+    /// statement (a pivot's values query, the first of two compared plans): the id names one
+    /// statement only.
+    #[doc(hidden)]
+    pub fn without_operation_id(mut self) -> Self {
+        self.operation_id = None;
+        self
+    }
+
     /// Limits each query the statement runs to `limit` from the start of
     /// its execution (a SQL script is one query: the limit counts from its start) (`KRISHIV_QUERY_TIMEOUT` past it). With
     /// `krishiv.query.maxExecutionTime` also set, the shorter applies: a
@@ -571,6 +580,12 @@ impl QueryHistory {
                 })
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
+            if done.state == "finished" {
+                if let Some(written) = &done.wrote {
+                    row.used.wrote(written);
+                }
+                row.used.files_pending();
+            }
             row.live = None;
             if let Some(t) = &done.totals {
                 row.workload_class = Some(t.workload_class);
@@ -994,6 +1009,32 @@ mod tests {
             finished + row("big", 30 << 20).heap_bytes() <= MAX_BYTES + (1 << 20),
             "{finished}"
         );
+    }
+
+    #[test]
+    fn a_rows_reads_and_writes_count_against_the_byte_bound() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("1");
+        let without = row.heap_bytes();
+        let used = crate::events::SecurableRef {
+            kind: "table".to_owned(),
+            name: "n".repeat(100),
+            privilege: "SELECT".to_owned(),
+            columns: vec!["c".repeat(200)],
+            catalog: None,
+            schema: None,
+            table: None,
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            outcome: None,
+            location: Some("l".repeat(300)),
+        };
+        row.used.reads = vec![used.clone()].into();
+        row.used.writes = vec![used].into();
+        let strings = "table".len() + 100 + "SELECT".len() + 200 + 300;
+        assert!(row.heap_bytes() >= without + 2 * strings);
     }
 
     /// Rows added past the capacity while everything ran are trimmed as

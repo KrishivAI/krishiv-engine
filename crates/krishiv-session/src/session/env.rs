@@ -81,7 +81,15 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
 /// ([`ParserOptions::for_release`]).
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    ParserOptions::from_conf(|k| values.get(k).map(String::as_str)).for_release(profile.code())
+    ParserOptions {
+        delta_grammar: krishiv_sql::delta_grammar_on(
+            cfg!(feature = "delta"),
+            conf::get(config, "spark.sql.extensions").as_deref(),
+        ),
+        stream_relations: profile >= SparkProfile::V4_1,
+        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+            .for_release(profile.code())
+    }
 }
 
 /// The values of `keys` that are set or have a default.
@@ -95,8 +103,12 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 #[derive(Clone)]
 pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
+    /// What an estimate asked its memory totals for (MEM-EST, design 4.3); `None`: this session.
+    pub(crate) memory_target: Option<krishiv_exec::planner::MemoryTarget>,
     /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
     pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
+    /// Where a write into a table keeps the records `onBadRecord=dead_letter` skips: see [`crate::dead_letters`].
+    pub(crate) bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
     /// The query's I/O context: every read, scan and write of the query goes
     /// through it, so its counters are the query's own.
     pub(crate) io: krishiv_io::IoContext,
@@ -133,6 +145,9 @@ pub(crate) struct QueryEnv {
     /// when a step after its run fails. Statement-local, so another statement of the same
     /// session cannot set or clear it.
     pub(crate) row: Arc<std::sync::Mutex<Option<String>>>,
+    /// What the statement's checks asked (its reads and write targets), shared with its frame's later
+    /// analyses: the `finished` event's `reads` and `writes` (SN3).
+    pub(crate) used: Arc<crate::events::StatementUses>,
     /// The spans of the names substituted for `IDENTIFIER(..)` clauses (`lower_identified`).
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).
@@ -172,6 +187,8 @@ pub(crate) struct QueryEnv {
     /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
     /// find query): its rows never reach a caller, so no result cap applies to it.
     pub(crate) internal: bool,
+    /// The plan only reads the rows a command already made: it has no plan shape.
+    pub(crate) command_rows: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -188,6 +205,8 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
+    shape: std::sync::Mutex<Option<u128>>,
     /// The same counts per storage location.
     locations_counted: std::sync::Mutex<Vec<krishiv_io::LocationBytes>>,
 }
@@ -204,6 +223,22 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// Keeps the shape of a plan made to run, for its finished event.
+    pub(crate) fn set_shape(&self, shape: u128) {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
+    }
+
+    /// The shape of the last plan made to run; a later action on the same frame reads it again.
+    pub(crate) fn shape(&self) -> Option<u128> {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The bytes of the env's I/O context no run has counted yet start after this value.
@@ -254,13 +289,21 @@ impl PlanningClock {
 
 /// Whether a [`QueryEnv`] is a trial analysis; its flag is private to this module, so it is set only
 /// through [`QueryEnv::set_quiet_denials`], with the policy to match.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct QuietDenials(bool);
+#[derive(Clone, Default)]
+pub(crate) struct QuietDenials {
+    on: bool,
+    /// Where the trial leaves the whole error of a refused definer view.
+    whole: Option<WholeRefusal>,
+}
+
+/// The first definer view's failure of a trial analysis, before its redaction: what the audit record
+/// of the refusal holds when the trial's caller writes one. Never shown to the reader.
+pub(crate) type WholeRefusal = Arc<std::sync::Mutex<Option<KrishivError>>>;
 
 impl QueryEnv {
     /// Whether this is a trial analysis ([`Self::set_quiet_denials`]).
     pub(crate) fn quiet_denials(&self) -> bool {
-        self.quiet.0
+        self.quiet.on
     }
 
     /// Whether this analysis is an ordinary one that asks `policy` itself (the session's): what a kept
@@ -269,7 +312,7 @@ impl QueryEnv {
         &self,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) -> bool {
-        !self.quiet.0 && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
+        !self.quiet.on && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
     }
 
     /// Makes this analysis a trial (`quiet`, P3 PR-14d) or an ordinary one: [`Self::quiet_denials`],
@@ -282,7 +325,10 @@ impl QueryEnv {
         quiet: bool,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) {
-        self.quiet = QuietDenials(quiet);
+        self.quiet = QuietDenials {
+            on: quiet,
+            whole: None,
+        };
         self.analysis.policy = if quiet {
             Arc::new(crate::access::QuietPolicy::new(Arc::clone(policy)))
         } else {
@@ -292,6 +338,21 @@ impl QueryEnv {
         self.analysis.table_functions =
             super::builtins_only::table_functions(self.refused.as_ref(), Arc::clone(&udtfs) as _);
         self.udtfs = udtfs;
+    }
+
+    /// Has this trial leave the whole error of a definer view's failure in `slot`.
+    pub(crate) fn leave_refusal_in(&mut self, slot: &WholeRefusal) {
+        self.quiet.whole = Some(Arc::clone(slot));
+    }
+
+    /// Keeps `e`, a definer view's failure not yet redacted, for the caller of this trial. Only the
+    /// first is kept: a view around this one fails with an error that is already redacted.
+    pub(crate) fn keep_whole_refusal(&self, e: &KrishivError) {
+        if let Some(slot) = &self.quiet.whole {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(|| e.clone());
+        }
     }
 }
 
@@ -348,80 +409,6 @@ pub(crate) fn read_files(
 }
 
 impl Session {
-    /// The Lance tables of one query: opened with its I/O, stores and configuration.
-    pub(super) fn lance_reads(
-        &self,
-        io: &krishiv_io::IoContext,
-        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
-        stores: Arc<StoreRegistry>,
-        config: &Arc<Config>,
-    ) -> Arc<crate::lance::LanceReads> {
-        Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
-            io: io.clone(),
-            paths: Arc::clone(paths),
-            stores,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(config),
-            cache: Arc::clone(&self.state.runtime.lance),
-            confine: self.declared_catalogs().confines(),
-            policy: Arc::clone(&self.state.policy),
-            principal: Arc::clone(&self.state.principal),
-        }))
-    }
-
-    /// The slots file partitions are cut for. Under `krishiv.deterministicOrder` it is a constant,
-    /// never the machine's thread count: a morsel never spans a partition, so the partitions
-    /// decide which rows a lane reads (T094 G1).
-    pub(super) fn file_slots(&self, config: &Config) -> u64 {
-        if config
-            .get(&krishiv_common::config::DETERMINISTIC_ORDER)
-            .and_then(krishiv_common::config::ConfigValue::as_bool)
-            .unwrap_or(false)
-        {
-            return 16;
-        }
-        u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
-    }
-
-    /// The registered table formats' reads of one query: with its I/O, stores and configuration.
-    pub(super) fn format_reads(
-        &self,
-        io: &krishiv_io::IoContext,
-        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
-        stores: Arc<StoreRegistry>,
-        config: &Arc<Config>,
-    ) -> Arc<crate::table_format::QueryFormats> {
-        Arc::new(self.state.runtime.table_formats.for_query(
-            &crate::table_format::TableFormatInputs {
-                io: io.clone(),
-                paths: Arc::clone(paths),
-                stores,
-                runtime: self.state.runtime.executor.io_handle().clone(),
-                config: Arc::clone(config),
-                confine: self.declared_catalogs().confines(),
-                policy: Arc::clone(&self.state.policy),
-                principal: Arc::clone(&self.state.principal),
-            },
-        ))
-    }
-
-    /// The Delta tables of one query: opened with its I/O and configuration.
-    pub(super) fn delta_reads(
-        &self,
-        io: &krishiv_io::IoContext,
-        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
-        config: &Arc<Config>,
-    ) -> Arc<crate::delta::DeltaReads> {
-        Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
-            io: io.clone(),
-            paths: Arc::clone(paths),
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(config),
-            cache: Arc::clone(&self.state.runtime.delta),
-            credential: self.state.principal.id(),
-        }))
-    }
-
     /// The version of the access policy this session runs under.
     #[doc(hidden)]
     #[must_use]
@@ -434,7 +421,7 @@ impl Session {
     /// spill directory (created at instantiation). Writes build their sink
     /// from the plan with the query's I/O context, formats and configuration;
     /// batch splits resolve through the session's relation store.
-    pub(super) fn worker(&self, env: &QueryEnv) -> WorkerContext {
+    pub(crate) fn worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         )
@@ -449,6 +436,43 @@ impl Session {
         .with_config(Arc::clone(&env.config))
         .with_execution_reads(Arc::default());
         self.with_python_runtime(worker)
+    }
+
+    /// What a streaming query's operators are instantiated with. It holds no reference to the
+    /// session, whose last handle going away must stop the query, so there is no spill scope here:
+    /// the operators a streaming plan is lowered to (projections and filters) never spill.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn stream_worker(&self, env: &QueryEnv) -> WorkerContext {
+        let worker = WorkerContext::new(
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        )
+        .with_udfs(Arc::clone(&self.state.udfs))
+        .with_io(env.io.clone())
+        .with_formats(Arc::clone(&self.state.runtime.formats))
+        .with_config(Arc::clone(&env.config));
+        self.with_python_runtime(worker)
+    }
+
+    /// The registered table formats' reads of one query: with its I/O, stores and configuration.
+    pub(super) fn format_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        stores: Arc<krishiv_io::StoreRegistry>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::table_format::QueryFormats> {
+        Arc::new(self.state.runtime.table_formats.for_query(
+            &crate::table_format::TableFormatInputs {
+                io: io.clone(),
+                paths: Arc::clone(paths),
+                stores,
+                runtime: self.state.runtime.executor.io_handle().clone(),
+                config: Arc::clone(config),
+                confine: self.declared_catalogs().confines(),
+                policy: Arc::clone(&self.state.policy),
+                principal: Arc::clone(&self.state.principal),
+            },
+        ))
     }
 }
 

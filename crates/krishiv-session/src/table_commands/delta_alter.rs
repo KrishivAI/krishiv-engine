@@ -13,7 +13,6 @@ use krishiv_connectors_delta::alter::{
 
 use krishiv_sql::ast::ColumnDef;
 
-use super::column_path::{one_part, path_of};
 use super::delta::log_field;
 use super::*;
 
@@ -52,6 +51,14 @@ const COLUMN_MAPPING_KEYS: [&str; 3] = [
     "delta.minWriterVersion",
 ];
 
+/// Delta reads its property keys without regard to case; the log stores Delta's spelling.
+fn property_key(key: String) -> String {
+    COLUMN_MAPPING_KEYS
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(&key))
+        .map_or(key, |known| (*known).to_owned())
+}
+
 /// The name and type of the column `path` of `table` (through structs), as the entry has it.
 fn column_type(
     table: &CatalogTable,
@@ -79,17 +86,28 @@ fn column_type(
 pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
     match action {
         AlterTableAction::AddColumns(..)
+        | AlterTableAction::ClusterBy(_)
         | AlterTableAction::SetComment(_)
         | AlterTableAction::SetTblProperties(_)
         | AlterTableAction::RenameColumn { .. }
         | AlterTableAction::DropColumns(..)
         | AlterTableAction::UnsetTblProperties { .. } => true,
-        AlterTableAction::ChangeColumn { action, .. } => matches!(
-            action,
-            ChangeColumnAction::Comment(_)
-                | ChangeColumnAction::SetNotNull
-                | ChangeColumnAction::DropNotNull
-        ),
+        AlterTableAction::ChangeColumn { action, .. } => {
+            matches!(
+                action,
+                ChangeColumnAction::Comment(_)
+                    | ChangeColumnAction::SetNotNull
+                    | ChangeColumnAction::DropNotNull
+            ) || matches!(
+                action,
+                // The full form changes the comment; `delta_alter` checks that the type stays.
+                ChangeColumnAction::Hive {
+                    comment: Some(_),
+                    position: None,
+                    ..
+                }
+            )
+        }
         AlterTableAction::AlterColumn { action, .. } => matches!(
             action,
             AlterColumnAction::Comment(_)
@@ -138,13 +156,35 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let refused = |what: &str| delta_write_refused(name.quoted(), what);
+        if let AlterTableAction::ClusterBy(columns) = &a.action {
+            let columns = columns.iter().map(path_of).collect::<Result<Vec<_>, _>>()?;
+            let source = crate::catalog::table_source(table);
+            let label = Some(format!("{}.{}", table.namespace, table.name));
+            let user = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
+            env.catalog
+                .delta
+                .open(&source, label)
+                .await?
+                .cluster_by(
+                    &name.quoted(),
+                    &columns,
+                    env.analysis.conf.case_sensitive,
+                    user,
+                )
+                .await?;
+            self.refresh_files();
+            return self.empty_frame().await;
+        }
         let ask = match &a.action {
             AlterTableAction::SetComment(comment) => {
                 // `COMMENT ON TABLE .. IS NULL` writes an empty description.
                 Ask::Comment(Some(comment.clone().unwrap_or_default()))
             }
             AlterTableAction::SetTblProperties(props) => {
-                let props = options_of(props, original);
+                let props: BTreeMap<String, String> = options_of(props, original)
+                    .into_iter()
+                    .map(|(k, v)| (property_key(k), v))
+                    .collect();
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
                     [(k, v)]
@@ -174,7 +214,7 @@ impl Session {
             }
             AlterTableAction::RenameColumn { from, to, .. } => Ask::Rename {
                 path: path_of(from)?,
-                to: one_part(to, "a dotted name after AFTER")?,
+                to: ident_of(to)?,
             },
             AlterTableAction::DropColumns(columns, if_exists) => Ask::Drop {
                 columns: columns.iter().map(path_of).collect::<Result<_, _>>()?,
@@ -203,8 +243,23 @@ impl Session {
             } => {
                 let change = match action {
                     ChangeColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
+                    ChangeColumnAction::Hive {
+                        data_type, comment, ..
+                    } => {
+                        let (written, _) = data_type.to_column_type()?;
+                        let case_sensitive = env.analysis.conf.case_sensitive;
+                        // A column that does not resolve is the connector's error.
+                        if column_type(table, &path_of(column)?, case_sensitive)
+                            .is_some_and(|(_, current)| current != written)
+                        {
+                            return Err(refused("ALTER TABLE"));
+                        }
+                        ColumnChange::Comment(comment.clone().unwrap_or_default())
+                    }
                     ChangeColumnAction::SetNotNull => ColumnChange::SetNotNull,
-                    _ => ColumnChange::DropNotNull,
+                    ChangeColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    // A new type or position, and Hive's form that restates the type.
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column {
                     path: path_of(column)?,
@@ -241,7 +296,8 @@ impl Session {
                         ColumnChange::SetDefault(text)
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => ColumnChange::DropNotNull,
+                    AlterColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column { path, change }
             }
@@ -440,14 +496,28 @@ impl Session {
             let position = match position {
                 None => None,
                 Some(ChangeColumnAction::First) => Some(Position::First),
-                Some(ChangeColumnAction::After(after)) => Some(Position::After(one_part(
-                    after,
-                    "a dotted name after AFTER",
-                )?)),
+                Some(ChangeColumnAction::After(after)) => Some(Position::After(ident_of(after)?)),
                 Some(_) => return Err(refused("ALTER TABLE ... ADD COLUMNS")),
             };
             added.push((path, column, position));
         }
         Ok(Ask::Add(added))
+    }
+}
+
+/// The name a statement writes for a column: one part, or the parts of a dotted path.
+fn path_of(column: &ColumnName) -> Result<Vec<String>, KrishivError> {
+    match column {
+        ColumnName::Ident(i) => Ok(vec![i.value.clone()]),
+        ColumnName::Path(parts) => Ok(parts.iter().map(|p| p.value.clone()).collect()),
+        _ => Err(unsupported("IDENTIFIER() column names")),
+    }
+}
+
+/// The name `AFTER` writes: a sibling, one part.
+fn ident_of(column: &ColumnName) -> Result<String, KrishivError> {
+    match path_of(column)?.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(unsupported("a dotted name after AFTER")),
     }
 }

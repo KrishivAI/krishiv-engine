@@ -291,6 +291,7 @@ fn staged(
         table: format!("delta.`{name}`"),
         write_id: format!("rt-{name}-{}", uuid_like()),
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation,
         operation_parameters: parameters
             .iter()
@@ -490,6 +491,7 @@ fn file_actions(staged: &[StagedRemoves]) -> Vec<crate::commit::winner::FileActi
                     path,
                     partition_values: crate::write::dml::partition_values_of(&s.scan_rows, i)
                         .unwrap(),
+                    data_change: true,
                 });
             }
         }

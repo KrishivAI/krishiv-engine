@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`MergeOnReadSink`]: the [`Sink`] of a merge-on-read `DELETE` or `UPDATE` (P3-T027, PR-36c
-//! part 2), the adapter between a statement's rows and [`MergeOnReadWrite`] (`row_delta.rs`).
+//! [`MergeOnReadSink`]: the [`Sink`] of a merge-on-read `DELETE`, `UPDATE` or `MERGE` (P3-T027,
+//! PR-36c part 2), the adapter between a statement's rows and [`MergeOnReadWrite`] (`row_delta.rs`).
 //!
 //! The rows it receives end with the row id columns `_krishiv_row_file` and
 //! `_krishiv_row_index` (what [`IcebergRowLevel::rewriter`](super::row_level) recognizes it by).
 //! A `DELETE` receives only those two: each row deletes `(file, position)`. An `UPDATE` receives
 //! the table's columns first: each row deletes `(file, position)` and inserts the new row.
+//!
+//! A `MERGE` receives the table's columns, the row id and `__krishiv_row_write`
+//! ([`RowShape::Merge`], chosen by the request's mark, never by the schema alone):
+//!
+//! | row id | write | the row |
+//! |---|---|---|
+//! | set | true | an update: deletes `(file, position)`, inserts the new row |
+//! | set | false | a delete |
+//! | null | true | an insert |
+//! | null | false, or half a row id | `INTERNAL_ERROR` |
+//!
+//! Only the inserted rows are checked for nulls in required columns: a deleted row's table
+//! columns carry nothing.
 //!
 //! One [`MorTask`](super::row_delta::MorTask) per driver, on its own task as
 //! [`IcebergWriteSink`](super::sink::IcebergWriteSink): `sink` is sync and bounded and hands each
@@ -19,11 +32,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, ArrayRef, PrimitiveArray, RecordBatch};
+use arrow_array::{Array, ArrayRef, BooleanArray, PrimitiveArray, RecordBatch};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
-use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, planner::RowLevelOperation};
+use krishiv_exec::planner::{ROW_WRITE_COLUMN, WriteOutcomeCell};
+use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -54,17 +68,44 @@ pub(crate) fn is_merge_on_read_input(schema: &arrow_schema::Schema) -> bool {
         && schema.field(n - 1).name() == ROW_POSITION_COLUMN
 }
 
+/// Whether `schema` is the input of a merge-on-read `MERGE`: the row id, then the write column.
+#[must_use]
+pub(crate) fn is_merge_input(schema: &arrow_schema::Schema) -> bool {
+    let n = schema.fields().len();
+    n >= 3
+        && schema.field(n - 3).name() == ROW_FILE_COLUMN
+        && schema.field(n - 2).name() == ROW_POSITION_COLUMN
+        && schema.field(n - 1).name() == ROW_WRITE_COLUMN
+}
+
+/// What a statement's rows hold (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowShape {
+    /// The row id: every row is deleted.
+    Delete,
+    /// The table's columns and the row id: every row is replaced.
+    Update,
+    /// The table's columns, the row id and whether the row is written.
+    Merge,
+}
+
 /// The sink (module docs).
 #[derive(Debug)]
 pub(crate) struct MergeOnReadSink {
     write: Arc<MergeOnReadWrite>,
-    op: RowLevelOperation,
+    shape: RowShape,
+    /// What the commit did, reported as `write.outcome`.
+    outcome: WriteOutcomeCell,
 }
 
 impl MergeOnReadSink {
-    /// The sink of `write` for `op`.
-    pub(crate) fn new(write: Arc<MergeOnReadWrite>, op: RowLevelOperation) -> Self {
-        Self { write, op }
+    /// The sink of `write` for rows of `shape`.
+    pub(crate) fn new(write: Arc<MergeOnReadWrite>, shape: RowShape) -> Self {
+        Self {
+            write,
+            shape,
+            outcome: WriteOutcomeCell::default(),
+        }
     }
 }
 
@@ -98,56 +139,80 @@ struct SinkGlobal {
 }
 
 /// Deletes each row's (file, position) from the task; `file_at` reads the file path of a row.
+/// `written` is the write column of a `MERGE`, whose rows without a row id are inserts.
 fn delete_rows<'a>(
     task: &mut super::row_delta::MorTask,
     files: &ArrayRef,
     positions: &PrimitiveArray<Int64Type>,
+    written: Option<&BooleanArray>,
     file_at: impl Fn(usize) -> &'a [u8],
 ) -> Result<(), KrishivError> {
     for row in 0..files.len() {
-        if files.is_null(row) || positions.is_null(row) {
-            return Err(internal("a merge-on-read row without a row id"));
+        match (files.is_null(row), positions.is_null(row)) {
+            (false, false) => task.delete(file_at(row), positions.value(row))?,
+            (true, true) if written.is_some_and(|w| w.value(row)) => {}
+            _ => return Err(internal("a merge-on-read row without a row id")),
         }
-        task.delete(file_at(row), positions.value(row))?;
     }
     Ok(())
 }
 
-/// Applies one batch to the task: its deletes, and for an `UPDATE` its new rows.
+/// Applies one batch to the task: its deletes, then its new rows.
 async fn apply(
     task: &mut super::row_delta::MorTask,
     batch: &RecordBatch,
-    update: bool,
+    shape: RowShape,
     write: &MergeOnReadWrite,
 ) -> Result<(), KrishivError> {
-    let n = batch.num_columns();
-    if n < 2 {
-        return Err(internal("a merge-on-read batch without the row id columns"));
-    }
-    let files = batch.column(n - 2);
-    let positions = batch.column(n - 1);
-    let positions = positions
+    // The columns after the table's own.
+    let extra = if shape == RowShape::Merge { 3 } else { 2 };
+    let table_columns = batch
+        .num_columns()
+        .checked_sub(extra)
+        .ok_or_else(|| internal("a merge-on-read batch without the row id columns"))?;
+    let files = batch.column(table_columns);
+    let positions = batch
+        .column(table_columns + 1)
         .as_primitive_opt::<Int64Type>()
         .ok_or_else(|| internal("a merge-on-read row position that is not a bigint"))?;
+    let written = match shape {
+        RowShape::Merge => Some(written_rows(batch.column(table_columns + 2))?),
+        RowShape::Delete | RowShape::Update => None,
+    };
     // The file column's type is fixed for the batch: resolve it once, not per row.
     if let Some(a) = files.as_binary_view_opt() {
-        delete_rows(task, files, positions, |row| a.value(row))?;
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
     } else if let Some(a) = files.as_binary_opt::<i32>() {
-        delete_rows(task, files, positions, |row| a.value(row))?;
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
     } else if let Some(a) = files.as_binary_opt::<i64>() {
-        delete_rows(task, files, positions, |row| a.value(row))?;
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
     } else {
         return Err(internal("a merge-on-read row file that is not binary"));
     }
     task.settle().await?;
-    if update && batch.num_rows() > 0 {
-        let rows = batch
-            .project(&(0..n - 2).collect::<Vec<_>>())
+    if shape == RowShape::Delete || batch.num_rows() == 0 {
+        return Ok(());
+    }
+    let mut rows = batch
+        .project(&(0..table_columns).collect::<Vec<_>>())
+        .map_err(|e| internal(&e.to_string()))?;
+    if let Some(written) = written.filter(|w| w.true_count() < w.len()) {
+        rows = arrow_select::filter::filter_record_batch(&rows, written)
             .map_err(|e| internal(&e.to_string()))?;
+    }
+    if rows.num_rows() > 0 {
         write.check_nulls(&rows)?;
         task.insert(&rows).await?;
     }
     Ok(())
+}
+
+/// The write column of a `MERGE`'s rows; it holds no null.
+fn written_rows(column: &dyn Array) -> Result<&BooleanArray, KrishivError> {
+    column
+        .as_boolean_opt()
+        .filter(|w| w.null_count() == 0)
+        .ok_or_else(|| internal("a merge-on-read write column that is not a non-null boolean"))
 }
 
 #[expect(
@@ -156,7 +221,7 @@ async fn apply(
 )]
 async fn run_task(
     mut task: super::row_delta::MorTask,
-    update: bool,
+    shape: RowShape,
     mut batches: mpsc::Receiver<RecordBatch>,
     commit: oneshot::Receiver<()>,
     done: oneshot::Sender<Outcome>,
@@ -170,7 +235,7 @@ async fn run_task(
             task.abort().await;
             return;
         }
-        if let Err(e) = apply(&mut task, &b, update, &write).await {
+        if let Err(e) = apply(&mut task, &b, shape, &write).await {
             *lock(&failed) = Some(e.clone());
             drop(batches);
             task.abort().await;
@@ -223,7 +288,7 @@ impl Sink for MergeOnReadSink {
         let stop = Arc::new(AtomicBool::new(false));
         let fut = run_task(
             task,
-            self.op != RowLevelOperation::Delete,
+            self.shape,
             batches_rx,
             commit_rx,
             done_tx,
@@ -232,12 +297,16 @@ impl Sink for MergeOnReadSink {
             Arc::clone(&failed),
             Arc::clone(&stop),
         );
+        let in_flight = ctx.query().blocking_started();
         drop(krishiv_exec::console::spawn_named(
             ctx.executor(),
             ctx.query(),
             ctx.query().class(),
             &krishiv_exec::console::io_task_name("iceberg-mor"),
-            Box::pin(fut),
+            Box::pin(async move {
+                let _in_flight = in_flight;
+                fut.await;
+            }),
         ));
         Ok(Box::new(SinkLocal {
             batches: batches_tx,
@@ -332,8 +401,15 @@ impl Sink for MergeOnReadSink {
                 let _ = k.send(true);
             }
             let query_id = ctx.query().id().0.to_string();
-            self.write.commit(outputs, Some(&query_id)).await?;
+            let done = self.write.commit(outputs, Some(&query_id)).await?;
+            if let Some(o) = done.outcome {
+                self.outcome.set(o);
+            }
             Ok(())
         })
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        self.outcome.extra_metrics()
     }
 }

@@ -4,7 +4,7 @@
 import datetime as dt
 import ipaddress
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,11 +17,14 @@ from dbt.adapters.spark.connections import SparkConnectionManager
 from dbt_common.exceptions import DbtDatabaseError, DbtRuntimeError
 
 from dbt.adapters.krishiv.literals import literal
+from dbt.adapters.krishiv.tags import query_tags
 
 logger = AdapterLogger("Krishiv")
 
 # dbt-spark turns it off for every connection, and its macros expect that.
 ANSI_MODE = "spark.sql.ansi.enabled"
+# The gRPC header the server reads a statement's query tags from, comma-separated.
+TAGS_HEADER = "adbc.flight.sql.rpc.call_header.krishiv-operation-tags"
 
 
 def check_seconds(value: Any, name: str) -> None:
@@ -52,6 +55,8 @@ class KrishivCredentials(Credentials):
     tls: bool = False
     query_timeout: int | None = None
     catalog: str | None = None
+    # The name of the job task that runs dbt, for the query tags; a runner sets it with `env_var`.
+    task: str | None = None
 
     def __post_init__(self) -> None:
         if not self.schema:
@@ -146,8 +151,15 @@ def spark_type(t: pa.DataType) -> str:
 class Cursor:
     """The part of DB-API that dbt-spark uses, over an ADBC cursor."""
 
-    def __init__(self, cursor: Any, query_timeout: int | None = None, catalog: str | None = None) -> None:
+    def __init__(
+        self,
+        cursor: Any,
+        query_timeout: int | None = None,
+        catalog: str | None = None,
+        tags: Callable[[], list[str]] | None = None,
+    ) -> None:
         self._cursor = cursor
+        self._tags = tags
         self._catalog = catalog
         self._query_timeout = query_timeout
         self._schema: Any = None
@@ -203,6 +215,11 @@ class Cursor:
         return self._run("SELECT current_catalog()").column(0)[0].as_py()
 
     def _run(self, sql: str) -> pa.Table:
+        if self._tags is not None:
+            # Set each time: dbt gives one connection to one node after another. The driver
+            # appends a header value to the ones already set; only an empty value removes them.
+            self._cursor.adbc_statement.set_options(**{TAGS_HEADER: ""})
+            self._cursor.adbc_statement.set_options(**{TAGS_HEADER: ",".join(self._tags())})
         self._cursor.execute(sql)
         return self._cursor.fetch_arrow_table()
 
@@ -235,14 +252,21 @@ class Cursor:
 class Handle:
     """One ADBC connection, so one session on the server."""
 
-    def __init__(self, connection: Any, query_timeout: int | None = None, catalog: str | None = None) -> None:
+    def __init__(
+        self,
+        connection: Any,
+        query_timeout: int | None = None,
+        catalog: str | None = None,
+        tags: Callable[[], list[str]] | None = None,
+    ) -> None:
         self._connection = connection
+        self._tags = tags
         self._catalog = catalog
         self._query_timeout = query_timeout
         self._cursor: Cursor | None = None
 
     def cursor(self) -> Cursor:
-        self._cursor = Cursor(self._connection.cursor(), self._query_timeout, self._catalog)
+        self._cursor = Cursor(self._connection.cursor(), self._query_timeout, self._catalog, self._tags)
         return self._cursor
 
     def cancel(self) -> None:
@@ -275,7 +299,12 @@ class KrishivConnectionManager(SparkConnectionManager):
         handle = None
         try:
             flight_connection = flight.connect(uri, db_kwargs=options, autocommit=True)
-            handle = Handle(flight_connection, credentials.query_timeout, credentials.catalog)
+
+            def tags() -> list[str]:
+                # `connection.name` is read at each statement: dbt renames the connection for each node.
+                return query_tags(connection.name, credentials.task)
+
+            handle = Handle(flight_connection, credentials.query_timeout, credentials.catalog, tags)
             setup = handle.cursor()
             setup.set_up_session()
             setup.close()

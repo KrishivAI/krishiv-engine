@@ -19,14 +19,20 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.usage` | what each statement used: CPU time, bytes, rows, files, spill and memory ([below](#systemusage)) |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
 | `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.ingest_streams` | one per push ingest call: its table, stream id, principal, state (`open`, `closed` or `failed`), last committed offset, rows, bytes and commits, the time of the oldest row not committed yet, and the error that ended it. A runtime remembers 1,000 calls; only ended ones are forgotten |
 | `system.operators` | one per operator of a query, with its metrics |
 | `system.catalogs` | the catalogs the caller may see |
 | `system.memory` | the memory pool and its reservations |
 | `system.metrics` | the engine's metrics, as rows |
 | `system.caches` | cached relations and checkpoints of the session |
-| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
+| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
+| `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Declarative pipelines](../guides/pipelines.md#manage-a-pipeline)) |
+| `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
+| `system.materialized_views` | one per materialized view: state, last refresh and why, freshness, sources and last error; the owner sees their own, `MANAGE` on the cluster sees all ([below](#systemmaterialized_views-and-systemmv_refreshes)) |
+| `system.mv_refreshes` | one per kept refresh of a materialized view, newest first; the same visibility |
 | `system.capabilities` | what this build and server offer |
+| `system.materialized_view_checks` | one per drift check of a materialized view (`krishiv.ivm.driftCheckInterval`): its outcome (`clean`, `drifted`, `not_checked`, `failed`), the rows missing and extra, and the table version of the repair; your own views' unless you may see every query |
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 
@@ -57,7 +63,7 @@ GROUP BY principal, outcome;
 - **Never stored:** literals in the text, error messages, configuration values and results. `error_class` holds the
   error's class.
 - **The history is in memory.** The runtime keeps the newest 10,000 rows, or fewer when they and those of
-  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../guides/query-events.md).
+  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../deploy/query-events.md).
 
 ## `system.usage`
 
@@ -87,6 +93,26 @@ GROUP BY principal;
 - **The rows are in memory**, with the same limits as [`system.query_history`](#systemquery_history). They are not a
   billing record: a dropped event or a full table loses rows.
 
+`client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
+client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
+are null when there is neither.
+
+## `system.materialized_views` and `system.mv_refreshes`
+
+A caller sees the materialized views they own; MANAGE on the cluster sees all. A definer's statement sees
+none. Both tables are empty in a build without the `delta` feature.
+
+`system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
+`last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
+`row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
+`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+
+`system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
+`started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
+`duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
+`rows_deleted` and `error` are null for now.
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The `format` rows and the `version` and
@@ -113,7 +139,7 @@ with no `detail` is a format the engine only writes.
 | `name` | What it is |
 |---|---|
 | `catalog_sqlite` | the file of a SQLite catalog; an older file is upgraded when it is opened, and a build that reads only the older version then refuses it. Only in a `krishiv` binary built with that catalog |
-| `event` | [query events and usage records](../guides/query-events.md), as `major.minor` |
+| `event` | [query events and usage records](../deploy/query-events.md), as `major.minor` |
 | `explain_verbose` | the JSON of a verbose `EXPLAIN` |
 | `grants` | the grant store file |
 | `plan` | an encoded query plan. `detail` is `epoch=<written>;reads_epochs=<oldest>-<newest>` |

@@ -191,6 +191,7 @@ impl Session {
             .collect();
         self.run_format_write(&a, target_scan(source, &columns), mode, options, shown)
             .await
+            .map_err(crate::char_write::map_error)
     }
 
     /// Runs the query `a` into the table `scan` reads, as one commit.

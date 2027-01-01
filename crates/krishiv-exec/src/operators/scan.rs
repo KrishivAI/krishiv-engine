@@ -70,28 +70,6 @@ pub struct PushedFilter {
 }
 
 impl PushedFilter {
-    /// What the scan may drop rows by, over the pushed `filters` (a
-    /// conjunction, in written order): every filter's typed form while none
-    /// has a conjunct that may raise; at the first that has one, its prefix,
-    /// and no later filter.
-    #[must_use]
-    pub fn row_level(filters: &[Self]) -> RowLevel {
-        let mut parts = Vec::new();
-        for f in filters {
-            match &f.rows {
-                RowLevel::Prefix(p) => {
-                    parts.extend(p.iter().cloned());
-                    return RowLevel::Prefix(match parts.len() {
-                        0 | 1 => parts.pop(),
-                        _ => Some(PushdownExpr::And(parts)),
-                    });
-                }
-                _ => parts.extend(f.expr.iter().cloned()),
-            }
-        }
-        RowLevel::Full
-    }
-
     /// A filter with only a row evaluator (no pruning).
     #[must_use]
     pub fn opaque(predicate: Arc<dyn Predicate>) -> Self {
@@ -169,6 +147,8 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Predicates on fields of `variant_requests`, which may only skip row groups.
+    pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -260,6 +240,13 @@ pub trait ScanPushdown: Send + Sync {
     ) -> Result<Arc<dyn ScanPushdown>> {
         let _ = (files, partitions);
         Err(internal("this scan does not read files".to_owned()))
+    }
+    /// How a driver shares this scan's rows out over the tasks of a stage:
+    /// its listed files and the partitions a local run reads, which
+    /// [`Self::with_file_splits`] takes back. `None` (the default) for a scan
+    /// that cannot be dealt: its stage runs as one task.
+    fn deal(&self) -> Option<crate::physical::ScanDeal> {
+        None
     }
     /// The same scan reading exactly `batches`, as a distributed task does.
     /// The default refuses: only in-memory scans honour it.

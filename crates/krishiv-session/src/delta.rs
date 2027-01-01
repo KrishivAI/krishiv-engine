@@ -22,16 +22,18 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
+use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
-use krishiv_plan::{ReadSource, TimeTravel};
 
+#[cfg(feature = "delta")]
+pub(crate) mod pins;
 #[cfg(feature = "delta")]
 mod reads;
 #[cfg(feature = "delta")]
 mod table_changes;
 #[cfg(feature = "delta")]
 pub(crate) use reads::{
-    DeltaCache, DeltaReads, is_change_feed_key, names_change_range, reads_change_feed,
+    DeltaCache, DeltaReads, columns_of, is_change_feed_key, names_change_range, reads_change_feed,
 };
 #[cfg(feature = "delta")]
 pub(crate) use table_changes::rewrite_calls as rewrite_table_changes;
@@ -102,9 +104,8 @@ mod disabled {
 #[cfg(not(feature = "delta"))]
 pub(crate) use disabled::{DeltaCache, DeltaReads};
 
-/// The query's file reads with Delta, Lance and the registered formats read beside them: a `delta`
-/// source reads its table's schema from the log, a `lance` source or one of a registered format
-/// from its table; every other source goes to the file reads unchanged.
+/// The query's file reads with Delta read beside them: a `delta` source reads its table's
+/// schema from the log; every other source goes to the file reads unchanged.
 pub(crate) struct SessionFiles {
     pub(crate) files: Arc<FileReads>,
     #[cfg_attr(
@@ -115,13 +116,31 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
-    pub(crate) lance: Arc<crate::lance::LanceReads>,
-    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
+    #[cfg(feature = "jdbc")]
+    jdbc: Arc<crate::jdbc_read::JdbcReads>,
+    formats: Arc<crate::table_format::QueryFormats>,
+}
+
+impl SessionFiles {
+    /// The reads of one query, sharing the loads its planner scans.
+    pub(crate) fn new(
+        files: Arc<FileReads>,
+        delta: Arc<DeltaReads>,
+        catalog: &crate::catalog::QueryCatalog,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            files,
+            delta,
+            #[cfg(feature = "jdbc")]
+            jdbc: Arc::clone(&catalog.scans.jdbc),
+            formats: Arc::clone(&catalog.scans.formats),
+        })
+    }
 }
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
-        if handles(name) || crate::lance::handles(name) || self.formats.get(name).is_some() {
+        if handles(name) || self.formats.get(name).is_some() {
             SourceKind::File
         } else {
             self.files.source_kind(name)
@@ -130,6 +149,18 @@ impl FileSchemaResolver for SessionFiles {
 
     fn qualify(&self, path: &OptionValue) -> Result<OptionValue, KrishivError> {
         self.files.qualify(path)
+    }
+
+    fn also_reads(
+        &self,
+        format: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return self.jdbc.also_reads(options);
+        }
+        self.files.also_reads(format, options)
     }
 
     fn infer<'a>(
@@ -145,12 +176,9 @@ impl FileSchemaResolver for SessionFiles {
                 self.delta.columns(&source, None).await
             });
         }
-        if crate::lance::handles(format) {
-            return Box::pin(async move {
-                let source =
-                    ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone());
-                self.lance.columns(&source).await
-            });
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return Box::pin(self.jdbc.columns(options));
         }
         if let Some(registered) = self.formats.get(format) {
             return Box::pin(async move {
@@ -159,28 +187,6 @@ impl FileSchemaResolver for SessionFiles {
             });
         }
         self.files.infer(format, paths, options)
-    }
-
-    fn infer_at<'a>(
-        &'a self,
-        format: &'a str,
-        paths: &'a [OptionValue],
-        options: &'a BTreeMap<String, OptionValue>,
-        time_travel: Option<&'a TimeTravel>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
-        let Some(time_travel) = time_travel else {
-            return self.infer(format, paths, options);
-        };
-        if crate::lance::handles(format) {
-            return Box::pin(async move {
-                let source =
-                    ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone())
-                        .with_time_travel(time_travel.clone());
-                self.lance.columns(&source).await
-            });
-        }
-        self.files
-            .infer_at(format, paths, options, Some(time_travel))
     }
 
     fn with_schema<'a>(
@@ -200,10 +206,11 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
-        if crate::lance::handles(format) {
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
             return Box::pin(async {
                 Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a user-specified schema on a Lance read".to_owned(),
+                    feature: "a user-specified schema on a JDBC read".to_owned(),
                 }
                 .into())
             });
@@ -232,10 +239,12 @@ impl FileSchemaResolver for SessionFiles {
         if handles(format) {
             return true;
         }
-        // So do a Lance read and a registered format's.
-        crate::lance::handles(format)
-            || self.formats.get(format).is_some()
-            || self.files.keeps_nullability(format)
+        // Spark's JDBC relation keeps the nullability the server reports.
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return true;
+        }
+        self.formats.get(format).is_some() || self.files.keeps_nullability(format)
     }
 }
 

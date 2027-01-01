@@ -31,7 +31,7 @@ runs:
         if [ ! -s "$tarball" ]; then
           rm -f "$tarball"
           curl --proto '=https' --tlsv1.2 --location --silent --show-error --fail \
-            --retry 5 --retry-delay 3 --retry-max-time 120 --retry-all-errors --connect-max-time 20 --max-time 90 \
+            --retry 5 --retry-delay 3 --retry-max-time 120 --retry-all-errors --connect-timeout 20 --max-time 90 \
             -o "$tarball" "https://github.com/rui314/mold/releases/download/v$MOLD_VERSION/mold-$MOLD_VERSION-$arch-linux.tar.gz" \
             || { echo "::warning::mold $MOLD_VERSION download failed"; rm -f "$tarball"; }
         fi

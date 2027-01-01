@@ -32,15 +32,6 @@ const DIFFERENT: &[(&str, bool, &str)] = &[
         false,
         "folding does not raise",
     ),
-    // Spark's shuffle evaluates every row before the limit reads one; on
-    // one worker the exchange runs inside each driver's pipeline, so a limit
-    // above stops it after the rows it needs (a distributed run's map
-    // stage reads every row, as Spark's: `docs/known-differences.md`).
-    (
-        "SELECT * FROM (SELECT x FROM t DISTRIBUTE BY CAST(x AS INT)) LIMIT 1",
-        false,
-        "a limit stops the repartition early",
-    ),
     // Spark moves every deterministic conjunct of a filter down
     // (`splitConjunctivePredicates(..).partition(_.deterministic)`, any
     // position); Krishiv moves only the deterministic prefix, so `x <> 'x'`

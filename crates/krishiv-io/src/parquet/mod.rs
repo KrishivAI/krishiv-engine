@@ -39,18 +39,23 @@
 
 mod bloom_probe;
 mod calendar;
+mod carrier;
+mod code_stage;
 mod collation;
 mod decode;
 mod dict_probe;
 mod geo;
 mod index_guard;
 mod intervals;
+mod lzo;
 mod meta;
 mod page_stage;
 mod row_filter;
 mod thrift_guard;
+mod uuid;
 mod variant;
 mod variant_check;
+mod variant_prune;
 pub(crate) mod variant_read;
 #[cfg(test)]
 mod variant_shred_tests;
@@ -65,8 +70,8 @@ use parquet::file::properties::WriterPropertiesBuilder;
 pub use self::meta::ParquetMetadata;
 use self::meta::SchemaOptions;
 pub use self::row_filter::RowMatcher;
-pub use self::write::SPARK_FILE_VERSION;
 use crate::error::{FormatError, FormatResult};
+pub use crate::format::SPARK_FILE_VERSION;
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity, MetadataNeeds, ScanUnit,
     Splittable, UnitPlan,
@@ -188,6 +193,16 @@ static OPTIONS: OptionSchema = OptionSchema {
                   dictionary holds no literal of a pushed equality or IN.",
         },
         OptionSpec {
+            name: "dictionaryCodeFilter",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("krishiv.io.parquet.dictionaryCodeFilter.enabled"),
+            metadata_key: false,
+            doc: "Read: run a join's runtime filter once per dictionary entry of a column chunk \
+                  that is all dictionary encoded, and decode the other columns only for the rows \
+                  whose code passes.",
+        },
+        OptionSpec {
             name: "compression",
             kind: OptionKind::String,
             default: OptionDefault::None,
@@ -248,7 +263,7 @@ static OPTIONS: OptionSchema = OptionSchema {
             default: OptionDefault::Str("TIMESTAMP_MICROS"),
             conf_fallback: Some("spark.sql.parquet.outputTimestampType"),
             metadata_key: false,
-            doc: "Write: physical type of timestamps (INT96 cannot be written).",
+            doc: "Write: physical type of timestamps. Spark's own default is INT96, whose columns have no minimum and maximum to skip data by.",
         },
         OptionSpec {
             name: IGNORE_VARIANT_ANNOTATION,
@@ -327,12 +342,40 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile.",
         },
         OptionSpec {
+            name: write::shred::ICEBERG_ROWS,
+            kind: OptionKind::Int {
+                min: 0,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(0),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: set by the Iceberg writer. Above 0, VARIANT columns are shredded as Iceberg infers from this many first rows (top-level columns only).",
+        },
+        OptionSpec {
             name: "datetimeRebaseModeInWrite",
             kind: OptionKind::Enum(REBASE_MODES),
             default: OptionDefault::Str("CORRECTED"),
             conf_fallback: Some("spark.sql.parquet.datetimeRebaseModeInWrite"),
             metadata_key: false,
             doc: "Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values).",
+        },
+        OptionSpec {
+            name: "int96RebaseModeInWrite",
+            kind: OptionKind::Enum(REBASE_MODES),
+            default: OptionDefault::Str("CORRECTED"),
+            conf_fallback: Some("spark.sql.parquet.int96RebaseModeInWrite"),
+            metadata_key: false,
+            doc: "Write: calendar of TIMESTAMP values stored as INT96 (only CORRECTED writes ancient values).",
+        },
+        OptionSpec {
+            name: write::SESSION_TIME_ZONE,
+            kind: OptionKind::String,
+            default: OptionDefault::Str("UTC"),
+            // Its own conf: Spark takes it from the session only.
+            conf_fallback: Some(write::SESSION_TIME_ZONE),
+            metadata_key: false,
+            doc: "Write: the time zone a file written with a LEGACY rebase mode names in its footer.",
         },
     ],
 };
@@ -554,6 +597,11 @@ impl FileFormat for ParquetFormat {
             .collect();
         let mut plan = UnitPlan::default();
         let predicate = calendar::without_columns(req.predicate.as_ref(), &rebased);
+        let variant_predicates: Vec<_> = req
+            .variant_predicates
+            .iter()
+            .filter_map(|p| calendar::without_columns(Some(p), &rebased))
+            .collect();
         for (index, rg) in meta.row_groups.iter().enumerate() {
             if !split.owns(&rg.bytes) {
                 continue;
@@ -562,6 +610,13 @@ impl FileFormat for ParquetFormat {
             if predicate
                 .as_ref()
                 .is_some_and(|p| prune(p, &rg.statistics) == TriState::False)
+                || variant_prune::excludes(
+                    meta,
+                    index,
+                    rg.statistics.rows.clone(),
+                    &req.variant_requests,
+                    &variant_predicates,
+                )
             {
                 plan.pruned_by_statistics += 1;
                 continue;
@@ -594,6 +649,12 @@ impl FileFormat for ParquetFormat {
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(async move {
             let meta = downcast(m)?;
+            if let Some((meta, chunks)) =
+                lzo::remap(&meta, &units, &decode::read_leaves(&meta, req))?
+            {
+                let inner = decode::ParquetDecoder::new(&Arc::new(meta), &units, req, o)?;
+                return Ok(Box::new(lzo::LzoDecoder::new(inner, chunks)) as Box<dyn Decoder>);
+            }
             let d = decode::ParquetDecoder::new(&meta, &units, req, o)?;
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
@@ -649,3 +710,9 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_matrix_tests;
+#[cfg(test)]
+mod unknown_columns_tests;
+#[cfg(test)]
+mod width_tests;

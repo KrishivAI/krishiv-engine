@@ -265,6 +265,34 @@ fn a_uri_override_from_the_server_is_ignored() {
 }
 
 #[test]
+fn the_declared_prefix_is_between_the_servers_defaults_and_overrides() {
+    for (served, used) in [
+        (r#"{"defaults": {}, "overrides": {}}"#, "mine"),
+        (
+            r#"{"defaults": {"prefix": "theirs"}, "overrides": {}}"#,
+            "mine",
+        ),
+        (
+            r#"{"defaults": {}, "overrides": {"prefix": "theirs"}}"#,
+            "theirs",
+        ),
+    ] {
+        let server = serve(move |r| match path(r) {
+            "/v1/config" => Reply::Json(200, served.into()),
+            _ => Reply::Json(200, r#"{"namespaces": []}"#.into()),
+        });
+        let mut config = config_for(&server);
+        config.prefix = Some("mine".to_owned());
+        client_with(config).list_namespaces(&[]).unwrap();
+        assert_eq!(
+            path(&server.seen()[1]),
+            format!("/v1/{used}/namespaces"),
+            "{served}"
+        );
+    }
+}
+
+#[test]
 fn an_unsafe_prefix_or_separator_is_a_catalog_fault() {
     for overrides in [
         r#"{"prefix": "../admin"}"#,
@@ -671,42 +699,6 @@ fn read_restrictions_and_server_side_planning_are_refused() {
             "{extra}"
         );
         assert!(e.to_string().contains("`db`.`t`"), "{e}");
-    }
-}
-
-/// Some catalogs list a Lance table as an Iceberg table with a dummy schema, marked `table_type=lance`.
-#[test]
-fn a_table_marked_as_lance_is_refused() {
-    let load = |properties: &str| {
-        let body = format!(
-            r#"{{"metadata": {{"format-version": 2, "location": "s3://b/t"{properties}}}}}"#
-        );
-        let server = serve(move |r| match path(r) {
-            "/v1/config" => Reply::Json(200, CONFIG.into()),
-            _ => Reply::Json(200, body.clone()),
-        });
-        client_with(config_for(&server)).load_table(&ns(&["db"]), "t")
-    };
-    for marker in ["lance", "LANCE", "Lance"] {
-        let e = load(&format!(r#", "properties": {{"table_type": "{marker}"}}"#)).unwrap_err();
-        assert_eq!(
-            class(&e),
-            ErrorClass::KrishivCatalogTableUnsupported,
-            "{marker}"
-        );
-        let text = e.to_string();
-        assert!(
-            text.contains("`db`.`t`") && text.contains("Lance"),
-            "{text}"
-        );
-    }
-    for properties in [
-        "",
-        r#", "properties": {}"#,
-        r#", "properties": {"table_type": "ICEBERG"}"#,
-        r#", "properties": {"owner": "lance"}"#,
-    ] {
-        assert!(load(properties).unwrap().is_some(), "{properties}");
     }
 }
 

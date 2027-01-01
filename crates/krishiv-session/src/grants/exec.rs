@@ -23,8 +23,8 @@ use krishiv_plan::analyzer::access_control::{
     AccessCommand, GRANTABLE, GrantObject, GrantPrivileges, Grantee,
 };
 use krishiv_plan::analyzer::{
-    Privilege, Securable, TableIdent, authorize, insufficient_permissions, namespace_parts,
-    table_ident,
+    BoxFuture, Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
+    namespace_parts, table_ident,
 };
 use krishiv_sql::ast::Statement;
 
@@ -90,21 +90,35 @@ fn expand(privileges: &GrantPrivileges) -> Vec<(Privilege, Vec<String>)> {
 impl Session {
     /// Runs the parsed, authorized `statement`; with grants on, a created object gets its
     /// creator as owner and a dropped one loses its grants (P3-T062).
-    pub(crate) async fn run_statement(
-        &self,
+    ///
+    /// The future's type is erased here, once for every caller: without that, proving a
+    /// `tokio::spawn` of `sql` is `Send` walks from here through CTAS and the commit log, and
+    /// overflows the compiler's recursion limit. It is not an `async fn`, because `EXECUTE IMMEDIATE`
+    /// calls back into it, and an opaque return type would then be defined in terms of itself.
+    pub(crate) fn run_statement<'a>(
+        &'a self,
         statement: Statement,
         env: QueryEnv,
-        query: &str,
-        redacted: &RedactedSql,
-    ) -> Result<DataFrame, KrishivError> {
-        let Some(change) = self.owner_change(&statement, &env) else {
-            return Box::pin(self.run_statement_here(statement, env, query, redacted)).await;
-        };
-        let check = env.clone();
-        self.with_owner_change(change, &check, async move {
-            Box::pin(self.run_statement_here(statement, env, query, redacted)).await
+        query: &'a str,
+        redacted: &'a RedactedSql,
+    ) -> BoxFuture<'a, Result<DataFrame, KrishivError>> {
+        Box::pin(async move {
+            let ran = if let Some(change) = self.owner_change(&statement, &env) {
+                let check = env.clone();
+                let run = Box::pin(self.run_statement_here(statement, env, query, redacted));
+                self.with_owner_change(change, &check, run).await
+            } else {
+                self.run_statement_here(statement, env, query, redacted)
+                    .await
+            };
+            ran.map_err(|e| {
+                if self.state.profile < SparkProfile::V4_2 {
+                    e.without_search_path()
+                } else {
+                    e
+                }
+            })
         })
-        .await
     }
 
     /// Runs `run`, a statement that makes `change`, and keeps the ownership records in step
@@ -165,7 +179,12 @@ impl Session {
                     let store = &self.state.catalog.store;
                     let found = store.table(namespace, &t.name).or_else(|| {
                         (!cs)
-                            .then(|| store.table(&namespace.to_lowercase(), &t.name.to_lowercase()))
+                            .then(|| {
+                                store.table(
+                                    &krishiv_types::fold_name(namespace),
+                                    &krishiv_types::fold_name(&t.name),
+                                )
+                            })
                             .flatten()
                     });
                     if found.as_ref().is_some_and(|e| e.view.is_some()) {
@@ -178,11 +197,19 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                catalog
-                    .load_table(t, None, form)
+                if catalog
+                    .load_table(t, krishiv_plan::TableRead::Current, form)
                     .await
-                    .ok()
-                    .map(|m| m.is_some())
+                    .ok()?
+                    .is_some()
+                {
+                    return Some(true);
+                }
+                // A metric view of a declared catalog is not one of its tables.
+                match catalog.as_views() {
+                    None => Some(false),
+                    Some(views) => views.load_metric_view(t).await.ok().map(|v| v.is_some()),
+                }
             }
             Securable::Namespace(n) => match n.as_slice() {
                 [catalog, namespace] if catalog == crate::catalog::CATALOG => {
@@ -190,7 +217,7 @@ impl Session {
                     let store = &self.state.catalog.store;
                     Some(
                         store.has_namespace(namespace)
-                            || (!cs && store.has_namespace(&namespace.to_lowercase())),
+                            || (!cs && store.has_namespace(&krishiv_types::fold_name(namespace))),
                     )
                 }
                 _ => None,
@@ -203,7 +230,7 @@ impl Session {
                     let namespace = if cs {
                         namespace.clone()
                     } else {
-                        namespace.to_lowercase()
+                        krishiv_types::fold_name(namespace)
                     };
                     Some(
                         self.state
@@ -244,7 +271,7 @@ impl Session {
                     if i == 0 || cs {
                         p.clone()
                     } else {
-                        p.to_lowercase()
+                        krishiv_types::fold_name(p)
                     }
                 })
                 .collect()
@@ -259,7 +286,10 @@ impl Session {
                             qualified: true,
                             temporary_only: false,
                         };
-                        c.load_table(&t, None, form).await.ok().flatten()
+                        c.load_table(&t, krishiv_plan::TableRead::Current, form)
+                            .await
+                            .ok()
+                            .flatten()
                     }
                     None => None,
                 };

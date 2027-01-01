@@ -10,13 +10,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use krishiv_common::access_control::Privilege;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTimeTravel,
+};
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
-use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion, TimeTravel};
+use crate::{
+    Canonical, Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableRead, TableVersion,
+    WriteBranchRequest,
+};
 
 /// How a relation name was written, for the catalog that loads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,8 +112,8 @@ pub enum TableKind {
     View,
 }
 
-/// The hidden metadata columns a table's scan can add: the `_metadata` column of Spark's file
-/// sources, or a table format's own.
+/// The `_metadata` column a file-backed table's scan can add (Spark's
+/// hidden metadata column of file sources).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum FileMetadata {
@@ -120,9 +125,6 @@ pub enum FileMetadata {
     Basic,
     /// [`Self::Basic`] and `row_index` (Parquet).
     WithRowIndex,
-    /// No `_metadata`, but lance-spark's `_rowid`, `_rowaddr`, `_fragid`,
-    /// `_row_created_at_version` and `_row_last_updated_at_version`.
-    Lance,
 }
 
 /// The metadata of a table at one version.
@@ -132,14 +134,78 @@ pub struct TableMeta {
     pub ident: TableIdent,
     /// Its columns.
     pub columns: Vec<TableColumn>,
-    /// The current version, for versioned formats.
-    pub version: Option<TableVersion>,
+    /// What was read of it, for versioned formats: the version and its schema.
+    pub pin: Option<crate::Pin>,
+    /// Which of its versions the read names; [`Canonical::Current`] for a catalog that does not
+    /// travel.
+    pub canonical: Canonical,
     /// Table or view.
     pub kind: TableKind,
     /// The hidden `_metadata` column a read of it can add.
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+}
+
+impl TableMeta {
+    /// The version read, for versioned formats.
+    #[must_use]
+    pub fn version(&self) -> Option<TableVersion> {
+        self.pin.map(|p| p.version)
+    }
+
+    /// The key this read is pinned under.
+    #[must_use]
+    pub fn pin_key(&self) -> PinKey {
+        PinKey {
+            table: self.ident.clone(),
+            canonical: self.canonical.clone(),
+            // A snapshot read with the snapshot's own schema and one with another schema are two reads.
+            schema_id: match self.canonical {
+                Canonical::Snapshot(_) => self.pin.and_then(|pin| pin.schema_id),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// What a query pins once: a table and which of its versions is read (ADR 0037 §4). Two spellings
+/// of one branch share a key; a table and one of its snapshots do not.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PinKey {
+    /// The table, as its catalog spells it.
+    pub table: TableIdent,
+    /// Which of its versions.
+    pub canonical: Canonical,
+    /// The schema a snapshot read asks for, when it is not the snapshot's own. `None` for every other selector.
+    pub schema_id: Option<i32>,
+}
+
+/// The pin `read` asks of the table `id` in a catalog without time travel.
+///
+/// # Errors
+/// `UNSUPPORTED_FEATURE.TIME_TRAVEL` naming the table when `read` selects a version;
+/// `KRISHIV_UNSUPPORTED_FEATURE` when a write option names a branch.
+pub fn pin_without_time_travel(
+    id: &TableIdent,
+    read: &TableRead,
+) -> Result<Option<crate::Pin>, KrishivError> {
+    match read {
+        TableRead::Spec(_) => Err(UnsupportedFeatureTimeTravel {
+            relation_id: id.to_string(),
+        }
+        .into()),
+        TableRead::WriteBranch(WriteBranchRequest {
+            option: Some(branch),
+            ..
+        }) => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "writing to the branch `{branch}` of the table {id}, whose catalog has no branches"
+            ),
+        }
+        .into()),
+        read => Ok(read.pin()),
+    }
 }
 
 /// The metadata half of a catalog (spec 13 §7); scans and writes are an
@@ -173,13 +239,34 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
+    /// The table whose version or metadata `id` may select by its last part (`t` for Iceberg's
+    /// `t.branch_x`), from the spelling alone; `None` for any other name. Access to such a name is
+    /// the table's: a reader allowed only `t` may load it, and sees nothing unless `t` is what
+    /// [`Self::load_table`] answers with (in [`TableMeta::ident`]).
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        let _ = id;
+        None
+    }
+
+    /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).
+    fn as_views(&self) -> Option<&dyn super::CatalogViews> {
+        None
+    }
+
+    /// The view half, when the catalog stores views itself. Most do not:
+    /// creating a view in them is refused, and a name in them is a table's.
+    fn as_sql_views(&self) -> Option<&dyn super::ViewCatalog> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
-    /// catalogs do) at `version`, or the current one; `None` when it does
-    /// not exist.
+    /// catalogs do) as `read` asks; `None` when it does not exist. A catalog
+    /// without time travel refuses [`TableRead::Spec`] of a table it has
+    /// ([`pin_without_time_travel`]); one with it reports the version it chose
+    /// in [`TableMeta::canonical`] and [`TableMeta::pin`].
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>>;
 }
@@ -701,28 +788,6 @@ pub trait FileSchemaResolver: Send + Sync {
         paths: &'a [OptionValue],
         options: &'a BTreeMap<String, OptionValue>,
     ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
-    /// [`Self::infer`] at the version `time_travel` names (`VERSION AS OF`, `TIMESTAMP AS OF`),
-    /// with a constant timestamp already evaluated. The default refuses a read with a clause.
-    ///
-    /// # Errors
-    /// As [`Self::infer`], and when the table has no such version.
-    fn infer_at<'a>(
-        &'a self,
-        format: &'a str,
-        paths: &'a [OptionValue],
-        options: &'a BTreeMap<String, OptionValue>,
-        time_travel: Option<&'a TimeTravel>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
-        if time_travel.is_none() {
-            return self.infer(format, paths, options);
-        }
-        Box::pin(async {
-            Err(KrishivUnsupportedFeature {
-                feature: "time travel on a read by path".to_owned(),
-            }
-            .into())
-        })
-    }
     /// The columns of reading `paths` as `format` with `options` and the
     /// user's `schema` (`spark.read.schema(..)`): nothing is inferred from
     /// the files' contents. As Spark, the data columns are the schema's in
@@ -777,6 +842,20 @@ pub trait FileSchemaResolver: Send + Sync {
         let _ = format;
         false
     }
+
+    /// What reading `format` with `options` reaches besides its paths (design 0.3.3-postgres-reader
+    /// 6.5): the analyzer asks for `SELECT` on each before the schema is asked for.
+    ///
+    /// # Errors
+    ///
+    /// The options do not say what would be reached.
+    fn also_reads(
+        &self,
+        _format: &str,
+        _options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Names the columns of a read through a registered connector (IE-11d). The session implements
@@ -828,16 +907,20 @@ impl MemoryCatalog {
         columns: Vec<TableColumn>,
         version: Option<TableVersion>,
     ) -> Self {
-        let namespace: Vec<String> = namespace.iter().map(|s| s.to_lowercase()).collect();
+        let namespace: Vec<String> = namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect();
         let ident = TableIdent {
             catalog: self.name.clone(),
             namespace: namespace.clone(),
-            name: name.to_lowercase(),
+            name: krishiv_types::fold_name(name),
         };
         let meta = TableMeta {
             ident: ident.clone(),
             columns,
-            version,
+            pin: version.map(crate::Pin::from),
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
@@ -860,22 +943,29 @@ impl Catalog for MemoryCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         let fold = |s: &String| {
             if form.case_sensitive {
                 s.clone()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let key = (id.namespace.iter().map(fold).collect(), fold(&id.name));
-        let found = self.tables.get(&key).map(|m| TableMeta {
-            version: version.or(m.version),
-            ..m.clone()
-        });
-        Box::pin(std::future::ready(Ok(found)))
+        let found = self
+            .tables
+            .get(&key)
+            .map(|m| {
+                Ok(TableMeta {
+                    pin: pin_without_time_travel(&m.ident, &read)?.or(m.pin),
+                    ..m.clone()
+                })
+            })
+            .transpose();
+        Box::pin(std::future::ready(found))
     }
 }
 

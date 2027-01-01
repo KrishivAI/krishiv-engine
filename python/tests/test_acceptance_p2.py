@@ -106,14 +106,6 @@ def test_print_schema_keeps_nested_nullability(spark: SparkSession, capsys: pyte
     )
 
 
-def test_spark_context_is_an_unsupported_name() -> None:
-    """PY-045: ``from krishiv import SparkContext`` names the DataFrame way, not a bare ``ImportError``."""
-    from krishiv import SparkContext
-
-    with pytest.raises(Exception, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        SparkContext()
-
-
 def test_show_ends_with_an_empty_line(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     """PY-079: PySpark prints the table text and then a newline of its own."""
     spark.sql("select 1 a").show()

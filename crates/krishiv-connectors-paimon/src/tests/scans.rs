@@ -12,8 +12,8 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::TableProvider as _;
 use krishiv_exec::{
-    ExecConfig, ExecNode, PipelineBuilder, Predicate, PushedFilter, QueryContext, QueryId,
-    QueryRunner, ScanPushdowns, Source, TokioExecutor, WorkloadClass,
+    ExecConfig, ExecNode, ExecutorConfig, PipelineBuilder, Predicate, PushedFilter, QueryContext,
+    QueryId, QueryRunner, ScanPushdowns, Source, TokioExecutor, WorkloadClass,
 };
 use krishiv_io::{ColumnPath, IoContext, PushdownExpr, ScalarValue, SettledLocalFileSystem};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
@@ -107,7 +107,7 @@ async fn run_filtered(
     })?;
     let schema = source.schema();
     let query = query();
-    let runner = QueryRunner::new(TokioExecutor::deterministic(2).unwrap());
+    let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
     let mut stream = runner
         .execute(Arc::new(Leaf(source)), Arc::clone(&query))
         .await?;

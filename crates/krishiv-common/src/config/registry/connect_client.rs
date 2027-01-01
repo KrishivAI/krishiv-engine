@@ -4,7 +4,32 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &SQL_TIMESTAMP_TYPE,
+    &LOCAL_RELATION_CACHE_THRESHOLD,
+    &LOCAL_RELATION_SIZE_LIMIT,
+    &LOCAL_RELATION_CHUNK_SIZE_ROWS,
+    &LOCAL_RELATION_CHUNK_SIZE_BYTES,
+    &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    &PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY,
+    &PANDAS_INFER_DICT_AS_MAP,
+    &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
+    &PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
+    &PYSPARK_LEGACY_INFER_MAP_FROM_FIRST,
+    &ARROW_USE_LARGE_VAR_TYPES,
+    &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
+    &PANDAS_STRUCT_HANDLING_MODE,
+    &REPL_EAGER_EVAL_ENABLED,
+    &REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    &REPL_EAGER_EVAL_TRUNCATE,
+    &PYSPARK_PLOTTING_MAX_ROWS,
+    &CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    &CONNECT_PLAN_COMPRESSION_ALGORITHM,
+    &CONNECT_SERVER_STACKTRACE_ENABLED,
+];
 
 /// `spark.sql.timestampType`.
 pub static SQL_TIMESTAMP_TYPE: ConfigEntry = ConfigEntry {
@@ -14,6 +39,7 @@ pub static SQL_TIMESTAMP_TYPE: ConfigEntry = ConfigEntry {
     doc: "The type a bare `TIMESTAMP` literal, `to_timestamp` and `make_timestamp` produce (a bare `TIMESTAMP` cast target or column type does not follow it yet): `TIMESTAMP_LTZ` (with the session time zone) or `TIMESTAMP_NTZ` (without a zone).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.timestampType"),
 };
@@ -26,6 +52,7 @@ pub static LOCAL_RELATION_CACHE_THRESHOLD: ConfigEntry = ConfigEntry {
     doc: "The size in bytes from which a client uploads a local relation (`createDataFrame`) once and refers to it by hash. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.session.localRelationCacheThreshold"),
 };
@@ -38,6 +65,7 @@ pub static LOCAL_RELATION_SIZE_LIMIT: ConfigEntry = ConfigEntry {
     doc: "The limit in bytes on how large a chunked cached local relation can be. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.session.localRelationSizeLimit"),
 };
@@ -50,6 +78,7 @@ pub static LOCAL_RELATION_CHUNK_SIZE_ROWS: ConfigEntry = ConfigEntry {
     doc: "The rows per chunk when a client splits a local relation. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.session.localRelationChunkSizeRows"),
 };
@@ -62,6 +91,7 @@ pub static LOCAL_RELATION_CHUNK_SIZE_BYTES: ConfigEntry = ConfigEntry {
     doc: "The bytes per chunk when a client splits a local relation; the smaller of this and the batch size applies. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.session.localRelationChunkSizeBytes"),
 };
@@ -74,6 +104,7 @@ pub static LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES: ConfigEntry = ConfigEntry 
     doc: "The memory a client uses to collect chunks of a local relation before it uploads them. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.session.localRelationBatchOfChunksSizeBytes"),
 };
@@ -86,6 +117,7 @@ pub static PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY: ConfigEntry = ConfigEntry {
     doc: "Whether a pandas to Arrow conversion checks for overflow and truncation. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.execution.pandas.convertToArrowArraySafely"),
 };
@@ -98,6 +130,7 @@ pub static PANDAS_INFER_DICT_AS_MAP: ConfigEntry = ConfigEntry {
     doc: "Whether a Python dict in a pandas column is inferred as a map (else a struct). Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.execution.pandas.inferPandasDictAsMap"),
 };
@@ -110,6 +143,7 @@ pub static PYSPARK_INFER_NESTED_DICT_AS_STRUCT: ConfigEntry = ConfigEntry {
     doc: "Whether a nested Python dict is inferred as a struct (else a map). Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.pyspark.inferNestedDictAsStruct.enabled"),
 };
@@ -122,6 +156,7 @@ pub static PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST: ConfigEntry = ConfigEntry {
     doc: "Whether the element type of a Python list is inferred from its first element only. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.pyspark.legacy.inferArrayTypeFromFirstElement.enabled"),
 };
@@ -134,6 +169,7 @@ pub static PYSPARK_LEGACY_INFER_MAP_FROM_FIRST: ConfigEntry = ConfigEntry {
     doc: "Whether the key and value types of a Python dict are inferred from its first pair only. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.pyspark.legacy.inferMapTypeFromFirstPair.enabled"),
 };
@@ -146,6 +182,7 @@ pub static ARROW_USE_LARGE_VAR_TYPES: ConfigEntry = ConfigEntry {
     doc: "Whether Arrow data for strings and binaries uses the large (64-bit offset) variable-width types. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.execution.arrow.useLargeVarTypes"),
 };
@@ -158,6 +195,7 @@ pub static ARROW_PYSPARK_SELF_DESTRUCT_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Whether a client frees Arrow memory as it converts a result to pandas (`toPandas`). Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.execution.arrow.pyspark.selfDestruct.enabled"),
 };
@@ -170,6 +208,7 @@ pub static PANDAS_STRUCT_HANDLING_MODE: ConfigEntry = ConfigEntry {
     doc: "How a client converts a struct column when it builds a pandas DataFrame: `legacy`, `row` (a Row object) or `dict` (a dict with suffixed names for repeated fields). Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.execution.pandas.structHandlingMode"),
 };
@@ -182,6 +221,7 @@ pub static REPL_EAGER_EVAL_ENABLED: ConfigEntry = ConfigEntry {
     doc: "When true, a notebook or REPL shows the top rows of a DataFrame without an explicit `show()`. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.repl.eagerEval.enabled"),
 };
@@ -194,6 +234,7 @@ pub static REPL_EAGER_EVAL_MAX_NUM_ROWS: ConfigEntry = ConfigEntry {
     doc: "The most rows eager evaluation shows. Only used when `krishiv.sql.repl.eagerEval.enabled` is true. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.repl.eagerEval.maxNumRows"),
 };
@@ -206,6 +247,7 @@ pub static REPL_EAGER_EVAL_TRUNCATE: ConfigEntry = ConfigEntry {
     doc: "The most characters eager evaluation shows for a cell. Only used when `krishiv.sql.repl.eagerEval.enabled` is true. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.repl.eagerEval.truncate"),
 };
@@ -218,6 +260,7 @@ pub static PYSPARK_PLOTTING_MAX_ROWS: ConfigEntry = ConfigEntry {
     doc: "The most rows a `DataFrame.plot` shows. A top-n plot fetches one row more than this to tell whether it was cut, then trims to the limit; a sampled plot samples down to it; a KDE plot does not apply it. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: Some("spark.sql.pyspark.plotting.max_rows"),
 };
@@ -230,6 +273,7 @@ pub static CONNECT_PLAN_COMPRESSION_THRESHOLD: ConfigEntry = ConfigEntry {
     doc: "The plan size in bytes above which a Spark Connect client compresses a plan before sending it; a negative value never compresses. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.connect.session.planCompression.threshold"),
 };
@@ -242,6 +286,7 @@ pub static CONNECT_PLAN_COMPRESSION_ALGORITHM: ConfigEntry = ConfigEntry {
     doc: "The algorithm a Spark Connect client compresses a plan with. Read by Spark Connect clients.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.connect.session.planCompression.defaultAlgorithm"),
 };
@@ -254,6 +299,7 @@ pub static CONNECT_SERVER_STACKTRACE_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Whether a Spark Connect client asks for the server's stack trace of an error. Read by Spark Connect clients; the server sends no stack trace.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.connect.serverStacktrace.enabled"),
 };

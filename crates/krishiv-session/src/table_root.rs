@@ -161,7 +161,7 @@ pub fn table_key(store: &StoreId, root: &Url) -> String {
 /// a Windows drive path (`C:/Users/t`) is already absolute and `Url::from_directory_path` takes it
 /// as is (a leading `/` would make it `/C:/...`, which Windows refuses). A UNC location
 /// (`//server/share/t`) is not handled: it still becomes `///server/share/t`.
-fn local_dir_path(path: &str) -> String {
+pub(crate) fn local_dir_path(path: &str) -> String {
     local_dir_path_for(path, cfg!(windows))
 }
 

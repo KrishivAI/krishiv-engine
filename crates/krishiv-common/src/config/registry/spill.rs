@@ -4,7 +4,16 @@
 use std::borrow::Cow;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &SPILL_DIR,
+    &SPILL_MAX_BYTES,
+    &SPILL_COMPRESSION,
+    &SPILL_ZSTD_LEVEL,
+    &SPILL_DROP_BEHIND_BYTES,
+];
 
 /// Directory for spill files.
 pub static SPILL_DIR: ConfigEntry = ConfigEntry {
@@ -23,6 +32,7 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           subdirectory instead: `mkdir -m 700 /tmp/krishiv-spill`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -36,6 +46,7 @@ pub static SPILL_MAX_BYTES: ConfigEntry = ConfigEntry {
           A spill that would exceed it fails with `KRISHIV_SPILL_CAP_EXCEEDED`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -50,6 +61,7 @@ pub static SPILL_COMPRESSION: ConfigEntry = ConfigEntry {
           only affects files written afterwards.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -64,6 +76,7 @@ pub static SPILL_ZSTD_LEVEL: ConfigEntry = ConfigEntry {
           Levels from -131072 (ultra-fast) are accepted.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -80,6 +93,7 @@ pub static SPILL_DROP_BEHIND_BYTES: ConfigEntry = ConfigEntry {
           dropped too. `0` disables it; other platforms ignore it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };

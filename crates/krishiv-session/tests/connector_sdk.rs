@@ -27,7 +27,7 @@ struct Range;
 #[derive(Debug)]
 struct RangeTable(i64);
 
-pub(crate) fn schema() -> SchemaRef {
+fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("twice", DataType::Int64, false),
@@ -419,9 +419,9 @@ use krishiv_connector_sdk::{
 use std::sync::Mutex;
 
 #[derive(Default, Debug)]
-pub(crate) struct Journal {
-    pub(crate) rows: AtomicUsize,
-    pub(crate) events: Mutex<Vec<String>>,
+struct Journal {
+    rows: AtomicUsize,
+    events: Mutex<Vec<String>>,
     /// The column types of every batch a task writer was given.
     types: Mutex<Vec<String>>,
 }
@@ -429,7 +429,7 @@ pub(crate) struct Journal {
 struct Sink(Arc<Journal>, bool);
 
 #[derive(Debug)]
-pub(crate) struct SinkTable(pub(crate) Arc<Journal>, pub(crate) bool);
+struct SinkTable(Arc<Journal>, bool);
 
 impl Connector for Sink {
     fn name(&self) -> Cow<'_, str> {
@@ -599,6 +599,31 @@ fn the_key_gates_the_write() {
         "{e}"
     );
     assert!(j.events.lock().unwrap().is_empty());
+}
+
+/// A read-only copy has the user's connectors, and writes through none of them.
+#[test]
+fn a_read_only_copy_writes_to_no_connector() {
+    let (s, j) = sink_session(true);
+    let copy = s.clone_read_only().unwrap();
+    for mode in ["append", "overwrite", "errorifexists", "ignore"] {
+        for path in ["", "target-a"] {
+            let df = block_on(copy.sql("SELECT id, id * 2 AS twice FROM range(3)")).unwrap();
+            let e = block_on(df.write().format("sink").mode(mode).save(path)).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+                "{mode} {path}: {e}"
+            );
+        }
+    }
+    assert!(j.events.lock().unwrap().is_empty());
+    assert_eq!(j.rows.load(Ordering::Relaxed), 0);
+
+    // The user's own session still writes.
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(3)")).unwrap();
+    block_on(df.write().format("sink").save("")).unwrap();
+    assert_eq!(j.rows.load(Ordering::Relaxed), 3);
 }
 
 /// `save(path)` hands the path to the connector's `open`; `save("")` hands none.

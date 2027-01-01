@@ -324,7 +324,12 @@ the tag is free in the local checkout (fetch tags first: `git fetch --tags`; the
 a CI change, save `gh run list --workflow ci.yml --event pull_request --status success --limit 50 --json
 databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and the same command with
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
-PR gate). Then, in order (each step after the check is the owner's):
+PR gate). Compatibility pages (`docs/concepts/compatibility.md`, `known-differences.md`, `compatibility.toml`): before the tag,
+run each "not yet" and "yes" row against the release candidate and correct any row that no longer matches; then
+`cargo xtask docs-compat` regenerates the page (its name counts come from `tests/parity/capabilities.json`, which
+CI keeps current). A row that starts to work must change in the same release.
+
+Then, in order (each step after the check is the owner's):
 
 1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`.
    Release PR: `KRISHIV_WRITE_RELEASED_NAMES=X.Y.Z cargo test -p krishiv-functions released_names` rewrites `crates/krishiv-functions/src/surfaces/released-names.json`; `release-check` fails when it differs from the generated builders.
@@ -341,7 +346,7 @@ smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc t
 checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
-4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. Before the tag, also dispatch "RC wheel check" with the id of the `ci.yml` run on the release candidate commit, whose `wheels-*` artifacts it installs on an arm64 machine and on an emulated x86-64 CPU without AVX2 (`gh workflow run rc-wheel-check.yml -f run_id=<id>`); it must be green. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
 5. Sign and push the tag (`git tag -s`, `git verify-tag`).
 6. PyPI, crates.io (TestPyPI was rehearsed on a candidate tag, step 3c), then the GitHub Release (see the step-by-step above).
 7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release

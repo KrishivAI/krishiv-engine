@@ -557,12 +557,14 @@ impl Delegated {
         }
         let request = Request {
             post: true,
+            put: false,
             delete: false,
             url: endpoint.clone(),
             bearer: None,
             form: Some(SecretString::new(form_body(&pairs))),
             json: None,
             headers: Vec::new(),
+            named_headers: Vec::new(),
         };
         let mut response = http.call(request, deadline)?;
         let result = match response.status {

@@ -123,10 +123,15 @@ impl PaimonStore {
     async fn entries(&self, path: &Path, recursive: bool) -> Result<Vec<oio::Entry>> {
         self.may(path, false)?;
         let (ctx, id) = (&self.inner.ctx, &self.inner.id);
-        let (files, folders) = if recursive {
-            (ctx.list(id, path).await.map_err(failed)?, Vec::new())
+        // A recursive listing keeps its memory reservation until the entries are made.
+        let (listed, direct);
+        let (files, folders): (&[ObjectMeta], _) = if recursive {
+            listed = ctx.list(id, path).await.map_err(failed)?;
+            (listed.as_slice(), Vec::new())
         } else {
-            ctx.list_children(id, path).await.map_err(failed)?
+            let folders;
+            (direct, folders) = ctx.list_children(id, path).await.map_err(failed)?;
+            (direct.as_slice(), folders)
         };
         let mut folders: BTreeSet<Path> = folders.into_iter().collect();
         if !recursive {
@@ -136,7 +141,7 @@ impl PaimonStore {
             folders.extend(below.map(|m| m.parts().take(depth).collect::<Path>()));
         }
         let mut entries = Vec::with_capacity(files.len() + folders.len());
-        for file in &files {
+        for file in files {
             entries.push(oio::Entry::new(file.location.as_ref(), metadata(file)?));
         }
         for folder in folders {

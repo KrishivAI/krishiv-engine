@@ -10,7 +10,9 @@
 use std::sync::LazyLock;
 
 use crate::error::{Result, unsupported};
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec, on_bad_record_spec,
+};
 use crate::text::invalid_option;
 
 /// How malformed records are handled.
@@ -102,6 +104,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             metadata_key: false,
             doc: "How corrupt records are handled: FAILFAST (the default, as Spark's) fails the read; PERMISSIVE and DROPMALFORMED drop the rest of the block (PERMISSIVE keeps one null row).",
         },
+        on_bad_record_spec(),
         OptionSpec {
             name: "datetimeRebaseMode",
             kind: OptionKind::Enum(REBASE_MODES),
@@ -192,7 +195,12 @@ pub(crate) struct AvroOptions {
     pub record_namespace: String,
     pub positional: bool,
     pub mode: Mode,
+    /// Whether dropped records go to a dead-letter table.
+    pub keep_bad: bool,
     pub rebase: Rebase,
+    /// Whether the file belongs to an Iceberg table: its schema carries field
+    /// ids and Iceberg's own types. No option sets it.
+    pub iceberg: bool,
     /// The rows a written block holds at most, when below the default.
     pub block_rows: Option<usize>,
     /// The write job's seed (see [`FormatOptions::write_seed`]).
@@ -232,15 +240,30 @@ impl AvroOptions {
                 Some("PERMISSIVE") => Mode::Permissive,
                 _ => Mode::FailFast,
             },
+            keep_bad: crate::bad_record::keeps_bad(o),
             rebase: match o.str("datetimeRebaseMode") {
                 Some("CORRECTED") => Rebase::Corrected,
                 Some("LEGACY") => Rebase::Legacy,
                 _ => Rebase::Exception,
             },
+            iceberg: false,
             block_rows: o
                 .int("krishiv.avro.blockRows")
                 .and_then(|v| usize::try_from(v).ok()),
             sync_seed: o.write_seed().map(str::to_owned),
+        })
+    }
+
+    /// The options of a read of an Iceberg table's file. Iceberg stores days
+    /// and microseconds of the proleptic calendar, so nothing is rebased.
+    ///
+    /// # Errors
+    /// None in practice: the format's defaults are valid.
+    pub(crate) fn iceberg() -> Result<Self> {
+        Ok(Self {
+            rebase: Rebase::Corrected,
+            iceberg: true,
+            ..Self::new(&FormatOptions::defaults(&OPTIONS))?
         })
     }
 }

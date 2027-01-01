@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
-use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateNamespace, StateOperatorId, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
+    WatermarkId,
 };
 
 use super::*;
@@ -16,7 +17,16 @@ use crate::checkpoint_file::{CheckpointFileError, WriterId};
 const W: WriterId = WriterId([1; 16]);
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::state_layout::StatePlace;
 use crate::ttl::{StateTtl, TtlClock};
+
+/// A state's place at `slot`, with the first value schema.
+pub(crate) fn place(slot: u16) -> StatePlace {
+    StatePlace {
+        slot: StateSlot(slot),
+        value_schema: ValueSchemaId(0),
+    }
+}
 
 fn split(source: u32, name: &str) -> SourceSplit {
     SourceSplit {
@@ -42,7 +52,6 @@ pub(crate) fn sample() -> Manifest {
     let ns = StateNamespace {
         query,
         operator: StateOperatorId(4),
-        name: Arc::from("agg"),
     };
     Manifest {
         query_id: query,
@@ -55,8 +64,8 @@ pub(crate) fn sample() -> Manifest {
         state: BTreeMap::from([(
             StateOperatorId(4),
             vec![
-                StateSnapshot::new(ns.clone(), 0..2048, "memory", 1, b"h0"),
-                StateSnapshot::new(ns, 2048..4096, "memory", 1, b"h1"),
+                StateSnapshot::new(ns.clone(), 0..2048, EpochId(12), "memory", 1, b"h0"),
+                StateSnapshot::new(ns, 2048..4096, EpochId(9), "memory", 1, b"h1"),
             ],
         )]),
         watermarks: BTreeMap::from([(WatermarkId(0), -5_000_000)]),
@@ -101,9 +110,39 @@ pub(crate) fn sample() -> Manifest {
         ]),
         operators: sample_operators(),
         next_operator_id: 6,
+        next_state_slot: 9,
         engine_version: "0.4.0-test".to_owned(),
+        late_rows: BTreeMap::from([(1, 7)]),
+        future_rows: BTreeMap::from([(WatermarkId(0), 2)]),
+        bad_records: 3,
+        source_loss: BTreeMap::from([(
+            SourceSplit {
+                source: SourceId(1),
+                split: SplitId::new("old"),
+            },
+            crate::SourceLoss {
+                gaps: 3,
+                missing: 40,
+                unknown_gaps: 1,
+                last_from: SourceOffset::new(1, b"17"),
+            },
+        )]),
+        data_time_us: Some(1_700_000_000_000_000),
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
+        source_identities: BTreeMap::from([(SourceId(0), SourceIdentity::new(1, &[7, 0xfe]))]),
+        high_water: BTreeMap::from([(split(0, "topic-0"), SourceOffset::new(1, &[2, 0]))]),
     }
+}
+
+/// `sample()` as the checkpoint of `epoch`: none of its snapshots is newer.
+pub(crate) fn sample_at(epoch: EpochId) -> Manifest {
+    let mut m = sample();
+    m.epoch = epoch;
+    for s in m.state.values_mut().flatten() {
+        let (ns, at) = (s.namespace.clone(), s.epoch.min(epoch));
+        *s = StateSnapshot::new(ns, s.groups.clone(), at, "memory", 1, &s.handle);
+    }
+    m
 }
 
 /// A dedupe (id 5, ordinal 1) under an aggregate (id 4, ordinal 0) with a nested key and two
@@ -155,6 +194,10 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 0,
                 lineage_version: 1,
                 descriptor: agg,
+                places: BTreeMap::from([
+                    ("default".to_owned(), place(0)),
+                    ("right".to_owned(), place(7)),
+                ]),
                 ttl: None,
             },
         ),
@@ -164,6 +207,7 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 1,
                 lineage_version: 1,
                 descriptor: dedupe,
+                places: BTreeMap::from([("default".to_owned(), place(8))]),
                 ttl: None,
             },
         ),
@@ -188,7 +232,39 @@ fn round_trip() {
     assert!(text.contains(
         "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
     ));
-    assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
+}
+
+/// A manifest whose sources have neither an identity nor a high water offset names neither.
+#[test]
+fn absent_source_facts_write_no_key() {
+    let mut m = sample();
+    m.source_identities.clear();
+    m.high_water.clear();
+    let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
+    assert!(!text.contains("source_identities") && !text.contains("high_water"));
+    assert_eq!(Manifest::decode(text.as_bytes()).unwrap(), m);
+}
+
+/// The late-row, future-row and lost-record totals and the data time are optional: a manifest
+/// without them is what an older build wrote, and it reads as nothing counted and no data time.
+#[test]
+fn a_manifest_without_late_rows_and_data_time_reads() {
+    let full = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(full.contains("\"future_rows\"") && full.contains("\"source_loss\""));
+    assert!(full.contains("\"bad_records\":3"));
+    assert!(full.contains("\"late_rows\"") && full.contains("\"data_time_us\""));
+    let mut old = sample();
+    old.late_rows.clear();
+    old.future_rows.clear();
+    old.source_loss.clear();
+    old.bad_records = 0;
+    old.data_time_us = None;
+    let bytes = old.encode(W).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(!text.contains("future_rows") && !text.contains("source_loss"));
+    assert!(!text.contains("bad_records"));
+    assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
+    assert_eq!(Manifest::decode(&bytes).unwrap(), old);
 }
 
 /// `sample()` with a one hour event time TTL on operator 5, and the plan feature of it.
@@ -243,6 +319,19 @@ fn a_bad_ttl_is_refused() {
         );
         assert!(error.to_string().contains(want), "{want}: {error}");
     }
+}
+
+#[test]
+fn a_ttl_without_its_plan_feature_is_not_written() {
+    let mut m = sample_with_ttl();
+    m.plan_features.remove(STATE_TTL_FEATURE);
+    let error = m.encode(W).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("without the plan feature state-ttl"),
+        "{error}"
+    );
 }
 
 /// T4: this build reads a `state-ttl` checkpoint; a build that knows only the plan codec's
@@ -308,14 +397,26 @@ fn bad_fields_are_refused() {
         ("\"lineage\":\"fffffffffffffffe\"", "\"lineage\":\"x\""),
         // Not a struct; not a type.
         (
-            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
-            r#""value_schema":"\"long\"""#,
+            r#""schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""schema":"\"long\"""#,
         ),
         (
-            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
-            r#""value_schema":"{""#,
+            r#""schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""schema":"{""#,
         ),
         ("\"next_operator_id\":6", "\"next_operator_id\":5"),
+        // State slots: used once, below the next one, and there; the next one at most one past the last.
+        ("\"slot\":7,", "\"slot\":8,"),
+        ("\"slot\":7,", "\"slot\":9,"),
+        ("\"slot\":7,", ""),
+        ("\"slot\":7,", "\"slot\":65536,"),
+        ("\"next_state_slot\":9", "\"next_state_slot\":8"),
+        ("\"next_state_slot\":9", "\"next_state_slot\":65537"),
+        ("\"next_state_slot\":9,", ""),
+        // The schema new values have is one the state lists.
+        ("\"value_schema_id\":0", "\"value_schema_id\":1"),
+        // Two snapshots of an operator share key groups.
+        ("\"groups_start\":2048", "\"groups_start\":2047"),
         ("\"name\":\"right\"", "\"name\":\"default\""),
         ("\"id\":5", "\"id\":4"),
         ("\"ordinal\":1", "\"ordinal\":2"),
@@ -424,6 +525,8 @@ fn assert_refused(f: impl FnOnce(&mut serde_json::Value), why: &str) {
 fn a_repeated_entry_in_any_list_is_refused() {
     for list in [
         "source_offsets",
+        "source_identities",
+        "high_water",
         "state",
         "sinks",
         "watermarks",
@@ -450,6 +553,20 @@ fn a_repeated_entry_in_any_list_is_refused() {
     );
 }
 
+/// A snapshot of an idle range is older than its checkpoint, as one of `sample`'s is; none is newer.
+#[test]
+fn a_snapshot_newer_than_its_checkpoint_is_refused() {
+    let decoded = Manifest::decode(&sample().encode(W).unwrap()).unwrap();
+    let epochs: Vec<_> = (decoded.state[&StateOperatorId(4)].iter())
+        .map(|s| s.epoch.0)
+        .collect();
+    assert_eq!(epochs, [12, 9]);
+    assert_refused(
+        |v| v["state"][0]["snapshots"][1]["epoch"] = 13.into(),
+        "has epoch 13, after the checkpoint's epoch 12",
+    );
+}
+
 #[test]
 fn sink_commit_groups_must_increase() {
     for c in [10, 9] {
@@ -470,14 +587,6 @@ fn sink_commit_groups_must_increase() {
     }
 }
 
-/// `sample()` at `epoch`, encoded as a manifest one format version newer than this build reads.
-pub(crate) fn newer_version_bytes(epoch: u64) -> Vec<u8> {
-    let mut m = sample();
-    m.epoch = EpochId(epoch);
-    let json = wire::ManifestJson::from_manifest(&m).unwrap();
-    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap()
-}
-
 /// Fable r1 nit 3: a state entry whose operator is not in `operators` does not decode, so the
 /// plan check sees every operator that has state.
 #[test]
@@ -490,5 +599,66 @@ fn state_of_an_operator_not_in_operators_is_refused() {
         err.to_string()
             .contains("state of operator id 2 names no operator in `operators`"),
         "{err}"
+    );
+}
+
+/// F3, F21a: `detail` is hex like `lineage`, and a name is written only when there is one.
+#[test]
+fn an_operators_detail_and_name_round_trip() {
+    let text = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(text.contains(r#""detail":"0000000000000000""#), "{text}");
+    let mut m = sample();
+    let op = m.operators.get_mut(&StateOperatorId(4)).unwrap();
+    op.descriptor = op
+        .descriptor
+        .clone()
+        .with_detail(u64::MAX - 2)
+        .with_name("totals \u{e9}");
+    let bytes = m.encode(W).unwrap();
+    assert_eq!(Manifest::decode(&bytes).unwrap(), m);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(r#""detail":"fffffffffffffffd""#), "{text}");
+    let body: serde_json::Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(body["operators"][0]["name"], "totals \u{e9}");
+    assert!(body["operators"][1].get("name").is_none(), "{text}");
+}
+
+/// A checkpoint written before `detail` was in the format is refused with the reason.
+#[test]
+fn an_operator_without_detail_or_with_a_bad_name_is_refused() {
+    assert_refused(
+        |v| {
+            v["operators"][0].as_object_mut().unwrap().remove("detail");
+        },
+        "missing field `detail`",
+    );
+    assert_refused(|v| v["operators"][0]["detail"] = "xyz".into(), "bad detail");
+    assert_refused(|v| v["operators"][0]["name"] = "".into(), "0 characters");
+    assert_refused(
+        |v| v["operators"][0]["name"] = "a".repeat(129).into(),
+        "129 characters",
+    );
+    assert_refused(
+        |v| {
+            for op in v["operators"].as_array_mut().unwrap() {
+                op["name"] = "a".into();
+            }
+        },
+        "two stateful operators have the name \"a\"",
+    );
+}
+
+#[test]
+fn a_bad_operator_name_is_not_written() {
+    let mut m = sample();
+    for op in m.operators.values_mut() {
+        op.descriptor = op.descriptor.clone().with_name("a");
+    }
+    let error = m.encode(W).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("two stateful operators have the name"),
+        "{error}"
     );
 }

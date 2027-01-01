@@ -17,12 +17,11 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature}
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
-use krishiv_plan::SourceId;
-use krishiv_plan::analyzer::access_control::{AccessCommand, GrantPrivileges};
 use krishiv_plan::analyzer::{
-    AccessPolicy, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
+    AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
     authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
 };
+use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
     ExplainKind, ParserOptions, StatementClass, Target, TargetObject, parse_multipart_identifier,
@@ -30,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod audit_records;
 mod guarded_write;
 mod intersection;
 mod no_paths;
@@ -38,20 +38,25 @@ mod path_prefix;
 mod quiet_policy;
 mod read_only;
 mod statement_context;
+mod write_target;
+pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+use audit_records::READ_ONLY_PROVIDER;
+pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
-pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use path_prefix::same_place;
+pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
+use crate::session::{QueryEnv, Session, SessionMode, sql_context};
 pub(crate) use no_paths::mode_not_allowed;
-use no_paths::{no_paths_refusal, no_paths_statement, refusal_provider};
+use no_paths::{data_only_refusal, no_paths_refusal, no_paths_statement};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -321,212 +326,6 @@ fn object_parts(name: &krishiv_sql::ast::ObjectName) -> Vec<String> {
     name.parts.iter().map(|p| p.value.clone()).collect()
 }
 
-/// Logs `result`'s denial, if it is one, as a structured audit record
-/// (target `krishiv::audit`): the principal, the class of what was denied,
-/// and the denial (privilege and securable; never the policy's reason).
-pub(crate) fn audit<T>(
-    session: &Session,
-    class: StatementClass,
-    result: Result<T, KrishivError>,
-) -> Result<T, KrishivError> {
-    result.map_err(|e| {
-        if e.error_class() == ErrorClass::KrishivInsufficientPermissions {
-            log_denial(&session.state, class, &e);
-        }
-        session.read_only_refusal(class, e)
-    })
-}
-
-/// [`audit`] of a query's read check, unless `env` is a trial analysis
-/// ([`QueryEnv::quiet_denials`]), whose denials are not logged.
-pub(crate) fn audit_read<T>(
-    session: &Session,
-    env: &QueryEnv,
-    result: Result<T, KrishivError>,
-) -> Result<T, KrishivError> {
-    if env.quiet_denials() {
-        return result;
-    }
-    audit(session, StatementClass::Read, result)
-}
-
-/// The audit record of the denial `e` (see [`audit`]): also written when
-/// an access check fails closed because it cannot name what a statement
-/// touches (`KRISHIV_UNSUPPORTED_FEATURE`).
-///
-/// It is the one record of a refusal (review M4): a provider only counts it. `provider` is the
-/// `krishiv_access_denied_total` label of who decided: with the grants provider `grants` or
-/// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
-/// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
-/// enclosing span's.
-pub(crate) fn log_denial(session: &SessionState, class: StatementClass, e: &KrishivError) {
-    log_denial_by(session, class, e, None);
-}
-
-/// The `provider` label of a refusal the read-only rule of a read-only session made itself, before
-/// any policy was asked (ON-E1): a statement class, a setting, a temporary view.
-const READ_ONLY_PROVIDER: &str = "read_only";
-
-/// ON-E1: writes the one `krishiv::audit` record of `e`, a `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` the
-/// read-only rule of `session` made itself (no policy was asked, so [`audit`] never sees it), with
-/// `provider` `read_only`, and returns `e`. It is not counted: the session's denial counts are by
-/// privilege, and no privilege was asked.
-pub(crate) fn audit_read_only(
-    session: &SessionState,
-    class: StatementClass,
-    e: KrishivError,
-) -> KrishivError {
-    log_denial_by(session, class, &e, Some(refusal_provider(session.mode)));
-    e
-}
-
-/// [`log_denial`] with the `provider` label given (`None`: the policy that decided).
-fn log_denial_by(
-    session: &SessionState,
-    class: StatementClass,
-    e: &KrishivError,
-    provider: Option<&'static str>,
-) {
-    if e.error_class() == ErrorClass::KrishivInsufficientPermissions
-        && let Some((counts, surface)) = session.denials.get()
-        && let Some((_, privilege)) = e
-            .message_parameters()
-            .iter()
-            .find(|(name, _)| *name == "privilege")
-    {
-        counts.record_named(*surface, privilege);
-    }
-    // ADR 0046 §5: the client's own `user_id` is recorded, marked unverified, never used.
-    let client_user_id = session.activity.client_user_id();
-    let provider = if let Some(provider) = provider {
-        provider
-    } else if session.grants.is_some() {
-        crate::grants::denial_provider(e).as_str()
-    } else {
-        // Another provider in a list (`external`, ADR 0049 §3) names itself; the role matrix otherwise.
-        session
-            .policy
-            .refusal_label()
-            .unwrap_or(crate::grants::DecidedBy::Roles.as_str())
-    };
-    // A refusal of a principal acting for this one (the definer of a `SQL SECURITY DEFINER` view
-    // the session read, P3-T062 §2.4) names it: the record shows both.
-    let own = krishiv_common::names::quote_parts(std::slice::from_ref(&session.principal.name));
-    let acting_as = e
-        .message_parameters()
-        .iter()
-        .find(|(name, _)| *name == "principal")
-        .map(|(_, p)| p.clone())
-        .filter(|p| *p != own);
-    tracing::warn!(
-        target: "krishiv::audit",
-        principal = %session.principal.name,
-        acting_as = acting_as.as_deref(),
-        delegated_by = session.principal.delegated_by.as_deref(),
-        actor = session.principal.actor.as_deref(),
-        definer_for = session.principal.definer_for.as_deref(),
-        client_user_id_unverified = client_user_id.as_deref(),
-        statement_class = class.name(),
-        error_class = e.error_class().name(),
-        denial = %e,
-        decision = "deny",
-        provider,
-        policy_epoch = session.policy.version().0,
-        "access denied"
-    );
-}
-
-/// Writes the one `krishiv::audit` record of an access-control statement that changed something
-/// (a grant, a role or a role's members): who ran it, on what `object`, and what it asked for. A
-/// statement that changed nothing leaves none. `policy_epoch` is the version after the change.
-///
-/// At `WARN`, as the refusals: a server that logs only warnings keeps both.
-pub(crate) fn log_access_change(
-    session: &SessionState,
-    class: StatementClass,
-    command: &AccessCommand,
-    object: &str,
-) {
-    let mut privileges = None;
-    let mut grant_option = None;
-    let mut to = &[][..];
-    match command {
-        AccessCommand::Grant {
-            privileges: p,
-            grantees,
-            with_grant_option,
-            ..
-        } => {
-            privileges = Some(p);
-            grant_option = Some(*with_grant_option);
-            to = grantees;
-        }
-        AccessCommand::Revoke {
-            privileges: p,
-            grantees,
-            grant_option_only,
-            ..
-        } => {
-            privileges = Some(p);
-            grant_option = Some(*grant_option_only);
-            to = grantees;
-        }
-        AccessCommand::GrantRole { grantees, .. } | AccessCommand::RevokeRole { grantees, .. } => {
-            to = grantees;
-        }
-        _ => {}
-    }
-    let privileges = privileges.map(privileges_text);
-    let grantees = to
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let client_user_id = session.activity.client_user_id();
-    tracing::warn!(
-        target: "krishiv::audit",
-        principal = %session.principal.name,
-        delegated_by = session.principal.delegated_by.as_deref(),
-        definer_for = session.principal.definer_for.as_deref(),
-        client_user_id_unverified = client_user_id.as_deref(),
-        statement_class = class.name(),
-        statement = command.name(),
-        object,
-        privileges = privileges.as_deref(),
-        grant_option,
-        grantees = (!grantees.is_empty()).then_some(grantees.as_str()),
-        decision = "allow",
-        policy_epoch = session.policy.version().0,
-        "access changed"
-    );
-}
-
-/// The privileges of a `GRANT` / `REVOKE` as written: `SELECT (a, b), MODIFY`.
-fn privileges_text(privileges: &GrantPrivileges) -> String {
-    match privileges {
-        GrantPrivileges::List(list) => list
-            .iter()
-            .map(|p| {
-                if p.columns.is_empty() {
-                    p.privilege.to_string()
-                } else {
-                    format!(
-                        "{} ({})",
-                        p.privilege,
-                        p.columns
-                            .iter()
-                            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(c)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        _ => "ALL PRIVILEGES".to_owned(),
-    }
-}
-
 impl Session {
     /// Counts every `KRISHIV_INSUFFICIENT_PERMISSIONS` denial of this session into `counts`
     /// under `surface` from now on (a server's sessions: `krishiv_auth_denied_total`, ADR 0046
@@ -633,10 +432,11 @@ impl Session {
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, so a client can tell "the session only reads" from "you lack
     /// the grant". The audit record written before keeps the privilege and securable. A read the inner
     /// policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS`; any other error and any other session
-    /// passes as it is.
+    /// passes as it is. A data-only session's own refusal is `KRISHIV_IMPERSONATION_DATA_ONLY`
+    /// ([`data_only_refusal`]) unless the session's mode refuses the same.
     pub(crate) fn read_only_refusal(&self, class: StatementClass, e: KrishivError) -> KrishivError {
-        if !self.state.mode.restricted()
-            || e.error_class() != ErrorClass::KrishivInsufficientPermissions
+        if e.error_class() != ErrorClass::KrishivInsufficientPermissions
+            || !(self.state.mode.restricted() || self.state.data_only)
         {
             return e;
         }
@@ -646,9 +446,22 @@ impl Session {
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| v.as_str())
         };
-        if self.state.mode.no_paths() {
+        if !self.state.mode.reads_only() {
             let of = |name| parameter(name).unwrap_or_default().to_owned();
-            return no_paths_refusal(&of("securable"), &of("privilege"), e);
+            let (securable, privilege) = (of("securable"), of("privilege"));
+            // The mode's own refusal first: its wrapper is the outer one.
+            let e = if self.state.mode.no_paths() {
+                no_paths_refusal(&securable, &privilege, e)
+            } else {
+                e
+            };
+            return if self.state.data_only
+                && e.error_class() == ErrorClass::KrishivInsufficientPermissions
+            {
+                data_only_refusal(&securable, &privilege, e)
+            } else {
+                e
+            };
         }
         let not_a_read = parameter("privilege")
             .filter(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == *p));
@@ -661,10 +474,24 @@ impl Session {
                 class.name().to_owned()
             }
         };
+        // `ReadOnlyPolicy::for_copy` refuses these before the inner policy is asked, so on such a session
+        // the denial is always the mode's own. The space keeps out a table of the same name in a schema
+        // `system` of another catalog.
+        let history = self.state.hides_history
+            && parameter("securable").is_some_and(|s| {
+                let s = s.to_ascii_lowercase();
+                read_only::HISTORY_TABLES
+                    .iter()
+                    .any(|t| s.ends_with(&format!(" `{}`.`{t}`", crate::system::SYSTEM)))
+            });
         match (not_a_read, a_path) {
             (Some(privilege), _) => statement_not_allowed(reason(read_but_needs(privilege))),
             (None, true) => statement_not_allowed(reason(format!(
                 "{}, but it reads by path",
+                StatementClass::Read.name()
+            ))),
+            (None, false) if history => statement_not_allowed(reason(format!(
+                "{}, but it reads the query history",
                 StatementClass::Read.name()
             ))),
             (None, false) => e,
@@ -744,9 +571,20 @@ impl Session {
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
-            for securable in securables {
+            // The last one is the folded name when folding changes it: one write, not one per spelling.
+            let last = securables.len().saturating_sub(1);
+            // A session's own view is no catalog object: only the others are writes.
+            let own_view = self.targets_own_view(statement, target.object, env);
+            for (i, securable) in securables.into_iter().enumerate() {
+                let securable = self
+                    .branch_write_securable(securable, target.privilege, env)
+                    .await
+                    .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
+                    if class.is_some() && i == last && !own_view {
+                        env.used.note_write(&securable, target.privilege);
+                    }
                 }
                 if checked
                     .iter()
@@ -812,6 +650,55 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The table a write of `securable` changes: for a name that selects a branch of a declared
+    /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
+    /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
+    /// knows: it is asked when the principal may write one of the two, never before.
+    ///
+    /// # Errors
+    /// The catalog's failure, for a principal that may write the base table.
+    async fn branch_write_securable(
+        &self,
+        securable: Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> Result<Securable, KrishivError> {
+        let Securable::Table(ident) = &securable else {
+            return Ok(securable);
+        };
+        if privilege != Privilege::Modify {
+            return Ok(securable);
+        }
+        let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
+            return Ok(securable);
+        };
+        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+            return Ok(securable);
+        };
+        let may = async |on: &Securable| {
+            authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
+                .await
+                .is_ok()
+        };
+        let may_base = may(&base).await;
+        if !may_base && !may(&securable).await {
+            return Ok(securable);
+        }
+        let form = NameForm {
+            case_sensitive: env.analysis.conf.case_sensitive,
+            qualified: true,
+            temporary_only: false,
+        };
+        match catalog.load_table(ident, TableRead::Current, form).await {
+            // The answer names the table the catalog found: the base has a shorter namespace.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
+            Ok(_) => Ok(securable),
+            Err(e) if may_base => Err(e),
+            // Refused on the table itself, so the failure tells nothing about it.
+            Err(_) => Ok(base),
+        }
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`
@@ -893,17 +780,15 @@ impl Session {
                     securables.push(Securable::Table(lower));
                 }
             }
-            if let Some((namespace, name)) = &read.view {
-                // A stored view belongs to the session catalog, whatever catalog is current.
-                let parts = [
-                    crate::catalog::CATALOG.to_owned(),
-                    namespace.clone(),
-                    name.clone(),
-                ];
+            if let Some(parts) = &read.view {
                 let view =
-                    table_ident(catalogs, &parts).ok_or_else(|| unplaceable("an empty name"))?;
+                    table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
+            }
+            if let Some(view) = &read.declared {
+                securables.push(Securable::View(view.clone()));
+                views.push(view.clone());
             }
             for securable in securables {
                 if checked.contains(&securable) {
@@ -942,6 +827,20 @@ impl Session {
                     audit_read(self, env, r)?;
                 }
                 checked.push(securable);
+            }
+            // The catalog refused to show the view: a denied read whatever the session's policy says,
+            // and never a missing name, which a later entry of the SQL path could answer.
+            if let Some(view) = read.declared.as_ref().filter(|_| read.withheld) {
+                let denied: Result<(), _> = Err(insufficient_permissions(
+                    principal,
+                    &Securable::View(view.clone()),
+                    env.analysis.mode.read_privilege(),
+                ));
+                if audited {
+                    audit_read(self, env, denied)?;
+                } else {
+                    denied?;
+                }
             }
         }
         Ok(views)
@@ -1322,6 +1221,35 @@ impl Session {
             && self.is_temp_name(&t.name, env)
     }
 
+    /// Whether `statement` (`INSERT`, `DROP TABLE`, `DROP VIEW`) takes `object` as a temporary view of the
+    /// session: by its bare name, or as `session.view` or `system.session.view` (4.2 on).
+    fn targets_own_view(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_) | Statement::DropTable(_) | Statement::DropPermanentView(_)
+        );
+        let (TargetObject::Table(name) | TargetObject::View(name)) = object else {
+            return false;
+        };
+        let Ok(parts) = ddl_parts(name, env) else {
+            return false;
+        };
+        let view = match parts.as_slice() {
+            [bare] => Some(bare.as_str()),
+            parts if self.session_qualifier() => crate::catalog::session_view_name(parts),
+            _ => None,
+        };
+        takes_the_name
+            && view.is_some_and(|v| {
+                !crate::catalog::is_unwritable_view_name(v) && self.is_temp_name(v, env)
+            })
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
@@ -1369,7 +1297,13 @@ impl Session {
                 let folded: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                    .map(|(i, p)| {
+                        if i == 0 {
+                            p.clone()
+                        } else {
+                            krishiv_types::fold_name(p)
+                        }
+                    })
                     .collect();
                 if folded != parts {
                     out.push(Securable::Namespace(folded));
@@ -1419,7 +1353,13 @@ impl Session {
                     let folded: Vec<String> = full
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                        .map(|(i, p)| {
+                            if i == 0 {
+                                p.clone()
+                            } else {
+                                krishiv_types::fold_name(p)
+                            }
+                        })
                         .collect();
                     if folded != full {
                         out.push(Securable::Function(folded));
@@ -1531,8 +1471,12 @@ fn unplaceable(what: &str) -> KrishivError {
 fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 
@@ -1967,6 +1911,10 @@ fn calls_secret(t: &str) -> bool {
 
 #[cfg(test)]
 mod canonical_path_tests;
+#[cfg(test)]
+mod denial_event_tests;
 
 #[cfg(test)]
 mod read_only_refusal_tests;
+#[cfg(test)]
+mod write_uses_tests;

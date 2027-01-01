@@ -2,6 +2,7 @@
 //! The behaviour checks of the file-format suite: memory, cancellation, I/O, options, writer, take and dynamic-filter pruning.
 
 use super::*;
+use arrow_array::ArrayRef;
 
 /// Check 8.
 ///
@@ -51,19 +52,63 @@ pub fn memory_accounting(fx: &dyn FormatFixture) -> SuiteResult {
 
 /// Polls `f` `n` times (time advancing between polls) and drops it.
 pub(super) fn poll_n<F: Future>(env: &Env, f: F, n: usize) -> bool {
+    let mut polls = 0;
+    poll_until(env, f, Duration::from_millis(3), || {
+        polls += 1;
+        polls >= n
+    })
+}
+
+/// Polls `f`, advancing the clock by `step` after each pending poll, until
+/// `stop` says so; then drops it. True when it finished first.
+fn poll_until<F: Future>(env: &Env, f: F, step: Duration, mut stop: impl FnMut() -> bool) -> bool {
     env.block_on(async move {
         let mut f = Box::pin(f);
         let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..n {
+        loop {
             if f.as_mut().poll(&mut cx).is_ready() {
                 return true;
             }
-            tokio::time::advance(Duration::from_millis(3)).await;
+            tokio::time::advance(step).await;
+            if stop() {
+                break;
+            }
         }
         // Dropped here, inside the runtime (timers need it).
         drop(f);
         false
     })
+}
+
+/// One column of bytes no codec shrinks, so a file of it takes a multipart
+/// upload: binary, or digits and letters for a format with no binary cell.
+fn big_batch(fx: &dyn FormatFixture) -> Result<RecordBatch, String> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()[0]
+    };
+    let column: ArrayRef = if fx.supports(&DataType::BinaryView) {
+        let blobs: Vec<Vec<u8>> = (0..24)
+            .map(|_| (0..256 << 10).map(|_| next()).collect())
+            .collect();
+        Arc::new(arrow_array::BinaryViewArray::from_iter_values(&blobs))
+    } else {
+        const ALPHABET: &[u8; 64] =
+            b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+        Arc::new(arrow_array::StringViewArray::from_iter_values(
+            (0..32 << 10).map(|_| {
+                (0..320)
+                    .map(|_| char::from(ALPHABET[usize::from(next() % 64)]))
+                    .collect::<String>()
+            }),
+        ))
+    };
+    let field = Field::new("b", column.data_type().clone(), true);
+    RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![column])
+        .map_err(|e| e.to_string())
 }
 
 /// Check 9.
@@ -107,36 +152,12 @@ pub fn cancellation(fx: &dyn FormatFixture) -> SuiteResult {
         }
     }
     // Writes: a multipart upload cancelled at every await is aborted.
-    let big_schema = Arc::new(Schema::new(vec![Field::new(
-        "b",
-        DataType::BinaryView,
-        true,
-    )]));
-    // Incompressible bytes, so a compressing format still writes 6 MiB.
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-    let blob: Vec<Option<Vec<u8>>> = (0..24)
-        .map(|_| {
-            Some(
-                (0..256 << 10)
-                    .map(|_| {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
-                        state.to_le_bytes()[0]
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    let big = RecordBatch::try_new(
-        Arc::clone(&big_schema),
-        vec![Arc::new(arrow_array::BinaryViewArray::from(
-            blob.iter().map(|v| v.as_deref()).collect::<Vec<_>>(),
-        ))],
-    )
-    .map_err(|e| e.to_string())?;
-    let mut aborted = 0;
-    for n in [1, 4, 8, 16] {
+    let big = big_batch(fx)?;
+    let big_schema = big.schema();
+    let mut hit = 0;
+    // `None` drops the write once the store shows an open upload: a format that
+    // sends nothing before its last call leaves no fixed poll count inside it.
+    for n in [Some(1), Some(4), Some(8), Some(16), None] {
         // The smallest part size, so a 6 MiB file takes a multipart upload
         // whatever the format's overhead.
         let env = Env::with_config(
@@ -169,21 +190,46 @@ pub fn cancellation(fx: &dyn FormatFixture) -> SuiteResult {
             vec![big.clone()],
             false,
         );
-        poll_n(&env, write, n);
+        let mut open = false;
+        let finished = if let Some(n) = n {
+            poll_n(&env, write, n)
+        } else {
+            poll_until(&env, write, Duration::from_millis(1), || {
+                let st = env.store.stats();
+                open = st.uploads_started > st.uploads_completed + st.uploads_aborted;
+                open
+            })
+        };
         // Let background aborts run.
         env.block_on(async { tokio::time::sleep(Duration::from_secs(1)).await });
         let st = env.store.stats();
         ensure!(
             st.uploads_started == st.uploads_completed + st.uploads_aborted,
-            "dangling multipart upload after cancelling at poll {n}: {st:?}"
+            "dangling multipart upload after cancelling at poll {n:?}: {st:?}"
         );
         ensure!(
             env.root.reserved() == 0,
-            "write dropped at poll {n} holds memory"
+            "write dropped at poll {n:?} holds memory"
         );
-        aborted += st.uploads_aborted;
+        // A format that sends nothing before its last call may complete the
+        // upload in a writer the drop does not end; that writer deletes the file.
+        if fx.writes_on_close() {
+            let left = env.block_on(async {
+                env.store
+                    .list(Some(&Path::from("cancelw")))
+                    .collect::<Vec<_>>()
+                    .await
+            });
+            ensure!(
+                finished || left.is_empty(),
+                "a write dropped at poll {n:?} left files: {left:?}"
+            );
+            hit += u64::from(open);
+        } else {
+            hit += st.uploads_aborted;
+        }
     }
-    ensure!(aborted > 0, "no cancellation hit an open multipart upload");
+    ensure!(hit > 0, "no cancellation hit an open multipart upload");
     Ok(())
 }
 
@@ -218,7 +264,7 @@ pub fn io_behaviour(fx: &dyn FormatFixture) -> SuiteResult {
     );
     let after = env.store.stats();
     ensure!(
-        fx.footerless() || after.tail_gets - before.tail_gets == 1,
+        !fx.caches_footer() || after.tail_gets - before.tail_gets == 1,
         "footer took {} tail reads",
         after.tail_gets - before.tail_gets
     );
@@ -237,11 +283,11 @@ pub fn io_behaviour(fx: &dyn FormatFixture) -> SuiteResult {
     env.scan(fx, &file, &req, None, ScanOptions::default())
         .map_err(|e| e.to_string())?;
     ensure!(
-        fx.footerless() || env.store.stats().tail_gets == after.tail_gets,
+        !fx.caches_footer() || env.store.stats().tail_gets == after.tail_gets,
         "cached footer was read again"
     );
     ensure!(
-        fx.footerless() || IoCounters::get(&c.cache_hits) >= 1,
+        !fx.caches_footer() || IoCounters::get(&c.cache_hits) >= 1,
         "no cache hit"
     );
     // Bytes counted are bytes served.
@@ -704,7 +750,11 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
         PushdownExpr::cmp(ColumnPath::new("i"), CmpOp::LtEq, ScalarValue::Int32(hi)),
     ]);
     let mut base = ScanRequest::all(Arc::clone(&schema));
-    base.metadata_cols.row_index = true;
+    let has_row_index = fx
+        .format()
+        .capabilities(&FormatOptions::defaults(fx.format().options()))
+        .row_index;
+    base.metadata_cols.row_index = has_row_index;
     let mut full = base.clone();
     full.predicate = Some(range.clone());
     full.dynamic
@@ -726,7 +776,32 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
         }
         Ok(out)
     };
-    let got = indexes(&filtered)?;
+    // How many rows of `batches` pass the range predicate (when asked) and
+    // hold a key of the dynamic filter; for formats without row numbers.
+    let matching = |batches: &[RecordBatch], ranged: bool| -> SuiteResult<usize> {
+        let mut n = 0;
+        for b in batches {
+            let ints = b.column_by_name("i").ok_or("no column i")?;
+            let ints =
+                arrow_array::cast::AsArray::as_primitive_opt::<arrow_array::types::Int32Type>(
+                    ints.as_ref(),
+                )
+                .ok_or("column i is not INT")?;
+            n += (0..b.num_rows())
+                .filter(|&row| {
+                    (!ranged || data::eval(&range, b, row) == Some(true))
+                        && !ints.is_null(row)
+                        && key_set.contains(&ints.value(row))
+                })
+                .count();
+        }
+        Ok(n)
+    };
+    let got = if has_row_index {
+        indexes(&filtered)?
+    } else {
+        std::collections::HashSet::new()
+    };
     // The rows passing both filters, by the oracle.
     let mut want = std::collections::HashSet::new();
     for row in 0..input.num_rows() {
@@ -740,21 +815,26 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
         want.insert(ri);
     }
     ensure!(!want.is_empty(), "the filters match no row");
+    if !has_row_index {
+        ensure!(
+            matching(&filtered, true)? == want.len(),
+            "pruning dropped a matching row"
+        );
+    }
     for ri in &want {
         ensure!(
-            got.contains(ri),
+            !has_row_index || got.contains(ri),
             "dynamic pruning dropped matching row {ri}"
         );
     }
-    let all = indexes(&unfiltered)?;
     // The oracle itself is checked: the unfiltered scan holds every
     // passing row.
-    let unfiltered_restricted: std::collections::HashSet<i64> =
-        all.intersection(&want).copied().collect();
-    ensure!(
-        unfiltered_restricted == want,
-        "the unfiltered scan missed a row"
-    );
+    let complete = if has_row_index {
+        want.is_subset(&indexes(&unfiltered)?)
+    } else {
+        matching(&unfiltered, true)? == want.len()
+    };
+    ensure!(complete, "the unfiltered scan missed a row");
     // Where the format keeps statistics, the filters prune something.
     let o = env.options(fx, &[])?;
     if !fx.footerless() && fx.format().capabilities(&o).statistics {
@@ -774,7 +854,11 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
     let dynamic_scanned = env
         .scan(fx, &file, &dynamic_only, None, ScanOptions::default())
         .map_err(|e| e.to_string())?;
-    let got_dynamic = indexes(&dynamic_scanned)?;
+    let got_dynamic = if has_row_index {
+        indexes(&dynamic_scanned)?
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut want_dynamic = std::collections::HashSet::new();
     for row in 0..input.num_rows() {
         if ints.is_null(row) || !key_set.contains(&ints.value(row)) {
@@ -786,9 +870,15 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
         !want_dynamic.is_empty(),
         "the dynamic filter matches no row"
     );
+    if !has_row_index {
+        ensure!(
+            matching(&dynamic_scanned, false)? == want_dynamic.len(),
+            "dynamic pruning dropped a matching row"
+        );
+    }
     for ri in &want_dynamic {
         ensure!(
-            got_dynamic.contains(ri),
+            !has_row_index || got_dynamic.contains(ri),
             "dynamic pruning dropped matching row {ri}"
         );
     }
@@ -806,6 +896,61 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
 /// `file_format_conformance!(module_name, fixture_expression);`
 #[macro_export]
 macro_rules! file_format_conformance {
+    (read_only $name:ident, $fixture:expr) => {
+        mod $name {
+            #[allow(
+                unused_imports,
+                reason = "the fixture expression may name items of the caller"
+            )]
+            use super::*;
+            use $crate::file_format as suite;
+            fn run(check: fn(&dyn suite::ReadOnlyFixture) -> suite::SuiteResult) {
+                let fx = $fixture;
+                if let Err(e) = check(&fx) {
+                    panic!("{e}");
+                }
+            }
+            #[test]
+            fn read_all() {
+                run(suite::read_all)
+            }
+            #[test]
+            fn read_projection() {
+                run(suite::read_projection)
+            }
+            #[test]
+            fn read_selection() {
+                run(suite::read_selection)
+            }
+            #[test]
+            fn read_splits() {
+                run(suite::read_splits)
+            }
+            #[test]
+            fn read_corrupt() {
+                run(suite::read_corrupt)
+            }
+            #[test]
+            fn read_memory() {
+                run(suite::read_memory)
+            }
+            #[test]
+            fn read_cancellation() {
+                run(suite::read_cancellation)
+            }
+            #[test]
+            fn read_io() {
+                run(suite::read_io)
+            }
+            #[test]
+            fn options() {
+                let fx = $fixture;
+                if let Err(e) = suite::options(&fx) {
+                    panic!("{e}");
+                }
+            }
+        }
+    };
     ($name:ident, $fixture:expr) => {
         mod $name {
             #[allow(

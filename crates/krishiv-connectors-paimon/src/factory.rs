@@ -15,11 +15,11 @@ use krishiv_common::error::{
     KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature, SchemaAlreadyExists,
     SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, FileMetadata, NameForm, NamespaceInfo, TableIdent, TableInfo, TableKind,
     TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogStorage, CatalogType};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
@@ -237,7 +237,8 @@ impl DeclaredPaimon {
                 name: name.to_owned(),
             },
             columns: Vec::new(),
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
@@ -266,11 +267,11 @@ impl CallerCatalog for DeclaredPaimon {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
-            let loaded = self.load_declared(caller, id, version, form).await?;
+            let loaded = self.load_declared(caller, id, read, form).await?;
             Ok(loaded.map(|loaded| loaded.meta))
         })
     }
@@ -309,17 +310,17 @@ impl CallerCatalog for DeclaredPaimon {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
-        self.load_declared_with(caller, id, version, form, None)
+        self.load_declared_with(caller, id, read, form, None)
     }
 
     fn load_declared_with<'a>(
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
         _inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
@@ -330,7 +331,7 @@ impl CallerCatalog for DeclaredPaimon {
             if form.temporary_only || !self.found(id).await? {
                 return Ok(None);
             }
-            if version.is_some() {
+            if read.pin().is_some() || matches!(read, TableRead::Spec(_)) {
                 return Err(unsupported(format!(
                     "time travel on the Paimon table {} of a declared catalog",
                     self.table(id)

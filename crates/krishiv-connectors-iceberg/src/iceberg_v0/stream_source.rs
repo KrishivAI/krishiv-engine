@@ -208,13 +208,18 @@ impl Budget {
             max_bytes: u64::MAX,
             max_rows: options.max_rows.unwrap_or(u64::MAX),
         };
-        b.apply(limit);
+        if limit.reads_all() {
+            // `Trigger.Once` reads every new file whatever the options say.
+            (b.max_files, b.max_rows) = (u64::MAX, u64::MAX);
+        } else {
+            b.apply(limit);
+        }
         b
     }
 
     fn apply(&mut self, limit: &ReadLimit) {
         match limit {
-            ReadLimit::All => {}
+            ReadLimit::SourceDefault | ReadLimit::All => {}
             ReadLimit::MaxRows(n) => self.max_rows = self.max_rows.min(*n),
             ReadLimit::MaxFiles(n) => self.max_files = self.max_files.min(*n),
             ReadLimit::MaxBytes(n) => self.max_bytes = self.max_bytes.min(*n),
@@ -351,8 +356,8 @@ impl IcebergStreamSource {
         out
     }
 
-    /// The files after `start`, in order, up to the cut. The second value is the last later
-    /// snapshot walked over that had nothing to read, where an empty cut can end.
+    /// The files after `start`, in order, up to the cut. The second value is the last snapshot
+    /// walked over after the last of those files that had nothing to read, where the cut can end.
     async fn collect(
         &self,
         table: &IcebergTable,
@@ -466,11 +471,10 @@ impl IcebergStreamSource {
             if files.is_empty() {
                 passed = pass(*id, scan_all).or(passed);
             }
-            for (index, (path, size, rows)) in files.iter().enumerate() {
+            // Straight to the first file not yet read: a large snapshot is cut many times.
+            let read = usize::try_from(skip).unwrap_or(usize::MAX);
+            for (index, (path, size, rows)) in files.iter().enumerate().skip(read) {
                 let index = index as u64;
-                if index < skip {
-                    continue;
-                }
                 if stop_here.is_some_and(|p| index >= p) {
                     break;
                 }
@@ -486,6 +490,8 @@ impl IcebergStreamSource {
                     return Ok((out, passed));
                 }
                 out.push(e);
+                // What was passed before this file is behind the cut's end.
+                passed = None;
             }
             if stop_here.is_some() {
                 break;
@@ -529,21 +535,22 @@ impl IcebergStreamSource {
         Ok(files)
     }
 
-    /// Where the cut ends: after the last file taken. With none taken it ends at `passed`,
-    /// so that expiring the snapshots already walked over does not strand the offset.
+    /// Where the cut ends: at `passed`, a snapshot after the last file taken, or else after that
+    /// file. Expiring the snapshots already walked over then does not strand the offset.
     fn end_of(
         start: &IcebergOffset,
         taken: &[Entry],
         passed: Option<IcebergOffset>,
     ) -> IcebergOffset {
-        match taken.last() {
-            Some(e) => IcebergOffset {
+        match (passed, taken.last()) {
+            (Some(passed), _) => passed,
+            (None, Some(e)) => IcebergOffset {
                 version: 1,
                 snapshot_id: e.snapshot_id,
                 position: e.index + 1,
                 scan_all_files: e.scan_all,
             },
-            None => passed.unwrap_or_else(|| start.clone()),
+            (None, None) => start.clone(),
         }
     }
 }

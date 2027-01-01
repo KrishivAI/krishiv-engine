@@ -9,11 +9,11 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 26 done, 22 partial, 10 missing, 4 out of scope.
+62 arms: 28 done, 21 partial, 9 missing, 4 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
-| 2 | read | partial | DataSource.predicates (JDBC) and is_streaming | Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE) | P3-T012 | 1 |
+| 2 | read | partial | DataSource.predicates (JDBC) | Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE) | P3-T012 | 1 |
 | 3 | project | done |  | Project; missing input → OneRowRelation | P3-T012 | 1 |
 | 4 | filter | done |  | Filter | P2-T091a | 0 |
 | 5 | join | partial | join_data_type (joinWith, typed) | Join; join_data_type is Scala joinWith only → unsupported row | P3-T012 | 1 |
@@ -34,7 +34,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 20 | show_string | missing |  | the translator refuses it; the server answers a ROOT show_string itself (connect-server execute/show_string.rs: runs the input, ToPrettyString cells, truncate, vertical; AnalyzePlan of it is not done): execute, then format as Spark's Dataset.showString (truncate, vertical); returns a one-row, one-column relation | P3-T012 | 4 |
 | 21 | drop | partial | columns that are qualified or tied to a DataFrame | ColumnNames(Drop): by name; a plain one-part column expression resolves over the input (ambiguous is an error); unknown names ignored | P3-T012 | 4 |
 | 22 | tail | done |  | Tail (the last n rows in plan order; not Sort + Limit); a negative n is INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE from the analyzer | P3-T012 | 3 |
-| 23 | with_columns | partial | Alias.metadata | WithColumns; metadata on the column field | P3-T012 | 4 |
+| 23 | with_columns | done |  | WithColumns; metadata on the column field | P3-T012 | 4 |
 | 24 | hint | done |  | Hint; as Spark 4.2: parameters are literals or lists of them, a partitioning hint is dropped with a warning (3.5 reads parameters differently) | P3-T012 | 3 |
 | 25 | unpivot | partial | absent values, values that are not columns, and a column that is also an id or listed twice | Project(ids, values) then Unpivot with nulls kept; values absent → every non-id column, known only after analysis | P3-T012 | 2 |
 | 26 | to_schema | missing |  | lowering: Project of by-name Cast and reorder (Spark's Dataset.to) | P3-T012 | 4 |
@@ -51,14 +51,14 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 37 | cached_remote_relation | done |  | a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs | P3-T083 | 7 |
 | 38 | common_inline_user_defined_table_function | partial | TABLE arguments (SubqueryExpression TABLE_ARG, df.asTable()), eval types other than 300/301/302 | TableFunction over the session's encoded name of an unregistered UDTF (the host's inline_python_udtf: krishiv_session::python_udtf_call_name, the definition in the name, no entry in the session's UDTF library), analyzed and planned as SQL's FROM f(..); the resolved call shows the client's function_name in lower case; named arguments as Alias, a plain alias unwrapped to a positional argument (Spark's builder); Usage on System(udf) before it runs, and before AnalyzePlan when it has no return type (analyze runs Python) | P3-T014 | 6 |
 | 39 | as_of_join | partial | using_columns, the nearest direction, tolerance | PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values matched within a DST fallback's reach in the session time zone (away from one, a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI | P3-T012 | 8 |
-| 40 | common_inline_user_defined_data_source | missing |  | the Python data source scan (T040) | P3-T040 | 6 |
+| 40 | common_inline_user_defined_data_source | missing |  | PySpark sends it only inside register_data_source; as a relation it is refused | P3-T040 | 6 |
 | 41 | with_relations | partial | references around anything but SQL text (lateral joins, subqueries) | Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it | P3-T012 | 4 |
 | 42 | transpose | missing |  | new Transpose (output schema depends on data; Spark resolves it in the analyzer) | P3-T012 | 3 |
 | 43 | unresolved_table_valued_function | missing |  | TableFunction | P3-T012 | 4 |
 | 44 | lateral_join | partial | a condition with JOIN_TYPE_LEFT_OUTER when the right side is a Python UDTF (refused by the analyzer, as SQL's LEFT JOIN LATERAL ... ON; known-differences); join types other than inner, cross and left outer are INVALID_LATERAL_JOIN_TYPE (Spark fails a classless require) | Join with JoinKind::LateralInner (inner, cross) or LateralLeft (left outer), the node SQL's JOIN LATERAL lowers to; outer references (Column.outer()) are plain attributes resolved with the left side in scope; tests/udf.rs replays the lateralJoin UDTF goldens | P3-T012 | 8 |
 | 45 | chunked_cached_local_relation | missing |  | as #36, from chunked artifacts (4.1+); CHUNKED_CACHED_LOCAL_RELATION_WITHOUT_DATA | P3-T083 | 7 |
 | 46 | relation_changes | missing |  | CDC read (DataFrameReader.changes()): Delta change data feed through table_changes; the Iceberg changelog and is_streaming come later | P3-T021b | 8 |
-| 47 | nearest_by_join | missing |  | top-k per left row by a ranking expression: new NearestByJoin, planned on T077's top-k (num_results 1–100,000) | P3-T077 | 8 |
+| 47 | nearest_by_join | done |  | krishiv_plan::nearest_by_join, the plan of SQL's JOIN ... NEAREST k BY; the arguments are checked in Dataset.nearestByJoin's order (NEAREST_BY_JOIN.*); approx gives the exact result | P3-T077 | 8 |
 | 48 | zip | done |  | PlanNode::Zip; the analyzer merges the two projection chains over their shared base (Spark's ResolveZip), ZIP_PLANS_NOT_MERGEABLE otherwise | P3-T012 | 3 |
 | 90 | fill_na | done |  | ColumnNames(FillNa): the analyzer projects coalesce / nanvl of the cast value in the columns the value's type reaches; NA_FILL_VALUES_EMPTY, NA_FILL_VALUES_LENGTH_MISMATCH; several values are Spark's fillMap (every named column, the last value of a repeated name); a BYTE, SHORT, INT, FLOAT or DECIMAL value is accepted where Spark's one-value fill takes only Long, Double, String, Boolean | P3-T012 | 5 |
 | 91 | drop_na | done |  | ColumnNames(DropNa): the analyzer filters on the count of values that are neither NULL nor NaN (min_non_nulls, else every column of the subset); a nested field in the subset (`s.a`) is UNRESOLVED_COLUMN where Spark resolves it | P3-T012 | 5 |
@@ -78,16 +78,16 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Expression.expr_type
 
-22 arms: 8 done, 8 partial, 5 missing, 1 out of scope.
+22 arms: 10 done, 6 partial, 5 missing, 1 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
 | 1 | literal | partial | Time | Literal/TypedLiteral; nested literals are Literal::{Array,KeyValueMap,Struct}; nanosecond timestamps are refused until the types exist | P3-T012 | 1 |
-| 2 | unresolved_attribute | partial | is_metadata_column | Column; metadata columns (_metadata) → the scan's metadata columns | P3-T012 | 1 |
+| 2 | unresolved_attribute | done |  | Column; is_metadata_column → ColumnRef::metadata, a metadata column of the DataFrame plan_id names | P3-T012 | 1 |
 | 3 | unresolved_function | partial | is_user_defined_function (qualified names) and is_internal | Function with qualifier; internal functions map to Spark's internal names where Krishiv has them, otherwise 56K00-style refusal naming the function | P3-T012 | 1 |
 | 4 | expression_string | done |  | krishiv_sql::parse_and_lower_named_expression, as Session::select_expr and Session::expr (parser options from TranslateConf) | P3-T012a | 1 |
 | 5 | unresolved_star | done |  | Star | P2-T091a | 0 |
-| 6 | alias | partial | metadata and several names | Alias; several names → MultiAlias (exists) | P3-T012 | 1 |
+| 6 | alias | done |  | Alias; several names → MultiAlias | P3-T012 | 1 |
 | 7 | cast | done |  | Cast | P2-T091a | 0 |
 | 8 | unresolved_regex | missing |  | Star { regex } (the field exists) | P3-T012 | 2 |
 | 9 | sort_order | missing |  | SortOrder, only inside Sort and Window | P3-T012 | 2 |
@@ -107,7 +107,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Command.command_type
 
-20 arms: 3 done, 6 partial, 5 missing, 6 out of scope.
+20 arms: 3 done, 11 partial, 4 missing, 2 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -116,20 +116,20 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |
 | 5 | sql_command | partial | a command (not a query) over DataFrame arguments | spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs) | P3-T012 | 1 |
-| 6 | write_stream_operation_start | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
-| 7 | streaming_query_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
+| 6 | write_stream_operation_start | partial | a Scala foreach or foreachBatch, foreachBatch on a server that is not Linux, and clusterBy; needs the server feature `streaming` | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
+| 7 | streaming_query_command | partial | lastProgress and recentProgress | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 8 | get_resources_command | missing |  | an empty resource map (single node, no executors) | P3-T012 | 4 |
-| 9 | streaming_query_manager_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
+| 9 | streaming_query_manager_command | partial | listeners | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 10 | register_table_function | partial | eval types other than 300/301/302 (Spark passes any to its worker) | Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 11 | streaming_query_listener_bus_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
-| 12 | register_data_source | missing |  | T040 | P3-T040 | 6 |
+| 12 | register_data_source | partial | writes through the source; SQL that names it (USING); streaming | SessionPython::register_data_source (a built-in name is DATA_SOURCE_ALREADY_EXISTS); a Read of the name, in any case, constructs the class on the session's UDF workers while the plan is translated, AnalyzePlan included, after Usage on System(udf) | P3-T040 | 6 |
 | 13 | create_resource_profile_command | missing |  | refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR) | P3-T012 | 4 |
 | 14 | checkpoint_command | done |  | `DataFrame::checkpoint` / `local_checkpoint` (translate_command reads the flags; the server runs it and answers `checkpoint_command_result` with the id it holds the frame under; the operator floor of ADR 0046 §3b applies; the query carries no operation id or tags: an interrupt by operation id ends the command, one by tag does not reach it); tests/cache.rs, tests/auth.rs | P3-T083 | 7 |
 | 15 | remove_cached_remote_relation_command | done |  | drops the session's frame under the id (an unknown id is not an error); tests/cache.rs | P3-T083 | 7 |
 | 16 | merge_into_table_command | missing |  | DataFrame.mergeInto → MERGE (T023 for Parquet/Hive refusals, T021 Delta, T027 Iceberg) | P3-T023 | 11 |
 | 17 | ml_command | out of scope |  | machine learning is out of scope; a client may send it for cache cleanup when a session ends |  | 0 |
 | 18 | execute_external_command | missing |  | refusal: runs a command on an external JDBC source (executeExternal); no JDBC connector in P3 | P3-T012 | 4 |
-| 19 | pipeline_command | out of scope |  | pipelines are out of scope until P4 |  | 0 |
+| 19 | pipeline_command | partial | the refresh itself (start_run is checked, then refused until the engine deploys and runs pipelines), auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions | `pipelines::pipeline_command` (the server keeps the graphs a session defines; `start_run` checks the graph, storage and selections, then calls `Pipelines::deploy` and `run`) | P4-T044 | 0 |
 | 999 | extension | partial | every krishiv.v1 message: none is registered for a command yet (KRISHIV_UNSUPPORTED_FEATURE naming the capability) | the krishiv.v1 registry (`extension::resolve`); the server runs a command extension when one is registered | P3-T015 | 10 |
 
 ## Catalog.cat_type

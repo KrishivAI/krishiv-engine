@@ -179,9 +179,6 @@ impl UnityScan {
             UnityFormat::Delta => self.delta(inputs).await,
             UnityFormat::Parquet => self.parquet(inputs).await,
             UnityFormat::Csv => Err(self.refused("reading a CSV table of Unity Catalog")),
-            UnityFormat::Lance => {
-                Err(self.refused("reading a Lance table of Unity Catalog outside a query"))
-            }
         }
     }
 
@@ -202,7 +199,6 @@ impl UnityScan {
             UnityFormat::Delta => None,
             UnityFormat::Parquet => Some(self.refused("writing a Parquet table of Unity Catalog")),
             UnityFormat::Csv => Some(self.refused("writing a CSV table of Unity Catalog")),
-            UnityFormat::Lance => Some(self.refused("writing a Lance table of Unity Catalog")),
         }
     }
 }
@@ -248,6 +244,10 @@ struct ReadOnly(Arc<dyn TableProvider>);
 impl TableProvider for ReadOnly {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.0.scan()
+    }
+
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.0.identity()
     }
 
     fn statistics(&self) -> Option<TableStats> {

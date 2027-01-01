@@ -2,16 +2,17 @@
 //! [`WideKeyState`]: the rows of many keys, each key a header and, once it is wide, one entry
 //! per row in `(sort, seq)` order (S8 design D1, D2, D4, D5). Writes are puts; a batch loads the
 //! headers of its keys first ([`WideKeyState::load_headers`]); rows are read in chunks with a byte
-//! budget; evicting the rows below a bound is one `delete_range`.
+//! budget; evicting the rows below a bound is one `delete_range`. The state lives in one slot of the task's handle, which
+//! every call that reads or writes takes.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use bytes::Bytes;
-use krishiv_types::stream::EpochId;
 
 use crate::backend::{Result, StateHandle, internal};
-use crate::snapshot::{KeyGroup, StateSnapshot};
+use crate::key::StateSlot;
+use crate::snapshot::KeyGroup;
 use crate::wide::encode::{
     SORT_CUT_BYTES, cut_sort, header_key, key_prefix, marker_key, row_key, row_seq, row_sort,
     rows_end, rows_from,
@@ -54,7 +55,7 @@ impl Default for WideKeyLimits {
 /// A key a barrier found wide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WideKey {
-    /// The key's encoded prefix `(kg)(key)`.
+    /// The key's encoded prefix `(kg)(slot)(key)`.
     pub prefix: Bytes,
     /// Its rows.
     pub rows: u64,
@@ -65,6 +66,8 @@ pub struct WideKey {
 /// What a barrier found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarrierReport {
+    /// Writes counted in the epoch.
+    pub rows: u64,
     /// Keys written this epoch that are at or over a report limit.
     pub wide: Vec<WideKey>,
     /// The most written keys since the last barrier.
@@ -93,10 +96,11 @@ impl Cached {
     }
 }
 
-/// The rows of many keys, in one handle.
+/// The rows of many keys, in one slot.
 #[derive(Debug)]
 pub struct WideKeyState {
     overlay: Overlay,
+    slot: StateSlot,
     headers: HashMap<Bytes, Cached>,
     /// The sum of [`Cached::held`] over `headers`.
     headers_held: usize,
@@ -121,22 +125,19 @@ fn decode_row(prefix: &[u8], key: &Bytes, value: &Bytes) -> Result<Row> {
 }
 
 impl WideKeyState {
-    /// The state over `handle`, with `limits`.
+    /// The state in `slot`, with `limits`.
     #[must_use]
-    pub fn new(handle: Box<dyn StateHandle>, limits: WideKeyLimits) -> Self {
-        Self::with_spill(handle, limits, None)
+    pub fn new(slot: StateSlot, limits: WideKeyLimits) -> Self {
+        Self::with_spill(slot, limits, None)
     }
 
-    /// [`WideKeyState::new`] whose [`flush`](Self::flush) spills the epoch's writes as `spill`
+    /// [`WideKeyState::new`] whose [`spill`](Self::spill) spills the epoch's writes as `spill`
     /// says, for epochs that write more than the task's memory.
     #[must_use]
-    pub fn with_spill(
-        handle: Box<dyn StateHandle>,
-        limits: WideKeyLimits,
-        spill: Option<OverlaySpill>,
-    ) -> Self {
+    pub fn with_spill(slot: StateSlot, limits: WideKeyLimits, spill: Option<OverlaySpill>) -> Self {
         Self {
-            overlay: Overlay::with_spill(handle, spill),
+            overlay: Overlay::with_spill(spill),
+            slot,
             headers: HashMap::new(),
             headers_held: 0,
             limits,
@@ -144,11 +145,11 @@ impl WideKeyState {
         }
     }
 
-    /// Bytes of the loaded headers with their inline rows, held for reads of the epoch's own
-    /// writes and buffered in the handle.
+    /// Bytes of the loaded headers with their inline rows and of the epoch's own writes held for
+    /// reads (the handle counts its own buffer).
     #[must_use]
     pub fn memory_bytes(&self) -> usize {
-        self.headers_held + self.overlay.held_bytes() + self.overlay.buffered_bytes()
+        self.headers_held + self.overlay.held_bytes()
     }
 
     /// How many spill runs the epoch's writes are in now.
@@ -162,10 +163,20 @@ impl WideKeyState {
     ///
     /// # Errors
     /// The handle's read error, or a header this build cannot read.
-    pub async fn load_headers(&mut self, keys: &[(KeyGroup, &[u8])]) -> Result<()> {
+    pub async fn load_headers(
+        &mut self,
+        handle: &dyn StateHandle,
+        keys: &[(KeyGroup, &[u8])],
+    ) -> Result<()> {
+        let slot = self.slot;
         let mut want: Vec<(Bytes, Bytes)> = keys
             .iter()
-            .map(|(g, k)| (Bytes::from(key_prefix(*g, k)), header_key(*g, k)))
+            .map(|(g, k)| {
+                (
+                    Bytes::from(key_prefix(*g, slot, k)),
+                    header_key(*g, slot, k),
+                )
+            })
             .filter(|(p, _)| !self.headers.contains_key(p))
             .collect();
         want.sort_by(|a, b| a.1.cmp(&b.1));
@@ -174,7 +185,7 @@ impl WideKeyState {
             return Ok(());
         }
         let asks: Vec<&[u8]> = want.iter().map(|(_, h)| h.as_ref()).collect();
-        let got = self.overlay.multi_get(&asks).await?;
+        let got = self.overlay.multi_get(handle, &asks).await?;
         for ((prefix, _), value) in want.into_iter().zip(got) {
             let header = match value {
                 Some(v) => Header::decode(&v)?,
@@ -196,7 +207,7 @@ impl WideKeyState {
     /// `INTERNAL_ERROR` when the key's header is not loaded.
     pub fn header(&self, group: KeyGroup, key: &[u8]) -> Result<&Header> {
         self.headers
-            .get(key_prefix(group, key).as_slice())
+            .get(key_prefix(group, self.slot, key).as_slice())
             .map(|c| &c.header)
             .ok_or_else(not_loaded)
     }
@@ -224,17 +235,18 @@ impl WideKeyState {
     /// `INTERNAL_ERROR` when the key's header is not loaded.
     pub fn append(
         &mut self,
+        handle: &mut dyn StateHandle,
         group: KeyGroup,
         key: &[u8],
         sort: &[u8],
         value: RowValue,
     ) -> Result<u64> {
-        let prefix = key_prefix(group, key);
+        let prefix = key_prefix(group, self.slot, key);
         let c = self.cached(&prefix)?;
         let seq = c.header.next_seq;
         c.header.next_seq += 1;
         let row = make_row(sort, seq, value);
-        self.insert(&prefix, row)?;
+        self.insert(handle, &prefix, row)?;
         Ok(seq)
     }
 
@@ -246,17 +258,18 @@ impl WideKeyState {
     /// The handle's read error; `INTERNAL_ERROR` when the key's header is not loaded.
     pub async fn upsert(
         &mut self,
+        handle: &mut dyn StateHandle,
         group: KeyGroup,
         key: &[u8],
         sort: &[u8],
         value: RowValue,
     ) -> Result<Option<Row>> {
-        let prefix = key_prefix(group, key);
-        let (old, lone_marker) = self.find(&prefix, sort).await?;
+        let prefix = key_prefix(group, self.slot, key);
+        let (old, lone_marker) = self.find(handle, &prefix, sort).await?;
         let seq = match &old {
             Some(old) => {
                 // Read just now, so its matched bit says whether a marker is there.
-                self.remove(&prefix, old, old.value.matched)?;
+                self.remove(handle, &prefix, old, old.value.matched)?;
                 old.seq
             }
             None if sort.len() > SORT_CUT_BYTES => {
@@ -267,12 +280,13 @@ impl WideKeyState {
             None => {
                 if lone_marker {
                     // A mark of a deleted row left it: the new row at that key is not matched.
-                    self.overlay.delete(marker_key(&row_key(&prefix, sort, 0)));
+                    self.overlay
+                        .delete(handle, marker_key(&row_key(&prefix, sort, 0)));
                 }
                 0
             }
         };
-        self.insert(&prefix, make_row(sort, seq, value))?;
+        self.insert(handle, &prefix, make_row(sort, seq, value))?;
         Ok(old)
     }
 
@@ -280,14 +294,27 @@ impl WideKeyState {
     ///
     /// # Errors
     /// The handle's read error; `INTERNAL_ERROR` when the key's header is not loaded.
-    pub async fn get(&self, group: KeyGroup, key: &[u8], sort: &[u8]) -> Result<Option<Row>> {
-        let (row, _) = self.find(&key_prefix(group, key), sort).await?;
+    pub async fn get(
+        &self,
+        handle: &dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        sort: &[u8],
+    ) -> Result<Option<Row>> {
+        let (row, _) = self
+            .find(handle, &key_prefix(group, self.slot, key), sort)
+            .await?;
         Ok(row)
     }
 
     /// The entry whose full `sort` is `sort`, and whether an uncut `sort` with no entry has a
     /// matched marker.
-    async fn find(&self, prefix: &[u8], sort: &[u8]) -> Result<(Option<Row>, bool)> {
+    async fn find(
+        &self,
+        handle: &dyn StateHandle,
+        prefix: &[u8],
+        sort: &[u8],
+    ) -> Result<(Option<Row>, bool)> {
         let c = self.headers.get(prefix).ok_or_else(not_loaded)?;
         let (cut, was_cut) = cut_sort(sort);
         if let Form::Inline(rows) = &c.header.form {
@@ -299,7 +326,11 @@ impl WideKeyState {
         if !was_cut {
             let k = row_key(prefix, cut, 0);
             let marker = marker_key(&k);
-            let mut got = self.overlay.multi_get(&[&k, &marker]).await?.into_iter();
+            let mut got = self
+                .overlay
+                .multi_get(handle, &[&k, &marker])
+                .await?
+                .into_iter();
             let (row, marker) = (got.next().flatten(), got.next().flatten());
             let Some(v) = row else {
                 return Ok((None, marker.is_some()));
@@ -315,7 +346,7 @@ impl WideKeyState {
         let mut at = Some(Bytes::from(from));
         while let Some(start) = at {
             let (chunk, next) = self
-                .read_chunk(prefix, &start, &to, READ_CHUNK_BYTES)
+                .read_chunk(handle, prefix, &start, &to, READ_CHUNK_BYTES)
                 .await?;
             if let Some(row) = chunk.into_iter().find(|r| r.full_sort() == sort) {
                 return Ok((Some(row), false));
@@ -325,7 +356,7 @@ impl WideKeyState {
         Ok((None, false))
     }
 
-    fn insert(&mut self, prefix: &[u8], row: Row) -> Result<()> {
+    fn insert(&mut self, handle: &mut dyn StateHandle, prefix: &[u8], row: Row) -> Result<()> {
         self.topk.observe(prefix, 1);
         let inline_limit = self.limits.inline_bytes;
         self.change(prefix, |c, overlay| {
@@ -337,14 +368,14 @@ impl WideKeyState {
                 h.expiry = Some(h.expiry.map_or(e, |old| old.min(e)));
             }
             let Form::Inline(rows) = &mut h.form else {
-                put_row(overlay, prefix, row);
+                put_row(overlay, handle, prefix, row);
                 return;
             };
             let at = rows.partition_point(|r| sort_order(r, &row.sort, row.seq).is_lt());
             rows.insert(at, row);
             if h.bytes >= inline_limit {
                 for r in std::mem::take(rows) {
-                    put_row(overlay, prefix, r);
+                    put_row(overlay, handle, prefix, r);
                 }
                 h.form = Form::Rows;
             }
@@ -352,7 +383,13 @@ impl WideKeyState {
     }
 
     /// Removes `row`; `marker` says whether a rows-form key may hold its matched marker.
-    fn remove(&mut self, prefix: &[u8], row: &Row, marker: bool) -> Result<bool> {
+    fn remove(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        prefix: &[u8],
+        row: &Row,
+        marker: bool,
+    ) -> Result<bool> {
         self.change(prefix, |c, overlay| {
             let h = &mut c.header;
             let size = match &mut h.form {
@@ -368,9 +405,9 @@ impl WideKeyState {
                 Form::Rows => {
                     let k = row_key(prefix, &row.sort, row.seq);
                     if marker {
-                        overlay.delete(marker_key(&k));
+                        overlay.delete(handle, marker_key(&k));
                     }
-                    overlay.delete(k);
+                    overlay.delete(handle, k);
                     row.size()
                 }
             };
@@ -387,16 +424,28 @@ impl WideKeyState {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the key's header is not loaded.
-    pub fn delete(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<bool> {
-        self.remove(&key_prefix(group, key), row, true)
+    pub fn delete(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        row: &Row,
+    ) -> Result<bool> {
+        self.remove(handle, &key_prefix(group, self.slot, key), row, true)
     }
 
     /// Marks a join row matched: the row's bit when inline, else a marker entry (design D1).
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the key's header is not loaded.
-    pub fn set_matched(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
-        let prefix = key_prefix(group, key);
+    pub fn set_matched(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        row: &Row,
+    ) -> Result<()> {
+        let prefix = key_prefix(group, self.slot, key);
         let c = self.cached(&prefix)?;
         match &mut c.header.form {
             Form::Inline(rows) => {
@@ -409,7 +458,7 @@ impl WideKeyState {
             }
             Form::Rows => {
                 let k = row_key(&prefix, &row.sort, row.seq);
-                self.overlay.put(marker_key(&k), Bytes::new());
+                self.overlay.put(handle, marker_key(&k), Bytes::new());
             }
         }
         Ok(())
@@ -423,13 +472,14 @@ impl WideKeyState {
     /// The handle's read error; `INTERNAL_ERROR` when the key's header is not loaded.
     pub async fn rows(
         &self,
+        handle: &dyn StateHandle,
         group: KeyGroup,
         key: &[u8],
         from: Option<&[u8]>,
         cursor: Option<Bytes>,
         budget: usize,
     ) -> Result<(Vec<Row>, Option<Bytes>)> {
-        let prefix = key_prefix(group, key);
+        let prefix = key_prefix(group, self.slot, key);
         let c = self.headers.get(prefix.as_slice()).ok_or_else(not_loaded)?;
         let keep = |r: &Row| from.is_none_or(|f| r.full_sort() >= f);
         if let Form::Inline(rows) = &c.header.form {
@@ -443,7 +493,7 @@ impl WideKeyState {
             None => rows_from(&prefix, from.unwrap_or_default()),
         };
         let (mut out, next) = self
-            .read_chunk(&prefix, &start, &rows_end(&prefix), budget)
+            .read_chunk(handle, &prefix, &start, &rows_end(&prefix), budget)
             .await?;
         out.retain(|r| keep(r));
         Ok((out, next))
@@ -453,12 +503,13 @@ impl WideKeyState {
     /// bit (a marker that would start the next chunk is taken into this one).
     async fn read_chunk(
         &self,
+        handle: &dyn StateHandle,
         prefix: &[u8],
         start: &[u8],
         end: &[u8],
         budget: usize,
     ) -> Result<(Vec<Row>, Option<Bytes>)> {
-        let (entries, mut next) = self.overlay.scan(start, end, budget).await?;
+        let (entries, mut next) = self.overlay.scan(handle, start, end, budget).await?;
         let mut out: Vec<Row> = Vec::with_capacity(entries.len());
         let mut last_key = Bytes::new();
         for (k, v) in entries {
@@ -489,13 +540,13 @@ impl WideKeyState {
     }
 
     /// Every row of a rows-form key under the move-back limit: one chunk in practice.
-    async fn read_rows(&self, prefix: &[u8]) -> Result<Vec<Row>> {
+    async fn read_rows(&self, handle: &dyn StateHandle, prefix: &[u8]) -> Result<Vec<Row>> {
         let mut rows = Vec::new();
         let end = rows_end(prefix);
         let mut at = Some(Bytes::from(rows_from(prefix, &[])));
         while let Some(start) = at {
             let (chunk, next) = self
-                .read_chunk(prefix, &start, &end, READ_CHUNK_BYTES)
+                .read_chunk(handle, prefix, &start, &end, READ_CHUNK_BYTES)
                 .await?;
             rows.extend(chunk);
             at = next;
@@ -507,11 +558,16 @@ impl WideKeyState {
     ///
     /// # Errors
     /// As [`WideKeyState::rows`].
-    pub async fn first_row(&self, group: KeyGroup, key: &[u8]) -> Result<Option<Row>> {
+    pub async fn first_row(
+        &self,
+        handle: &dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+    ) -> Result<Option<Row>> {
         let mut cursor = None;
         loop {
             // A chunk may hold no row (a marker alone), which does not mean that none is left.
-            let (rows, next) = self.rows(group, key, None, cursor, 0).await?;
+            let (rows, next) = self.rows(handle, group, key, None, cursor, 0).await?;
             if let Some(row) = rows.into_iter().next() {
                 return Ok(Some(row));
             }
@@ -524,12 +580,19 @@ impl WideKeyState {
 
     /// The first expiry among a rows-form key's rows from `start` on. The first row has it as a
     /// rule; rows without one are passed over in chunks.
-    async fn first_expiry(&self, prefix: &[u8], start: &[u8]) -> Result<Option<i64>> {
+    async fn first_expiry(
+        &self,
+        handle: &dyn StateHandle,
+        prefix: &[u8],
+        start: &[u8],
+    ) -> Result<Option<i64>> {
         let end = rows_end(prefix);
         let mut at = Some(Bytes::copy_from_slice(start));
         let mut budget = 0;
         while let Some(start) = at {
-            let (chunk, next) = self.read_chunk(prefix, &start, &end, budget).await?;
+            let (chunk, next) = self
+                .read_chunk(handle, prefix, &start, &end, budget)
+                .await?;
             if let Some(e) = chunk.iter().find_map(|r| r.value.expiry) {
                 return Ok(Some(e));
             }
@@ -549,14 +612,20 @@ impl WideKeyState {
     /// # Errors
     /// The handle's read error; `INTERNAL_ERROR` when the key's header is not loaded or `bound`
     /// is longer than a row key's `sort`.
-    pub async fn evict_below(&mut self, group: KeyGroup, key: &[u8], bound: &[u8]) -> Result<u64> {
+    pub async fn evict_below(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        bound: &[u8],
+    ) -> Result<u64> {
         if bound.len() > SORT_CUT_BYTES {
             return Err(internal(format!(
                 "wide-key eviction bound of {} bytes is longer than {SORT_CUT_BYTES}",
                 bound.len()
             )));
         }
-        let prefix = key_prefix(group, key);
+        let prefix = key_prefix(group, self.slot, key);
         let inline = self.change(&prefix, |c, _| {
             let Form::Inline(rows) = &mut c.header.form else {
                 return None;
@@ -587,7 +656,10 @@ impl WideKeyState {
         // The counters need every evicted row, read in chunks: they may be most of a wide key.
         let mut at = Some(Bytes::copy_from_slice(&from));
         while let Some(start) = at {
-            let (chunk, next) = self.overlay.scan(&start, &to, EVICT_CHUNK_BYTES).await?;
+            let (chunk, next) = self
+                .overlay
+                .scan(handle, &start, &to, EVICT_CHUNK_BYTES)
+                .await?;
             for (k, v) in chunk {
                 if !v.is_empty() {
                     gone += 1;
@@ -599,10 +671,10 @@ impl WideKeyState {
         // The last read, before the first change: a failed eviction leaves the state as it was.
         // The header's expiry is never later than any row's, so without one no row has one.
         let expiry = match self.header(group, key)?.expiry {
-            Some(_) => self.first_expiry(&prefix, &to).await?,
+            Some(_) => self.first_expiry(handle, &prefix, &to).await?,
             None => None,
         };
-        self.overlay.delete_range(&from, &to);
+        self.overlay.delete_range(handle, &from, &to);
         let c = self.cached(&prefix)?;
         c.header.rows = c.header.rows.saturating_sub(gone);
         c.header.bytes = c.header.bytes.saturating_sub(freed);
@@ -615,8 +687,13 @@ impl WideKeyState {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the key's header is not loaded.
-    pub fn clear(&mut self, group: KeyGroup, key: &[u8]) -> Result<()> {
-        let prefix = key_prefix(group, key);
+    pub fn clear(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+    ) -> Result<()> {
+        let prefix = key_prefix(group, self.slot, key);
         let was_rows = self.change(&prefix, |c, _| {
             let was_rows = matches!(c.header.form, Form::Rows);
             c.header = Header::default();
@@ -625,9 +702,10 @@ impl WideKeyState {
         })?;
         if was_rows {
             self.overlay
-                .delete_range(&rows_from(&prefix, &[]), &rows_end(&prefix));
+                .delete_range(handle, &rows_from(&prefix, &[]), &rows_end(&prefix));
         }
-        self.overlay.delete(header_key(group, key));
+        self.overlay
+            .delete(handle, header_key(group, self.slot, key));
         Ok(())
     }
 
@@ -637,16 +715,17 @@ impl WideKeyState {
     ///
     /// # Errors
     /// The handle's read error; the state is then as it was, so the barrier can be tried again.
-    pub async fn barrier(&mut self) -> Result<BarrierReport> {
+    pub async fn barrier(&mut self, handle: &mut dyn StateHandle) -> Result<BarrierReport> {
         // Every read comes before the first change.
         let mut back: HashMap<Bytes, Vec<Row>> = HashMap::new();
         for (prefix, c) in &self.headers {
             let small = c.header.bytes < self.limits.back_inline_bytes;
             if c.dirty && small && matches!(c.header.form, Form::Rows) {
-                back.insert(prefix.clone(), self.read_rows(prefix).await?);
+                back.insert(prefix.clone(), self.read_rows(handle, prefix).await?);
             }
         }
         let mut report = BarrierReport {
+            rows: self.topk.total(),
             hot: self.topk.top(),
             ..BarrierReport::default()
         };
@@ -659,7 +738,7 @@ impl WideKeyState {
             let h = &mut c.header;
             if let Some(rows) = back.remove(&prefix) {
                 self.overlay
-                    .delete_range(&rows_from(&prefix, &[]), &rows_end(&prefix));
+                    .delete_range(handle, &rows_from(&prefix, &[]), &rows_end(&prefix));
                 h.expiry = rows.iter().filter_map(|r| r.value.expiry).min();
                 h.form = Form::Inline(rows);
                 report.moved_inline += 1;
@@ -677,34 +756,30 @@ impl WideKeyState {
                 if matches!(h.form, Form::Rows) {
                     // Without its header nothing would find a marker left by a deleted row.
                     self.overlay
-                        .delete_range(&rows_from(&prefix, &[]), &rows_end(&prefix));
+                        .delete_range(handle, &rows_from(&prefix, &[]), &rows_end(&prefix));
                 }
-                self.overlay.delete(Bytes::from(hk));
+                self.overlay.delete(handle, Bytes::from(hk));
             } else {
-                self.overlay.put(Bytes::from(hk), h.encode());
+                self.overlay.put(handle, Bytes::from(hk), h.encode());
             }
         }
         report.wide.sort_by(|a, b| a.prefix.cmp(&b.prefix));
         Ok(report)
     }
 
-    /// Flushes the handle's buffered writes and, with an [`OverlaySpill`], moves the epoch's
-    /// writes to disk: call it when [`memory_bytes`](Self::memory_bytes) is over the budget.
+    /// With an [`OverlaySpill`], moves the epoch's writes to disk: call it, and flush the handle,
+    /// when the task is over its budget.
     ///
     /// # Errors
-    /// As [`Overlay::flush`].
-    pub async fn flush(&mut self) -> Result<()> {
-        self.overlay.flush().await
+    /// As [`Overlay::spill`].
+    pub async fn spill(&mut self) -> Result<()> {
+        self.overlay.spill().await
     }
 
-    /// A barrier, then the commit of `epoch`.
-    ///
-    /// # Errors
-    /// The handle's read or commit error.
-    pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<(StateSnapshot, BarrierReport)> {
-        let report = self.barrier().await?;
-        let snapshot = self.overlay.commit_epoch(epoch).await?;
-        Ok((snapshot, report))
+    /// The handle committed the epoch whose [`barrier`](Self::barrier) went before
+    /// ([`Overlay::committed`]).
+    pub fn committed(&mut self) {
+        self.overlay.committed();
     }
 }
 
@@ -718,7 +793,7 @@ fn make_row(sort: &[u8], seq: u64, mut value: RowValue) -> Row {
     }
 }
 
-fn put_row(overlay: &mut Overlay, prefix: &[u8], row: Row) {
+fn put_row(overlay: &mut Overlay, handle: &mut dyn StateHandle, prefix: &[u8], row: Row) {
     let k = row_key(prefix, &row.sort, row.seq);
     let matched = row.value.matched;
     let stored = RowValue {
@@ -726,9 +801,9 @@ fn put_row(overlay: &mut Overlay, prefix: &[u8], row: Row) {
         ..row.value
     };
     if matched {
-        overlay.put(marker_key(&k), Bytes::new());
+        overlay.put(handle, marker_key(&k), Bytes::new());
     }
-    overlay.put(k, stored.encode());
+    overlay.put(handle, k, stored.encode());
 }
 
 fn not_loaded() -> krishiv_common::error::KrishivError {

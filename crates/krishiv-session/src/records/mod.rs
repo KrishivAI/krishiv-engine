@@ -302,14 +302,22 @@ impl EventSink for RecordStore {
     }
 
     fn accept(&self, kind: EventKindTag) -> bool {
-        kind != EventKindTag::Queued
+        matches!(
+            kind,
+            EventKindTag::Submitted
+                | EventKindTag::Started
+                | EventKindTag::Progress
+                | EventKindTag::Finished
+                | EventKindTag::Cancelled
+        )
     }
 
     fn deliver(&self, batch: &[Arc<EngineEvent>]) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for event in batch {
-            let EngineEvent::Query(event) = event.as_ref();
-            self.apply(&mut state, event);
+            if let EngineEvent::Query(event) = event.as_ref() {
+                self.apply(&mut state, event);
+            }
         }
     }
 }

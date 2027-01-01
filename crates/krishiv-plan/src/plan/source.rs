@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one),
+//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one), [`StreamScan`] (a streaming one),
 //! [`TableVersion`] and a read's time travel ([`TimeTravel`], [`TableVersionSpec`]). Split out of
 //! `plan.rs` to keep it under 2,000 lines.
 
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
 
+use crate::walk::{Node, visit_distinct};
 use crate::{BoundColumn, Expr};
 
 /// What an unresolved read reads.
@@ -54,7 +55,8 @@ pub enum ReadSource {
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
     /// A table read through a connector registered with the experimental
-    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`),
+    /// or a stream read through a source registered on the engine runtime.
     /// Local only in 0.4: the plan codec refuses it
     /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]
@@ -150,14 +152,56 @@ pub struct Scan {
     pub source: ReadSource,
     /// Output attributes.
     pub output: Vec<BoundColumn>,
-    /// The table version pinned for the whole query (ADR 0037); `None` for
-    /// sources without versions.
-    pub version: Option<TableVersion>,
+    /// The version pinned for the whole query and the schema it is read with (ADR 0037); `None`
+    /// for sources without versions.
+    pub version: Option<super::Pin>,
     /// The variant extractions pushed into this read (design 0.4-VS1 §3):
     /// each named variant column is returned as the struct of its fields
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+}
+
+/// A streaming read: what `readStream` builds. It is built resolved, as [`PlanNode::Range`](crate::PlanNode::Range)
+/// is: the reader knows the schema before the plan exists, so its column ids are kept by the analyzer.
+///
+/// A plan that holds one is a streaming plan ([`LogicalPlan::is_streaming`](crate::LogicalPlan::is_streaming)); it
+/// runs only through `writeStream`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamScan {
+    /// The table, or the format with its options; a source that is not files (`rate`, `kafka`) has no paths.
+    pub source: ReadSource,
+    /// The columns of a row, with their attribute ids.
+    pub output: Vec<BoundColumn>,
+}
+
+impl crate::LogicalPlan {
+    /// Whether this plan reads a stream anywhere, subqueries included (Spark's `isStreaming`).
+    pub fn is_streaming(&self) -> bool {
+        visit_distinct(Node::Plan(self), |n| match n {
+            Node::Plan(p) if matches!(p.node, crate::PlanNode::StreamScan(_)) => {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
+    }
+
+    /// Calls `f` with the source of every read in this plan, subqueries included, each distinct
+    /// read once. In an analyzed plan the views are inlined, so their reads are among them.
+    pub fn for_each_source(&self, f: &mut dyn FnMut(&ReadSource)) {
+        let _ = visit_distinct(Node::Plan(self), |n| {
+            if let Node::Plan(p) = n {
+                match &p.node {
+                    crate::PlanNode::Read(source) => f(source),
+                    crate::PlanNode::Scan(scan) => f(&scan.source),
+                    crate::PlanNode::StreamScan(scan) => f(&scan.source),
+                    _ => {}
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated
@@ -219,9 +263,8 @@ impl Scan {
 pub struct TableVersion(pub i64);
 
 /// A read's time-travel clause: `VERSION AS OF v`, `TIMESTAMP AS OF e` or the `@` suffix, or the
-/// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). Only Lance tables read
-/// an older version through it: the session refuses any other read that has one
-/// (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) where the relation resolves.
+/// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). The table's catalog
+/// decides what a spec means; one that cannot travel refuses it (`UNSUPPORTED_FEATURE.TIME_TRAVEL`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TimeTravel {
@@ -234,8 +277,11 @@ pub enum TimeTravel {
     /// Never read it as invalid.
     Timestamp(Arc<Expr>),
     /// A clause the SQL lowering cannot represent as an expression (a timestamp expression
-    /// with a construct it does not lower); it is refused like any other.
+    /// with a construct it does not lower); it is refused.
     Unlowered,
+    /// What the catalog resolved the clause to: only on a resolved scan, so that a scan bound again
+    /// finds the pin it was read under. Never `Canonical::Current`, which is no clause.
+    Resolved(super::Canonical),
 }
 
 impl TimeTravel {
@@ -250,6 +296,25 @@ impl TimeTravel {
     }
 }
 
+/// A read's `VERSION AS OF` or `TIMESTAMP AS OF` clause, as [`TableVersionSpec`] spells them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VersionClause {
+    /// `VERSION AS OF`.
+    Version(String),
+    /// `TIMESTAMP AS OF`: microseconds since the epoch, UTC.
+    TimestampMicros(i64),
+}
+
+impl From<VersionClause> for TableVersionSpec {
+    fn from(clause: VersionClause) -> Self {
+        match clause {
+            VersionClause::Version(v) => Self::Version(v),
+            VersionClause::TimestampMicros(m) => Self::TimestampMicros(m),
+        }
+    }
+}
+
 /// The version a read travels to (Spark's DSv2 `loadTable(ident, version)` and
 /// `loadTable(ident, timestamp)`; design `0.4-iceberg-branches-tags` §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -260,9 +325,63 @@ pub enum TableVersionSpec {
     Version(String),
     /// `TIMESTAMP AS OF`: microseconds since the epoch, UTC.
     TimestampMicros(i64),
+    /// A read with some of [`Self::REFERENCE_OPTIONS`], beside its clause if it has one. The
+    /// table's format decides: Iceberg reads them, a source that does not know them ignores them.
+    ReaderOptions {
+        /// The read's own clause. Not a [`TableVersionSpec`], so reader options never nest.
+        clause: Option<VersionClause>,
+        /// The options set, keys in lower case.
+        options: BTreeMap<String, String>,
+    },
 }
 
 impl TableVersionSpec {
+    /// The `VERSION AS OF` or `TIMESTAMP AS OF` clause alone, without reader options.
+    #[must_use]
+    pub fn clause(&self) -> Option<VersionClause> {
+        match self {
+            Self::Version(v) => Some(VersionClause::Version(v.clone())),
+            Self::TimestampMicros(m) => Some(VersionClause::TimestampMicros(*m)),
+            Self::ReaderOptions { clause, .. } => clause.clone(),
+        }
+    }
+
+    /// Iceberg's read options that choose a snapshot or a ref (its `SparkReadOptions`).
+    pub const REFERENCE_OPTIONS: [&str; 4] = ["snapshot-id", "as-of-timestamp", "branch", "tag"];
+
+    /// `clause` with the [`Self::REFERENCE_OPTIONS`] among `options` (keys compared
+    /// case-insensitively); `clause` itself when none is set.
+    #[must_use]
+    pub fn with_reference_options(
+        clause: Option<Self>,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Option<Self> {
+        let set: BTreeMap<String, String> = options
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = Self::REFERENCE_OPTIONS
+                    .into_iter()
+                    .find(|o| k.eq_ignore_ascii_case(o))?;
+                Some((key.to_owned(), v.as_plain().unwrap_or_default().to_owned()))
+            })
+            .collect();
+        if set.is_empty() {
+            return clause;
+        }
+        // Merged into a clause that already carries options, so the chain never deepens.
+        let (clause, options) = match clause {
+            Some(Self::ReaderOptions {
+                clause,
+                mut options,
+            }) => {
+                options.extend(set);
+                (clause, options)
+            }
+            other => (other.and_then(|c| c.clause()), set),
+        };
+        Some(Self::ReaderOptions { clause, options })
+    }
+
     /// What Spark's `versionAsOf` / `timestampAsOf` read options choose (keys compared
     /// case-insensitively, as Spark's `CaseInsensitiveStringMap`), with `timestamp` turning the
     /// option's text into micros (a cast with ANSI off in the session zone; `None` when the text

@@ -292,7 +292,12 @@ impl Checker<'_> {
         }
         let cuts = self.cuts;
         let n = match &p.node {
-            PlanNode::Read(ReadSource::Table { name, .. }) => self.table(name, ctes),
+            PlanNode::Read(ReadSource::Table {
+                name,
+                time_travel,
+                options,
+                ..
+            }) => self.table(name, time_travel.as_ref(), options, ctes),
             PlanNode::Read(ReadSource::Files { .. })
             | PlanNode::Scan(Scan {
                 source: ReadSource::Files { .. },
@@ -349,7 +354,13 @@ impl Checker<'_> {
 
     /// The sources of a read of `name`: a CTE in scope counts its definition's (definitions shadow tables), a
     /// file table, or a versioned table format (Iceberg, Delta: Spark's run counts its V2 file scans), 1.
-    fn table(&mut self, name: &[String], ctes: &Ctes) -> u32 {
+    fn table(
+        &mut self,
+        name: &[String],
+        travel: Option<&crate::TimeTravel>,
+        options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+        ctes: &Ctes,
+    ) -> u32 {
         if let [one] = name
             && let Some(i) = ctes.iter().rposition(|(n, _)| {
                 if self.ctx.conf.case_sensitive {
@@ -369,10 +380,9 @@ impl Checker<'_> {
             self.counting.remove(&addr(&*def));
             return n;
         }
-        match self.b.tables.get(name) {
+        match self.b.tables.read(name, travel, options) {
             Some(BoundTable::Found { meta, .. }) => {
-                let file = !matches!(meta.file_metadata, FileMetadata::None | FileMetadata::Lance);
-                u32::from(file || meta.version.is_some())
+                u32::from(meta.file_metadata != FileMetadata::None || meta.pin.is_some())
             }
             Some(BoundTable::Files(_)) => 1,
             Some(BoundTable::Missing) | None => 0,
@@ -897,7 +907,7 @@ impl Binder<'_> {
     /// A file scan with its `_metadata` column, under a projection computing the three values.
     fn scan(&mut self, p: &Arc<LogicalPlan>, s: &Scan) -> Option<(Arc<LogicalPlan>, Provided)> {
         let kind = (self.metadata)(s);
-        if matches!(kind, FileMetadata::None | FileMetadata::Lance) {
+        if kind == FileMetadata::None {
             return None;
         }
         let mut scan = s.clone();

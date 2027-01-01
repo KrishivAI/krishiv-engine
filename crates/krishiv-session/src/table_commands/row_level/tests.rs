@@ -26,9 +26,9 @@ use krishiv_types::batch::Batch;
 use super::Assignment;
 use crate::session::Session;
 
-/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read), in
-/// order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
-pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read) and a
+/// `conflict_filter`, in order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
+pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
 
 /// The table's files: name and rows (`id BIGINT, s STRING`).
 #[derive(Debug)]
@@ -345,7 +345,7 @@ fn put_table(
     session.state.catalog.put(
         "t",
         crate::catalog::TempTable::Provider {
-            user_code: false,
+            code: crate::catalog::SourceCode::Engine,
             columns,
             table: Arc::new(Table {
                 files: Arc::clone(files),
@@ -392,7 +392,8 @@ fn try_run(
 
 fn set(column: &str, value: &str) -> Assignment {
     Assignment {
-        nested: false,
+        parts: vec![column.to_owned()],
+        declared_default: false,
         column: column.to_owned(),
         value: Some(value.to_owned()),
     }
@@ -470,7 +471,8 @@ fn row_level_update_case_per_row() {
         RowLevelOperation::Update,
         Some("CASE WHEN id = 9 THEN NULL ELSE id > 7 END"),
         vec![Assignment {
-            nested: false,
+            parts: vec!["id".to_owned()],
+            declared_default: false,
             column: "id".to_owned(),
             value: Some("id * 100".to_owned()),
         }],
@@ -832,6 +834,24 @@ fn overflow() -> KrishivError {
     .into()
 }
 
+/// A value of type `from` assigned to the whole column `name` (any case) of `columns`.
+fn assigned(
+    columns: &[TableColumn],
+    name: &str,
+    from: krishiv_types::DataType,
+) -> super::ValueType {
+    let column = columns
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .unwrap();
+    super::ValueType {
+        column: name.to_owned(),
+        field: column.name.clone(),
+        from,
+        to: column.data_type.clone(),
+    }
+}
+
 fn cols() -> Vec<TableColumn> {
     use krishiv_types::DataType;
     vec![
@@ -856,18 +876,18 @@ fn an_overflow_under_a_narrowing_store_cast_names_the_column() {
     let (error, columns) = (overflow(), cols());
     // Assigned out of table order: the first such column in table order is named.
     let values = [
-        ("`d`".to_owned(), DataType::Long),
-        ("SMALL".to_owned(), DataType::Integer),
+        assigned(&columns, "`d`", DataType::Long),
+        assigned(&columns, "SMALL", DataType::Integer),
     ];
     let found = super::store_assignment_overflow(&error, &columns, &values);
     assert_eq!(found, Some(("small", &DataType::Integer, &DataType::Short)));
-    let values = [("`d`".to_owned(), DataType::Long)];
+    let values = [assigned(&columns, "`d`", DataType::Long)];
     let found = super::store_assignment_overflow(&error, &columns, &values);
     assert_eq!(found.map(|(c, _, _)| c), Some("`d`"));
     for values in [
-        vec![("small".to_owned(), DataType::Byte)],
-        vec![("small".to_owned(), DataType::Short)],
-        vec![("s".to_owned(), DataType::Integer)],
+        vec![assigned(&columns, "small", DataType::Byte)],
+        vec![assigned(&columns, "small", DataType::Short)],
+        vec![assigned(&columns, "s", DataType::Integer)],
         vec![],
     ] {
         assert!(super::store_assignment_overflow(&overflow(), &cols(), &values).is_none());
@@ -880,7 +900,7 @@ fn an_overflow_under_a_narrowing_store_cast_names_the_column() {
         super::store_assignment_overflow(
             &not_arith,
             &cols(),
-            &[("small".into(), DataType::Integer)]
+            &[assigned(&columns, "small", DataType::Integer)]
         )
         .is_none()
     );
@@ -953,7 +973,7 @@ fn a_cast_can_overflow_as_delta_spark_decides() {
         (T::Double, T::String, false),
     ] {
         let columns = [TableColumn::new("c", target.clone(), true)];
-        let (error, values) = (overflow(), [("c".to_owned(), value.clone())]);
+        let (error, values) = (overflow(), [assigned(&columns, "c", value.clone())]);
         let out = super::store_assignment_overflow(&error, &columns, &values);
         assert_eq!(out.is_some(), rewrap, "{value:?} into {target:?}");
     }
@@ -1057,8 +1077,12 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
         let seen = READ_FILTERS.lock().unwrap_or_else(PoisonError::into_inner);
         seen[before..]
             .iter()
-            .filter(|(name, _)| name.contains(target))
-            .map(|(_, kept)| *kept)
+            .filter(|(name, ..)| name.contains(target))
+            .map(|(name, read, conflict)| {
+                // These conditions hold no subquery: the check's filter follows the same rule.
+                assert_eq!(read, conflict, "{name}: {update}");
+                *read
+            })
             .collect::<Vec<_>>()
     };
     let filters = |update: &str| filters_of(update, &t);
@@ -1117,7 +1141,18 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
 
 mod merge {
     use super::*;
-    use crate::table_commands::merge::{ClauseAction, ClauseKind, MergeClause, MergeStatement};
+    use crate::table_commands::merge::{
+        ClauseAction, ClauseKind, MergeClause, MergeExpr, MergeStatement,
+    };
+
+    fn set(column: &str, value: &str) -> Assignment<MergeExpr> {
+        Assignment {
+            parts: vec![column.to_owned()],
+            column: column.to_owned(),
+            declared_default: false,
+            value: Some(value.into()),
+        }
+    }
 
     const SOURCE: &str =
         "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (2, 'u2'), (10, 'n10') AS v(id, s)";
@@ -1125,7 +1160,7 @@ mod merge {
     fn clause(kind: ClauseKind, condition: Option<&str>, action: ClauseAction) -> MergeClause {
         MergeClause {
             kind,
-            condition: condition.map(str::to_owned),
+            condition: condition.map(MergeExpr::from),
             action,
         }
     }
@@ -1134,9 +1169,10 @@ mod merge {
         MergeStatement {
             target: "`t`".to_owned(),
             target_alias: "t".to_owned(),
-            source: source.to_owned(),
+            with_schema_evolution: false,
+            source: source.to_owned().into(),
             source_alias: "src".to_owned(),
-            on: "t.id = src.id".to_owned(),
+            on: "t.id = src.id".into(),
             clauses,
         }
     }
@@ -1221,7 +1257,7 @@ mod merge {
         let out = merge(
             &session,
             MergeStatement {
-                on: "t.id = src.id".to_owned(),
+                on: "t.id = src.id".into(),
                 ..statement(
                     "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (1, 'a'), (4, 'b'), (7, 'c') AS v(id, s)",
                     vec![clause(
@@ -1771,7 +1807,7 @@ mod merge {
         e.error_class()
     }
 
-    fn update(assignments: Vec<Assignment>) -> MergeClause {
+    fn update(assignments: Vec<Assignment<MergeExpr>>) -> MergeClause {
         clause(ClauseKind::Matched, None, ClauseAction::Update(assignments))
     }
 
@@ -1793,16 +1829,18 @@ mod merge {
         );
         // A nested field, `= DEFAULT`, and a column the table does not have.
         let nested = Assignment {
-            nested: true,
+            parts: vec!["s".to_owned(), "x".to_owned()],
+            declared_default: false,
             column: "s.x".to_owned(),
-            value: Some("'x'".to_owned()),
+            value: Some("'x'".into()),
         };
         assert_eq!(
             refused_class(vec![update(vec![nested])]),
             krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
         );
         let default = Assignment {
-            nested: false,
+            parts: vec!["s".to_owned()],
+            declared_default: false,
             column: "s".to_owned(),
             value: None,
         };
@@ -1886,7 +1924,7 @@ mod merge {
         session.state.catalog.put(
             "src_table",
             crate::catalog::TempTable::Provider {
-                user_code: false,
+                code: crate::catalog::SourceCode::Engine,
                 columns: vec![
                     TableColumn {
                         name: "id".to_owned(),

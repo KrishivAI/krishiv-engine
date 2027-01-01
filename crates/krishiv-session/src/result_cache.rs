@@ -19,7 +19,7 @@
 //! store is shared by sessions and outlives their pools. A fill guarded by the store's generation
 //! (taken before the query is analyzed) is dropped if an invalidation ran meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +37,7 @@ use krishiv_plan::cache::CacheKey;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
 
 use crate::dataframe::Analysis;
+use crate::events::SecurableRef;
 use crate::session::{QueryEnv, RecordBatchStream, Session};
 use crate::store::CatalogStore as _;
 use crate::table_commands::TableName;
@@ -131,6 +132,8 @@ struct Entry {
     bytes: usize,
     /// The lower-case names of the tables read (`namespace.name` and `name`).
     tables: Vec<String>,
+    /// What the producing run read, reported again by a replay.
+    reads: Arc<[SecurableRef]>,
 }
 
 #[derive(Debug, Default)]
@@ -161,6 +164,35 @@ pub(crate) fn global() -> &'static Arc<ResultCache> {
     GLOBAL.get_or_init(Arc::default)
 }
 
+/// The heap size of the reads an entry keeps.
+fn reads_bytes(reads: &[SecurableRef]) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    reads
+        .iter()
+        .map(|r| {
+            size_of::<SecurableRef>()
+                + r.kind.len()
+                + r.name.len()
+                + r.privilege.len()
+                + r.columns
+                    .iter()
+                    .map(|c| size_of::<String>() + c.len())
+                    .sum::<usize>()
+                + [&r.catalog, &r.schema, &r.table, &r.format]
+                    .into_iter()
+                    .chain([
+                        &r.table_uuid,
+                        &r.snapshot_id,
+                        &r.reference,
+                        &r.outcome,
+                        &r.location,
+                    ])
+                    .map(text)
+                    .sum::<usize>()
+        })
+        .sum()
+}
+
 impl ResultCache {
     /// The generation to take before a query is analyzed.
     pub(crate) fn generation(&self) -> u64 {
@@ -173,7 +205,7 @@ impl ResultCache {
         &self,
         key: &ResultKey,
         ttl: Duration,
-    ) -> Option<(Vec<RecordBatch>, Duration)> {
+    ) -> Option<(Vec<RecordBatch>, Duration, Arc<[SecurableRef]>)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = state.entries.get(key) else {
             self.misses.fetch_add(1, Ordering::Relaxed);
@@ -188,7 +220,10 @@ impl ResultCache {
             return None;
         }
         self.hits.fetch_add(1, Ordering::Relaxed);
-        state.entries.get(key).map(|e| (e.batches.clone(), age))
+        state
+            .entries
+            .get(key)
+            .map(|e| (e.batches.clone(), age, Arc::clone(&e.reads)))
     }
 
     /// `(entries, bytes, hits, misses, stores, invalidated)` now.
@@ -214,6 +249,10 @@ impl ResultCache {
     /// Stores `batches` under `key` unless an invalidation ran after `generation`, they exceed
     /// `max_bytes`, or they would not fit once the oldest entries are dropped. Returns whether
     /// they were stored.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one value per thing the stored entry is checked against or keeps"
+    )]
     pub(crate) fn insert(
         &self,
         key: ResultKey,
@@ -222,9 +261,13 @@ impl ResultCache {
         generation: u64,
         max_bytes: usize,
         ttl: Duration,
+        reads: Arc<[SecurableRef]>,
     ) -> bool {
         // An empty result still costs its entry: bounded by the cap, the count stays bounded.
-        let bytes = bytes.max(ENTRY_OVERHEAD);
+        // What the entry keeps of the query's reads is held with its rows.
+        let bytes = bytes
+            .saturating_add(reads_bytes(&reads))
+            .max(ENTRY_OVERHEAD);
         if bytes > max_bytes {
             return false;
         }
@@ -263,8 +306,8 @@ impl ResultCache {
             .iter()
             .flat_map(|t| {
                 [
-                    format!("{}.{}", t.namespace, t.name).to_lowercase(),
-                    t.name.to_lowercase(),
+                    krishiv_types::fold_name(&format!("{}.{}", t.namespace, t.name)),
+                    krishiv_types::fold_name(&t.name),
                 ]
             })
             .collect();
@@ -278,6 +321,7 @@ impl ResultCache {
                 ttl,
                 bytes,
                 tables,
+                reads,
             },
         );
         true
@@ -285,7 +329,7 @@ impl ResultCache {
 
     /// Drops every entry that read the table `name` (`table` or `namespace.table`, any case).
     pub(crate) fn invalidate_table(&self, name: &str) {
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered).to_owned();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -353,18 +397,18 @@ impl ResultCache {
 
 /// What a plan reads and calls, for eligibility.
 #[derive(Default)]
-struct Found {
+pub(crate) struct Found {
     tables: Vec<Vec<String>>,
     files: bool,
     /// A call whose value is not a function of the data: a non-deterministic function, a clock or
     /// session function (the registry marks `current_timestamp` deterministic because Spark folds
     /// it per query), or a session-registered UDF (its identity is a name and a version the
     /// implementer chooses, not the code).
-    nondeterministic: bool,
-    session_udf: bool,
+    pub(crate) nondeterministic: bool,
+    pub(crate) session_udf: bool,
     /// The plan observes metrics (`Dataset.observe`): every action must run it, so its
     /// observation completes.
-    observed: bool,
+    pub(crate) observed: bool,
 }
 
 /// The functions that return a clock, the session or the environment: constant within a query,
@@ -394,18 +438,35 @@ const RUN_DEPENDENT: &[&str] = &[
     "input_file_block_length",
 ];
 
-fn survey(plan: &Arc<LogicalPlan>) -> Found {
+pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
     }
     let mut found = Found::default();
+    // A plan or an expression several parents share is looked at once: a plan that shares its
+    // inputs level by level has exponentially many paths.
+    let mut plans = HashSet::new();
+    let mut exprs = HashSet::new();
     let mut stack = vec![Step::Plan(plan)];
     while let Some(step) = stack.pop() {
         match step {
             Step::Plan(p) => {
+                if !plans.insert(Arc::as_ptr(p)) {
+                    continue;
+                }
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
+                }
+                // Python UDFs that are relations, not calls.
+                if matches!(
+                    &p.node,
+                    PlanNode::MapPartitions { .. }
+                        | PlanNode::GroupMap { .. }
+                        | PlanNode::CoGroupMap { .. }
+                        | PlanNode::PythonTableFunction { .. }
+                ) {
+                    found.session_udf = true;
                 }
                 // An unseeded sample draws its seed per physical plan.
                 if let PlanNode::Sample { seed: None, .. } = &p.node {
@@ -425,6 +486,9 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
             }
             Step::Expr(e) => {
+                if !exprs.insert(Arc::as_ptr(e)) {
+                    continue;
+                }
                 match &e.node {
                     ExprNode::Subquery { plan, .. } => stack.push(Step::Plan(plan)),
                     ExprNode::Resolved(ResolvedExpr::Function(f)) => {
@@ -439,6 +503,7 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
                             f.id,
                             krishiv_plan::FunctionId::Udf { .. }
                                 | krishiv_plan::FunctionId::PythonUdf { .. }
+                                | krishiv_plan::FunctionId::WasmUdf { .. }
                         ) {
                             found.session_udf = true;
                         }
@@ -497,10 +562,6 @@ impl Session {
             if crate::table_commands::is_delta_table(&table) {
                 return Err("it reads a Delta table");
             }
-            // Nor would it see a Lance table's latest version.
-            if crate::lance::handles(&table.provider) {
-                return Err("it reads a Lance table");
-            }
             // Nor what a registered format's table holds now.
             if self.state.runtime.table_formats.has(&table.provider) {
                 return Err("it reads a table of a registered format");
@@ -556,6 +617,7 @@ pub(crate) fn fill(
     key: ResultKey,
     generation: u64,
     settings: Settings,
+    reads: Arc<[SecurableRef]>,
 ) -> RecordBatchStream {
     Box::pin(FillStream {
         cache,
@@ -567,6 +629,7 @@ pub(crate) fn fill(
         max_bytes: settings.max_bytes,
         ttl: settings.ttl,
         abandoned: false,
+        reads,
     })
 }
 
@@ -580,6 +643,7 @@ struct FillStream {
     max_bytes: usize,
     ttl: Duration,
     abandoned: bool,
+    reads: Arc<[SecurableRef]>,
 }
 
 impl Stream for FillStream {
@@ -611,6 +675,7 @@ impl Stream for FillStream {
                     && let Some(key) = self.key.take()
                 {
                     let batches = std::mem::take(&mut self.batches);
+                    let reads = std::mem::take(&mut self.reads);
                     self.cache.insert(
                         key,
                         batches,
@@ -618,6 +683,7 @@ impl Stream for FillStream {
                         self.generation,
                         self.max_bytes,
                         self.ttl,
+                        reads,
                     );
                 }
                 Poll::Ready(None)
@@ -713,6 +779,63 @@ mod tests {
     }
 
     #[test]
+    fn a_survey_visits_a_shared_input_once() {
+        // 64 levels that read their input twice have 2^64 paths.
+        let mut plan = Arc::new(LogicalPlan::new(PlanNode::OneRowRelation));
+        for _ in 0..64 {
+            plan = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&plan), plan],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        let found = survey(&plan);
+        assert!(!found.files && !found.nondeterministic && found.tables.is_empty());
+    }
+
+    /// Stores an empty result under `key`.
+    #[cfg(feature = "delta")]
+    fn plant_empty(key: &ResultKey) {
+        // The store is shared with the tests that run beside this one: an invalidation of theirs between the two
+        // calls refuses the insert, so try again; the cap must not evict their entries.
+        let plant = || {
+            let generation = global().generation();
+            global().insert(
+                key.clone(),
+                Vec::new(),
+                0,
+                generation,
+                usize::MAX,
+                Duration::ZERO,
+                Arc::default(),
+            )
+        };
+        assert!((0..1_000).any(|_| plant()), "the entry was never stored");
+    }
+
+    /// A frame that refreshes a view reads its sources: it neither stores its rows nor is served stored ones.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn a_refreshing_frame_neither_fills_nor_reads_the_cache() {
+        let s = session_as("ana");
+        table(&s, "rc_uncached", "(1), (2), (3)");
+        let sql = "SELECT a FROM rc_uncached";
+        let key = key_of(&s, sql).unwrap();
+        let refreshing = || {
+            block_on(async {
+                let df = s.sql(sql).await.unwrap().refreshing();
+                df.collect().await.unwrap()
+            })
+        };
+        assert_eq!(rows(&refreshing()), 3);
+        assert!(!cached(&key), "a refreshing run stored its rows");
+        // A planted empty result shows who is served from the cache.
+        plant_empty(&key);
+        assert_eq!(rows(&run(&s, sql)), 0, "a plain run is served the entry");
+        assert_eq!(rows(&refreshing()), 3);
+    }
+
+    #[test]
     fn writes_refresh_and_clear_drop_the_entries_that_read_the_table() {
         let s = session_as("ana");
         table(&s, "rc_inv", "(1), (2)");
@@ -742,6 +865,49 @@ mod tests {
         let mut writer = parquet::arrow::ArrowWriter::try_new(file, schema, None).unwrap();
         writer.write(&batch).unwrap();
         writer.close().unwrap();
+    }
+
+    /// A refresh of a view over files that changed reads them, whatever the cache holds.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn a_view_refresh_reads_its_changed_files_and_not_the_cache() {
+        // A Delta write uses Tokio's blocking pool.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let s = session_as("ana");
+        let run =
+            |sql: &str| rt.block_on(async { s.sql(sql).await.unwrap().collect().await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (files, view) = (dir.path().join("files"), dir.path().join("mv"));
+        std::fs::create_dir(&files).unwrap();
+        write_ids(&files.join("a.parquet"), 2);
+        run(&format!(
+            "CREATE TABLE rc_view_source (id INT) USING parquet LOCATION '{}'",
+            files.display()
+        ));
+        let query = "SELECT id FROM rc_view_source";
+        let (current_catalog, current_namespace) = s.state.catalog.position_parts();
+        let definition = crate::mv::store::MvDefinition {
+            query: query.to_owned(),
+            current_catalog,
+            current_namespace,
+            primary_key: Vec::new(),
+            every: None,
+            incremental: "auto".to_owned(),
+        };
+        rt.block_on(s.create_materialized_view(&["rc_view".to_owned()], definition, &view))
+            .unwrap();
+        let stored = format!("SELECT id FROM delta.`{}`", view.display());
+        assert_eq!(rows(&run(&stored)), 2);
+
+        write_ids(&files.join("b.parquet"), 3);
+        let key = key_of(&s, query).unwrap();
+        plant_empty(&key);
+        assert_eq!(rows(&run(query)), 0, "a plain run is served the entry");
+        run("REFRESH MATERIALIZED VIEW rc_view");
+        assert_eq!(rows(&run(&stored)), 5);
     }
 
     /// Audit finding F-22: a file replaced, added or removed by another program is seen by the
@@ -908,7 +1074,8 @@ mod tests {
                 10,
                 generation,
                 4096,
-                Duration::ZERO
+                Duration::ZERO,
+                Arc::default(),
             ),
             "stale generation"
         );
@@ -918,7 +1085,8 @@ mod tests {
             10,
             cache.generation(),
             4096,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert_eq!(cache.len(), 1);
         // Oldest entries go first when the cap would be passed.
@@ -931,7 +1099,8 @@ mod tests {
             3500,
             cache.generation(),
             4096,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert_eq!(cache.len(), 1, "the first entry made room");
         assert!(cache.lookup(&key2, Duration::ZERO).is_some());
@@ -1260,11 +1429,20 @@ mod tests {
             0,
             gen_,
             2 * ENTRY_OVERHEAD,
-            Duration::from_millis(5)
+            Duration::from_millis(5),
+            Arc::default(),
         ));
         std::thread::sleep(Duration::from_millis(15));
         // k1 expired: the next insert drops it without anyone asking for it.
-        assert!(cache.insert(k2, Vec::new(), 0, gen_, 2 * ENTRY_OVERHEAD, Duration::ZERO));
+        assert!(cache.insert(
+            k2,
+            Vec::new(),
+            0,
+            gen_,
+            2 * ENTRY_OVERHEAD,
+            Duration::ZERO,
+            Arc::default()
+        ));
         assert_eq!(cache.len(), 1);
         assert!(cache.lookup(&k1, Duration::ZERO).is_none());
     }
@@ -1282,7 +1460,8 @@ mod tests {
             10,
             cache.generation(),
             1 << 20,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert!(cache.lookup(&key, Duration::ZERO).is_some());
         assert!(
@@ -1295,7 +1474,8 @@ mod tests {
             10,
             cache.generation(),
             1 << 20,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         cache.invalidate_table("rc_cnt");
         // entries, bytes, hits, misses, stores, invalidated

@@ -24,7 +24,7 @@ const TABLE: &str = "/v1/namespaces/db/tables/t";
 const CREDENTIALS: &str = "/v1/namespaces/db/tables/t/credentials";
 const READ_KEY: &str = "AKIAREADKEY";
 const HOUR: Duration = Duration::from_secs(3600);
-const REWRITE: &str = "CALL lake.system.rewrite_data_files(table => 'lake.db.t', \
+pub(super) const REWRITE: &str = "CALL lake.system.rewrite_data_files(table => 'lake.db.t', \
                        options => map('min-input-files', '2'))";
 
 /// How the fake catalog answers for write keys.
@@ -148,7 +148,7 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
 }
 
 /// A session with the writable vended catalog `lake` on `server` and no S3 key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     session_with(&[("lake", server)], s3)
 }
 
@@ -301,23 +301,6 @@ fn without_load_credentials_the_reloaded_tables_key_writes() {
     assert!(asked(&server).is_empty());
 }
 
-/// Remote signing stays refused, by name, before any request for a key.
-#[test]
-fn a_procedure_on_a_remotely_signed_table_is_refused() {
-    let s3 = serve_s3();
-    let table = s3_table(&s3);
-    let signing = r#"{"s3.remote-signing-enabled": "true"}"#;
-    let server = catalog(&s3, &table, Grants::Write, signing);
-    let e = call(&session(&server, &s3), REWRITE);
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    assert!(e.to_string().contains("remote signing"), "{e}");
-    assert!(asked(&server).is_empty());
-}
-
 /// A `where` with a subquery is refused before the table it reads is opened, so no write key is asked for a table
 /// the call does not name.
 #[test]
@@ -417,7 +400,7 @@ fn the_retry_after_a_refused_table_token_still_asks_to_write() {
     );
 }
 
-fn run(s: &Session, sql: &str) {
+pub(super) fn run(s: &Session, sql: &str) {
     block_on(async { s.sql(sql).await?.collect().await }).unwrap();
 }
 
@@ -491,4 +474,28 @@ fn a_refused_write_key_fails_dml_before_any_file_is_read() {
     }
     assert_eq!(posts(&server), 0);
     assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
+}
+
+/// A write that would put a file outside the vended prefix is refused by name: nothing is written there and
+/// nothing is committed (EN-S5).
+#[test]
+fn a_write_outside_the_vended_prefix_fails_clearly() {
+    let s3 = serve_s3();
+    let mut table = s3_table(&s3);
+    table.metadata["properties"]["write.data.path"] = "s3://bucket/elsewhere".into();
+    let server = catalog(&s3, &table, Grants::Write, "{}");
+    let s = session(&server, &s3);
+    s3.clear_seen();
+    let e = call(&s, "INSERT INTO lake.db.t SELECT * FROM lake.db.t");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(
+        s3.objects().iter().all(|o| !o.contains("elsewhere")),
+        "{:?}",
+        s3.objects()
+    );
+    assert_eq!(posts(&server), 0);
 }

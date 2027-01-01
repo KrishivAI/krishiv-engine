@@ -8,12 +8,13 @@ use std::sync::Arc;
 use krishiv_common::error::{
     AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean, DatatypeMismatchInvalidOrderingType,
     FailedToParseTooComplex, GroupByAggregate, GroupByPosAggregate, GroupByPosOutOfRange,
-    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
-    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
-    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
-    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
-    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
-    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    GroupExpressionTypeIsNotOrderable, InvalidLimitLikeExpressionDataType,
+    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
+    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
+    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
+    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
+    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
+    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
@@ -22,19 +23,20 @@ use krishiv_common::error::{
 };
 
 use super::analytics::Analytics;
-use super::bind::{BoundTable, same, unsupported};
+use super::bind::{BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
     Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
     synth_call_of, unresolved,
 };
-use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::resolve::{AggInfo, Attr, Carrier, Env, Rel, Resolver, Widen};
+use super::setops::holds_variant;
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
-    AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
-    JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    ResolvedFunction, Scan, SortOrder,
+    AsOfMatch, AttrId, BoundColumn, Canonical, CteRef, Expr, ExprNode, FunctionCall, FunctionKind,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan, SortOrder, TimeTravel,
 };
 use krishiv_types::DataType;
 
@@ -89,12 +91,37 @@ fn one_argument_array_sort(e: &Expr) -> bool {
         if f.id.name() == "array_sort" && f.args.len() == 1)
 }
 
+/// The qualifier of the columns read from the table `ident` under `name`: the table's own name and,
+/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too. Spark
+/// names the relation as written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not
+/// (an Iceberg 1.12.0 run on Spark 4.1.0).
+fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
+    let ends_with = |suffix: &[String]| {
+        ident.len() >= suffix.len()
+            && ident[ident.len() - suffix.len()..]
+                .iter()
+                .zip(suffix)
+                .all(|(a, b)| same(a, b, false))
+    };
+    let written = crate::written_parts(name);
+    let mut qualifier = ident.to_vec();
+    if let Some((selector, table)) = written.split_last()
+        && !table.is_empty()
+        && !ends_with(written)
+        && ends_with(table)
+    {
+        qualifier.push(selector.clone());
+    }
+    qualifier
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
         &mut self,
         p: &LogicalPlan,
         name: &[String],
+        travel: Option<&TimeTravel>,
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
@@ -133,10 +160,11 @@ impl Resolver<'_> {
             });
             return Ok(self.make(p.origin, node, out, &[]));
         }
-        if let Some(&BoundTable::Files(i)) = self.b.tables.get(name) {
+        if let Some(&BoundTable::Files(i)) = self.b.tables.read(name, travel, options) {
             return Ok(self.files(p, i));
         }
-        let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+        let Some(BoundTable::Found { meta, securable }) = self.b.tables.read(name, travel, options)
+        else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
                     relation_name: quoted(crate::written_parts(name)),
@@ -149,7 +177,15 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         self.refuse_guarded_change_feed(p.origin, *securable, options)?;
-        let parts = meta.ident.parts();
+        let mut parts = meta.ident.parts();
+        // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
+        // catalog's identifier folds them: the scan keeps the spelling written.
+        if cs
+            && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
+            && *part == written.to_lowercase()
+        {
+            part.clone_from(written);
+        }
         // The table behind a local Arrow DataFrame has a generated name that means nothing to
         // the user: its columns are bare, as Spark's local relation's are.
         let local = parts
@@ -158,7 +194,7 @@ impl Resolver<'_> {
         let qual: Arc<[String]> = if local {
             no_qual()
         } else {
-            Arc::from(parts.clone())
+            Arc::from(read_qualifier(name, &parts))
         };
         let mut out = Vec::new();
         for c in &meta.columns {
@@ -181,14 +217,10 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
-        // resolved scan that has one, and a catalog that travels reads the version from it.
-        let time_travel = match &p.node {
-            PlanNode::Read(ReadSource::Table {
-                time_travel: Some(t),
-                ..
-            }) => Some(self.time_travel(t, env)),
-            _ => None,
+        // The scan says what the clause resolved to, so a plan bound again finds the same pin.
+        let time_travel = match &meta.canonical {
+            Canonical::Current => None,
+            c => Some(TimeTravel::Resolved(c.clone())),
         };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
@@ -198,7 +230,7 @@ impl Resolver<'_> {
                 options: options.clone(),
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: meta.version,
+            version: meta.pin,
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         let securable = *securable;
@@ -210,50 +242,36 @@ impl Resolver<'_> {
         self.guard(p.origin, rel, securable, env)
     }
 
-    /// `rel`, a scan, with the hidden columns `metadata` names (the
-    /// `_metadata` struct of Spark's file sources, or a Lance table's own):
-    /// a query can read them by name, `*` leaves them out, and the scan
-    /// outputs only those a query reads.
+    /// `rel`, a scan of a file source, with the hidden `_metadata` column of
+    /// Spark's file sources: a struct a query can read by name, left out of
+    /// `*`, that the scan outputs only when a query reads it.
     pub(super) fn with_metadata_column(
         &mut self,
         rel: &mut Rel,
         metadata: FileMetadata,
         qual: &Arc<[String]>,
     ) {
-        let columns = match metadata {
-            FileMetadata::None => return,
-            FileMetadata::Basic | FileMetadata::WithRowIndex => {
-                let row_index = metadata == FileMetadata::WithRowIndex;
-                vec![(METADATA_COLUMN, metadata_type(row_index), false)]
-            }
-            FileMetadata::Lance => LANCE_COLUMNS.to_vec(),
-        };
-        let mut hidden = Vec::with_capacity(columns.len());
-        for (name, data_type, nullable) in columns {
-            // A table column of the name hides it.
-            if rel
+        // A table column of the name hides it.
+        if metadata == FileMetadata::None
+            || rel
                 .out
                 .iter()
-                .any(|a| a.col.name.eq_ignore_ascii_case(name))
-            {
-                continue;
-            }
-            hidden.push(Attr {
-                col: BoundColumn {
-                    id: self.fresh(),
-                    name: name.to_owned(),
-                    data_type,
-                    nullable,
-                },
-                qual: Arc::clone(qual),
-                source: Some((GENERATED, Arc::from(name))),
-                duplicate: false,
-            });
-        }
-        if hidden.is_empty() {
+                .any(|a| a.col.name.eq_ignore_ascii_case(METADATA_COLUMN))
+        {
             return;
         }
-        rel.hidden = Arc::from(hidden);
+        let attr = Attr {
+            col: BoundColumn {
+                id: self.fresh(),
+                name: METADATA_COLUMN.to_owned(),
+                data_type: metadata_type(metadata == FileMetadata::WithRowIndex),
+                nullable: false,
+            },
+            qual: Arc::clone(qual),
+            source: None,
+            duplicate: false,
+        };
+        rel.hidden = Arc::from(vec![attr]);
         rel.widen = Some(Arc::new(Widen::Scan));
     }
 
@@ -385,10 +403,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| super::resolve::Carrier {
+                    .map(|o| Carrier {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
                         ambiguous: o.ambiguous,
+                        metadata: o.metadata.iter().map(sh).collect(),
                     })
                     .collect();
                 (*id, outs)
@@ -995,7 +1014,7 @@ impl Resolver<'_> {
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(
-                    &lateral_refs(&b.expr, &b.lateral),
+                    &lateral_refs(&with_field_reads(&b.expr, &shown), &b.lateral),
                     zone,
                     self.ctx.profile.name_rule(),
                 )
@@ -1109,12 +1128,12 @@ impl Resolver<'_> {
         // Spark's `Project` keeps its child's hidden output: the columns a
         // `USING` join merged away stay reachable by a qualified name
         // through any projection (`|> extend`, `|> select`), up to an
-        // alias, an aggregate or a set operation. A file table's
-        // `_metadata` is not carried (it is widened from the scan).
+        // alias, an aggregate or a set operation. So does a file table's
+        // `_metadata`, which is widened from the scan when it is read.
         let hidden: Vec<Attr> = input
             .hidden
             .iter()
-            .filter(|a| !is_generated_metadata(a) && !r.out.iter().any(|o| o.col.id == a.col.id))
+            .filter(|a| !r.out.iter().any(|o| o.col.id == a.col.id))
             .cloned()
             .collect();
         if !hidden.is_empty() {
@@ -1205,7 +1224,7 @@ impl Resolver<'_> {
                 UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences {
                     function: super::having_subquery::mixed_sql(&x, &wide.out, env),
                 },
-                p.origin,
+                x.origin,
             ));
         }
         if b.agg.is_some() && !super::having_subquery::outer_aggregates_only(&b.expr, env) {
@@ -1703,35 +1722,48 @@ fn holds_in_or_exists(e: &Arc<Expr>) -> bool {
 /// The name of the hidden column of file sources.
 pub(super) const METADATA_COLUMN: &str = "_metadata";
 
-/// The hidden columns of a Lance table (name, type, nullable), as lance-spark 0.9.0 lists them.
-/// The Lance connector's scan has the same five.
-const LANCE_COLUMNS: [(&str, DataType, bool); 5] = [
-    ("_rowid", DataType::Long, false),
-    ("_rowaddr", DataType::Long, false),
-    ("_fragid", DataType::Integer, false),
-    ("_row_created_at_version", DataType::Long, true),
-    ("_row_last_updated_at_version", DataType::Long, true),
-];
-
-/// The securable index in [`Attr::source`] of a hidden column that [`Resolver::with_metadata_column`]
-/// adds: no table has it, so reading the column records no table column.
-const GENERATED: usize = usize::MAX;
-
-/// Whether `a` is a hidden column the analyzer generates for a scan (`_metadata` of a file source,
-/// or one of [`LANCE_COLUMNS`]), not a table column of that name nor a key a `USING` join merged
-/// away.
-pub(super) fn is_generated_metadata(a: &Attr) -> bool {
-    matches!(a.source, Some((GENERATED, _)))
+impl Carrier {
+    /// The output of `r` and its metadata columns.
+    pub(super) fn of(r: &Rel) -> Self {
+        Self {
+            metadata: r
+                .hidden
+                .iter()
+                .chain(r.out.iter())
+                .filter(|a| is_generated_metadata(a))
+                .cloned()
+                .collect(),
+            ..Self::own(Arc::clone(&r.out))
+        }
+    }
 }
 
-/// The columns of `hidden` that `name` can read. A key a `USING` join merged away answers to a
-/// qualified name only, a generated column also to its bare name.
-pub(super) fn readable_hidden(hidden: &[Attr], name: &[String]) -> Vec<Attr> {
-    hidden
-        .iter()
-        .filter(|a| name.len() > 1 || is_generated_metadata(a))
-        .cloned()
-        .collect()
+/// Whether `a` is the `_metadata` struct the analyzer generates for a file
+/// table, not a table column of that name (told by the provenance marker on
+/// its fields).
+pub(super) fn is_generated_metadata(a: &Attr) -> bool {
+    a.col.name == METADATA_COLUMN
+        && matches!(&a.col.data_type, DataType::Struct(s)
+        if !s.fields().is_empty()
+            && s.fields().iter().all(|f| {
+                f.metadata().as_map().contains_key(crate::plan::GENERATED_METADATA_KEY)
+            }))
+}
+
+/// Gives the carrier of the DataFrame `p` came from the metadata columns of its finished relation `r`:
+/// the hidden columns are set only after the relation, and its carriers with it, was built.
+#[inline(never)]
+pub(super) fn refresh_carried_metadata(p: &LogicalPlan, r: &mut Rel) {
+    let Some(id) = p.origin.plan_id else { return };
+    let metadata = Carrier::of(r).metadata;
+    if metadata.is_empty() {
+        return;
+    }
+    if let Some(own) = Arc::make_mut(&mut r.carriers).get_mut(&id) {
+        for c in own {
+            c.metadata = Arc::clone(&metadata);
+        }
+    }
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`
@@ -1760,12 +1792,11 @@ pub(super) fn metadata_type(row_index: bool) -> DataType {
     DataType::Struct(StructType::new(fields))
 }
 
-/// The hidden metadata columns of a file source named `format`.
+/// The `_metadata` column of a file source named `format`.
 fn file_metadata(format: &str) -> FileMetadata {
     match format.to_ascii_lowercase().as_str() {
         "parquet" => FileMetadata::WithRowIndex,
         "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
-        "lance" => FileMetadata::Lance,
         _ => FileMetadata::None,
     }
 }

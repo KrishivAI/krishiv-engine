@@ -55,6 +55,7 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::AsOfJoin { .. } => 45,
         PlanNode::SecurityBarrier { .. } => 46,
         PlanNode::Zip { .. } => 47,
+        PlanNode::StreamScan(_) => 48,
     }
 }
 
@@ -86,6 +87,7 @@ pub(crate) fn expr_tag(node: &ExprNode) -> u8 {
         ExprNode::Pipe { .. } => 34,
         ExprNode::Collate { .. } => 40,
         ExprNode::StoredField { .. } => 41,
+        ExprNode::WithMetadata { .. } => 48,
         ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => 42,
         ExprNode::Resolved(ResolvedExpr::FinalizeState { .. }) => 43,
     }

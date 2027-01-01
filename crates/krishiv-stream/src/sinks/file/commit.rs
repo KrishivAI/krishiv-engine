@@ -215,7 +215,7 @@ impl FileCommitter {
         let mut missing = None;
         loop {
             let listing = listing_of(&self.store.list().await?, interval)?;
-            let id = listing.next_id();
+            let id = listing.next_id()?;
             // Every lost race means that someone else's id landed. Otherwise the next attempt cannot do better.
             if last_id.is_some_and(|last| id <= last) {
                 return Err(missing.map_or(FileCommitError::Stuck(id), FileCommitError::Log));
@@ -287,7 +287,7 @@ impl FileCommitter {
         .to_entry(&self.base, now_ms)?;
         let mut new: Vec<LogEntry> = files.into_iter().cloned().collect();
         new.push(own);
-        let id = listing.next_id();
+        let id = listing.next_id()?;
         if listing.is_compaction(id) {
             entries.extend(new);
             new = compact(entries, now_ms, self.options.retention_ms)?;

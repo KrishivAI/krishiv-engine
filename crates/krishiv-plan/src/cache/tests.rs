@@ -317,6 +317,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 name: vec!["t".into(), "a".into()],
                 plan_id: Some(PlanId(3)),
                 by_identifier: false,
+                metadata: false,
             })),
         ),
         (
@@ -435,6 +436,13 @@ fn every_node_and_expression_form_hashes_distinctly() {
                     name: "range".into(),
                     args: vec![lit(3)],
                 }),
+            ),
+            (
+                "stream-scan",
+                node(PlanNode::StreamScan(crate::StreamScan {
+                    source: ReadSource::table(vec!["t".to_owned()], BTreeMap::new()),
+                    output: vec![bound(4, "id")],
+                })),
             ),
             (
                 "range",
@@ -654,7 +662,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             ("scan-versioned", {
                 let mut s = scan(&[1], &["a"]);
                 if let PlanNode::Scan(sc) = &mut s.node {
-                    sc.version = Some(crate::TableVersion(4));
+                    sc.version = Some(crate::TableVersion(4).into());
                 }
                 s
             }),
@@ -808,7 +816,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     let versioned = |v: Option<i64>| {
         let mut s = scan(&[1], &["a"]);
         if let PlanNode::Scan(sc) = &mut s.node {
-            sc.version = v.map(crate::TableVersion);
+            sc.version = v.map(|v| crate::TableVersion(v).into());
         }
         filter(s, gt(rcol(1, "a"), 1))
     };
@@ -821,7 +829,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     );
     let mut other = scan(&[1], &["a"]);
     if let PlanNode::Scan(sc) = &mut other.node {
-        sc.version = Some(crate::TableVersion(3));
+        sc.version = Some(crate::TableVersion(3).into());
     }
     assert_ne!(
         unversioned_subtree_hash(&filter(other, gt(rcol(1, "a"), 2))),
@@ -846,6 +854,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         policy: PolicyVersion(7),
         files: false,
         variables: 0,
+        wap_branch: None,
         mode: crate::analyzer::AnalysisMode::Execute,
     };
     let analyzed = |principal: &str, policy: u64| crate::analyzer::AnalyzedPlan {
@@ -853,8 +862,10 @@ fn cache_keys_separate_principals_policies_and_pins() {
         output: vec![bound(1, "a")],
         output_declared: Vec::new(),
         output_comments: Vec::new(),
+        output_metadata: Vec::new(),
         pins: BTreeMap::new(),
         securables: Vec::new(),
+        found: std::collections::BTreeSet::new(),
         input_key: plan.structural_hash(),
         context: crate::analyzer::ContextFingerprint {
             principal: principal.to_owned(),
@@ -867,18 +878,23 @@ fn cache_keys_separate_principals_policies_and_pins() {
         warnings: Vec::new(),
         single_partition: false,
         views: Vec::new(),
+        view_reads: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));
     assert_ne!(CacheKey::of(&analyzed("b", 7)), base, "principals");
     assert_ne!(CacheKey::of(&analyzed("a", 8)), base, "policy version");
     let mut pinned = analyzed("a", 7);
     pinned.pins.insert(
-        TableIdent {
-            catalog: "spark_catalog".to_owned(),
-            namespace: vec!["default".to_owned()],
-            name: "t".to_owned(),
+        crate::analyzer::PinKey {
+            table: crate::analyzer::TableIdent {
+                catalog: "spark_catalog".to_owned(),
+                namespace: vec!["default".to_owned()],
+                name: "t".to_owned(),
+            },
+            canonical: crate::Canonical::Current,
+            schema_id: None,
         },
-        TableVersion(3),
+        crate::TableVersion(3).into(),
     );
     assert_ne!(CacheKey::of(&pinned), base, "pins");
     assert_eq!(CacheKey::of(&analyzed("a", 7)), base, "same inputs");
@@ -985,6 +1001,66 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     // Both display as the same redacted text; the key tells them apart.
     assert_ne!(hash(&one), hash(&barrier("s3://u:pw2@host/x")));
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
+}
+
+fn shape(plan: &LogicalPlan) -> u128 {
+    plan_shape_hash(&Plan::try_new(plan.clone()).unwrap())
+}
+
+#[test]
+fn the_shape_of_a_plan_ignores_literals_names_and_table_versions() {
+    let a = filter(scan(&[1], &["a"]), gt(rcol(1, "a"), 1));
+    let b = filter(scan(&[7], &["(a + 2)"]), gt(rcol(7, "(a + 2)"), 2));
+    assert_eq!(shape(&a), shape(&b));
+    let mut pinned = scan(&[1], &["a"]);
+    let PlanNode::Scan(s) = &mut pinned.node else {
+        unreachable!()
+    };
+    s.version = Some(crate::TableVersion(3).into());
+    assert_eq!(shape(&pinned), shape(&scan(&[1], &["a"])));
+}
+
+#[test]
+fn the_shape_of_a_plan_keeps_columns_operators_and_literal_types() {
+    let two = |col: u64| project(scan(&[1, 2], &["a", "b"]), &[rcol(col, "a")]);
+    assert_ne!(shape(&two(1)), shape(&two(2)));
+    let base = scan(&[1], &["a"]);
+    assert_ne!(
+        shape(&base),
+        shape(&filter(scan(&[1], &["a"]), gt(rcol(1, "a"), 1)))
+    );
+    let text = |v: Literal| filter(scan(&[1], &["a"]), Expr::new(ExprNode::Literal(v)));
+    assert_ne!(
+        shape(&text(Literal::Boolean(true))),
+        shape(&text(Literal::Integer(1)))
+    );
+    assert_eq!(
+        shape(&text(Literal::String("x".into()))),
+        shape(&text(Literal::String("secret".into())))
+    );
+}
+
+#[test]
+fn the_shape_of_a_plan_leaves_out_an_inline_secret() {
+    let barrier = |url: &str| {
+        LogicalPlan::new(PlanNode::SecurityBarrier {
+            input: Arc::new(scan(&[1], &["a"])),
+            policy: crate::PolicyRef::new(
+                crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
+                    "path", url,
+                )),
+                krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
+                    "alice",
+                    crate::analyzer::PrincipalKind::User,
+                )),
+                1,
+            ),
+        })
+    };
+    assert_eq!(
+        shape(&barrier("s3://u:pw1@host/x")),
+        shape(&barrier("s3://u:pw2@host/x"))
+    );
 }
 
 fn fingerprint_bytes(write: impl Fn(&mut Encoder)) -> Vec<u8> {
@@ -1189,4 +1265,48 @@ fn column_names_each_field_changes_the_hash_alone() {
     for (what, base, other) in pairs {
         assert_ne!(hash(base), hash(other), "{what}");
     }
+}
+
+#[test]
+fn the_shape_of_a_plan_ignores_frame_offsets_and_keeps_the_bound_kinds() {
+    use crate::{
+        FrameBound, FrameUnits, NullOrdering, SortDirection, SortOrder, WindowExpr, WindowFrame,
+        WindowSpec, WindowSpecRef,
+    };
+    let window = |lower: FrameBound, upper: FrameBound| {
+        let e = Expr::new(ExprNode::Window(WindowExpr {
+            function: rcol(1, "a"),
+            window: WindowSpecRef::Spec(WindowSpec {
+                partition_by: vec![],
+                order_by: vec![SortOrder {
+                    expr: rcol(1, "a"),
+                    direction: SortDirection::Ascending,
+                    nulls: NullOrdering::NullsFirst,
+                }],
+                frame: Some(WindowFrame {
+                    units: FrameUnits::Rows,
+                    lower,
+                    upper,
+                }),
+            }),
+        }));
+        project(scan(&[1], &["a"]), &[Arc::new(e)])
+    };
+    let offset = |v: i32| FrameBound::Offset(Arc::new(Expr::literal(Literal::Integer(v))));
+    let one = window(offset(-1), FrameBound::CurrentRow);
+    let two = window(offset(-2), FrameBound::CurrentRow);
+    assert_eq!(shape(&one), shape(&two));
+    let hash = |p: &LogicalPlan| normalized_plan_hash(&Plan::try_new(p.clone()).unwrap());
+    assert_ne!(hash(&one), hash(&two));
+    assert_ne!(
+        shape(&one),
+        shape(&window(
+            FrameBound::UnboundedPreceding,
+            FrameBound::CurrentRow
+        ))
+    );
+    assert_ne!(
+        shape(&one),
+        shape(&window(offset(-1), FrameBound::UnboundedFollowing))
+    );
 }

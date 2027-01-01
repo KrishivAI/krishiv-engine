@@ -59,8 +59,11 @@ enum Content {
     PositionsRaw {
         rows: Vec<(Option<String>, Option<i64>)>,
     },
-    /// A delete file in ORC (never written), of positions or equality.
-    Orc { equality: bool },
+    /// A delete file of 10 bytes that are no file of `format`, of positions or equality.
+    Garbage {
+        format: DataFileFormat,
+        equality: bool,
+    },
     /// An equality delete file on `id` with chosen `equality_ids`.
     EqualityRaw {
         ids: Vec<Option<i64>>,
@@ -234,14 +237,15 @@ pub(super) fn build_in(env: Env, files: &[File], partitioned: bool) -> Table {
                 );
                 delete_files.push((d.build().unwrap(), f.seq));
             }
-            Content::Orc { equality } => {
+            Content::Garbage { format, equality } => {
+                std::fs::write(super::sink_tests::local_path(&path), b"0123456789").unwrap();
                 let mut d = builder(
                     if *equality {
                         DataContentType::EqualityDeletes
                     } else {
                         DataContentType::PositionDeletes
                     },
-                    DataFileFormat::Orc,
+                    *format,
                     10,
                     1,
                 );
@@ -949,6 +953,68 @@ fn equality_deletes_follow_files_through_given_splits() {
     assert_eq!(ids, [10, 11, 12, 20, 22]);
 }
 
+/// The scan's own deal ([`ScanPushdown::deal`]) over several tasks keeps each
+/// file's equality deletes: the tasks together read the rows of the whole
+/// scan, each once, in its order.
+///
+/// [`ScanPushdown::deal`]: krishiv_exec::ScanPushdown::deal
+#[test]
+fn a_dealt_scan_applies_each_files_equality_deletes() {
+    use krishiv_exec::ScanPushdown;
+    use krishiv_exec::physical::ScanSplits;
+    use krishiv_exec::planner::TableProvider;
+
+    /// Task `.1` of `.2`.
+    #[derive(Debug)]
+    struct Task(super::provider::IcebergTableProvider, usize, usize);
+    impl TableProvider for Task {
+        fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+            let scan = self.0.scan()?;
+            let mut dealt = scan.deal().unwrap().deal(self.2);
+            assert_eq!(dealt.len(), self.2);
+            let ScanSplits::Files {
+                files, partitions, ..
+            } = dealt.swap_remove(self.1)
+            else {
+                panic!("not files");
+            };
+            let files = files
+                .iter()
+                .map(krishiv_exec::physical::SplitFileRef::to_file_ref)
+                .collect();
+            scan.with_file_splits(files, partitions)
+        }
+    }
+
+    let t = build(
+        &[
+            data("a.parquet", 0, 1, 0, 3),
+            data("b.parquet", 0, 3, 10, 3),
+            data("c.parquet", 0, 1, 20, 3),
+            // Newer than a and c, not than b.
+            equality("e.parquet", 0, 2, &[Some(1), Some(11), Some(21)]),
+        ],
+        false,
+    );
+    for tasks in [1, 2, 3, 5] {
+        let mut ids = Vec::new();
+        for task in 0..tasks {
+            let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+            let schema = p.snapshot().schema.clone();
+            let session =
+                super::provider_tests::session(vec![("t", schema, Arc::new(Task(p, task, tasks)))]);
+            ids.extend(super::provider_tests::render(
+                &session.run("SELECT id FROM t").unwrap(),
+            ));
+        }
+        assert_eq!(
+            ids,
+            ["0", "2", "10", "11", "12", "20", "22"],
+            "{tasks} tasks"
+        );
+    }
+}
+
 /// The row estimate comes from the manifests (PR-25d; design note §2.4):
 /// the data files' record counts less the position deletes and DVs that
 /// apply (each delete file once), equality deletes not subtracted; scan
@@ -1250,21 +1316,45 @@ fn bad_position_delete_rows_fail() {
     assert_eq!(t.query_err().message(), "Invalid position: -3");
 }
 
+/// ORC delete files are read (`file_format_tests` applies those Spark wrote), so one that is no ORC file fails
+/// the query; it is never skipped.
 #[test]
-fn orc_delete_files_are_unsupported() {
-    for (equality, what) in [(false, "position"), (true, "equality")] {
-        let t = table_with(raw("d.orc", 2, Content::Orc { equality }));
+fn a_corrupt_orc_delete_file_fails_the_query() {
+    for equality in [false, true] {
+        let format = DataFileFormat::Orc;
+        let t = table_with(raw("d.orc", 2, Content::Garbage { format, equality }));
         let e = t.query_err();
-        assert_eq!(
-            e.error_class(),
+        assert!(e.message().contains("d.orc"), "{e}");
+        for class in [
             ErrorClass::KrishivUnsupportedFeature,
-            "{e}"
-        );
-        assert!(
-            e.message().contains(&format!("Orc {what} delete files (")),
-            "{e}"
-        );
+            ErrorClass::InternalError,
+        ] {
+            assert_ne!(e.error_class(), class, "{e}");
+        }
     }
+}
+
+/// A Puffin file holds no rows, so it cannot be an equality delete file.
+#[test]
+fn puffin_equality_delete_files_are_unsupported() {
+    let t = table_with(raw(
+        "d.puffin",
+        2,
+        Content::Garbage {
+            format: DataFileFormat::Puffin,
+            equality: true,
+        },
+    ));
+    let e = t.query_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(
+        e.message().contains("Puffin equality delete files ("),
+        "{e}"
+    );
 }
 
 #[test]

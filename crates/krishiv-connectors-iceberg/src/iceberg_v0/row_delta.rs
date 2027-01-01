@@ -75,7 +75,7 @@ use arrow_array::RecordBatch;
 use iceberg::spec::{DataFile, FormatVersion, TableMetadata};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::mv_table::{SinkLineage, SinkMark};
-use krishiv_exec::planner::RowLevelOperation;
+use krishiv_exec::planner::{RowLevelOperation, TableWriteOutcome};
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, Reservation};
 use roaring::RoaringTreemap;
@@ -90,8 +90,11 @@ use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
 use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_format::WriteFormat;
+use super::write_outcome;
 use crate::plan::deletes::referenced_data_file;
 use crate::plan::{DataFileEntry, DeleteFileEntry, DeleteKind, TaskDeletes};
 
@@ -101,9 +104,6 @@ pub(crate) const DELETE_MODE: &str = "write.delete.mode";
 pub(crate) const UPDATE_MODE: &str = "write.update.mode";
 /// `write.merge.mode`.
 pub(crate) const MERGE_MODE: &str = "write.merge.mode";
-
-/// The branch a row delta commits to.
-const BRANCH: &str = "main";
 
 /// Bytes charged per deleted position (uncompressed).
 const POSITION_BYTES: usize = 8;
@@ -158,6 +158,15 @@ pub(crate) struct MergeOnReadWrite {
     created_by: String,
     /// An MV sink's row delta (`mv_delta.rs`): its ref, mark and validation.
     mv: Option<MvRowDelta>,
+}
+
+/// A row delta that landed, or that an earlier attempt had landed.
+#[derive(Debug)]
+pub(crate) struct RowDeltaDone {
+    /// The table's metadata after it.
+    pub(crate) table: TableMetadata,
+    /// What the commit did; `None` when `table` names no snapshot for it.
+    pub(crate) outcome: Option<TableWriteOutcome>,
 }
 
 /// How an MV sink's incremental MERGE commits its row delta (design `0.4-M3-lake-mvs.md`
@@ -316,7 +325,7 @@ impl MergeOnReadWrite {
     }
 
     /// Commits every task's output as one `RowDelta` (module docs) and
-    /// returns the table's new metadata. Before the commit loop starts every
+    /// returns the table's new metadata with what the commit did. Before the commit loop starts every
     /// file the tasks wrote is deleted on failure; after, `commit.rs`'s §7.4
     /// rules decide.
     ///
@@ -327,7 +336,7 @@ impl MergeOnReadWrite {
         &self,
         tasks: Vec<TaskOutput>,
         query_id: Option<&str>,
-    ) -> Result<TableMetadata, KrishivError> {
+    ) -> Result<RowDeltaDone, KrishivError> {
         let mut written = self.written_by(&tasks);
         match self.commit_inner(tasks, &mut written, query_id).await {
             Ok(m) => Ok(m),
@@ -368,16 +377,20 @@ impl MergeOnReadWrite {
         tasks: Vec<TaskOutput>,
         written: &mut Written,
         query_id: Option<&str>,
-    ) -> Result<TableMetadata, KrishivError> {
+    ) -> Result<RowDeltaDone, KrishivError> {
         let t = &self.target;
         let base = &t.base;
         // E34: the statement committed before (a retry opens the table anew): nothing is committed
         // and this attempt's files are orphans, deleted here (not left to `Written`'s best-effort drop).
-        if let Some(key) = &self.idempotency_key
-            && super::append::records_idempotency_key(base, key)
-        {
+        let mv = self.mv.as_ref();
+        let branch = mv.map_or(t.branch.as_str(), |m| m.branch.as_str());
+        let key = self.idempotency_key.as_deref();
+        if let Some(found) = write_outcome::deduplicated(base, branch, key) {
             written.delete().await;
-            return Ok(base.clone());
+            return Ok(RowDeltaDone {
+                table: base.clone(),
+                outcome: Some(found),
+            });
         }
         let snapshot_id = snapshot_id(base);
         let mut data = Vec::new();
@@ -427,7 +440,6 @@ impl MergeOnReadWrite {
             ignore_missing_deletes: !row_change,
             ..Removals::default()
         });
-        let mv = self.mv.as_ref();
         let validation = Validation {
             checks: Checks {
                 added_data_files: true,
@@ -442,6 +454,7 @@ impl MergeOnReadWrite {
             isolation: self.isolation,
             filter: self.filter.clone(),
             filter_text: self.filter_text.clone(),
+            planned_schema_id: Some(self.target.base.current_schema_id()),
             references,
             references_skip_deletes: !row_change,
             dvs_for,
@@ -453,6 +466,8 @@ impl MergeOnReadWrite {
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),
+            // An MV sink checked a freshly loaded head already.
+            load_first: mv.is_none(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).
@@ -464,16 +479,18 @@ impl MergeOnReadWrite {
         };
         let extra: Vec<(&str, String)> = mv.map_or_else(Vec::new, |m| m.extra.clone());
         let ids = WriteIds {
-            branch: mv.map_or(BRANCH, |m| m.branch.as_str()),
+            branch,
             write_id: &self.write_id,
             query_id: mv.map_or(query_id, |m| Some(m.query_id.as_str())),
-            idempotency_key: self.idempotency_key.as_deref(),
+            idempotency_key: key,
             extra: &extra,
         };
-        let outcome =
+        let table =
             commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation).await;
         drop(held);
-        outcome
+        let table = table?;
+        let outcome = write_outcome::landed(&table, branch, snapshot_id, key);
+        Ok(RowDeltaDone { table, outcome })
     }
 
     /// The deletes with the DVs of a data file written by more than one task
@@ -544,7 +561,7 @@ impl MergeOnReadWrite {
                 // A failed delete leaves the path on the list, so the commit's cleanup retries it, but only
                 // while `written` is armed (before the commit loop); after a commit, or a failure inside
                 // the loop, the file stays an orphan.
-                if t.file_io.delete(f).await.is_ok() {
+                if delete_or_warn(&t.file_io, f).await {
                     written.data.retain(|p| p != f);
                 }
             }
@@ -866,6 +883,7 @@ impl MorTask {
             metadata: base,
         };
         let schema = base.current_schema();
+        let format = WriteFormat::of_deletes(base.properties())?;
         for (n, d) in touched.iter().enumerate() {
             let f = &d.entry.file;
             let spec = base.partition_spec_by_id(f.spec_id).ok_or_else(|| {
@@ -879,7 +897,7 @@ impl MorTask {
                 self.attempt_id,
                 &w.write_id,
                 n,
-                "parquet",
+                format.extension(),
             );
             let location = locations.location(spec, schema, &partition, &name)?;
             // The file is built whole in memory: its positions, sorted, are the bound.
@@ -891,6 +909,7 @@ impl MorTask {
             guard.data.push(location.clone());
             let file = write_position_deletes(
                 &target,
+                &format,
                 &location,
                 &f.path,
                 f.spec_id,

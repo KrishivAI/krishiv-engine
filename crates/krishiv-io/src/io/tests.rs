@@ -17,8 +17,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::directories::without_markers;
 use super::*;
 use crate::format::ReadAt;
+
+mod listing;
 
 struct Setup {
     sched: Arc<IoScheduler>,
@@ -1347,7 +1350,7 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
         let io = sched.context();
         let dir = Path::from_absolute_path(&root).unwrap();
-        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        let names = |listed: Held<Vec<ObjectMeta>>| -> Vec<String> {
             listed
                 .iter()
                 .map(|m| {
@@ -1562,4 +1565,28 @@ fn a_local_file_is_printed_as_spark_prints_it() {
     // Already in the scan form, and an object store's path: both stay.
     assert_eq!(crate::scan_path(scan), scan);
     assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
+}
+
+#[test]
+fn a_create_only_write_never_replaces_an_object() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        let path = Path::from("t/data");
+        let read = async || s.inner.get(&path).await.unwrap().bytes().await.unwrap();
+        let first = Bytes::from_static(b"first");
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // After an unanswered attempt an object with these bytes is this write.
+        s.fault.fail_next_puts(1);
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // With every attempt answered it is someone else's, whatever it holds.
+        for bytes in [first.clone(), Bytes::from_static(b"other")] {
+            let e = s.io.create_object(&s.id, &path, bytes).await.unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+        }
+        assert_eq!(read().await, first);
+    });
 }

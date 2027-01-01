@@ -35,12 +35,13 @@ use krishiv_memory::Reservation;
 use object_store::path::Path;
 use url::Url;
 
-use super::stats::StatsAccumulator;
+use super::stats::{StatsAccumulator, VoidColumns};
 use crate::engine::eval::create_many;
 use crate::engine::relabel::relabel_batch;
 use crate::engine::schema::scalar_at;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
+use crate::optimize::zorder::ZOrder;
 
 /// The target size of a data file (delta-spark leaves it to Spark's task output; 128 MiB is
 /// the `delta.targetFileSize` default of its optimized writes). A `krishiv.delta.*` key for it
@@ -70,8 +71,10 @@ impl Default for FileLimits {
 
 /// What the files of one write are written against, made once per write.
 pub(crate) struct Plan {
-    /// The kernel's write state of the transaction.
-    pub(crate) state: Arc<WriteState>,
+    /// The kernel's write state of the transaction, or the error of the first file of a table
+    /// that no file can hold (`empty_schema`): the kernel gives no write state for one, and a
+    /// write without rows opens no file.
+    pub(crate) state: Result<Arc<WriteState>, KrishivError>,
     /// The kernel's stats schema of the transaction.
     pub(crate) stats_schema: Arc<StructType>,
     /// The table's logical columns in the kernel's Arrow form.
@@ -87,6 +90,8 @@ pub(crate) struct Plan {
     /// `replaceWhere`'s constraint: every row's partition values satisfy the predicate (its
     /// text for the message), with the table's logical schema.
     pub(crate) check: Option<(PredicateRef, String, Arc<StructType>)>,
+    /// `OPTIMIZE .. ZORDER BY`: the file each row of a partition goes to.
+    pub(crate) order: Option<Arc<ZOrder>>,
 }
 
 /// What one write produced: its add rows (in the kernel's `add_files_schema`, `stats` holding
@@ -103,9 +108,6 @@ pub(crate) struct Written {
     pub(crate) bytes: u64,
     /// The physical partition values of each partition written (once per partition).
     pub(crate) partitions: Vec<HashMap<String, Option<String>>>,
-    /// The logical partition values of each partition written, in the partition columns'
-    /// order (once per partition).
-    pub(crate) partition_values: Vec<Vec<Scalar>>,
     /// The files, for a failed write's clean-up.
     pub(crate) paths: Vec<Path>,
     /// The sorted physical values of each of `partitions`, for [`Self::merge`]'s dedup.
@@ -133,10 +135,9 @@ impl Written {
         if self.seen.len() != self.partitions.len() {
             self.seen = self.partitions.iter().map(partition_key).collect();
         }
-        for (physical, logical) in other.partitions.into_iter().zip(other.partition_values) {
+        for physical in other.partitions {
             if self.seen.insert(partition_key(&physical)) {
                 self.partitions.push(physical);
-                self.partition_values.push(logical);
             }
         }
     }
@@ -151,7 +152,6 @@ struct Partition {
     ctx: BoundWriteContext,
     evaluator: Arc<dyn ExpressionEvaluator>,
     input_schema: SchemaRef,
-    values: Vec<Scalar>,
     file: Option<OpenFile>,
 }
 
@@ -253,7 +253,7 @@ impl DriverWriter {
             let batch = conform(batch, &plan.logical)?;
             let batch = null_empty_partition_values(batch, &plan.partition_columns)?;
             if let Some((pred, text, schema)) = &plan.check {
-                super::sink::check_filter(
+                super::exact::check_filter(
                     &self.engine,
                     schema,
                     &plan.partition_columns,
@@ -264,7 +264,16 @@ impl DriverWriter {
                 )?;
             }
             for (key, values, rows) in self.groups(plan, batch)? {
-                self.write_group(plan, key, values, &rows).await?;
+                let Some(order) = &plan.order else {
+                    self.write_group(plan, key, values, &rows).await?;
+                    continue;
+                };
+                // A file of its own, kept open, for each range of the curve.
+                for (file, rows) in order.split(rows)? {
+                    let mut key = key.clone();
+                    key.extend(file.to_be_bytes());
+                    self.write_group(plan, key, values.clone(), &rows).await?;
+                }
             }
         }
         self.settle().await
@@ -408,12 +417,12 @@ impl DriverWriter {
 
     /// Binds a partition's values to the write state (a kernel call: on the log pool).
     async fn bind(&mut self, plan: &Plan, values: Vec<Scalar>) -> Result<Partition, KrishivError> {
-        let state = Arc::clone(&plan.state);
+        let state = plan.state.clone()?;
         let columns = plan.partition_columns.clone();
         let table = plan.table.clone();
         let engine = self.engine.clone();
         engine
-            .delta_blocking(move |e| bind(e, &state, &columns, values, &table))
+            .delta_blocking(move |e| bind(e, &state, &columns, &values, &table))
             .await?
     }
 
@@ -487,11 +496,10 @@ impl DriverWriter {
         // the commit still deletes them through `abort`.
         self.done.paths.clone_from(&written.paths);
         for part in self.partitions.values() {
-            if !plan.partition_columns.is_empty() {
-                written
-                    .partitions
-                    .push(part.ctx.physical_partition_values().clone());
-                written.partition_values.push(part.values.clone());
+            let physical = part.ctx.physical_partition_values();
+            // A z-order has an entry per file, so a partition may come several times.
+            if !plan.partition_columns.is_empty() && written.seen.insert(partition_key(physical)) {
+                written.partitions.push(physical.clone());
             }
         }
         let size = self.mem.size();
@@ -519,7 +527,7 @@ fn bind(
     e: &DeltaEngine,
     state: &Arc<WriteState>,
     partition_columns: &[String],
-    values: Vec<Scalar>,
+    values: &[Scalar],
     table: &str,
 ) -> Result<Partition, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
@@ -549,7 +557,6 @@ fn bind(
         ctx,
         evaluator,
         input_schema,
-        values,
         file: None,
     })
 }
@@ -641,7 +648,10 @@ async fn open(
         path,
         schema,
         rows: 0,
-        stats: StatsAccumulator::default(),
+        stats: StatsAccumulator::new(VoidColumns::of(
+            ctx.logical_data_schema(),
+            ctx.column_mapping_mode(),
+        )),
     })
 }
 

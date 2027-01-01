@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `SlateDb` state backend (S0 §4, ADR 0019; SlateDB 0.18.1, WAL off).
 //!
-//! - **One instance per open handle**, at a new path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend
-//!   root. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
+//! - **One instance per open handle**, at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root;
+//!   it holds every state name of the operator, each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
 //!   would let a replacement task read a dead attempt's flushed, uncommitted writes.
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
 //!   files). Reads go through the SlateDB snapshot taken at the last `commit_epoch`, so flushed writes stay
 //!   invisible until their epoch commits. The newest [`READ_EPOCHS`] committed epochs stay readable.
-//! - `commit_epoch` writes what is left, flushes the memtable and creates a SlateDB checkpoint named `e<epoch>`
-//!   with `CheckpointScope::All` (which waits for the memtable to reach L0) and no expiry; it resolves once the
-//!   checkpoint is stored, so every object the snapshot names is durable (S0 §5.1).
-//! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
+//! - `commit_epoch` writes what is left and creates a SlateDB checkpoint named `e<epoch>` with
+//!   `CheckpointScope::All` and no expiry. That scope flushes the memtable to L0 itself, and one manifest write stores
+//!   the new L0 files and the checkpoint (two when the upload ends before SlateDB has queued the checkpoint, which
+//!   takes a store as fast as memory). The commit resolves once that manifest is stored, so every object the
+//!   snapshot names is durable (S0 §5.1).
+//! - `release` deletes checkpoints in a background task, so an epoch does not wait for those manifest writes. A
+//!   writer that finds another manifest than it read merges and tries again, so a commit and a release can overlap.
+//! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone. A commit writes a
+//!   limited number of them and leaves the rest of the range for the next ones; until then reads and restores hide it
+//!   (`pending.rs`).
 //! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
 //!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
 //! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
@@ -23,21 +29,27 @@
 
 mod compaction_store;
 mod handle_bytes;
+mod pending;
 mod retention;
+#[cfg(feature = "test-slatedb")]
+mod simulation;
+mod store;
+mod verify;
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ::slatedb::admin::{Admin, CloneBuilder};
-use ::slatedb::config::{CheckpointOptions, CheckpointScope, FlushOptions, FlushType, Settings};
+use ::slatedb::config::{
+    CheckpointOptions, CheckpointScope, FlushOptions, FlushType, ScanOptions, Settings,
+};
 use ::slatedb::db_cache::DbCache;
-use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
 use ::slatedb::{
     CloneSourceSpec, CloseReason, CompactorBuilder, Db, DbIterator, DbSnapshot, ErrorKind,
-    WriteBatch,
+    KeyValue, WriteBatch,
 };
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
@@ -51,14 +63,21 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 use object_store::ObjectStore;
 use object_store::path::Path;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
-pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
-use self::handle_bytes::SlateHandle;
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
+pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
+use self::handle_bytes::{SlateHandle, reads_format};
+use self::pending::{Pending, delete_ranges, delete_some, finish_at};
+pub use self::store::StateStore;
+use crate::backend::{
+    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+};
+use crate::cache::StateCache;
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
+use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
 pub const SLATEDB_BACKEND: &str = "slatedb";
@@ -67,18 +86,12 @@ pub const SLATEDB_BACKEND: &str = "slatedb";
 /// A read at an older epoch fails; the operators read at the newest one.
 pub const READ_EPOCHS: usize = 4;
 
-/// Encoded bytes an instance holds before its writes wait for a flush. SlateDB's default is 1 GiB per instance, which
-/// a `delete_range` over a wide key fills with tombstones.
-const MAX_UNFLUSHED_BYTES: usize = 64 << 20;
-
-/// Rows an instance holds before `apply` flushes its memtable and waits. [`MAX_UNFLUSHED_BYTES`] counts a row's encoded
-/// bytes only, about 30 for a tombstone that takes some 200 in the memtable (skip-list node, its own copy of the key),
-/// so it alone would let a `delete_range` over a wide key hold several times 64 MiB. This many rows add at most about
-/// 50 MiB on top of their encoded bytes.
-const MAX_UNFLUSHED_ROWS: usize = 256 * 1024;
-
-/// Size of an L0 file; SlateDB requires it to be below [`MAX_UNFLUSHED_BYTES`] (its default is 64 MiB).
-const L0_SST_BYTES: usize = 16 << 20;
+/// `apply` flushes an instance's memtable and waits once it holds one row per this many bytes of
+/// [`SlateDbOptions::max_unflushed_bytes`]. That limit counts a row's encoded bytes only, about 30 for a tombstone that
+/// takes some 200 in the memtable (skip-list node, its own copy of the key), so it alone would let a `delete_range`
+/// over a wide key hold several times the limit. With the row limit, rows add at most about 80% of the byte limit on
+/// top of their encoded bytes.
+const UNFLUSHED_BYTES_PER_ROW: u64 = 256;
 
 /// Compactions an instance runs at once, and key ranges one compaction is split into. A compaction reads ahead
 /// [`COMPACTION_FETCH_BYTES`] in each of up to 8 input runs per range, so an instance reads ahead at most
@@ -100,20 +113,56 @@ const COMPACTION_SST_BYTES: usize = 8 << 20;
 /// Keys deleted per write batch by `delete_range`.
 const DELETE_BATCH: usize = 1024;
 
+/// Bytes of keys and values per write batch. SlateDB makes a write wait for room but then takes the whole batch,
+/// so batches stay small next to [`SlateDbOptions::max_unflushed_bytes`].
+const WRITE_BATCH_BYTES: usize = 1 << 20;
+
 /// Reads in flight per `multi_get`.
 const GET_CONCURRENCY: usize = 16;
+
+/// Range scans in flight for consecutive `delete_range` calls.
+const DELETE_SCAN_CONCURRENCY: usize = 16;
+
+/// L0 files an instance may hold before writes wait for the compactor. Every commit writes at least one, so SlateDB's
+/// default of 8 lets a commit every second wait for a compaction once the compactor is 8 s behind, and commits took up
+/// to 9 s. 64 is a minute of such commits. The price is paid only while the compactor is behind: a read may look into
+/// that many files.
+const L0_MAX_SSTS: usize = 64;
+
+/// How often the compactor looks for work, and its worker for a job. At SlateDB's default of 5 s, commits every second
+/// leave five files or more before a compaction can even start. The price is more requests of the store, also from an
+/// instance that does nothing.
+const COMPACTOR_POLL: Duration = Duration::from_millis(500);
 
 /// The provider named by `CANNOT_WRITE_STATE_STORE`.
 const PROVIDER: &str = "krishiv.state.SlateDbBackend";
 
+/// The size at which an instance writes its memtable out as an L0 file. Below
+/// [`SlateDbOptions::max_unflushed_bytes`], as SlateDB requires.
+const L0_FILE_BYTES: u64 = 4 << 20;
+
 /// Settings of a [`SlateDbBackend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlateDbOptions {
-    /// Bytes of the block cache all instances of the backend share (`krishiv.state.blockCacheBytes`).
+    /// Bytes of the backend's own block cache (`krishiv.state.blockCacheBytes`). Not used by a backend that shares a
+    /// cache ([`SlateDbBackend::with_cache`]), as every backend of an engine must.
     pub block_cache_bytes: u64,
+    /// Bytes one instance may hold that are not yet in the object store; past it, writes wait. The start of a
+    /// query reserves this much per instance from the memory pool. Must be over [`Self::MIN_UNFLUSHED_BYTES`]
+    /// (a smaller value counts as that).
+    pub max_unflushed_bytes: u64,
+    /// About how many rows of deleted ranges one commit of an instance removes (at least one). What is left waits for
+    /// the next commits, hidden from reads; each of them removes twice as many as the one before until none is left.
+    pub range_deletes_per_commit: usize,
 }
 
 impl SlateDbOptions {
+    /// The smallest [`Self::max_unflushed_bytes`]: one memtable being written out and one filling.
+    pub const MIN_UNFLUSHED_BYTES: u64 = 2 * L0_FILE_BYTES;
+
+    /// The default [`Self::range_deletes_per_commit`].
+    pub const RANGE_DELETES_PER_COMMIT: usize = 4 * DELETE_BATCH;
+
     /// The options `config` sets.
     #[must_use]
     pub fn from_config(config: &Config) -> Self {
@@ -122,6 +171,8 @@ impl SlateDbOptions {
                 .get(&STATE_BLOCK_CACHE_BYTES)
                 .and_then(ConfigValue::as_size)
                 .unwrap_or(256 << 20),
+            max_unflushed_bytes: Self::MIN_UNFLUSHED_BYTES,
+            range_deletes_per_commit: Self::RANGE_DELETES_PER_COMMIT,
         }
     }
 }
@@ -132,19 +183,27 @@ impl Default for SlateDbOptions {
     }
 }
 
+/// A source of instance ids. Two calls must never return the same id.
+type InstanceIds = Arc<dyn Fn() -> u128 + Send + Sync>;
+
 /// The SlateDB state backend: instances under `root` in `store`, one per open handle.
 #[derive(Clone)]
 pub struct SlateDbBackend {
     store: Arc<dyn ObjectStore>,
     root: Path,
-    cache: Arc<dyn DbCache>,
-    next_cache_id: Arc<AtomicU64>,
-    /// The last part of a new instance's path ([`SlateDbBackend::with_instance_ids`]).
-    instance_ids: Arc<dyn Fn() -> u128 + Send + Sync>,
+    cache: Arc<StateCache>,
+    max_unflushed_bytes: u64,
+    /// Where the unique part of an instance's path comes from.
+    instance_ids: InstanceIds,
     /// Test-only changes to every instance's SlateDB settings (small L0 files, a fast compactor).
     tune: Option<fn(&mut Settings)>,
-    /// [`MAX_UNFLUSHED_ROWS`], lower in tests.
+    /// Rows an instance holds before `apply` flushes ([`UNFLUSHED_BYTES_PER_ROW`]), lower in tests.
     max_unflushed_rows: usize,
+    /// [`SlateDbOptions::range_deletes_per_commit`].
+    range_deletes_per_commit: usize,
+    /// The clock and seed of a simulated run.
+    #[cfg(feature = "test-slatedb")]
+    simulation: Option<simulation::Simulation>,
     /// What the sweep's collector passes have seen.
     passes: Arc<Mutex<retention::Passes>>,
 }
@@ -161,22 +220,36 @@ impl fmt::Debug for SlateDbBackend {
 impl SlateDbBackend {
     /// A backend keeping its instances under `root` in `store`.
     #[must_use]
-    pub fn new(store: Arc<dyn ObjectStore>, root: Path, options: &SlateDbOptions) -> Self {
-        let cache = MokaCache::new_with_opts(MokaCacheOptions {
-            max_capacity: options.block_cache_bytes,
-            time_to_live: None,
-            time_to_idle: None,
-        });
+    pub fn new(store: StateStore, root: Path, options: &SlateDbOptions) -> Self {
+        let max_unflushed_bytes = options
+            .max_unflushed_bytes
+            .max(SlateDbOptions::MIN_UNFLUSHED_BYTES);
         Self {
-            store,
+            store: store.into_inner(),
             root,
-            cache: Arc::new(cache),
-            next_cache_id: Arc::new(AtomicU64::new(1)),
+            cache: StateCache::new(options.block_cache_bytes, None),
+            max_unflushed_bytes,
             instance_ids: Arc::new(|| Uuid::new_v4().as_u128()),
             tune: None,
-            max_unflushed_rows: MAX_UNFLUSHED_ROWS,
+            max_unflushed_rows: to_usize(max_unflushed_bytes / UNFLUSHED_BYTES_PER_ROW),
+            range_deletes_per_commit: options.range_deletes_per_commit.max(1),
+            #[cfg(feature = "test-slatedb")]
+            simulation: None,
             passes: Arc::default(),
         }
+    }
+
+    /// The backend with its blocks in `cache`, which other backends may share. Call it before the first instance opens.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<StateCache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// The cache its instances read through.
+    #[must_use]
+    pub fn cache(&self) -> &Arc<StateCache> {
+        &self.cache
     }
 
     /// The backend with the ids of its new instances taken from `ids` instead of at random, so
@@ -187,6 +260,23 @@ impl SlateDbBackend {
     #[must_use]
     pub fn with_instance_ids(mut self, ids: impl Fn() -> u128 + Send + Sync + 'static) -> Self {
         self.instance_ids = Arc::new(ids);
+        self
+    }
+
+    /// Bytes one open instance may hold that are not yet in the object store: what a query start reserves for
+    /// each instance.
+    #[must_use]
+    pub fn max_unflushed_bytes(&self) -> u64 {
+        self.max_unflushed_bytes
+    }
+
+    /// The backend with every SlateDB object on a clock that reads `start` after the Unix epoch now and moves with
+    /// tokio's time, and with random numbers from `seed` (krishiv-sim). Call it inside the runtime that runs the
+    /// backend.
+    #[cfg(feature = "test-slatedb")]
+    #[must_use]
+    pub fn with_simulation(mut self, seed: u64, start: std::time::Duration) -> Self {
+        self.simulation = Some(simulation::Simulation::new(seed, start));
         self
     }
 
@@ -203,10 +293,7 @@ impl SlateDbBackend {
     /// # Errors
     /// `CANNOT_LOAD_STATE_STORE` when `dir` cannot be used.
     pub fn local(dir: &std::path::Path, options: &SlateDbOptions) -> Result<Self> {
-        let fs = object_store::local::LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
-            .with_fsync(true);
-        Ok(Self::new(Arc::new(fs), Path::default(), options))
+        Ok(Self::new(StateStore::local(dir)?, Path::default(), options))
     }
 
     /// The ancestry depth a SlateDB snapshot records (design D3): one more than the depth of the snapshot its
@@ -229,15 +316,19 @@ impl SlateDbBackend {
     fn settings(&self) -> Settings {
         let mut settings = Settings {
             wal_enabled: false,
-            max_unflushed_bytes: MAX_UNFLUSHED_BYTES,
-            l0_sst_size_bytes: L0_SST_BYTES,
+            l0_sst_size_bytes: to_usize(L0_FILE_BYTES),
+            max_unflushed_bytes: to_usize(self.max_unflushed_bytes),
+            l0_max_ssts: L0_MAX_SSTS,
+            l0_max_ssts_per_key: L0_MAX_SSTS,
             ..Settings::default()
         };
         if let Some(compactor) = &mut settings.compactor_options {
             compactor.max_concurrent_compactions = COMPACTIONS;
+            compactor.poll_interval = COMPACTOR_POLL;
             if let Some(worker) = &mut compactor.worker {
                 worker.max_concurrent_compactions = COMPACTIONS;
                 worker.max_subcompactions = COMPACTIONS;
+                worker.compactions_poll_interval = COMPACTOR_POLL;
                 worker.max_fetch_tasks = 1;
                 worker.bytes_to_fetch = COMPACTION_FETCH_BYTES;
                 worker.max_sst_size = COMPACTION_SST_BYTES;
@@ -254,19 +345,39 @@ impl SlateDbBackend {
         let mut settings = self.settings();
         // The compactor gets a store of its own, so its options go to its builder and not into the settings.
         let compactor = settings.compactor_options.take();
-        let mut db = Db::builder(self.full(rel), Arc::clone(&self.store))
+        let mut builder = Db::builder(self.full(rel), Arc::clone(&self.store))
             .with_settings(settings)
             .with_db_cache(
-                Arc::clone(&self.cache),
-                self.next_cache_id.fetch_add(1, Ordering::Relaxed),
+                Arc::clone(&self.cache) as Arc<dyn DbCache>,
+                self.cache.next_scope(),
             );
+        #[cfg(feature = "test-slatedb")]
+        if let Some(sim) = &self.simulation {
+            builder = builder
+                .with_system_clock(Arc::clone(&sim.clock))
+                .with_seed(sim.seed);
+        }
+        // The instance's builder hands its clock and a seed on to the compactor's.
         if let Some(options) = compactor {
             let store = Arc::new(CompactionStore::new(Arc::clone(&self.store)));
-            db = db.with_compactor_builder(
+            builder = builder.with_compactor_builder(
                 CompactorBuilder::new(self.full(rel), store).with_options(options),
             );
         }
-        db.build().await
+        builder.build().await
+    }
+
+    /// SlateDB's admin interface to the instance at the full path `path`.
+    fn admin(&self, path: Path) -> Admin {
+        let builder = Admin::builder(path, Arc::clone(&self.store));
+        #[cfg(feature = "test-slatedb")]
+        let builder = match &self.simulation {
+            Some(sim) => builder
+                .with_system_clock(Arc::clone(&sim.clock))
+                .with_seed(sim.seed),
+            None => builder,
+        };
+        builder.build()
     }
 
     async fn open_handle(
@@ -274,12 +385,15 @@ impl SlateDbBackend {
         ns: &StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: &[StateSnapshot],
+        slots: &StateSlots,
+        from: Option<Restore<'_>>,
     ) -> Result<Box<dyn StateHandle>> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
+        slots.check(ns)?;
         let sources = from
+            .map_or(&[][..], |r| r.snapshots)
             .iter()
             .map(|s| check_snapshot(ns, s))
             .collect::<Result<Vec<_>>>()?;
@@ -287,17 +401,22 @@ impl SlateDbBackend {
             .iter()
             .map(|s| (s.epoch, s.groups.clone()))
             .collect();
-        let restored = check_sources(&groups, &owned)
-            .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
+        // The restored view is entered at the checkpoint's epoch, not at that of an idle source.
+        let entered = from.map(|r| r.epoch);
+        if let Some(epoch) = entered {
+            check_sources(&groups, epoch, &owned)
+                .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
+        }
+        let restored = entered.filter(|_| !owned.is_empty());
         let rel = Path::from_iter([
             "state".to_owned(),
             ns.operator.to_string(),
-            ns.name.to_string(),
             format!("{}-{}", groups.start, groups.end),
             format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),
         ]);
         // One clone over every source that owns some of `groups`, each cut to its part of them.
         let mut depth = 0;
+        let mut pending = Pending::default();
         let mut specs = Vec::with_capacity(sources.len());
         for src in &sources {
             let part = overlap(&groups, &src.groups);
@@ -305,6 +424,7 @@ impl SlateDbBackend {
                 continue;
             }
             depth = depth.max(src.depth.saturating_add(1));
+            pending.add_groups(&src.pending, &part);
             let src_path =
                 Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
@@ -316,13 +436,20 @@ impl SlateDbBackend {
         }
         let mut specs = specs.into_iter();
         if let Some(first) = specs.next() {
-            let clone = Admin::builder(self.full(&rel), Arc::clone(&self.store))
-                .build()
+            let clone = self
+                .admin(self.full(&rel))
                 .create_clone_builder_from_source(first);
             let clone = specs.fold(clone, CloneBuilder::with_source);
+            #[cfg(feature = "test-slatedb")]
+            let clone = match &self.simulation {
+                Some(sim) => clone
+                    .with_system_clock(Arc::clone(&sim.clock))
+                    .with_seed(sim.seed),
+                None => clone,
+            };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+                load_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
             })?;
         }
         let db = self
@@ -334,29 +461,45 @@ impl SlateDbBackend {
             let snap = db
                 .snapshot()
                 .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
-            snapshots.push_back((epoch, snap));
+            let hidden = Arc::new(pending.clone());
+            snapshots.push_back((epoch, View { snap, hidden }));
         }
-        let admin = Admin::builder(self.full(&rel), Arc::clone(&self.store)).build();
-        Ok(Box::new(SlateDbHandle {
+        let admin = Arc::new(self.admin(self.full(&rel)));
+        let handle = SlateDbHandle {
             db,
             admin,
+            releasing: None,
             rel,
             ns: ns.clone(),
             groups,
+            slots: slots.clone(),
+            retire: restored.is_some(),
             snapshots,
+            called: entered.into_iter().collect(),
+            stored: None,
             checkpoints: VecDeque::new(),
             history_complete: restored.is_none(),
             depth,
+            pending,
+            range_deletes: self.range_deletes_per_commit,
+            min_range_deletes: self.range_deletes_per_commit,
             buffer: Vec::new(),
             buffered: 0,
             unflushed: Unflushed {
                 rows: 0,
                 max: self.max_unflushed_rows,
+                wrote: false,
             },
             invalid: None,
             broken: None,
-        }))
+            closed: false,
+        };
+        Ok(Box::new(handle))
     }
+}
+
+fn to_usize(bytes: u64) -> usize {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 /// `depth` capped by `still_read`, the number of other instances whose files are still read (design D3).
@@ -389,21 +532,13 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
             s.backend
         ));
     }
-    // Format 1 is the first: an older version with a good checksum came from no real build, so it
-    // is damage (a load error, may fall back) until an N-1 reader exists. Only a newer one is the
-    // hard version error (D5).
-    if s.format_version < SLATEDB_FORMAT_VERSION {
-        return fail(&format!(
-            "SlateDB snapshot format {} is older than any this build wrote ({SLATEDB_FORMAT_VERSION})",
-            s.format_version
-        ));
-    }
-    if s.format_version > SLATEDB_FORMAT_VERSION {
+    if !reads_format(s.format_version) {
         return Err(KrishivError::from(CannotLoadStateStoreUnexpectedVersion {
             version: s.format_version.to_string(),
         })
         .with_cause(internal(format!(
-            "restore of {ns:?}: SlateDB snapshot format {} is newer than {SLATEDB_FORMAT_VERSION}",
+            "restore of {ns:?}: SlateDB snapshot format {}; this build reads \
+             {MIN_SLATEDB_FORMAT_VERSION} to {SLATEDB_FORMAT_VERSION}",
             s.format_version
         ))));
     }
@@ -413,6 +548,12 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
     let Some(h) = SlateHandle::decode(&s.handle) else {
         return fail("malformed snapshot handle");
     };
+    if h.epoch != s.epoch {
+        return fail(&format!(
+            "epoch {} is not the {} the handle was written at",
+            s.epoch.0, h.epoch.0
+        ));
+    }
     if h.groups != s.groups {
         return fail(&format!(
             "key groups {:?} are not the {:?} the handle was written for",
@@ -447,9 +588,19 @@ impl StateBackend for SlateDbBackend {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: &'a [StateSnapshot],
+        slots: &'a StateSlots,
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        self.open_handle(ns, generation, groups, from).boxed()
+        self.open_handle(ns, generation, groups, slots, from)
+            .boxed()
+    }
+
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>> {
+        self.verify_snapshot(snapshot, depth).boxed()
     }
 
     fn sweep<'a>(
@@ -472,6 +623,8 @@ enum Op {
 struct Unflushed {
     rows: usize,
     max: usize,
+    /// Whether anything was written since the last checkpoint.
+    wrote: bool,
 }
 
 impl Unflushed {
@@ -483,6 +636,7 @@ impl Unflushed {
         batch: WriteBatch,
         n: usize,
     ) -> Result<(), ::slatedb::Error> {
+        self.wrote = true;
         db.write(batch).await?;
         self.rows += n;
         if self.rows >= self.max {
@@ -500,18 +654,33 @@ async fn flush_memtable(db: &Db) -> Result<(), ::slatedb::Error> {
     .await
 }
 
-/// Writes `ops` into `db` in order; a `DeleteRange` deletes what the instance holds in the range at that point,
-/// flushed writes of the open epoch included.
-async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), ::slatedb::Error> {
+/// Range scans read the block cache and fill it; SlateDB's default does not.
+fn scan_options() -> ScanOptions {
+    ScanOptions::default().with_cache_blocks(true)
+}
+
+/// Writes `ops` into `db` in order. A `DeleteRange` becomes pending: it covers what the instance holds in the range at
+/// that point, flushed writes of the open epoch included, so the puts before it are written first, and a later put into
+/// it finishes it first.
+async fn apply(
+    db: &Db,
+    ops: Vec<Op>,
+    pending: &mut Pending,
+    unflushed: &mut Unflushed,
+) -> Result<(), ::slatedb::Error> {
     let mut batch = WriteBatch::new();
     let mut n = 0_usize;
+    let mut bytes = 0_usize;
     for op in ops {
         match op {
             Op::Put(k, v) => {
+                finish_at(db, pending, &k, unflushed).await?;
+                bytes += k.len() + v.len();
                 batch.put_bytes(k, v);
                 n += 1;
             }
             Op::Delete(k) => {
+                bytes += k.len();
                 batch.delete(&k);
                 n += 1;
             }
@@ -520,26 +689,16 @@ async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), :
                     let full = std::mem::replace(&mut batch, WriteBatch::new());
                     unflushed.write(db, full, n).await?;
                     n = 0;
+                    bytes = 0;
                 }
-                if from >= to {
-                    continue;
-                }
-                let mut it = db.scan(from..to).await?;
-                let mut deletes = WriteBatch::new();
-                let mut m = 0_usize;
-                while let Some(kv) = it.next().await? {
-                    deletes.delete(&kv.key);
-                    m += 1;
-                    if m == DELETE_BATCH {
-                        let full = std::mem::replace(&mut deletes, WriteBatch::new());
-                        unflushed.write(db, full, m).await?;
-                        m = 0;
-                    }
-                }
-                if m > 0 {
-                    unflushed.write(db, deletes, m).await?;
-                }
+                pending.insert(from, to);
             }
+        }
+        if bytes >= WRITE_BATCH_BYTES {
+            let full = std::mem::replace(&mut batch, WriteBatch::new());
+            unflushed.write(db, full, n).await?;
+            n = 0;
+            bytes = 0;
         }
     }
     if n > 0 {
@@ -554,22 +713,42 @@ struct SlateDbHandle {
     rel: Path,
     ns: StateNamespace,
     groups: Range<u32>,
-    /// Snapshots of the newest committed epochs, oldest first.
-    snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
+    slots: StateSlots,
+    /// Whether the first flush still has the rows of the retired slots to delete. There is a range per key
+    /// group and slot, so they are made as they are deleted, never buffered.
+    retire: bool,
+    /// The snapshots that reads at the epochs of `called` need, oldest first, each with the epoch that stored it
+    /// (the restored one with the checkpoint's).
+    snapshots: VecDeque<(EpochId, View)>,
+    /// The newest [`READ_EPOCHS`] epochs `commit_epoch` was called for, or the restored checkpoint's, oldest first.
+    called: VecDeque<EpochId>,
+    /// The last snapshot this handle stored: an epoch without changes reports it again.
+    stored: Option<StateSnapshot>,
     /// This instance's own checkpoints not yet released, oldest first.
     checkpoints: VecDeque<(EpochId, Uuid)>,
     /// Deletes released checkpoints.
-    admin: Admin,
+    admin: Arc<Admin>,
+    /// The deletion of released checkpoints that was started last. It returns how many of the oldest
+    /// [`Self::checkpoints`] it deleted; they stay listed until the next release reads that.
+    releasing: Option<JoinHandle<usize>>,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
     /// The ancestry depth at open (one more than the source's; 0 for a new instance).
     depth: u16,
+    /// The deleted ranges whose rows the instance still holds.
+    pending: Pending,
+    /// About how many rows of `pending` the next commit deletes: `min_range_deletes`, doubled by every commit that left
+    /// some, so that the backlog stays bounded.
+    range_deletes: usize,
+    min_range_deletes: usize,
     buffer: Vec<Op>,
     buffered: usize,
     unflushed: Unflushed,
     invalid: Option<InvalidWrite>,
     /// Why a failed flush or commit broke the handle.
     broken: Option<String>,
+    /// Whether `close` ran, so that the drop does nothing.
+    closed: bool,
 }
 
 impl fmt::Debug for SlateDbHandle {
@@ -584,8 +763,14 @@ impl fmt::Debug for SlateDbHandle {
 
 impl Drop for SlateDbHandle {
     fn drop(&mut self) {
+        if let Some(releasing) = self.releasing.take() {
+            releasing.abort();
+        }
         // Stops the instance's background tasks. Nothing uncommitted needs saving: a later open restores a
         // checkpoint into a new instance.
+        if self.closed {
+            return;
+        }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let db = self.db.clone();
             drop(rt.spawn(async move { drop(db.close().await) }));
@@ -593,21 +778,69 @@ impl Drop for SlateDbHandle {
     }
 }
 
+/// What reads at a committed epoch see: the rows of `snap` outside `hidden`.
+#[derive(Clone)]
+struct View {
+    snap: Arc<DbSnapshot>,
+    /// The deleted ranges whose rows `snap` still holds.
+    hidden: Arc<Pending>,
+}
+
 enum Scan {
-    Start(Result<Option<Arc<DbSnapshot>>>, Bytes, Bytes),
-    Iter(DbIterator),
+    Start(Result<Option<View>>, Bytes, Bytes),
+    Iter {
+        it: DbIterator,
+        hidden: Arc<Pending>,
+        to: Bytes,
+    },
+}
+
+impl Scan {
+    /// The next visible row. A hidden range is jumped over.
+    async fn next(self) -> Result<Option<(KeyValue, Self)>, ::slatedb::Error> {
+        let (mut it, hidden, to) = match self {
+            Self::Start(Ok(Some(view)), mut from, to) => {
+                while let Some((_, end)) = view.hidden.covering(&from) {
+                    from = end;
+                }
+                if from >= to {
+                    return Ok(None);
+                }
+                let range = from..to.clone();
+                let it = view.snap.scan_with_options(range, &scan_options()).await?;
+                (it, view.hidden, to)
+            }
+            Self::Start(..) => return Ok(None),
+            Self::Iter { it, hidden, to } => (it, hidden, to),
+        };
+        while let Some(kv) = it.next().await? {
+            let Some((_, end)) = hidden.covering(&kv.key) else {
+                return Ok(Some((kv, Self::Iter { it, hidden, to })));
+            };
+            if end >= to {
+                break;
+            }
+            it.seek(&end).await?;
+        }
+        Ok(None)
+    }
 }
 
 impl SlateDbHandle {
     fn check_key(&mut self, key: &[u8]) {
         if self.invalid.is_none() {
-            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.slots, &self.ns);
         }
     }
 
     fn push(&mut self, op: Op, bytes: usize) {
         self.buffered += bytes;
         self.buffer.push(op);
+    }
+
+    fn push_range(&mut self, from: Bytes, to: Bytes) {
+        let bytes = from.len() + to.len();
+        self.push(Op::DeleteRange(from, to), bytes);
     }
 
     fn usable(&self) -> Result<()> {
@@ -626,10 +859,10 @@ impl SlateDbHandle {
         Ok(())
     }
 
-    /// The snapshot of the newest epoch at or before `at`; `None` when nothing was committed by then.
-    fn snapshot_at(&self, at: EpochId) -> Result<Option<Arc<DbSnapshot>>> {
-        if let Some((_, s)) = self.snapshots.iter().rev().find(|(e, _)| *e <= at) {
-            return Ok(Some(Arc::clone(s)));
+    /// The view of the newest epoch at or before `at`; `None` when nothing was committed by then.
+    fn view_at(&self, at: EpochId) -> Result<Option<View>> {
+        if let Some((_, view)) = self.snapshots.iter().rev().find(|(e, _)| *e <= at) {
+            return Ok(Some(view.clone()));
         }
         match self.snapshots.front() {
             Some((oldest, _)) if !self.history_complete => Err(internal(format!(
@@ -662,14 +895,19 @@ impl SlateDbHandle {
                 k.0, self.groups
             )));
         }
-        let Some(snap) = self.snapshot_at(at)? else {
+        let Some(view) = self.view_at(at)? else {
             return Ok(vec![None; keys.len()]);
         };
         let owned: Vec<Bytes> = keys.iter().map(|k| Bytes::copy_from_slice(k.0)).collect();
         stream::iter(owned)
             .map(|k| {
-                let snap = Arc::clone(&snap);
-                async move { snap.get(k).await }
+                let view = view.clone();
+                async move {
+                    if view.hidden.covering(&k).is_some() {
+                        return Ok(None);
+                    }
+                    view.snap.get(k).await
+                }
             })
             .buffered(GET_CONCURRENCY)
             .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
@@ -681,7 +919,53 @@ impl SlateDbHandle {
         self.usable()?;
         let ops = std::mem::take(&mut self.buffer);
         self.buffered = 0;
-        if let Err(e) = apply(&self.db, ops, &mut self.unflushed).await {
+        let applied = async {
+            if self.retire {
+                // At once and not as pending ranges: there can be millions. No live state writes to these slots.
+                let ranges = self.slots.retired_ranges(self.groups.clone());
+                delete_ranges(&self.db, ranges, &mut self.unflushed).await?;
+                self.retire = false;
+            }
+            apply(&self.db, ops, &mut self.pending, &mut self.unflushed).await?;
+            while !self.pending.fits() {
+                self.delete_some().await?;
+            }
+            Ok::<_, ::slatedb::Error>(())
+        }
+        .await;
+        self.written(applied)
+    }
+
+    async fn delete_some(&mut self) -> Result<(), ::slatedb::Error> {
+        let limit = self.range_deletes;
+        delete_some(&self.db, &mut self.pending, limit, &mut self.unflushed).await
+    }
+
+    /// The commit's part of the pending ranges.
+    async fn delete_pending(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let deleted = async {
+            self.delete_some().await?;
+            // The ranges now start at the next row, whose key can be longer than the range's own start.
+            while !self.pending.fits() {
+                self.delete_some().await?;
+            }
+            Ok(())
+        }
+        .await;
+        self.range_deletes = if self.pending.is_empty() {
+            self.min_range_deletes
+        } else {
+            self.range_deletes.saturating_mul(2)
+        };
+        self.written(deleted)
+    }
+
+    /// A failed write breaks the handle.
+    fn written(&mut self, result: Result<(), ::slatedb::Error>) -> Result<()> {
+        if let Err(e) = result {
             let err = write_err(&format!("write of {:?}", self.ns), &e);
             self.broken = Some(e.to_string());
             return Err(err);
@@ -691,7 +975,7 @@ impl SlateDbHandle {
 
     async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         self.usable()?;
-        if let Some((last, _)) = self.snapshots.back()
+        if let Some(last) = self.called.back()
             && epoch <= *last
         {
             return Err(internal(format!(
@@ -700,9 +984,15 @@ impl SlateDbHandle {
             )));
         }
         self.flush_buffer().await?;
+        // Rows left behind mean that others were deleted, so such an epoch is not idle.
+        self.delete_pending().await?;
+        if !self.unflushed.wrote
+            && let Some(last) = self.stored.clone()
+        {
+            self.note_called(epoch);
+            return Ok(last);
+        }
         let committed = async {
-            flush_memtable(&self.db).await?;
-            self.unflushed.rows = 0;
             // The checkpoint's manifest lies between these two reads of the live one; a compaction
             // picked up in between could drop the last ancestor file from the second. The larger
             // depth is the safe side for `maxAncestors` (design D3).
@@ -718,6 +1008,8 @@ impl SlateDbHandle {
                     },
                 )
                 .await?;
+            // `CheckpointScope::All` flushed the memtable. A flush of our own first would write the manifest twice.
+            self.unflushed.rows = 0;
             let depth = depth_before.max(self.depth_now());
             Ok::<_, ::slatedb::Error>((ck, self.db.snapshot()?, depth))
         }
@@ -730,28 +1022,47 @@ impl SlateDbHandle {
                 return Err(err);
             }
         };
-        self.snapshots.push_back((epoch, snap));
+        let hidden = Arc::new(self.pending.clone());
+        self.snapshots.push_back((epoch, View { snap, hidden }));
         self.checkpoints.push_back((epoch, ck.id));
-        while self.snapshots.len() > READ_EPOCHS {
-            self.snapshots.pop_front();
-            self.history_complete = false;
-        }
+        self.unflushed.wrote = false;
+        self.note_called(epoch);
         let handle = SlateHandle {
             epoch,
             groups: self.groups.clone(),
             checkpoint: ck.id,
             depth,
             path: self.rel.to_string(),
+            pending: self.pending.clone(),
         }
         .encode()
         .ok_or_else(|| internal(format!("state instance path {} too long", self.rel)))?;
-        Ok(StateSnapshot::new(
+        let snapshot = StateSnapshot::new(
             self.ns.clone(),
             self.groups.clone(),
+            epoch,
             SLATEDB_BACKEND,
             SLATEDB_FORMAT_VERSION,
             &handle,
-        ))
+        );
+        self.stored = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Notes a commit at `epoch` and drops the snapshots that no read at one of the last [`READ_EPOCHS`] epochs
+    /// needs. Without changes an epoch reads an older snapshot, so the epochs count, not the snapshots.
+    fn note_called(&mut self, epoch: EpochId) {
+        self.called.push_back(epoch);
+        while self.called.len() > READ_EPOCHS {
+            self.called.pop_front();
+        }
+        let Some(&oldest) = self.called.front() else {
+            return;
+        };
+        while self.snapshots.get(1).is_some_and(|(e, _)| *e <= oldest) {
+            self.snapshots.pop_front();
+            self.history_complete = false;
+        }
     }
 }
 
@@ -772,27 +1083,18 @@ impl StateHandle for SlateDbHandle {
     ) -> BoxStream<'a, Result<(Bytes, Bytes)>> {
         let ns = &self.ns;
         let start = Scan::Start(
-            self.snapshot_at(at),
+            self.view_at(at),
             Bytes::copy_from_slice(from.0),
             Bytes::copy_from_slice(to.0),
         );
         stream::try_unfold(start, move |state| async move {
-            let read = |e: ::slatedb::Error| load_err(&format!("scan of {ns:?}"), &e);
-            let mut it = match state {
-                Scan::Start(snap, from, to) => {
-                    let Some(snap) = snap? else { return Ok(None) };
-                    if from >= to {
-                        return Ok(None);
-                    }
-                    snap.scan(from..to).await.map_err(read)?
-                }
-                Scan::Iter(it) => it,
+            let state = match state {
+                Scan::Start(Err(e), ..) => return Err(e),
+                state => state,
             };
-            Ok(it
-                .next()
-                .await
-                .map_err(read)?
-                .map(|kv| ((kv.key, kv.value), Scan::Iter(it))))
+            let row = state.next().await;
+            let row = row.map_err(|e| load_err(&format!("scan of {ns:?}"), &e))?;
+            Ok(row.map(|(kv, rest)| ((kv.key, kv.value), rest)))
         })
         .boxed()
     }
@@ -810,10 +1112,11 @@ impl StateHandle for SlateDbHandle {
     }
 
     fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>) {
-        self.push(
-            Op::DeleteRange(Bytes::copy_from_slice(from.0), Bytes::copy_from_slice(to.0)),
-            from.0.len() + to.0.len(),
-        );
+        if self.invalid.is_none() {
+            self.invalid =
+                InvalidWrite::check_range(from.0, to.0, &self.groups, &self.slots, &self.ns);
+        }
+        self.push_range(Bytes::copy_from_slice(from.0), Bytes::copy_from_slice(to.0));
     }
 
     fn buffered_bytes(&self) -> usize {
@@ -830,17 +1133,54 @@ impl StateHandle for SlateDbHandle {
 
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
         async move {
-            while let Some(&(epoch, id)) = self.checkpoints.front()
-                && epoch <= through
-            {
-                // A checkpoint already gone is a success. After a failure the rest waits for the next call.
-                if self.admin.delete_checkpoint(id).await.is_err() {
+            if let Some(releasing) = self.releasing.take() {
+                if !releasing.is_finished() {
+                    // One at a time: the next call takes up what is due by then.
+                    self.releasing = Some(releasing);
                     return;
                 }
-                self.checkpoints.pop_front();
+                // A task that panicked counts as none deleted. Deleting a checkpoint already gone is a success.
+                let deleted = releasing.await.unwrap_or(0);
+                self.checkpoints
+                    .drain(..deleted.min(self.checkpoints.len()));
             }
+            // The checkpoint of `through + 1` names the newest one at or before it, so that one stays.
+            let named = through.0.saturating_add(1);
+            let past = self.checkpoints.iter().take_while(|(e, _)| e.0 <= named);
+            let due = past.count().saturating_sub(1);
+            let due: Vec<Uuid> = self.checkpoints.iter().take(due).map(|c| c.1).collect();
+            if due.is_empty() {
+                return;
+            }
+            let admin = Arc::clone(&self.admin);
+            self.releasing = Some(tokio::spawn(async move {
+                let mut deleted = 0;
+                for id in due {
+                    // After a failure the rest waits for the next call.
+                    if admin.delete_checkpoint(id).await.is_err() {
+                        break;
+                    }
+                    deleted += 1;
+                }
+                deleted
+            }));
         }
         .boxed()
+    }
+
+    fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            // Not waited for to the end: with the store down it would try for ever. The sweep removes the rest.
+            if let Some(releasing) = self.releasing.take() {
+                releasing.abort();
+                drop(releasing.await);
+            }
+            let db = self.db.clone();
+            // An error leaves nothing to undo: a later open never reuses this instance. A close
+            // cancelled half way leaves `closed` false, so the drop starts it again.
+            drop(db.close().await);
+            self.closed = true;
+        })
     }
 }
 

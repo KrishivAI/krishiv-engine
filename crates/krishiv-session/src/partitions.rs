@@ -47,6 +47,9 @@ use crate::store::{
 };
 use crate::table_commands::TableName;
 
+mod declared;
+pub(crate) use declared::static_value;
+
 mod paths;
 
 pub(crate) use paths::{escape_path_name, partition_path, spec_of_dir};
@@ -64,7 +67,7 @@ pub(crate) fn internal(message: String) -> KrishivError {
 }
 
 /// Spark's `quoteIdentifier`.
-fn quote_identifier(name: &str) -> String {
+pub(crate) fn quote_identifier(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -103,7 +106,7 @@ fn db_table(t: &CatalogTable) -> String {
     )
 }
 
-fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
+pub(crate) fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         a == b
     } else {

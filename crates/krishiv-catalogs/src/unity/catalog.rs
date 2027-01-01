@@ -9,9 +9,8 @@
 //! What a table exposes by `data_source_format`: `DELTA`, `PARQUET` and `CSV` give a [`UnityFormat`] and a storage
 //! location (checked by [`check_location`], a refusal is a catalog fault naming no location); every other format,
 //! Iceberg included, is `UNSUPPORTED_FEATURE.TABLE_OPERATION` (UC serves its Iceberg tables through its own Iceberg
-//! REST endpoint, which is not built here). A table marked `table_type=lance` is a [`UnityFormat::Lance`] table
-//! whatever its format says. Columns come from `type_text` (Spark catalog type strings), ordered by `position`, partition
-//! columns from `partition_index`. Each call runs on the blocking pool.
+//! REST endpoint, which is not built here). Columns come from `type_text` (Spark catalog type strings), ordered by
+//! `position`, partition columns from `partition_index`. Each call runs on the blocking pool.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,11 +20,12 @@ use krishiv_common::error::{
     SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
     UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableInfo, TableKind,
     TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{UcColumn, UcNewTable, UcTable, UcWriteError, UnityClient};
@@ -46,8 +46,6 @@ pub enum UnityFormat {
     Parquet,
     /// CSV files at the storage location.
     Csv,
-    /// A Lance dataset at the storage location, marked by the property `table_type=lance`.
-    Lance,
 }
 
 /// What a UC table is, read and checked: the planner's [`TableMeta`] plus what a reader of its files needs.
@@ -188,7 +186,7 @@ impl UnityCatalog {
             .data_source_format
             .as_deref()
             .is_some_and(|f| f.eq_ignore_ascii_case("ICEBERG"));
-        if iceberg && !is_lance(&raw.properties) {
+        if iceberg {
             check_table_type(&self.relation(schema, table), raw.table_type.as_deref())?;
             return Ok(Some(UnityRouted::Iceberg));
         }
@@ -233,7 +231,7 @@ impl UnityCatalog {
     /// The one schema part of a namespace, as UC is asked for it (lower case: UC folds names).
     fn schema_part(&self, namespace: &[String]) -> Result<String, KrishivError> {
         match namespace {
-            [schema] => Ok(schema.to_lowercase()),
+            [schema] => Ok(krishiv_types::fold_name(schema)),
             _ => Err(self.unsupported_operation(
                 "a nested namespace (a Unity Catalog schema has one level)",
             )),
@@ -335,7 +333,7 @@ impl UnityCatalog {
         ignore_existing: bool,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(&info.ident.namespace)?;
-        let name = info.ident.name.to_lowercase();
+        let name = krishiv_types::fold_name(&info.ident.name);
         let relation = self.relation(&schema, &name);
         let refuse = |operation: &str| {
             KrishivError::from(UnsupportedFeatureTableOperation {
@@ -445,7 +443,7 @@ impl UnityCatalog {
         table: &str,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(namespace)?;
-        let name = table.to_lowercase();
+        let name = krishiv_types::fold_name(table);
         let Some(raw) = self.inner.client.get_table_as(caller, &schema, &name)? else {
             return Ok(false);
         };
@@ -473,20 +471,23 @@ impl Catalog for UnityCatalog {
         true
     }
 
-    /// A UC table has no version Krishiv can name: `version` must be `None`.
+    /// A UC table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (schema, table) = match id.namespace.as_slice() {
-            [schema] if version.is_none() && !form.temporary_only => {
+            [schema] if read.pin().is_none() && !form.temporary_only => {
                 if form.case_sensitive {
                     (schema.clone(), id.name.clone())
                 } else {
-                    (schema.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(schema),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),
@@ -499,7 +500,14 @@ impl Catalog for UnityCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => {
                     tracing::warn!(
@@ -662,13 +670,6 @@ fn column(c: &UcColumn, catalog: &str, relation: &str) -> Result<TableColumn, Kr
     Ok(TableColumn::new(&c.name, data_type, c.nullable))
 }
 
-/// Whether a table's properties mark it as Lance (`table_type=lance`, any case).
-fn is_lance(properties: &BTreeMap<String, String>) -> bool {
-    properties
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("table_type") && v.eq_ignore_ascii_case("lance"))
-}
-
 fn convert(
     catalog: &str,
     relation: &str,
@@ -679,12 +680,7 @@ fn convert(
     max_columns: usize,
 ) -> Result<UnityTable, KrishivError> {
     check_table_type(relation, raw.table_type.as_deref())?;
-    // Lance has no format of its own in UC: its tables are registered with another one (`TEXT`).
-    let format = if is_lance(&raw.properties) {
-        UnityFormat::Lance
-    } else {
-        format_of(relation, raw.data_source_format.as_deref())?
-    };
+    let format = format_of(relation, raw.data_source_format.as_deref())?;
     let location = raw.storage_location.clone().unwrap_or_default();
     check_location(catalog, relation, &location, policy)?;
 
@@ -693,11 +689,7 @@ fn convert(
     let mut columns = Vec::with_capacity(ordered.len());
     let mut comments = BTreeMap::new();
     for c in &ordered {
-        columns.push(match column(c, catalog, relation) {
-            // A reader takes a Lance table's columns from the dataset, not from here.
-            Err(_) if format == UnityFormat::Lance => continue,
-            c => c?,
-        });
+        columns.push(column(c, catalog, relation)?);
         if let Some(comment) = c.comment.as_ref().filter(|c| !c.is_empty()) {
             comments.insert(c.name.clone(), comment.clone());
         }
@@ -730,7 +722,8 @@ fn convert(
                 name: table.to_owned(),
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,

@@ -87,12 +87,7 @@ impl Disk {
 }
 
 /// Every entry of the overlay between `from` and `to`, in chunks of `budget` bytes.
-async fn entries(
-    o: &Overlay,
-    from: &[u8],
-    to: &[u8],
-    budget: usize,
-) -> Result<Vec<(Bytes, Bytes)>> {
+async fn entries(o: &Over, from: &[u8], to: &[u8], budget: usize) -> Result<Vec<(Bytes, Bytes)>> {
     let mut out = Vec::new();
     let mut from = Bytes::copy_from_slice(from);
     loop {
@@ -106,7 +101,7 @@ async fn entries(
 }
 
 fn key(n: u32) -> Bytes {
-    let mut k = vec![0, 0];
+    let mut k = slot_start(g0(), S).to_vec();
     k.extend_from_slice(&n.to_be_bytes());
     Bytes::from(k)
 }
@@ -129,15 +124,12 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
     };
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
-        let options = SlateDbOptions {
-            block_cache_bytes: 32 << 20,
-        };
-        Arc::new(SlateDbBackend::local(dir.path(), &options)?)
+        durable::local(dir.path())?
     } else {
         Arc::new(MemoryBackend::new())
     };
     let disk = Disk::new(Some(pool), u64::MAX);
-    let mut s = WideKeyState::with_spill(
+    let mut s = Wide::with_spill(
         open(&*be, "epoch", None).await,
         WideKeyLimits::default(),
         // A write counts twice (the overlay and the handle's buffer) and the header and the runs'
@@ -162,7 +154,7 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
     println!("after appends: {}, {} runs", memory(), s.spill_runs());
 
     // The key's rows from `first` on, read in chunks.
-    async fn read(s: &WideKeyState, k: &[u8], first: i64, total: i64) -> Result<()> {
+    async fn read(s: &Wide, k: &[u8], first: i64, total: i64) -> Result<()> {
         let (mut cursor, mut at) = (None, first);
         loop {
             let (rows, next) = s.rows(g0(), k, None, cursor, CHUNK).await?;
@@ -208,7 +200,7 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
 async fn newer_runs_win_and_many_runs_merge() -> Result<()> {
     let disk = Disk::new(None, u64::MAX);
     let be = MemoryBackend::new();
-    let mut o = Overlay::with_spill(open(&be, "o", None).await, Some(disk.overlay(1)));
+    let mut o = Over::with_spill(open(&be, "o", None).await, Some(disk.overlay(1)));
     let mut model = std::collections::BTreeMap::new();
     for round in 0..70u32 {
         for n in (round % 7..200).step_by(7) {
@@ -252,7 +244,7 @@ async fn newer_runs_win_and_many_runs_merge() -> Result<()> {
 async fn many_runs_merge_in_little_memory() -> Result<()> {
     let disk = Disk::new(Some(512 << 10), u64::MAX);
     let be = MemoryBackend::new();
-    let mut o = Overlay::with_spill(open(&be, "o", None).await, Some(disk.overlay(1)));
+    let mut o = Over::with_spill(open(&be, "o", None).await, Some(disk.overlay(1)));
     let value = |round: u32, n: u32| Bytes::from(format!("{round}-{n}-").repeat(200));
     for round in 0..100 {
         for n in 0..50 {
@@ -276,7 +268,7 @@ async fn many_runs_merge_in_little_memory() -> Result<()> {
 async fn a_failed_spill_keeps_the_writes() -> Result<()> {
     let be = MemoryBackend::new();
     let written = |disk: &Disk, handle| {
-        let mut o = Overlay::with_spill(handle, Some(disk.overlay(1)));
+        let mut o = Over::with_spill(handle, Some(disk.overlay(1)));
         for n in 0..500 {
             o.put(key(n), Bytes::from(vec![7; 200]));
         }
@@ -316,7 +308,7 @@ async fn the_expiry_index_spills() -> Result<()> {
     let disk = Disk::new(None, u64::MAX);
     let be = MemoryBackend::new();
     let handle = open(&be, "x", None).await;
-    let mut x = ExpiryIndex::with_spill(handle, 0..1, Some(disk.overlay(1)));
+    let mut x = Index::with_spill(handle, 0..1, Some(disk.overlay(1)));
     for at in 0..20 {
         x.put(g0(), at, b"k");
         x.flush().await?;

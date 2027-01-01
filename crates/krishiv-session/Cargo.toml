@@ -36,12 +36,15 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
-# The `EXPLAIN VERBOSE` JSON document.
+# The pipeline deployment record (`pipelines/record.rs`); the stored view records (`mv/store.rs`); the `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 # The token verifier (ADR 0050): JWS/JWK parsing always, signatures (`verify`) with feature `oidc`.
 krishiv-jose = { path = "../krishiv-jose", version = "=0.3.0" }
 # Static token digests (`auth/tokens.rs`, P3-T002).
 sha2.workspace = true
+# OpenLineage run ids, which are version 5 UUIDs (`events/openlineage.rs`).
+sha1.workspace = true
 # Row hashes for the agent table (`xxhash3_128`, v1 frozen in `agent.rs`).
 twox-hash = { workspace = true, features = ["xxhash3_128"] }
 # Selector patterns of the resource group file (`resource_groups/config.rs`).
@@ -67,11 +70,20 @@ reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"]
 # Server TLS (P3-T002 PR-14c; design §3.5): rustls on the aws-lc-rs provider, never OpenSSL.
 rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
+# WebAssembly functions (`wasm_udfs.rs`, feature `extensions-wasm`).
+krishiv-ext-wasm = { path = "../krishiv-ext-wasm", version = "=0.3.0", optional = true }
+# JavaScript and TypeScript functions (`js_udfs.rs`, feature `extensions-js`).
+krishiv-ext-js = { path = "../krishiv-ext-js", version = "=0.3.0", optional = true }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
-# Lance tables (`lance.rs`, feature `lance`).
-krishiv-connectors-lance = { path = "../krishiv-connectors-lance", version = "=0.3.0", optional = true }
 url.workspace = true
+# Streaming queries (`stream/`, feature `streaming`).
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
+# Vortex files (`vortex.rs`, feature `vortex`).
+krishiv-format-vortex = { path = "../krishiv-format-vortex", version = "=0.3.0", optional = true }
+# Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -86,22 +98,26 @@ rustix.workspace = true
 iana-time-zone.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
 aws-lc-rs.workspace = true
 bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 arrow-select.workspace = true
-futures = { workspace = true, features = ["alloc", "executor"] }
+futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt", "json"] }
+wat.workspace = true
 
 [features]
 # Cloud object stores (S3, GCS, Azure) via `krishiv-io/cloud`. Opt-in so the
 # default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-exec/cloud", "krishiv-io/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080).
+hdfs = ["cloud", "krishiv-io/hdfs"]
 # ICU collations (ADR 0043): UNICODE, en, sv, ... with _CI/_AI.
 collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", "krishiv-kernels/collations-icu"]
 # Server TLS for the listeners (`auth::ServerTls`: rustls on aws-lc-rs, reloadable certificate,
@@ -110,10 +126,22 @@ tls = ["dep:rustls"]
 # OIDC access tokens (`auth::OidcConfig`): JWT signatures on aws-lc-rs, the JWK set fetched over
 # HTTPS (reqwest, rustls). Off by default; a server build turns it on.
 oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
+# OpenLineage events over HTTP (`krishiv.openlineage.url`); the file transport is always there.
+openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta"]
-# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
-lance = ["dep:krishiv-connectors-lance"]
+# `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM` (links wasmtime; ADR 0066): U2.
+extensions-wasm = ["dep:krishiv-ext-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT`: QuickJS and oxc as WebAssembly modules on that host (U4).
+extensions-js = ["extensions-wasm", "dep:krishiv-ext-js"]
+# Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
+# this process (ADR 0016).
+streaming = ["dep:krishiv-stream", "dep:uuid"]
+# Vortex files (`format("vortex")`, `USING vortex`). Off by default and in no `full`: on Linux it needs a C++17
+# compiler and libclang (owner 2026-12-17, option B).
+vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
+# `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
+jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -153,6 +181,18 @@ name = "otlp_collector"
 required-features = ["telemetry-otlp"]
 
 [[test]]
+name = "jdbc_read_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_secrets"
+required-features = ["jdbc"]
+
+[[test]]
 name = "log_records"
 required-features = ["telemetry-logs"]
 
@@ -160,33 +200,44 @@ required-features = ["telemetry-logs"]
 workspace = true
 
 [[test]]
+name = "push_ingest"
+required-features = ["delta"]
+
+[[test]]
+name = "wasm_functions"
+required-features = ["extensions-wasm"]
+
+[[test]]
+name = "js_udf"
+required-features = ["extensions-js"]
+
+[[test]]
+name = "streaming_refusals"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_queries"
+required-features = ["streaming"]
+
+[[test]]
+name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
+name = "vortex_goldens"
+required-features = ["vortex"]
+
+[[test]]
 name = "delta_tables"
 required-features = ["delta"]
 
 [[test]]
-name = "lance_alter"
-required-features = ["lance"]
+name = "delta_sql"
+required-features = ["delta"]
 
 [[test]]
-name = "lance_index"
-required-features = ["lance"]
-
-[[test]]
-name = "lance_catalog_tables"
-required-features = ["lance"]
-
-[[test]]
-name = "lance_tables"
-required-features = ["lance"]
-
-
-[[test]]
-name = "lance_types"
-required-features = ["lance"]
-
-[[test]]
-name = "lance_writes"
-required-features = ["lance"]
+name = "delta_vacuum"
+required-features = ["delta"]
 
 [[test]]
 name = "delta_writes"
@@ -226,6 +277,10 @@ required-features = ["delta"]
 
 [[test]]
 name = "delta_ddl"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_optimize"
 required-features = ["delta"]
 
 [[test]]

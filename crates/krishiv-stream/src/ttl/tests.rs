@@ -2,12 +2,11 @@
 //! The TTL module over the memory backend: T1 (stamp, read, sweep), T2 (a replay expires the same
 //! entries) and T3 (another TTL on restart), at the level of one state handle.
 
-use std::sync::Arc;
-
 use futures::executor::block_on;
 use futures::stream::TryStreamExt as _;
 use krishiv_state::{
-    MemoryBackend, StateBackend as _, StateNamespace, StateOperatorId, StateSnapshot,
+    MemoryBackend, Restore, StateBackend as _, StateNamespace, StateOperatorId, StateSlots,
+    StateSnapshot, ValueSchemaId,
 };
 use krishiv_types::stream::QueryId;
 
@@ -16,6 +15,11 @@ use super::*;
 mod model;
 
 const MS: i64 = 1000;
+
+const PLACE: StatePlace = StatePlace {
+    slot: StateSlot(5),
+    value_schema: ValueSchemaId(1),
+};
 
 /// One operator's state over key groups 0..4, driven epoch by epoch.
 struct Run {
@@ -37,17 +41,17 @@ impl Run {
         let ns = StateNamespace {
             query: QueryId(1),
             operator: StateOperatorId(3),
-            name: Arc::from("ttl"),
         };
         let last = from.map_or(0, |(e, _)| e);
-        let mut handle = block_on(backend.open(
-            &ns,
-            1,
-            0..4,
-            from.map_or(&[], |(_, s)| std::slice::from_ref(s)),
-        ))?;
+        let restore = from.map(|(_, s)| Restore {
+            epoch: s.epoch,
+            snapshots: std::slice::from_ref(s),
+        });
+        let slots = StateSlots::new([PLACE.slot], []);
+        let mut handle = block_on(backend.open(&ns, 1, 0..4, &slots, restore))?;
         let state = block_on(TtlState::open(
             handle.as_mut(),
+            PLACE,
             0..4,
             ttl,
             previous,
@@ -83,12 +87,12 @@ impl Run {
     }
 
     fn stored(&self, key: &str) -> Option<StoredValue> {
-        let key = TtlState::key(group(key), key.as_bytes());
+        let key = self.state.key(group(key), key.as_bytes());
         block_on(self.handle.multi_get(&[KeyRef(&key)], EpochId(self.last)))
             .unwrap_or_else(|e| panic!("get: {e}"))
             .pop()
             .flatten()
-            .map(|b| StoredValue::decode(&b).unwrap_or_else(|e| panic!("decode: {e}")))
+            .map(|b| StoredValue::decode(PLACE, &b).unwrap_or_else(|e| panic!("decode: {e}")))
     }
 
     fn read(&self, key: &str, now: i64) -> Option<String> {
@@ -132,7 +136,10 @@ impl Run {
         (0..4)
             .flat_map(|g| {
                 let g = KeyGroup::new(g).unwrap_or_else(|| unreachable!("valid key group"));
-                let (from, to) = (encode_key(g, &[tag]), encode_key(g, &[tag + 1]));
+                let (from, to) = (
+                    encode_key(g, PLACE.slot, &[tag]),
+                    encode_key(g, PLACE.slot, &[tag + 1]),
+                );
                 let at = EpochId(self.last);
                 block_on(
                     self.handle
@@ -151,10 +158,10 @@ impl Run {
             .entries(ELEMENT)
             .into_iter()
             .filter_map(|(key, value)| {
-                let stamp = StoredValue::decode(&value).ok()?.stamp?;
+                let stamp = StoredValue::decode(PLACE, &value).ok()?.stamp?;
                 let user = &key[ELEMENT_PREFIX..];
                 let g = KeyGroup::new(u32::from(u16::from_be_bytes([key[0], key[1]])))?;
-                Some(index_key(g, stamp.index_at_us, user))
+                Some(index_key(g, PLACE.slot, stamp.index_at_us, user))
             })
             .collect();
         want.sort();
@@ -463,8 +470,11 @@ fn a_header_this_build_does_not_write_is_corrupt_state() {
         &[2, 0],
         &[1, 0, 0],
         &[3, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        // The schema id is cut short, or is not the state's.
+        &[0, 0],
+        &[0, 0, 2, b'v'],
     ] {
-        let error = StoredValue::decode(&Bytes::copy_from_slice(bytes))
+        let error = StoredValue::decode(PLACE, &Bytes::copy_from_slice(bytes))
             .err()
             .unwrap_or_else(|| panic!("{bytes:?} was read"));
         assert_eq!(
@@ -497,7 +507,14 @@ fn the_open_and_sweep_futures_are_send() {
     let removed = block_on(assert_send(run.state.sweep(run.handle.as_mut(), 0, at)))
         .unwrap_or_else(|e| panic!("sweep: {e}"));
     assert_eq!(removed, 0);
-    let opened = assert_send(TtlState::open(run.handle.as_mut(), 0..4, None, None, at));
+    let opened = assert_send(TtlState::open(
+        run.handle.as_mut(),
+        PLACE,
+        0..4,
+        None,
+        None,
+        at,
+    ));
     drop(opened);
 }
 

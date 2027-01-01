@@ -18,6 +18,15 @@ pub(crate) fn from_paimon(error: &paimon::Error, table: &str) -> KrishivError {
         return ours.clone();
     }
     match error {
+        // The pinned library reports a branch that is not there as invalid data.
+        paimon::Error::DataInvalid { message, .. }
+            if message.starts_with("Branch '") && message.ends_with("does not exist.") =>
+        {
+            KrishivTimeTravelNotFound {
+                message: cut(&format!("{table}: {message}")),
+            }
+            .into()
+        }
         paimon::Error::SnapshotNotExist { .. }
         | paimon::Error::TagNotExist { .. }
         | paimon::Error::BranchNotExist { .. } => KrishivTimeTravelNotFound {
@@ -58,7 +67,8 @@ fn cut(message: &str) -> String {
     }
 }
 
-/// `error` and what caused it. An `io::Error` hides the error it wraps from `source`, so it is opened here.
+/// `error` and what caused it. An `io::Error` and the library's `UnexpectedError` hide the error they wrap from
+/// `source`, so they are opened here.
 fn chain<'a>(
     error: &'a (dyn StdError + 'static),
 ) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
@@ -68,6 +78,13 @@ fn chain<'a>(
             .and_then(std::io::Error::get_ref)
         {
             return Some(inner);
+        }
+        if let Some(paimon::Error::UnexpectedError {
+            source: Some(inner),
+            ..
+        }) = current.downcast_ref::<paimon::Error>()
+        {
+            return Some(inner.as_ref());
         }
         current.source()
     })

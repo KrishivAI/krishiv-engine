@@ -5,12 +5,9 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | lance | paimon | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | paimon | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
 //!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
-//!                                          (lance: a Lance Namespace server, https://ns.example.com, or the root of a
-//!                                          directory of Lance tables, s3://bucket/lance or /data/lance)
-//!                                          (paimon: the warehouse folder, s3://bucket/warehouse or /data/warehouse)
 //! krishiv.catalog.<name>.warehouse       = analytics
 //! krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 //! krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -25,15 +22,17 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, lance, paimon; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, paimon: writes; sql: views; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+//!                                                                                  platform's metric view routes, `http` only on this machine; called with the
+//!                                                                                  catalog's own credential)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
-//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
-//! krishiv.catalog.<name>.option.apiKey = true | false                             (lance, a server with auth=token; send the token as x-api-key; default false)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
@@ -89,6 +88,15 @@ pub fn is_declaration_key(key: &str) -> bool {
     is_catalog_key(key) && krishiv_common::config::lookup(key).is_none()
 }
 
+/// Whether `key` is the `warehouse` setting of a declared catalog, under either prefix.
+pub(crate) fn is_warehouse_key(key: &str) -> bool {
+    is_declaration_key(key)
+        && strip_prefix_ci(key, CATALOG_PREFIX)
+            .or_else(|| strip_prefix_ci(key, SPARK_CATALOG_PREFIX))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(_, field)| field == "warehouse")
+}
+
 /// Whether a runtime serves callers other than the process owner, and so where its catalog
 /// declarations come from.
 ///
@@ -124,8 +132,6 @@ pub enum CatalogType {
     /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
     /// (`type = sql`, or `sqlite`).
     Sqlite,
-    /// A Lance Namespace: a server (an `http(s)` uri), or a directory of Lance tables (a storage uri or local path).
-    Lance,
     /// Apache Paimon's file system catalog: a warehouse folder of databases (a storage uri or local path).
     Paimon,
     /// An in-memory catalog.
@@ -142,7 +148,6 @@ impl CatalogType {
             Self::Unity => "unity",
             Self::Glue => "glue",
             Self::Sqlite => "sqlite",
-            Self::Lance => "lance",
             Self::Paimon => "paimon",
             Self::Memory => "memory",
         }
@@ -155,7 +160,6 @@ impl CatalogType {
             "unity" => Self::Unity,
             "glue" => Self::Glue,
             "sql" | "sqlite" => Self::Sqlite,
-            "lance" => Self::Lance,
             "paimon" => Self::Paimon,
             "memory" => Self::Memory,
             _ => return None,
@@ -165,7 +169,17 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser"],
+            Self::IcebergRest => &[
+                "prefix",
+                "write",
+                "actAsUser",
+                "metricViewsUrl",
+                "signingName",
+                "region",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+            ],
             Self::Hive => &[
                 "requestTimeout",
                 "write",
@@ -182,9 +196,9 @@ impl CatalogType {
                 "write",
                 "glue.skip-archive",
             ],
-            Self::Unity | Self::Paimon => &["write"],
-            Self::Lance => &["apiKey", "write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Unity => &["write"],
+            Self::Paimon => &["write"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Memory => &[],
         }
     }
@@ -192,12 +206,7 @@ impl CatalogType {
     fn needs_uri(self) -> bool {
         matches!(
             self,
-            Self::IcebergRest
-                | Self::Unity
-                | Self::Hive
-                | Self::Sqlite
-                | Self::Lance
-                | Self::Paimon
+            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite | Self::Paimon
         )
     }
 }
@@ -441,31 +450,30 @@ impl CatalogDecl {
         }
     }
 
-    /// The `uri` when it names a server. A SQL catalog's names a local file, and a Lance directory's a storage root,
-    /// which the storage rules check instead.
-    fn server_uri(&self) -> Option<&str> {
-        self.uri.as_deref().filter(|u| match self.kind {
-            CatalogType::Sqlite | CatalogType::Paimon => false,
-            CatalogType::Lance => is_http(u),
-            _ => true,
-        })
-    }
-
     /// The hosts this catalog's own clients may reach at private addresses by name.
     ///
     /// The hosts this catalog's own clients may reach at private addresses by name: its
-    /// `uri` and token endpoint, and nothing a catalog response names.
+    /// `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
+        // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
-            .server_uri()
-            .into_iter()
+            .uri
+            .iter()
+            .filter(|_| !matches!(self.kind, CatalogType::Sqlite | CatalogType::Paimon))
+            .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
             .collect();
         if self.kind == CatalogType::Glue
             && let Some(endpoint) = self.options.get("endpoint")
             && let Some(host) = krishiv_io::egress::host_of(endpoint)
+        {
+            hosts.push(host);
+        }
+        if self.kind == CatalogType::IcebergRest
+            && let Some(url) = self.options.get("metricViewsUrl")
+            && let Some(host) = krishiv_io::egress::host_of(url)
         {
             hosts.push(host);
         }
@@ -644,12 +652,14 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
     let glue_endpoint = (decl.kind == CatalogType::Glue)
         .then(|| decl.options.get("endpoint").map(String::as_str))
         .flatten();
-    // A Lance root in storage is no endpoint: the store registry applies the policy to its own connections.
-    let uri = decl.uri.as_deref().filter(|uri| {
-        decl.kind != CatalogType::Paimon && (decl.kind != CatalogType::Lance || is_http(uri))
-    });
     for (field, endpoint) in [
-        ("uri", uri),
+        // A Paimon warehouse is a folder: the store registry applies the policy to its connections.
+        (
+            "uri",
+            decl.uri
+                .as_deref()
+                .filter(|_| decl.kind != CatalogType::Paimon),
+        ),
         ("tokenEndpoint", token_endpoint),
         ("option.endpoint", glue_endpoint),
     ] {
@@ -665,12 +675,6 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
         }
     }
     Ok(())
-}
-
-/// Whether `uri` is an `http://` or `https://` one, in any letter case.
-#[must_use]
-pub fn is_http(uri: &str) -> bool {
-    strip_prefix_ci(uri, "https://").is_some() || strip_prefix_ci(uri, "http://").is_some()
 }
 
 fn valid_name(name: &str) -> bool {
@@ -929,7 +933,7 @@ fn map_unity_auth(
 }
 
 /// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
-fn is_loopback_uri(uri: &str) -> bool {
+pub(crate) fn is_loopback_uri(uri: &str) -> bool {
     let uri = uri.trim();
     let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
     else {
@@ -990,7 +994,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sql, sqlite, lance, paimon or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite, paimon or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -1057,10 +1061,10 @@ fn decl(
             CatalogType::Sqlite => {
                 lower.starts_with("sqlite:") || lower.starts_with("jdbc:sqlite:")
             }
-            // A Lance Namespace server, or the root of a directory of Lance tables. Which stores a root may use is the
-            // session's own rule (`CatalogStores`), checked when the catalog is built.
-            CatalogType::Lance => is_http(u) || lower.starts_with('/') || lower.contains(":/"),
-            CatalogType::Paimon => !is_http(u) && (lower.starts_with('/') || lower.contains(":/")),
+            CatalogType::Paimon => {
+                !(lower.starts_with("https://") || lower.starts_with("http://"))
+                    && (lower.starts_with('/') || lower.contains(":/"))
+            }
             _ => lower.starts_with("https://") || lower.starts_with("http://"),
         };
         if !scheme_ok {

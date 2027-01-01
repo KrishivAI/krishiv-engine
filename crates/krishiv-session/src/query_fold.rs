@@ -18,6 +18,7 @@ use krishiv_types::batch::Batch;
 
 use crate::admission::Permit;
 use crate::session::SessionState;
+use krishiv_exec::planner::{TableWriteOutcome, WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC};
 
 /// The counters a query-end fold attributes, and when the query started:
 /// read at query start so the fold records the deltas. Bytes read and
@@ -36,6 +37,8 @@ pub(crate) struct QueryStart {
     locations: Vec<krishiv_io::LocationBytes>,
     /// The statement's clock, which keeps how far runs counted its reads.
     planning: Arc<crate::session::PlanningClock>,
+    /// The table the plan writes, whose sink reports what it did.
+    writes: Option<(crate::events::Wrote, Option<String>)>,
 }
 
 impl Drop for QueryStart {
@@ -46,6 +49,29 @@ impl Drop for QueryStart {
     }
 }
 
+/// What the sink of a write to `target` reported, if it did.
+fn written(
+    metrics: &krishiv_exec::QueryMetrics,
+    (target, location): (crate::events::Wrote, Option<String>),
+) -> Option<crate::events::Written> {
+    let text = |name: &str| {
+        metrics
+            .operators
+            .values()
+            .flat_map(|e| e.extra.iter())
+            .find_map(|(n, v)| match v {
+                krishiv_exec::Metric::Text(t) if n == name => Some(t.as_str()),
+                _ => None,
+            })
+    };
+    Some(crate::events::Written {
+        target,
+        outcome: TableWriteOutcome::from_metric_json(text(WRITE_OUTCOME_METRIC)?)?,
+        table_uuid: text(WRITE_TABLE_UUID_METRIC).map(str::to_owned),
+        location,
+    })
+}
+
 impl QueryStart {
     /// Time since the query started.
     pub(crate) fn elapsed(&self) -> std::time::Duration {
@@ -54,26 +80,40 @@ impl QueryStart {
 
     /// The counters at a run's start; its `bytes_read` begins where earlier runs of the statement's
     /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
+    /// `physical` is `None` for a command that runs no plan.
     pub(crate) fn capture(
         state: &SessionState,
-        io: &krishiv_io::IoContext,
-        planning: &Arc<crate::session::PlanningClock>,
+        env: &crate::session::QueryEnv,
+        physical: Option<&krishiv_exec::planner::PhysicalPlan>,
     ) -> Self {
         let totals = state.io.totals();
-        let own = io.counters();
+        let own = env.io.counters();
         Self {
             started: Instant::now(),
-            io: io.clone(),
+            io: env.io.clone(),
             arbitration: state.runtime.memory_tree.stats(),
             cache_hits: IoCounters::get(&totals.cache_hits),
             cache_misses: IoCounters::get(&totals.cache_misses),
-            bytes_read: planning
+            bytes_read: env
+                .planning
                 .bytes_counted()
                 .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
-            locations: baseline(io.bytes_by_location(), &planning.locations_counted()),
-            planning: Arc::clone(planning),
+            locations: baseline(
+                env.io.bytes_by_location(),
+                &env.planning.locations_counted(),
+            ),
+            planning: Arc::clone(&env.planning),
+            writes: match physical.map(krishiv_exec::planner::PhysicalPlan::root) {
+                Some(krishiv_exec::physical::PhysNode::TableWrite { request, table, .. }) => {
+                    Some((
+                        crate::events::Wrote::of_request(request.table_name()),
+                        env.catalog.write_location(table),
+                    ))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -161,6 +201,7 @@ impl QueryStart {
                 peak_memory_bytes: i64::try_from(metrics.memory.peak_reserved).unwrap_or(i64::MAX),
                 error_class: error_class.as_deref(),
                 hints: hints.filter(|_| status == Status::Succeeded),
+                wrote: self.writes.clone().and_then(|t| written(&metrics, t)),
                 // The most operators one query keeps.
                 operators: metrics
                     .operators
@@ -396,12 +437,15 @@ impl HistoryJob {
         if let (Some(t), Some(o)) = (&who.trace_id, trace.as_object_mut()) {
             o.insert("trace_id".to_owned(), t.clone().into());
         }
+        let (resource_group, queued_ns) = state.queries.row_queue(row_id);
         Self {
             plan: plan.clone(),
             sql: sql.map(str::to_owned),
             detailed,
             hold,
             identity: krishiv_exec::profile::ProfileIdentity {
+                resource_group,
+                queued_ns,
                 principal: who.principal,
                 // The tags the query's own row holds (request tags included, and not changed by a `set_tag`
                 // while it waited), as `system.queries` shows them.
@@ -674,6 +718,11 @@ impl Admitted {
             permit,
             armed: true,
         }
+    }
+
+    /// The id of its `system.queries` row.
+    pub(crate) fn log_id(&self) -> &str {
+        &self.log_id
     }
 
     /// The row id and the permit, for the run that now owns them.

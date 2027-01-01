@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# WebAssembly guests: built for wasm32, with their own lock file.
+exclude = ["crates/krishiv-ext-js/guest"]
 
 [workspace.package]
 version = "0.3.0"
@@ -73,6 +75,8 @@ unnested_or_patterns = "warn"
 # `default-features = false`; members opt in to features explicitly.
 # Unused entries cost nothing: they are not resolved or compiled.
 [workspace.dependencies]
+# Spark's `image` data source: PNG, JPEG, GIF, BMP and TIFF decoding, nothing else (krishiv-io).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff"] }
 arrow-array = { version = "60", default-features = false }
 arrow-buffer = { version = "60", default-features = false }
 arrow-schema = { version = "60", default-features = false }
@@ -97,11 +101,11 @@ parquet = { version = "60", default-features = false }
 # moves to the workspace's Arrow major.
 arrow-array-58 = { package = "arrow-array", version = "58.4", default-features = false }
 arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features = false }
-# Arrow 59, the major Lance 15 is on, under renamed names. Used only by
-# krishiv-arrow-bridge's `arrow-59` feature (ADR 0029 update 2026-12-22). Deleted when the
-# pinned Lance release uses the workspace's Arrow major.
+# Arrow 59, the major Vortex 0.93 (and Lance 15) is on, under renamed names. Used only
+# through krishiv-arrow-bridge's `arrow-59` feature (ADR 0029 update 2026-12-22).
 arrow-array-59 = { package = "arrow-array", version = "59.3", default-features = false }
 arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features = false }
+arrow-data-59 = { package = "arrow-data", version = "59.3", default-features = false }
 # object_store is pinned to the version delta_kernel 0.30 builds against (ADR 0028
 # update 2026-10-17); never enable parquet's `object_store` feature (deny.toml).
 # Cloud TLS (the `aws`, `gcp` and `azure` features) is opt-in through
@@ -110,6 +114,12 @@ arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features
 # the default build. OpenSSL stays banned (deny.toml). On a bump, re-list
 # `ClientConfigKey` in krishiv-store's `http_clients.rs` `KEYS` (it is non-exhaustive).
 object_store = { version = "=0.14.2", default-features = false }
+# HDFS client (ADR 0080), only behind krishiv-store's `hdfs`. It reads HADOOP_* variables unless
+# told otherwise: on a bump, re-read `security/user.rs` and `config.rs` of its `hadoop-native`.
+hdfs-native = { version = "=0.16.0", default-features = false }
+# Its own companion crate, for the check of a Kerberos login (`check_login` in krishiv-store reads its error text).
+hadoop-native = { version = "=0.2.0", default-features = false }
+whoami = { version = "2.1", default-features = false }
 # Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
 num-traits = { version = "0.2", default-features = false }
 # Table URLs of the Delta connector (the kernel's `Url`); already in the tree through
@@ -118,6 +128,8 @@ url = { version = "2.5", default-features = false, features = ["std"] }
 # Header types for the Hugging Face bearer token (T195); already in the tree through
 # object_store's reqwest. Only under krishiv-io/cloud.
 http = { version = "1", default-features = false }
+http-body = { version = "1", default-features = false }
+http-body-util = { version = "0.1.5", default-features = false }
 # Avro container files (P2-T081b): datum encode/decode, codecs and schema
 # parsing. Only the pure-Rust codecs are enabled (deflate is built in;
 # snappy needs no OpenSSL). The `zstandard` feature stays off (zstandard and
@@ -128,6 +140,8 @@ apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip
 # Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
 # Office or LibreOffice; macros are never run (calamine does not execute them).
 calamine = { version = "=0.40.0", default-features = false }
+# Writes `.xlsx` workbooks (IO-XL); adds nothing but `zip`, pinned below.
+rust_xlsxwriter = { version = "=0.107.0", default-features = false }
 # The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
 # workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
 cfb = { version = "=0.17.0", default-features = false }
@@ -150,10 +164,24 @@ iana-time-zone = { version = "0.1.65", default-features = false }
 thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# connectors-jdbc only, its `mysql` feature. The process' rustls provider; no `derive`.
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12"] }
+# connectors-jdbc only. No `runtime` feature: the connector dials and shakes hands itself (ADR 0068).
+tokio-postgres = { version = "0.7.19", default-features = false }
 # SCRAM-SHA-256 sign-in and the client messages of the PostgreSQL protocol (P4-T021, `krishiv-connectors-cdc` feature
 # `postgres-cdc`): bytes only, no sockets and no TLS.
 postgres-protocol = { version = "0.6.13", default-features = false }
+# The events of the MySQL binary log (design 0.4-mysql-cdc). Only its decoders and password scrambles are used: the
+# connection, the limits and the checksum check are ours. Only under krishiv-connectors-cdc/mysql-cdc.
+mysql_common = { version = "0.37.3", default-features = false, features = ["binlog"] }
+# The checksum of a binary log event; already in the tree through flate2.
+crc32fast = { version = "1.5", default-features = false, features = ["std"] }
+# The SQL Server protocol (design 0.4-sqlserver-cdc), over a connection the caller opened. TLS is rustls, never the
+# default native-tls (OpenSSL). Under krishiv-connectors-cdc/sqlserver-cdc.
+# Also krishiv-connectors-jdbc (`sqlserver`): a socket the connector dialled, the system's certificates.
+tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds80"] }
 tokio = { version = "1.53", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
 tonic = { version = "0.14.11", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
 tonic-prost = { version = "0.14.8", default-features = false }
@@ -186,10 +214,12 @@ xxhash-rust = { version = "0.8", default-features = false }
 twox-hash = { version = "2.1", default-features = false }
 crossbeam-deque = { version = "0.8.8", default-features = false }
 crossbeam-channel = { version = "0.5.17", default-features = false }
-crc32fast = { version = "1.5", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+# The agent harness, for krishiv-assistant only (deny.toml). From git until Sarathi 0.1 is on
+# crates.io; until then nothing we ship may link it (`cargo xtask packaging --check`).
+sarathi = { git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
@@ -200,6 +230,10 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# MCAP (F2 and B7, preview): the sans-IO readers and the writer, pinned exactly. No default features, so its C `lz4`
+# stays out; reads decompress through lz4_flex and zstd above (krishiv-io `mcap/codec.rs`), writes compress through
+# the `zstd` feature (the same zstd crate, with no worker threads).
+mcap = { version = "=0.26.0", default-features = false, features = ["zstd"] }
 # The Brotli decoder parquet already links (via brotli 9): the Parquet page guard measures a Brotli page before arrow-rs trusts its declared size.
 brotli-decompressor = { version = "6.0.1", default-features = false, features = ["std"] }
 regex = { version = "1.13", default-features = false }
@@ -209,40 +243,58 @@ fancy-regex = { version = "0.19", default-features = false }
 memchr = { version = "2.8", default-features = false }
 # XML reader for `from_xml`; already in the lock file through the object-store stack.
 quick-xml = { version = "0.41", default-features = false }
-jiff = { version = "0.2.38", default-features = false }
+jiff = { version = "1.1.1", default-features = false }
+jiff02 = { package = "jiff", version = "0.2.38", default-features = false, features = ["tzdb-bundle-always"] }
+# Vortex (ADR 0088): four crates at one exact pin, never the `vortex` facade
+# or `vortex-datafusion`; only `krishiv-format-vortex` depends on them.
+# `vortex-array` and `vortex-error` name the buffer handle, the execution context and the error the reader implements
+# Vortex's traits with.
+# `vortex-buffer`, `vortex-session` (and `vortex-edition` for writing) hold the session, buffer
+# and type names the four read and write through (none is re-exported); all are in the closure of `vortex-file`.
+vortex-array = { version = "=0.93.0", default-features = false }
+vortex-arrow = { version = "=0.93.0", default-features = false }
+vortex-btrblocks = { version = "=0.93.0", default-features = false }
+vortex-buffer = { version = "=0.93.0", default-features = false }
+vortex-edition = { version = "=0.93.0", default-features = false }
+vortex-error = { version = "=0.93.0", default-features = false }
+vortex-file = { version = "=0.93.0", default-features = false }
+vortex-io = { version = "=0.93.0", default-features = false }
+vortex-layout = { version = "=0.93.0", default-features = false }
+vortex-session = { version = "=0.93.0", default-features = false }
 # ICU4X collation sort keys and case mapping for the ICU collations (ADR 0043 s5); compiled data only behind `collations-icu`.
 icu_collator = { version = "2.4", default-features = false }
 icu_locale_core = { version = "2.4", default-features = false }
 icu_casemap = { version = "2.4", default-features = false }
+# `replace` and `translate` over ICU collations: combining classes and grapheme boundaries (already in the lock file).
+icu_normalizer = { version = "2.4", default-features = false }
+unicode-segmentation = { version = "1.13", default-features = false }
 # State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
 # format and API.
 slatedb = { version = "=0.18.1", default-features = false }
+# The clock trait of slatedb's builders, which slatedb does not re-export (krishiv-state `test-slatedb`); same version as slatedb.
+slatedb-common = { version = "=0.18.1", default-features = false }
 # Lock-step pin: the connector uses `internal-api` items, which are unstable across
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.
 delta_kernel = { version = "=0.30.1", default-features = false }
-# Lance's storage crates, used only by krishiv-connectors-lance (ADR 0028 update 2026-12-22).
-# Never `lance` or `lance-index`: they need DataFusion. `lance-io` keeps `aws`, `gcp` and `azure`
-# off: every request goes through our own stores.
-lance-core = { version = "=15.0.0", default-features = false }
-lance-file = { version = "=15.0.0", default-features = false }
-lance-io = { version = "=15.0.0", default-features = false }
-lance-jsonb = { version = "=15.0.0", default-features = false }
-lance-select = { version = "=15.0.0", default-features = false }
-lance-table = { version = "=15.0.0", default-features = false }
-lance-table-runtime = { version = "=15.0.0", default-features = false }
+iceberg = { version = "0.11.0", default-features = false }
 # Apache Paimon (ADR 0028, decision 23 of 2026-12-25): metadata, planning and commits for krishiv-connectors-paimon
 # only. The fork is 0.5.0 with ORC, Mosaic, full-text and vector search behind features. It stands on opendal-core,
 # which brings anyhow; no other crate may use either.
 paimon = { git = "https://github.com/KrishivAI/paimon-rust", rev = "0c76797d5a020859c30eaebc2679cfd13a029f49", version = "0.5.0", default-features = false }
 opendal-core = { version = "=0.59.5", default-features = false }
-iceberg = { version = "0.11.0", default-features = false }
 # `iceberg`'s `Storage`/`StorageFactory` are `#[typetag::serde]` traits: Krishiv's
 # implementation in krishiv-connectors-iceberg registers through the same crate
 # (already in the tree through iceberg).
 typetag = { version = "0.2.23", default-features = false }
-rdkafka = { version = "0.39", default-features = false }
-wasmtime = { version = "49", default-features = false }
+# Kafka client (ADR 0016 update 2026-12-17): pure Rust, pinned exactly, TLS
+# through rustls on aws-lc-rs (the `ring` default is off). Its `test-broker`
+# fake broker is enabled only in krishiv-connectors-kafka's dev-dependencies.
+krafka = { version = "=0.41.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+# The LTS line (ADR 0022 update): the host of WebAssembly UDFs, krishiv-ext-wasm.
+wasmtime = { version = "48.0.12", default-features = false }
+# Tests only: WebAssembly guests written as text.
+wat = { version = "1", default-features = false }
 axum = { version = "0.8.9", default-features = false }
 tower = { version = "0.5.3", default-features = false }
 # Test clients only: `TokioIo` for a tonic channel over a TLS stream.
@@ -253,6 +305,14 @@ rmcp = { version = "3.9.0", default-features = false }
 rustls = { version = "0.23.48", default-features = false }
 # Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
 rcgen = { version = "0.14.10", default-features = false }
+# The Redis Streams connector's client. Exact, because the connector reads replies by hand and depends on how the client
+# reports redirects and server errors.
+redis = { version = "=1.8.5", default-features = false }
+# The NATS connector's client. Exact, because the connector depends on when it reconnects and on what a pull returns.
+async-nats = { version = "=0.53.0", default-features = false }
+# The system's certificate authorities for the TLS of the queue connectors (and a NATS client certificate without its
+# own CA); already in the tree through reqwest and async-nats.
+rustls-native-certs = { version = "0.8.4", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
@@ -282,7 +342,6 @@ insta = { version = "1.48", default-features = false }
 regex-lite = { version = "0.1", default-features = false, features = ["std", "string"] }
 # Metric-view YAML (P3 4.2-MV, krishiv-session only): a pure-Rust event parser, no `unsafe`; our own mapping.
 saphyr-parser = { version = "0.3.4", default-features = false }
-sqllogictest = { version = "0.29", default-features = false }
 # Property tests (dev-dependency only).
 proptest = { version = "1.9", default-features = false }
 # Protobuf JSON for the golden tests of krishiv-connect (dev-dependency only).
@@ -293,6 +352,9 @@ loom = { version = "0.7", default-features = false }
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "process", "std"] }
 # Self-removing test directories (dev-dependency only).
 tempfile = { version = "3.27", default-features = false }
+# Raft (dev-dependency of krishiv-metadata only): the test that 0.5 can open the log of the 0.4 coordinator. Exact,
+# because the test speaks for this version.
+openraft = { version = "=0.10.2", default-features = false }
 # UDF worker sandbox (P3-T014b, `krishiv-udf-sandbox` only): Landlock rulesets, seccomp-bpf filters, and
 # the libc syscall and socket constants the filters name.
 landlock = { version = "=0.4.7", default-features = false }
@@ -318,10 +380,17 @@ uuid = { version = "1.28", default-features = false }
 # 95% CI 0.976-0.997; up to 10% on single queries) and ~5% smaller than thin LTO, for a
 # longer link step. panic stays "unwind": the Python bridge catches panics at the FFI
 # boundary with `catch_unwind`.
-# Test builds keep line tables only (backtraces and panics still name file:line): full debug info made a lane's
-# test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments without debug info.
-[profile.test]
+# Dev and test builds (`test` inherits `dev`) keep line tables only (backtraces and panics still name file:line): full
+# debug info made a lane's test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments
+# without debug info. To inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+[profile.dev]
 debug = "line-tables-only"
+
+# Dependencies are built once and then run by every test: `opt-level = 1` cut the CPU time of ten slow tests by about
+# 40% (2026-12-25) and made a test build in an empty target folder cost about 1.7 times the CPU. The workspace's own
+# crates stay unoptimized, and dependencies are not rebuilt after an edit.
+[profile.dev.package."*"]
+opt-level = 1
 
 # Spill files are LZ4 frames. arrow-ipc opens a new lz4_flex frame decoder for every
 # compressed buffer, and each one zero-fills a 256 KB block window first; lz4_flex's
@@ -355,11 +424,20 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 
-# parquet 60.2.0 with one change: `Vec<T>::pad_nulls` moves a run of valid values with one copy
-# (to be offered upstream to apache/arrow-rs after the 0.3 tag). Tag 60.2.0 plus that commit, on the KrishivAI fork
-# (ADR 0028 update 2026-11-22). The Arrow 60.2.0 crates come from the same commit, which holds
-# their 60.2.0 sources unchanged, so there is one copy of each. Remove the whole table at the
-# first parquet release that carries the change.
+# Every `[patch]` source has a row here: what it replaces crates.io with, the upstream change
+# that removes it, and the date by which it is removed or decided again
+# (`cargo xtask source-guard`; `cargo xtask release-check` fails after that date).
+[[workspace.metadata.patches]]
+git = "https://github.com/KrishivAI/arrow-rs"
+rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f"
+upstream = "https://github.com/apache/arrow-rs/pull/12664"
+until = "2027-03-31"
+
+# parquet 60.2.0 with one change: `Vec<T>::pad_nulls` moves a run of valid values with one copy.
+# Tag 60.2.0 plus that commit, on the KrishivAI fork (ADR 0028 updates 2026-11-22 and 2026-12-25).
+# The Arrow 60.2.0 crates come from the same commit, which holds their 60.2.0 sources unchanged,
+# so there is one copy of each. Upstream: apache/arrow-rs#12664 makes an equivalent change (open).
+# Remove the whole table at the first parquet release that carries it.
 [patch.crates-io]
 arrow-arith = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

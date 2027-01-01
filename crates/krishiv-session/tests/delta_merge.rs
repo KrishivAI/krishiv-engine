@@ -22,6 +22,7 @@ use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_session::Session;
+use krishiv_session::functions::{col, concat_ws, lit};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -130,13 +131,6 @@ const CDF_REFUSED: &[(&str, &str)] = &[
     ("change-data-feed", "upsert"),
     ("change-data-feed", "delete_matched"),
 ];
-
-/// Steps Krishiv refuses by name where delta-spark succeeds: schema evolution.
-const REFUSED: &[(&str, &str, &str)] = &[(
-    "unpartitioned",
-    "schema_evolution_conf",
-    "KRISHIV_UNSUPPORTED_FEATURE",
-)];
 
 /// `e`'s message as the oracle records it: the first line, the table's path elided.
 fn oracle_message(e: &KrishivError, dir: &Path) -> String {
@@ -250,13 +244,6 @@ fn cdf_refused(run: &Run) -> bool {
     is_cdf_refused(&run.scenario, &run.step)
 }
 
-fn refused_by_name(run: &Run) -> Option<&'static str> {
-    REFUSED
-        .iter()
-        .find(|(s, n, _)| *s == run.scenario && *n == run.step)
-        .map(|(_, _, c)| *c)
-}
-
 /// The rows of the table at `dir`, read by a fresh session, by `id`.
 fn table_rows(dir: &Path) -> Value {
     sql(
@@ -273,14 +260,6 @@ fn delta_merge_matches_spark() {
     for (step, run) in run_all() {
         let name = format!("{}/{}", run.scenario, run.step);
         if cdf_refused(&run) {
-            continue;
-        }
-        if let Some(class) = refused_by_name(&run) {
-            let Err(e) = &run.outcome else {
-                panic!("{name}: Krishiv accepted a refused step");
-            };
-            assert_eq!(e.error_class().name(), class, "{name}: {e}");
-            assert!(commits_from(&run.dir, run.versions).is_empty(), "{name}");
             continue;
         }
         match (&run.outcome, &step["error"]) {
@@ -823,6 +802,30 @@ fn a_merge_source_option_error_is_the_reads_error() {
 }
 
 #[test]
+fn options_on_a_merge_target_are_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(&fixtures().join("unpartitioned").join("before"), &dir);
+    let session = Session::new().unwrap();
+    let before = (table_rows(&dir), commits_from(&dir, 0).len());
+    let error = sql(
+        &session,
+        &format!(
+            "MERGE INTO delta.`{}` t WITH ('mergeSchema' = 'true') \
+             USING (SELECT CAST(2 AS BIGINT) AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+            dir.display()
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{error}"
+    );
+    assert_eq!((table_rows(&dir), commits_from(&dir, 0).len()), before);
+}
+
+#[test]
 fn a_target_or_source_column_named_like_a_presence_marker_keeps_its_values() {
     // The join's presence markers must not take the place of a user column of the same name
     // (case-insensitively): an UPDATE of `v` leaves the target's own Boolean as it was, and the
@@ -1171,20 +1174,52 @@ fn a_merge_in_a_script_reads_the_script_s_locals() {
     );
 }
 
-/// A table made by CTAS keeps a struct field's NOT NULL flag from its query (`named_struct('x', 1)` gives
-/// `x INT NOT NULL`); a MERGE that leaves that column as it is still runs and keeps its values.
+/// CTAS creates a query's nested fields nullable, in the catalog as in the log (delta-spark 4.4.1),
+/// so the new table takes a MERGE right away.
 #[test]
-fn a_merge_keeps_a_ctas_struct_column_whose_field_is_not_null() {
+fn a_merge_runs_on_a_table_made_by_ctas_with_a_struct_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT 1L AS id, named_struct('x', 1) AS st",
+            tmp.path().join("t").display()
+        ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "MERGE INTO t USING (SELECT 2L AS id) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT (id, st) VALUES (s.id, named_struct('x', CAST(NULL AS INT)))",
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&session, "SELECT id, st.x FROM t ORDER BY id")
+            .unwrap()
+            .1,
+        serde_json::json!([[1, 1], [2, null]])
+    );
+}
+
+/// A struct field declared NOT NULL keeps the flag in the table; a MERGE that leaves that column as it
+/// is still runs and keeps its values.
+#[test]
+fn a_merge_keeps_a_struct_column_whose_field_is_declared_not_null() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let session = Session::new().unwrap();
     sql(
         &session,
         &format!(
-            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT * FROM VALUES \
-             (CAST(1 AS BIGINT), 'one', named_struct('x', 1)) AS v(id, s, st)",
+            "CREATE TABLE t (id BIGINT, s STRING, st STRUCT<x: INT NOT NULL>) USING delta LOCATION '{}'",
             dir.display()
         ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "INSERT INTO t VALUES (1, 'one', named_struct('x', 1))",
     )
     .unwrap();
     sql(
@@ -1214,5 +1249,150 @@ fn a_merge_keeps_a_ctas_struct_column_whose_field_is_not_null() {
             .unwrap()
             .1,
         serde_json::json!([[1], [2]])
+    );
+}
+
+/// A Delta table `t` with (1, 'a'), (2, 'b'), (3, 'c'), and the frame of rows (2, 'B'), (4, 'D').
+fn builder_tables(dir: &Path) -> (Session, krishiv_session::DataFrame) {
+    let session = Session::new().unwrap();
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT * FROM VALUES \
+             (1, 'a'), (2, 'b'), (3, 'c') AS v(id, s)",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let source =
+        block_on(session.sql("SELECT * FROM VALUES (2, 'B'), (4, 'D') AS v(id, s)")).unwrap();
+    (session, source)
+}
+
+fn table_t(session: &Session) -> Value {
+    sql(session, "SELECT id, s FROM t ORDER BY id").unwrap().1
+}
+
+#[test]
+fn merge_into_updates_and_inserts_all_columns_of_an_aliased_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    block_on(
+        source
+            .alias("src")
+            .merge_into("t", col("t.id").eq(col("src.id")))
+            .when_matched(None)
+            .update_all()
+            .when_not_matched(None)
+            .insert_all()
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[1, "a"], [2, "B"], [3, "c"], [4, "D"]])
+    );
+}
+
+/// `df.col(..)` names the source without an alias; clauses run in their order.
+#[test]
+fn merge_into_runs_assignments_and_conditions_over_the_frames_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(Some(source.col("s").eq(lit("B"))))
+            .update([("s", concat_ws("", [col("t.s"), source.col("s")]))])
+            .when_not_matched(Some(source.col("id").gt(lit(3))))
+            .insert([("id", source.col("id")), ("s", lit("new"))])
+            .when_not_matched_by_source(Some(col("t.id").eq(lit(1))))
+            .delete()
+            .when_not_matched_by_source(None)
+            .update([("s", lit("left"))])
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[2, "bB"], [3, "left"], [4, "new"]])
+    );
+}
+
+/// A projection of a frame keeps the columns it passes through: the frame's own `col(..)` still
+/// names them.
+#[test]
+fn merge_into_takes_the_columns_of_the_frame_below_a_projection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, base) = builder_tables(&tmp.path().join("t"));
+    let source = base.select([col("id"), col("s")]);
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(base.col("id")))
+            .when_matched(Some(base.col("s").eq(lit("B"))))
+            .delete()
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(table_t(&session), serde_json::json!([[1, "a"], [3, "c"]]));
+}
+
+/// The source is a read of the target itself: a reference by the table's name means both sides
+/// and is refused; under another name the source and the target are told apart.
+#[test]
+fn merge_into_the_table_the_frame_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, _) = builder_tables(&tmp.path().join("t"));
+    let source = session.table("t").filter(col("id").gt(lit(1)));
+    let error = block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(None)
+            .delete()
+            .merge(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("names both the source and the target"),
+        "{error}"
+    );
+    let source = source.alias("s");
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(Some(source.col("id").eq(lit(3))))
+            .delete()
+            .when_not_matched_by_source(None)
+            .update([("s", lit("one"))])
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(table_t(&session), serde_json::json!([[1, "one"], [2, "b"]]));
+}
+
+#[test]
+fn merge_into_refuses_what_it_cannot_run_and_leaves_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    let writer = || {
+        source
+            .alias("src")
+            .merge_into("t", col("t.id").eq(col("src.id")))
+    };
+    let class =
+        |w: krishiv_session::MergeIntoWriter| block_on(w.merge()).unwrap_err().error_class().name();
+    assert_eq!(class(writer()), "NO_MERGE_ACTION_SPECIFIED");
+    assert_eq!(
+        class(writer().with_schema_evolution().when_matched(None).delete()),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        class(writer().when_not_matched_by_source(None).update_all()),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[1, "a"], [2, "b"], [3, "c"]])
     );
 }

@@ -8,32 +8,41 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::PutPayload;
 use object_store::memory::InMemory;
 
-use super::super::SlateDbOptions;
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::{KeyRef, encode_key};
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{KeyRef, StateSlot, encode_key};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 
 mod long_run;
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
 fn key(k: &str) -> Bytes {
     encode_key(
         KeyGroup::new(1).unwrap_or_else(|| unreachable!()),
+        S,
         k.as_bytes(),
     )
 }
 
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -48,7 +57,8 @@ async fn open(
         &ns(),
         generation,
         0..16,
-        from.map_or(&[], std::slice::from_ref),
+        &slots(),
+        from.map(std::slice::from_ref).and_then(Restore::for_tests),
     )
     .await
     .unwrap_or_else(|e| panic!("{e}"))
@@ -116,6 +126,27 @@ async fn named_checkpoints(b: &SlateDbBackend, snapshot: &StateSnapshot) -> Vec<
     names
 }
 
+/// Releases up to `through` until only the checkpoints `left` are there: a release runs in the background, and a call
+/// that finds one running leaves its own work to the next call.
+async fn release_until(
+    b: &SlateDbBackend,
+    h: &mut Box<dyn StateHandle>,
+    last: &StateSnapshot,
+    through: u64,
+    left: &[&str],
+) {
+    let mut found = Vec::new();
+    for _ in 0..3_000 {
+        h.release(EpochId(through)).await;
+        found = named_checkpoints(b, last).await;
+        if found == left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("checkpoints {found:?}, expected {left:?}");
+}
+
 #[test]
 fn only_this_backends_directory_names_have_a_generation() {
     let id = Uuid::new_v4();
@@ -146,13 +177,46 @@ async fn release_deletes_the_handles_own_checkpoints_up_to_the_epoch() {
     for e in 1..=4 {
         commit(&mut h, e, "a").await;
     }
+    // The commit may overlap the release.
     h.release(EpochId(2)).await;
     let last = commit(&mut h, 5, "b").await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e3", "e4", "e5"]);
-    // Again, and past the newest epoch.
-    h.release(EpochId(2)).await;
-    h.release(EpochId(9)).await;
-    assert!(named_checkpoints(&b, &last).await.is_empty());
+    release_until(&b, &mut h, &last, 2, &["e3", "e4", "e5"]).await;
+    // Past the newest epoch: an idle handle reports its newest snapshot again.
+    release_until(&b, &mut h, &last, 9, &["e5"]).await;
+}
+
+/// The checkpoint after the released ones names the newest snapshot at or before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn release_keeps_the_snapshot_an_idle_epoch_reported_again() {
+    let b = backend();
+    let mut h = open(&b, 1, None).await;
+    commit(&mut h, 1, "a").await;
+    let second = commit(&mut h, 2, "b").await;
+    for e in 3..=5 {
+        let idle = h.commit_epoch(EpochId(e)).await;
+        assert_eq!(idle.unwrap_or_else(|e| panic!("{e}")), second);
+    }
+    let last = commit(&mut h, 6, "c").await;
+    release_until(&b, &mut h, &last, 4, &["e2", "e6"]).await;
+    release_until(&b, &mut h, &last, 5, &["e6"]).await;
+}
+
+/// Else the state of an idle query would stay in the instance of its first generation, which no sweep removes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_new_generation_owns_its_snapshot() {
+    let b = backend();
+    let mut h = open(&b, 1, None).await;
+    let first = commit(&mut h, 1, "a").await;
+    stop(h).await;
+    let mut h = open(&b, 2, Some(&first)).await;
+    let second = (h.commit_epoch(EpochId(2)).await).unwrap_or_else(|e| panic!("{e}"));
+    assert_ne!(second, first);
+    assert_eq!(second.epoch, EpochId(2));
+    let third = (h.commit_epoch(EpochId(3)).await).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(third, second);
+    let kept = SlateHandle::decode(&third.handle).unwrap_or_else(|| panic!("bad handle"));
+    let old = SlateHandle::decode(&first.handle).unwrap_or_else(|| panic!("bad handle"));
+    assert_ne!(kept.path, old.path);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -207,7 +271,7 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     drop(h2);
 
     let copy = SlateDbBackend::new(
-        Arc::clone(&b.store),
+        StateStore::for_tests(Arc::clone(&b.store)),
         Path::from("q2"),
         &SlateDbOptions::default(),
     );
@@ -258,10 +322,21 @@ async fn an_instance_of_the_same_or_a_newer_generation_is_never_touched() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_retained_snapshot_stops_the_sweep() {
     let b = backend();
-    let mut bad = commit(&mut open(&b, 1, None).await, 1, "a").await;
-    bad.format_version = SLATEDB_FORMAT_VERSION + 1;
-    assert!(b.sweep(2, &[bad]).await.is_err());
-    assert_eq!(generations(&b).await, [1]);
+    let good = commit(&mut open(&b, 1, None).await, 1, "a").await;
+    let mut flipped = good.clone();
+    flipped.format_version = SLATEDB_FORMAT_VERSION + 1;
+    let of_version = |version| {
+        let (ns, groups) = (good.namespace.clone(), good.groups.clone());
+        StateSnapshot::new(ns, groups, good.epoch, &good.backend, version, &good.handle)
+    };
+    for bad in [
+        flipped,
+        of_version(SLATEDB_FORMAT_VERSION + 1),
+        of_version(MIN_SLATEDB_FORMAT_VERSION - 1),
+    ] {
+        assert!(b.sweep(2, &[bad]).await.is_err());
+        assert_eq!(generations(&b).await, [1]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,7 +353,7 @@ async fn the_next_sweep_finishes_a_killed_one() {
         .unwrap_or_else(|e| panic!("{e}"));
     // A directory whose clone died before its first manifest.
     let torn = b.full(&Path::from(format!(
-        "state/3/agg/0-16/g1-{}/compacted/x.sst",
+        "state/3/0-16/g1-{}/compacted/x.sst",
         Uuid::new_v4()
     )));
     b.store

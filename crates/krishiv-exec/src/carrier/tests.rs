@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of conversion between Arrow carriers.
+
 use std::sync::Arc;
 
 use arrow_array::builder::{Int32Builder, LargeListBuilder, ListBuilder};

@@ -72,11 +72,11 @@ pub enum ModeAction {
 pub enum NonIncrementalOp {
     /// A filter on the current time (`ts > now() - INTERVAL ..`) outside a declared retention.
     TemporalFilter,
-    /// `LEFT`/`RIGHT`/`FULL OUTER JOIN`.
+    /// A correlated scalar subquery that raises on a second row (`JoinKind::Single`).
     OuterJoin,
-    /// `LEFT SEMI JOIN`, `IN`/`EXISTS` subqueries.
+    /// An `IN`/`EXISTS` subquery left in an expression.
     SemiJoin,
-    /// `LEFT ANTI JOIN`, `NOT IN`/`NOT EXISTS` subqueries.
+    /// A `NOT IN`/`NOT EXISTS` subquery left in an expression.
     AntiJoin,
     /// A join with no equality key.
     NonEquiJoin,
@@ -97,7 +97,8 @@ pub enum NonIncrementalOp {
     AsOfJoin,
     /// `NEAREST BY` join.
     NearestByJoin,
-    /// A recursive CTE.
+    /// A recursive CTE with a limit, or whose recursive term reads the previous round other than
+    /// row by row and through inner or cross joins.
     RecursiveCte,
     /// A Python table function.
     PythonUdtf,
@@ -380,6 +381,8 @@ pub enum RecomputeCause {
     OrderDependentAggregate,
     /// An aggregate with no retractable accumulator.
     NonLinearAggregate,
+    /// A window function: a changed row can move the value of every row of its partition.
+    WindowPartition,
 }
 
 impl RecomputeCause {
@@ -390,6 +393,7 @@ impl RecomputeCause {
             Self::FloatAggregate => "float_aggregate",
             Self::OrderDependentAggregate => "order_dependent_aggregate",
             Self::NonLinearAggregate => "non_linear_aggregate",
+            Self::WindowPartition => "window_partition",
         }
     }
 }

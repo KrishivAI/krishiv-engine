@@ -131,7 +131,7 @@ fn a_parquet_table_has_columns_partitions_location_and_a_signed_request() {
 
 #[test]
 fn the_signature_covers_the_body_and_the_date_the_request_carries() {
-    use super::sigv4::{Signing, hex, hmac_sha256};
+    use crate::sigv4::{Signing, hex, hmac_sha256};
     let server = serve(|_| not_found());
     load(&catalog_of(&server)).unwrap();
     let r = &server.seen()[0];
@@ -140,6 +140,8 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     let host = r.header("host").unwrap();
     let expected = Signing {
         method: "POST",
+        path: "/",
+        query: "",
         host,
         service: "glue",
         region: "eu-west-1",
@@ -157,6 +159,8 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     // A changed body changes the signature.
     let other = Signing {
         method: "POST",
+        path: "/",
+        query: "",
         host,
         service: "glue",
         region: "eu-west-1",
@@ -172,35 +176,6 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     .authorization();
     assert_ne!(other, expected);
     let _ = (hex(&hmac_sha256(b"k", b"d")), 0);
-}
-
-/// The marker decides, in any case and over the provider, the schema properties and the Parquet serde
-/// `table` declares; another property's value does not. A column type Krishiv cannot read does not
-/// matter: the columns come from the dataset.
-#[test]
-fn a_table_marked_as_lance_exposes_its_location() {
-    for params in [
-        r#""table_type": "lance""#,
-        r#""Table_Type": "LANCE", "spark.sql.sources.provider": "lance""#,
-        r#""table_type": "lance", "spark.sql.sources.provider": "parquet""#,
-        r#""table_type": "lance", "spark.sql.sources.schema.numParts": "1""#,
-    ] {
-        let body = table(
-            params,
-            "s3://b/t.lance",
-            "org.apache.hadoop.mapred.TextInputFormat",
-        )
-        .replace("array<string>", "no such type");
-        let server = serve(move |_| Reply::Json(200, body.clone()));
-        let t = load(&catalog_of(&server)).unwrap().unwrap();
-        assert_eq!(t.format, GlueFormat::Lance, "{params}");
-        assert_eq!(t.location, "s3://b/t.lance", "{params}");
-        assert!(t.meta.columns.iter().all(|c| c.name != "tags"), "{params}");
-    }
-    let body = table(r#""owner": "lance""#, "s3://b/t", "x");
-    let server = serve(move |_| Reply::Json(200, body.clone()));
-    let t = load(&catalog_of(&server)).unwrap().unwrap();
-    assert_ne!(t.format, GlueFormat::Lance);
 }
 
 #[test]
@@ -584,13 +559,17 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         temporary_only: false,
     };
     let meta = rt
-        .block_on(c.load_table(&ident(&["Sales"], "Orders"), None, form))
+        .block_on(c.load_table(
+            &ident(&["Sales"], "Orders"),
+            krishiv_plan::TableRead::Current,
+            form,
+        ))
         .unwrap();
     assert!(meta.is_some());
     assert!(c.single_part_namespace());
     for id in [ident(&[], "orders"), ident(&["a", "b"], "orders")] {
         assert!(
-            rt.block_on(c.load_table(&id, None, form))
+            rt.block_on(c.load_table(&id, krishiv_plan::TableRead::Current, form))
                 .unwrap()
                 .is_none()
         );
@@ -601,11 +580,26 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         temporary_only: true,
     };
     assert!(
-        rt.block_on(c.load_table(&ident(&["sales"], "orders"), None, temporary))
-            .unwrap()
-            .is_none()
+        rt.block_on(c.load_table(
+            &ident(&["sales"], "orders"),
+            krishiv_plan::TableRead::Current,
+            temporary
+        ))
+        .unwrap()
+        .is_none()
     );
     assert_eq!(server.seen().len(), 1, "only the first lookup reached Glue");
+    // A clause is refused once Glue has answered with the table.
+    let spec = krishiv_plan::TableVersionSpec::Version("1".to_owned());
+    let e = rt
+        .block_on(c.load_table(
+            &ident(&["sales"], "orders"),
+            krishiv_plan::TableRead::Spec(spec),
+            form,
+        ))
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.TIME_TRAVEL");
+    assert_eq!(server.seen().len(), 2);
 }
 
 #[test]

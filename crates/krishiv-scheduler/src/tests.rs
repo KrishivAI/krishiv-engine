@@ -404,6 +404,36 @@ fn only_streaming_scans_are_dealt() {
     assert!(e.message().contains("scan 2"), "{e}");
 }
 
+/// A task without an entry for a streaming scan would read it whole.
+#[test]
+fn a_deal_that_misses_a_scan_of_one_task_is_refused() {
+    use krishiv_common::error::KrishivError;
+    use krishiv_exec::physical::{ScanId, ScanSplits};
+
+    #[derive(Debug)]
+    struct Missing;
+    impl crate::StageSplits for Missing {
+        fn splits(
+            &self,
+            _: &PhysicalPlan,
+            _: u32,
+        ) -> Result<Option<Vec<BTreeMap<ScanId, ScanSplits>>>, KrishivError> {
+            let empty = ScanSplits::Files {
+                files: Arc::from(Vec::new()),
+                partitions: Vec::new(),
+            };
+            Ok(Some(vec![
+                BTreeMap::from([(ScanId(1), empty)]),
+                BTreeMap::new(),
+            ]))
+        }
+    }
+    let stages = fragment(&plan(exchange(1, scan(1), hash())), &schemas(&[1])).unwrap();
+    let e = crate::stage_tasks(&stages, 4, Some(&Missing)).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    assert!(e.to_string().contains("task 1 for scan 1"), "{e}");
+}
+
 /// The streaming side of a sort-merge or nested-loop join is its probe:
 /// only those scans may be dealt.
 #[test]
@@ -467,4 +497,67 @@ fn a_build_preserving_nested_loop_runs_as_one_task() {
     assert!(stage(JoinType::FullOuter));
     assert!(!stage(JoinType::Inner));
     assert!(!stage(JoinType::LeftOuter));
+}
+
+/// VS-1 note r7: a scan keeps Spark's dynamic partition pruning mark when the
+/// join that publishes the filter runs in the same fragment, so the scan waits
+/// for it; a filter that crosses stages loses the mark.
+#[test]
+fn the_pruning_mark_stays_only_beside_its_producer() {
+    use krishiv_exec::physical::{
+        HashJoinPlan, JoinDistribution, JoinFilterPlan, ScanRuntimeFilter,
+    };
+    use krishiv_io::{FilterId, KeyFilterOptions};
+
+    let marked = || {
+        let PhysNode::Scan(mut s) = scan(1) else {
+            unreachable!("scan() builds a scan");
+        };
+        s.runtime_filters.push(ScanRuntimeFilter {
+            id: FilterId(7),
+            column: krishiv_io::ColumnPath::new("id"),
+            key_type: DataType::Int64,
+            spark_dpp: true,
+        });
+        PhysNode::Scan(s)
+    };
+    let join = |probe: PhysNode, build: PhysNode| {
+        PhysNode::HashJoin(HashJoinPlan {
+            probe: Box::new(probe),
+            build: Box::new(build),
+            join_type: krishiv_exec::JoinType::Inner,
+            probe_keys: vec![0],
+            build_keys: vec![0],
+            null_safe: vec![false],
+            residual: None,
+            single_match: false,
+            distinct_build: false,
+            runtime_filters: vec![JoinFilterPlan {
+                id: FilterId(7),
+                key: 0,
+                options: KeyFilterOptions::default(),
+                column: None,
+            }],
+            distribution: JoinDistribution::Broadcast,
+            select: None,
+        })
+    };
+    let mark = |stages: &[Stage]| -> Vec<bool> {
+        stages
+            .iter()
+            .flat_map(|s| crate::streaming_scans(s.plan.root()))
+            .flat_map(|s| s.runtime_filters.iter().map(|f| f.spark_dpp))
+            .collect()
+    };
+
+    let same = join(marked(), exchange(2, range(), Partitioning::Broadcast));
+    let stages = fragment(&plan(exchange(1, same, hash())), &schemas(&[1, 2])).unwrap();
+    assert_eq!(mark(&stages), vec![true]);
+
+    let crossing = join(
+        exchange(3, marked(), hash()),
+        exchange(2, range(), Partitioning::Broadcast),
+    );
+    let stages = fragment(&plan(exchange(1, crossing, hash())), &schemas(&[1, 2, 3])).unwrap();
+    assert_eq!(mark(&stages), vec![false]);
 }

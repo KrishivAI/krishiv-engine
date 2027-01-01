@@ -38,8 +38,8 @@ sha2.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
 tokio-rustls = { workspace = true, optional = true }
-tower = { workspace = true, features = ["util"], optional = true }
-hyper-util = { workspace = true, features = ["tokio"], optional = true }
+tower = { workspace = true, features = ["util"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "service"] }
 tracing.workspace = true
 
 [features]
@@ -61,8 +61,6 @@ access-external = [
     "dep:prost",
     "dep:tonic",
     "dep:tonic-prost",
-    "dep:tower",
-    "dep:hyper-util",
     "tonic/channel",
     "tonic/codegen",
     "tonic/tls-aws-lc",
@@ -84,6 +82,7 @@ mcp-http = [
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
 krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "mcp-http"] }
@@ -100,8 +99,6 @@ tower = { workspace = true, features = ["util"] }
 # The HTTP/2 client of the TLS console test (tonic's channel over a `tokio-rustls` stream).
 hyper-util = { workspace = true, features = ["tokio"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }
-# Names the crypto provider in the TLS test of the `external` access-policy provider.
-tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 tonic-prost.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "time", "test-util"] }

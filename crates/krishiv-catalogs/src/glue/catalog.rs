@@ -7,12 +7,11 @@
 //! capability check raises `UNSUPPORTED_FEATURE.CATALOG_OPERATION` for any write or DDL before a side effect.
 //!
 //! What a table exposes: the format comes from `Parameters` (`table_type=ICEBERG` with its `metadata_location`;
-//! `table_type=lance`, read from the dataset at the location;
 //! `spark.sql.sources.provider` of `delta`, `parquet` or `csv`), else from the Hive input format or serde
-//! (Parquet, OpenCSV); anything else, and every view, is
-//! `UNSUPPORTED_FEATURE.TABLE_OPERATION`. The location (the Iceberg metadata file for an Iceberg table) is checked by
-//! [`check_location`]; a refusal is a catalog fault naming no location. Columns come from the storage descriptor's
-//! Hive type strings, partition keys last. Each call runs on the blocking pool.
+//! (Parquet, OpenCSV); anything else, and every view, is `UNSUPPORTED_FEATURE.TABLE_OPERATION`. The location (the
+//! Iceberg metadata file for an Iceberg table) is checked by [`check_location`]; a refusal is a catalog fault naming no
+//! location. Columns come from the storage descriptor's Hive type strings, partition keys last. Each call runs on the
+//! blocking pool.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,10 +20,11 @@ use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
     UnsupportedFeatureTableOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{GlueClient, GlueColumn, GlueTableRaw};
@@ -46,8 +46,6 @@ pub enum GlueFormat {
     Parquet,
     /// CSV files at the storage location.
     Csv,
-    /// A Lance dataset at the storage location, marked by the parameter `table_type=lance`.
-    Lance,
 }
 
 /// What a Glue table is, read and checked: the planner's [`TableMeta`] plus what a reader of its files needs.
@@ -198,18 +196,21 @@ impl Catalog for GlueCatalog {
         true
     }
 
-    /// A Glue table has no version Krishiv can name: `version` must be `None`.
+    /// A Glue table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (database, table) = match id.namespace.as_slice() {
-            [database] if version.is_none() && !form.temporary_only => {
+            [database] if read.pin().is_none() && !form.temporary_only => {
                 // Glue stores every name in lower case.
-                (database.to_lowercase(), id.name.to_lowercase())
+                (
+                    krishiv_types::fold_name(database),
+                    krishiv_types::fold_name(&id.name),
+                )
             }
             _ => return Box::pin(async { Ok(None) }),
         };
@@ -226,7 +227,14 @@ impl Catalog for GlueCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => {
                     tracing::warn!(
@@ -295,8 +303,7 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.to_ascii_lowercase())
     };
-    let marker = param("table_type");
-    if marker.as_deref() == Some("iceberg") {
+    if param("table_type").as_deref() == Some("iceberg") {
         // The current metadata file is the entry point; the connector reads the table from it.
         let Some(location) = raw.parameters.iter().find_map(|(k, v)| {
             k.eq_ignore_ascii_case("metadata_location")
@@ -307,10 +314,6 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             ));
         };
         return Ok((GlueFormat::Iceberg, location));
-    }
-    // Before the provider and the serde: those describe the placeholder a Lance table is registered with.
-    if marker.as_deref() == Some("lance") {
-        return Ok((GlueFormat::Lance, raw.location.clone().unwrap_or_default()));
     }
     // A Spark data-source table keeps its real schema in `spark.sql.sources.schema*`; the Glue column list is a
     // placeholder, so reading it would give the wrong columns. Refused until a golden pins the Spark encoding.
@@ -454,11 +457,7 @@ fn convert(
     let mut columns = Vec::with_capacity(raw.columns.len() + raw.partition_keys.len());
     let mut comments = BTreeMap::new();
     for c in raw.columns.iter().chain(&raw.partition_keys) {
-        columns.push(match column(c, catalog, relation) {
-            // A reader takes a Lance table's columns from the dataset, not from here.
-            Err(_) if format == GlueFormat::Lance => continue,
-            c => c?,
-        });
+        columns.push(column(c, catalog, relation)?);
         if let Some(comment) = c.comment.as_ref().filter(|c| !c.is_empty()) {
             comments.insert(c.name.clone(), comment.clone());
         }
@@ -485,7 +484,8 @@ fn convert(
                 name: table.to_owned(),
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,

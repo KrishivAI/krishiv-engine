@@ -22,10 +22,21 @@ pub mod error;
 mod fixture_tests;
 #[cfg(test)]
 pub(crate) use crate::http_test_server as test_server;
+#[cfg(feature = "session")]
+pub(crate) mod signer;
+#[cfg(all(test, feature = "session"))]
+mod signer_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 pub(crate) use crate::http::transport;
 pub mod types;
+
+#[cfg(feature = "session")]
+pub(crate) mod metric_views;
+#[cfg(all(test, feature = "session"))]
+mod metric_views_tests;
 // The vended-credential parsers serve only the declared tables' reads (`declared::vended`), so they build with them.
 #[cfg(feature = "session")]
 pub(crate) mod vended;
@@ -34,8 +45,12 @@ pub(crate) mod vended;
 #[doc(hidden)]
 pub mod fuzz_entry;
 
-pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots};
+#[cfg(feature = "session")]
+pub(crate) use client::Ddl;
+pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots, ViewWrite};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};
-pub use types::{CatalogConfig, LoadedTable, StorageCredential, TableIdent};
+pub use types::{
+    CatalogConfig, LoadedTable, LoadedView, RemoteSigningConfig, StorageCredential, TableIdent,
+};

@@ -144,7 +144,12 @@ impl Parser<'_> {
         let ctes = self.comma_sep(|p| {
             let start = p.start();
             let name = p.name_part(true)?;
-            let columns = if p.sym_at(0, Sym::LParen) {
+            // `AS` is optional, so a parenthesis is the body when it starts a query
+            // (`WITH c (SELECT 1)`) and is not only names (`WITH c (select) AS (..)`):
+            // ANTLR's prediction.
+            let columns = if p.sym_at(0, Sym::LParen)
+                && (p.ident_list_end_at(0).is_some() || !p.query_follows(1))
+            {
                 p.ident_list()?
             } else {
                 vec![]
@@ -1151,23 +1156,40 @@ impl Parser<'_> {
     }
 
     pub(super) fn table_alias(&mut self) -> PR<Option<TableAlias>> {
+        self.table_alias_with(false)
+    }
+
+    /// [`Self::table_alias`]; `whole_list` as in [`Self::alias_columns`].
+    fn table_alias_with(&mut self, whole_list: bool) -> PR<Option<TableAlias>> {
+        if self.cdc_source && self.kw_at(0, "KEYS") {
+            return Ok(None);
+        }
         let start = self.start();
         // `AS (columns)`: a column list without a table name, as in
         // `VALUES (1) AS (c)`.
-        if self.kw_at(0, "AS") && self.sym_at(1, Sym::LParen) && !self.query_follows(2) {
+        if self.kw_at(0, "AS")
+            && self.sym_at(1, Sym::LParen)
+            && (self.ident_list_end_at(1).is_some() || !self.query_follows(2))
+        {
             self.pos += 1;
-            let columns = self.ident_list()?;
+            let columns = self.alias_columns(whole_list)?;
             return Ok(Some(TableAlias {
                 name: None,
                 columns,
                 span: self.span_from(start),
             }));
         }
-        let Some(name) = self.opt_alias_name()? else {
+        // `IDENTIFIER('t')` is an alias since 4.1; before, `IDENTIFIER` is the alias and the rest
+        // its column list.
+        let legacy = self.opts.legacy_identifier_clause;
+        self.opts.legacy_identifier_clause |= !self.opts.stream_relations;
+        let name = self.opt_alias_name();
+        self.opts.legacy_identifier_clause = legacy;
+        let Some(name) = name? else {
             return Ok(None);
         };
         let columns = if self.sym_at(0, Sym::LParen) {
-            self.ident_list()?
+            self.alias_columns(whole_list)?
         } else {
             vec![]
         };
@@ -1178,8 +1200,42 @@ impl Parser<'_> {
         }))
     }
 
+    /// The column names of a table alias. With `whole_list`, a list that is not one is an error at
+    /// its `(`, not at the token inside it.
+    fn alias_columns(&mut self, whole_list: bool) -> PR<Vec<Ident>> {
+        if !whole_list {
+            return self.ident_list();
+        }
+        let checkpoint = self.checkpoint();
+        match self.ident_list() {
+            Err(Fail::Syntax) => {
+                self.restore(checkpoint);
+                self.fail()
+            }
+            columns => {
+                self.commit(checkpoint);
+                columns
+            }
+        }
+    }
+
+    /// Whether Spark reports a wrong column list after the alias of this relation at its `(`: the
+    /// 4.3 grammar does, except after `VALUES`, `UNNEST`, `IDENTIFIER(..)` and `STREAM(..)`.
+    fn alias_list_is_whole(&self, kind: &TableFactorKind, stream_parens: bool) -> bool {
+        self.opts.spark_4_3_grammar
+            && match kind {
+                TableFactorKind::Values(_)
+                | TableFactorKind::Unnest { .. }
+                | TableFactorKind::DynamicTable { .. } => false,
+                TableFactorKind::Subquery(q) => !matches!(q.body.kind, SetExprKind::Values(_)),
+                TableFactorKind::Stream(_) => !stream_parens,
+                _ => true,
+            }
+    }
+
     pub(super) fn table_factor(&mut self) -> PR<TableFactor> {
         let start = self.start();
+        let stream_parens = self.sym_at(1, Sym::LParen);
         let kind = if self.kw_at(0, "VALUES") && !self.item_end_at(1) {
             let values = self.values()?;
             return Ok(TableFactor {
@@ -1241,29 +1297,13 @@ impl Parser<'_> {
                 false
             };
             TableFactorKind::Unnest { args, ordinality }
+        } else if let Some(kind) = self.stream_relation()? {
+            kind
         } else {
             let name_start = self.tok(0).map_or(0, |t| t.span.start);
             let name = self.ddl_name()?;
             if self.sym_at(0, Sym::LParen) {
-                self.bump();
-                let args = self.function_args(true)?;
-                self.expect_sym(Sym::RParen)?;
-                let (name, dynamic_name) = match name {
-                    DdlName::Parts(name) => (name, None),
-                    DdlName::Dynamic(d) => {
-                        let word = Span::new(d.span.start, d.span.start + "IDENTIFIER".len());
-                        (self.identifier_word(word), Some(d))
-                    }
-                };
-                let builtin = dynamic_name.is_none()
-                    && self.opts.qualified_temp_functions
-                    && name.names_builtin();
-                TableFactorKind::TableFunction {
-                    name,
-                    dynamic_name,
-                    args,
-                    builtin,
-                }
+                self.table_function_call(name)?
             } else {
                 let at_suffix = self.at_suffix_clause(name_start)?;
                 let temporal = match (at_suffix, self.temporal_clause()?) {
@@ -1303,22 +1343,26 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.refuse_stream_clauses()?;
+        let whole_list = self.alias_list_is_whole(&kind, stream_parens);
         // A table function takes no sample: Spark reads `TABLESAMPLE` there
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.
         let alias = if self.kw_at(0, "TABLESAMPLE")
             && self.sym_at(1, Sym::LParen)
-            && matches!(kind, TableFactorKind::TableFunction { .. })
-        {
+            && matches!(
+                kind,
+                TableFactorKind::TableFunction { .. } | TableFactorKind::Stream(_)
+            ) {
             let alias_start = self.start();
             let name = self.any_ident()?;
-            let columns = self.ident_list()?;
+            let columns = self.alias_columns(whole_list)?;
             Some(TableAlias {
                 name: Some(name),
                 columns,
                 span: self.span_from(alias_start),
             })
         } else {
-            self.table_alias()?
+            self.table_alias_with(whole_list)?
         };
         Ok(TableFactor {
             kind,

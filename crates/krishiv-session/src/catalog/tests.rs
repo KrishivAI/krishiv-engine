@@ -13,6 +13,7 @@ use arrow_schema::Field;
 use arrow_schema::Schema;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::physical::PhysNode;
 use krishiv_types::DataType;
 
 use crate::session::Session;
@@ -848,7 +849,7 @@ fn task_specs_rejects_no_tasks() {
 /// A scan plan over `source`: what `task_specs` deals splits for.
 fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_exec::RowStageSettings;
-    use krishiv_exec::physical::{ExprEnv, ScanNode};
+    use krishiv_exec::physical::{ExprEnv, ScanId, ScanNode};
     use krishiv_exec::planner::ExplainNode;
     use krishiv_io::ColumnPath;
     use krishiv_plan::{AttrId, BoundColumn};
@@ -1076,7 +1077,7 @@ fn task_specs_of_a_copied_memory_table_resolve_in_the_clone() {
 
 /// Design P3-T083 §3.8: a stage that scans a disk-cached relation is refused as an unsupported
 /// feature (the file is on the driver), not failed as an internal error; a memory-cached one is
-/// dealt as a lease-less memory table is.
+/// dealt as a lease-less memory table is: to one task, never to several.
 #[test]
 fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1123,6 +1124,18 @@ fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
             );
         } else {
             assert_eq!(specs.unwrap().len(), 1);
+            // Nothing deals it: two tasks would each read every row.
+            let error = analysis
+                .env
+                .catalog
+                .task_specs(&physical, 2, 2)
+                .unwrap_err();
+            assert_eq!(
+                error.error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "{error}"
+            );
+            assert!(error.to_string().contains("without splits"), "{error}");
         }
         drop(fill);
         rt.block_on(cached.unpersist()).unwrap();
@@ -1507,12 +1520,12 @@ fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let entry = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(ReadsCatalogOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),
@@ -1558,12 +1571,12 @@ fn an_entry_displaced_by_a_source_hold_or_release_is_dropped_after_the_sources_l
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let releasing = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(ReleasesSourceOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and SlateDb): a proptest against a
+//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and, with `slatedb`, SlateDb): a proptest against a
 //! plain model, through `EpochOnly` barriers, commits and restores, with limits small enough that
 //! keys move between the inline and rows forms; and the S8 §3 acceptance cases.
 
-#![cfg(feature = "slatedb")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -17,25 +17,27 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_state::key::{KEY_HEAD_BYTES, MAX_KEY_BYTES, slot_end, slot_start};
 use krishiv_state::wide::encode::{
     header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64, take_escaped,
 };
 use krishiv_state::wide::{
-    ExpiryIndex, Form, Header, HotKey, Overlay, OverlaySpill, Row, RowValue, WideKey,
-    WideKeyLimits, WideKeyState,
+    BarrierReport, Expired, ExpiryIndex, Form, Header, HotKey, Overlay, OverlaySpill, Row,
+    RowValue, WideKey, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::ObjectStore;
-use object_store::memory::InMemory;
-use object_store::path::Path;
 use proptest::prelude::*;
 
+#[path = "wide/owned.rs"]
+mod owned;
 #[path = "wide/spill.rs"]
 mod spill;
+
+use owned::{Index, Over, Wide};
 
 /// The binaries' allocator, counting live bytes for the bounded-memory tests.
 #[global_allocator]
@@ -44,11 +46,19 @@ static GLOBAL: krishiv_alloc::heap::Counting<mimalloc::MiMalloc> =
 
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
+/// The slot of every state under test: each has an operator of its own.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
+
+/// The operator of the state `name`: its bytes as a number.
 fn ns(name: &str) -> StateNamespace {
+    let id = |n: u32, b: u8| n.wrapping_mul(31).wrapping_add(b.into());
     StateNamespace {
         query: QueryId(1),
-        operator: StateOperatorId(9),
-        name: Arc::from(name),
+        operator: StateOperatorId(name.bytes().fold(0, id)),
     }
 }
 
@@ -57,18 +67,58 @@ fn g0() -> KeyGroup {
 }
 
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    vec![
-        ("memory", Arc::new(MemoryBackend::new())),
-        (
-            "slatedb",
-            Arc::new(SlateDbBackend::new(
-                store,
-                Path::from("w"),
-                &SlateDbOptions::default(),
-            )),
-        ),
-    ]
+    let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
+        vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.extend(durable::backends());
+    all
+}
+
+/// The durable backends this build has: none.
+#[cfg(not(feature = "slatedb"))]
+mod durable {
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        Vec::new()
+    }
+
+    pub(super) fn local(_: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        panic!("KRISHIV_WIDE_KEY_MB needs the `slatedb` feature")
+    }
+}
+
+/// The durable backends this build has.
+#[cfg(feature = "slatedb")]
+mod durable {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        let slate = |range_deletes_per_commit| {
+            let options = SlateDbOptions {
+                range_deletes_per_commit,
+                ..SlateDbOptions::default()
+            };
+            let store = StateStore::for_tests(Arc::new(InMemory::new()));
+            Arc::new(SlateDbBackend::new(store, Path::from("w"), &options))
+        };
+        vec![
+            ("slatedb", slate(SlateDbOptions::RANGE_DELETES_PER_COMMIT)),
+            ("slatedb, one range delete per commit", slate(1)),
+        ]
+    }
+
+    /// The backend of the full-size runs: local files, with a 32 MiB block cache.
+    pub(super) fn local(dir: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        let options = SlateDbOptions {
+            block_cache_bytes: 32 << 20,
+            ..SlateDbOptions::default()
+        };
+        Ok(Arc::new(SlateDbBackend::local(dir, &options)?))
+    }
 }
 
 async fn open(
@@ -76,9 +126,15 @@ async fn open(
     name: &str,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    be.open(&ns(name), 1, 0..1, from.map_or(&[], std::slice::from_ref))
-        .await
-        .unwrap_or_else(|e| panic!("open: {e}"))
+    be.open(
+        &ns(name),
+        1,
+        0..1,
+        &slots(),
+        from.map(std::slice::from_ref).and_then(Restore::for_tests),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open: {e}"))
 }
 
 fn small() -> WideKeyLimits {
@@ -92,7 +148,7 @@ fn small() -> WideKeyLimits {
 
 const KEYS: [&[u8]; 4] = [b"list-a", b"list-b", b"map-a", b"map-b"];
 
-async fn load(s: &mut WideKeyState) {
+async fn load(s: &mut Wide) {
     let keys: Vec<(KeyGroup, &[u8])> = KEYS.iter().map(|k| (g0(), *k)).collect();
     s.load_headers(&keys)
         .await
@@ -100,7 +156,7 @@ async fn load(s: &mut WideKeyState) {
 }
 
 /// Every row of a key, read in chunks of `budget` bytes.
-async fn all_rows(s: &WideKeyState, key: &[u8], budget: usize) -> Vec<Row> {
+async fn all_rows(s: &Wide, key: &[u8], budget: usize) -> Vec<Row> {
     let mut out = Vec::new();
     let mut cursor = None;
     loop {
@@ -204,7 +260,7 @@ fn sorted(mut v: Vec<(Vec<u8>, u64, Bytes, bool)>) -> Vec<(Vec<u8>, u64, Bytes, 
     v
 }
 
-async fn check(s: &mut WideKeyState, model: &Model, at: &str) -> Result<(), String> {
+async fn check(s: &mut Wide, model: &Model, at: &str) -> Result<(), String> {
     load(s).await;
     for (i, key) in KEYS.iter().enumerate() {
         for budget in [1, 37, 1 << 20] {
@@ -246,7 +302,7 @@ async fn run_model(
     spill: Option<&OverlaySpill>,
 ) -> Result<(), String> {
     // Opening empty forgets what an earlier run under this name left.
-    let mut s = WideKeyState::with_spill(open(be, "m", None).await, small(), spill.cloned());
+    let mut s = Wide::with_spill(open(be, "m", None).await, small(), spill.cloned());
     let mut model = new_model();
     let mut epoch = 0;
     for (n, st) in steps.iter().enumerate() {
@@ -346,7 +402,7 @@ async fn run_model(
                 if matches!(st, Step::Restore) {
                     drop(s);
                     let handle = open(be, "m", Some(&snap)).await;
-                    s = WideKeyState::with_spill(handle, small(), spill.cloned());
+                    s = Wide::with_spill(handle, small(), spill.cloned());
                 }
             }
         }
@@ -380,7 +436,7 @@ proptest! {
     }
 }
 
-fn form(s: &WideKeyState, key: &[u8]) -> &'static str {
+fn form(s: &Wide, key: &[u8]) -> &'static str {
     match s.header(g0(), key).map(|h| &h.form) {
         Ok(Form::Inline(_)) => "inline",
         Ok(Form::Rows) => "rows",
@@ -393,7 +449,7 @@ fn form(s: &WideKeyState, key: &[u8]) -> &'static str {
 #[tokio::test(flavor = "multi_thread")]
 async fn inline_and_rows_forms_have_hysteresis() {
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(open(&*be, "h", None).await, small());
+        let mut s = Wide::new(open(&*be, "h", None).await, small());
         let k: &[u8] = b"list-a";
         s.load_headers(&[(g0(), k)])
             .await
@@ -437,7 +493,7 @@ async fn inline_and_rows_forms_have_hysteresis() {
 #[tokio::test(flavor = "multi_thread")]
 async fn eviction_across_epoch_only_barriers_and_restore() {
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(open(&*be, "e", None).await, small());
+        let mut s = Wide::new(open(&*be, "e", None).await, small());
         let k: &[u8] = b"side";
         for round in 0..2i64 {
             s.load_headers(&[(g0(), k)])
@@ -456,7 +512,7 @@ async fn eviction_across_epoch_only_barriers_and_restore() {
             .commit_epoch(EpochId(1))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        let mut s = WideKeyState::new(open(&*be, "e", Some(&snap)).await, small());
+        let mut s = Wide::new(open(&*be, "e", Some(&snap)).await, small());
         s.load_headers(&[(g0(), k)])
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -475,7 +531,7 @@ async fn eviction_across_epoch_only_barriers_and_restore() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cut_sorts_differing_in_the_last_byte() {
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(
+        let mut s = Wide::new(
             open(&*be, "c", None).await,
             WideKeyLimits {
                 inline_bytes: 1,
@@ -520,7 +576,7 @@ async fn cut_sorts_differing_in_the_last_byte() {
 #[tokio::test(flavor = "multi_thread")]
 async fn barrier_reports_wide_and_hot_keys() {
     let be = MemoryBackend::new();
-    let mut s = WideKeyState::new(open(&be, "r", None).await, small());
+    let mut s = Wide::new(open(&be, "r", None).await, small());
     let hot: &[u8] = b"hot";
     let cold: &[u8] = b"cold";
     s.load_headers(&[(g0(), hot), (g0(), cold)])
@@ -534,7 +590,7 @@ async fn barrier_reports_wide_and_hot_keys() {
         .unwrap_or_else(|e| panic!("{e}"));
     let bytes = all_rows(&s, hot, 1 << 20).await.iter().map(Row::size).sum();
     let r = s.barrier().await.unwrap_or_else(|e| panic!("{e}"));
-    let prefix = |key| Bytes::from(key_prefix(g0(), key));
+    let prefix = |key| Bytes::from(key_prefix(g0(), S, key));
     let wide = WideKey {
         prefix: prefix(hot),
         rows: 12,
@@ -547,22 +603,50 @@ async fn barrier_reports_wide_and_hot_keys() {
         error: 0,
     };
     assert_eq!(r.hot, [count(hot, 12), count(cold, 1)]);
+    assert_eq!(r.rows, 13);
     let r = s.barrier().await.unwrap_or_else(|e| panic!("{e}"));
     assert!(
         r.hot.is_empty() && r.wide.is_empty(),
         "counters reset per barrier"
     );
+    assert_eq!(r.rows, 0);
+}
+
+/// The range that deletes the longest key ends one byte past what a key may have, and the next take starts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn expiry_index_takes_the_longest_key() -> Result<()> {
+    let rest = vec![0xff; MAX_KEY_BYTES - KEY_HEAD_BYTES - 8];
+    for (name, be) in backends() {
+        let mut x = Index::new(open(&*be, "longest", None).await, 0..1);
+        x.put(g0(), 1, &rest);
+        x.put(g0(), 2, b"b");
+        x.put(g0(), 3, b"kept");
+        x.commit_epoch(EpochId(1)).await?;
+        for want in [&rest[..], b"b"] {
+            let got = x.take_expired(2, 1).await?;
+            assert_eq!(got.len(), 1, "{name}");
+            assert_eq!(&got[0].rest[..], want, "{name}");
+        }
+        assert!(x.take_expired(2, 1).await?.is_empty(), "{name}");
+        let at = x.commit_epoch(EpochId(2)).await?;
+        drop(x);
+        let mut x = Index::new(open(&*be, "longest", Some(&at)).await, 0..1);
+        let left = x.take_expired(i64::MAX, 9).await?;
+        assert_eq!(left.len(), 1, "{name}");
+        assert_eq!(&left[0].rest[..], b"kept", "{name}");
+    }
+    Ok(())
 }
 
 /// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed
 /// or put back in between, and across a commit and restore.
 #[tokio::test(flavor = "multi_thread")]
 async fn expiry_index_takes_due_keys() -> Result<()> {
-    let due = |v: Vec<krishiv_state::wide::Expired>| -> Vec<(i64, Vec<u8>)> {
+    let due = |v: Vec<Expired>| -> Vec<(i64, Vec<u8>)> {
         v.into_iter().map(|e| (e.expiry, e.rest.to_vec())).collect()
     };
     for (name, be) in backends() {
-        let mut x = ExpiryIndex::new(open(&*be, "x", None).await, 0..1);
+        let mut x = Index::new(open(&*be, "x", None).await, 0..1);
         for (at, key) in [(-5, b"a"), (10, b"b"), (20, b"c"), (40, b"d"), (50, b"e")] {
             x.put(g0(), at, key);
         }
@@ -583,7 +667,7 @@ async fn expiry_index_takes_due_keys() -> Result<()> {
         assert_eq!(due(x.take_expired(4, 9).await?), []);
         let second = x.commit_epoch(EpochId(2)).await?;
 
-        let mut x = ExpiryIndex::new(open(&*be, "x", Some(&second)).await, 0..1);
+        let mut x = Index::new(open(&*be, "x", Some(&second)).await, 0..1);
         assert_eq!(
             due(x.take_expired(i64::MAX, 3).await?),
             [(5, b"f".to_vec()), (30, b"b".to_vec()), (40, b"d".to_vec())],
@@ -596,7 +680,7 @@ async fn expiry_index_takes_due_keys() -> Result<()> {
         drop(x);
 
         // Uncommitted takes are undone by a restore from the epoch before.
-        let mut x = ExpiryIndex::new(open(&*be, "x", Some(&first)).await, 0..1);
+        let mut x = Index::new(open(&*be, "x", Some(&first)).await, 0..1);
         assert_eq!(due(x.take_expired(i64::MAX, 9).await?).len(), 5, "{name}");
     }
     Ok(())
@@ -616,7 +700,7 @@ async fn a_replaced_row_is_not_matched() -> Result<()> {
                 back_inline_bytes: 0,
                 ..small()
             };
-            let mut s = WideKeyState::new(open(&*be, &ns, None).await, limits);
+            let mut s = Wide::new(open(&*be, &ns, None).await, limits);
             s.load_headers(&[(g0(), key)]).await?;
             // A second row whose sort shares the first 256 bytes, so the cut keys differ by `seq`.
             let mut other = vec![b'x'; len];
@@ -734,19 +818,19 @@ fn hex(b: &[u8]) -> String {
 
 /// Design D1, §3 item 6: the key layout is on disk too; these bytes are pinned.
 #[test]
-fn key_layout_v1_bytes() {
+fn key_layout_bytes() {
     let g = KeyGroup::new(3).unwrap_or_else(|| unreachable!("valid key group"));
-    let prefix = key_prefix(g, b"a\0b");
-    assert_eq!(hex(&prefix), "00036100ff620001");
-    assert_eq!(hex(&header_key(g, b"a\0b")), "00036100ff62000100");
+    let prefix = key_prefix(g, S, b"a\0b");
+    assert_eq!(hex(&prefix), "000300076100ff620001");
+    assert_eq!(hex(&header_key(g, S, b"a\0b")), "000300076100ff62000100");
     let row = row_key(&prefix, &sort_i64(1), 5);
     assert_eq!(
         hex(&row),
-        "00036100ff6200010180000000000000010000000000000005"
+        "000300076100ff6200010180000000000000010000000000000005"
     );
     assert_eq!(
         hex(&marker_key(&row)),
-        "00036100ff620001018000000000000001000000000000000501"
+        "000300076100ff620001018000000000000001000000000000000501"
     );
     let long = row_key(&prefix, &[7; 300], 9);
     assert_eq!(
@@ -774,19 +858,11 @@ async fn one_wide_key_in_bounded_memory() {
     let epochs = mb.unwrap_or(20);
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
-        Arc::new(
-            SlateDbBackend::local(
-                dir.path(),
-                &SlateDbOptions {
-                    block_cache_bytes: 32 << 20,
-                },
-            )
-            .unwrap_or_else(|e| panic!("{e}")),
-        )
+        durable::local(dir.path()).unwrap_or_else(|e| panic!("{e}"))
     } else {
         Arc::new(MemoryBackend::new())
     };
-    let mut s = WideKeyState::new(open(&*be, "big", None).await, WideKeyLimits::default());
+    let mut s = Wide::new(open(&*be, "big", None).await, WideKeyLimits::default());
     let k: &[u8] = b"hot";
     let value = Bytes::from(vec![5u8; 200]);
     let mut peak = 0;
@@ -1003,7 +1079,7 @@ async fn eviction_is_one_range_delete() -> Result<()> {
     const ROWS: i64 = 20_000;
     for (be_name, be) in backends() {
         let (handle, calls) = counting(&*be, "evict").await;
-        let mut s = WideKeyState::new(handle, WideKeyLimits::default());
+        let mut s = Wide::new(handle, WideKeyLimits::default());
         let k: &[u8] = b"k";
         s.load_headers(&[(g0(), k)]).await?;
         for t in 0..ROWS {
@@ -1039,9 +1115,9 @@ async fn eviction_is_one_range_delete() -> Result<()> {
 async fn idle_keys_expire() -> Result<()> {
     for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000]) {
         let (handle, rows_calls) = counting(&*be, "idle").await;
-        let mut s = WideKeyState::new(handle, WideKeyLimits::default());
+        let mut s = Wide::new(handle, WideKeyLimits::default());
         let (handle, index_calls) = counting(&*be, "idle-index").await;
-        let mut index = ExpiryIndex::new(handle, 0..1);
+        let mut index = Index::new(handle, 0..1);
         let name = |i: usize| format!("key-{i:06}").into_bytes();
         let names: Vec<Vec<u8>> = (0..keys).map(name).collect();
         for batch in names.chunks(10_000) {
@@ -1057,7 +1133,7 @@ async fn idle_keys_expire() -> Result<()> {
                 };
                 s.append(g0(), k, &sort_i64(expiry), value)?;
             }
-            index.put(g0(), 100, &key_prefix(g0(), k)[2..]);
+            index.put(g0(), 100, &key_prefix(g0(), S, k)[KEY_HEAD_BYTES..]);
         }
         s.commit_epoch(EpochId(1)).await?;
         index.commit_epoch(EpochId(1)).await?;
@@ -1135,11 +1211,11 @@ async fn idle_keys_expire() -> Result<()> {
 
 /// Design §3 item 9, `transformWithState` TTL: entries of one key expire at different times, not
 /// in sort order, and a map entry renewed before its first expiry survives it and goes at the
-/// second. The index has one entry per row: the row key without its group.
+/// second. The index has one entry per row: the row key without its group and slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn ttl_entries_expire_one_by_one() -> Result<()> {
     fn rest(key: &[u8], sort: &[u8], seq: u64) -> Bytes {
-        row_key(&key_prefix(g0(), key), sort, seq).slice(2..)
+        row_key(&key_prefix(g0(), S, key), sort, seq).slice(KEY_HEAD_BYTES..)
     }
     fn ttl(n: u8, expiry: i64) -> RowValue {
         RowValue {
@@ -1150,8 +1226,8 @@ async fn ttl_entries_expire_one_by_one() -> Result<()> {
     let (list, map): (&[u8], &[u8]) = (b"list", b"map");
     for limits in [small(), WideKeyLimits::default()] {
         for (be_name, be) in backends() {
-            let mut s = WideKeyState::new(open(&*be, "ttl", None).await, limits);
-            let mut index = ExpiryIndex::new(open(&*be, "ttl-index", None).await, 0..1);
+            let mut s = Wide::new(open(&*be, "ttl", None).await, limits);
+            let mut index = Index::new(open(&*be, "ttl-index", None).await, 0..1);
             s.load_headers(&[(g0(), list), (g0(), map)]).await?;
             for (i, expiry) in [(0_u8, 300), (1, 100), (2, 200), (3, 100)] {
                 let sort = sort_i64(i64::from(i));
@@ -1228,19 +1304,19 @@ fn rows_only() -> WideKeyLimits {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overwritten_key_is_held_once() -> Result<()> {
     for (name, be) in backends() {
-        let mut o = Overlay::new(open(&*be, "o", None).await);
-        let key = Bytes::from(vec![0, 0, 7]);
+        let mut o = Over::new(open(&*be, "o", None).await);
+        let key = Bytes::from([&slot_start(g0(), S)[..], &[7]].concat());
         for n in 0..100 {
             o.put(key.clone(), Bytes::from(vec![1; 10 + n]));
         }
-        assert_eq!(o.held_bytes(), 3 + 109, "{name}: puts");
+        assert_eq!(o.held_bytes(), 5 + 109, "{name}: puts");
         o.delete(key.clone());
         o.delete(key.clone());
-        assert_eq!(o.held_bytes(), 3, "{name}: deletes");
+        assert_eq!(o.held_bytes(), 5, "{name}: deletes");
         o.put(key.clone(), Bytes::from_static(b"v"));
-        assert_eq!(o.held_bytes(), 4, "{name}: put again");
-        o.delete_range(&[0, 0], &[0, 1]);
-        assert_eq!(o.held_bytes(), 4, "{name}: the range's two bounds");
+        assert_eq!(o.held_bytes(), 6, "{name}: put again");
+        o.delete_range(&slot_start(g0(), S), &slot_end(g0(), S));
+        assert_eq!(o.held_bytes(), 8, "{name}: the range's two bounds");
         o.commit_epoch(EpochId(1)).await?;
         assert_eq!(o.held_bytes(), 0, "{name}: committed");
     }
@@ -1256,7 +1332,7 @@ async fn loaded_headers_count_as_memory() -> Result<()> {
     let keys: Vec<(KeyGroup, &[u8])> = names.iter().map(|k| (g0(), k.as_bytes())).collect();
     let value = || RowValue::new(Bytes::from(vec![1; PAYLOAD]));
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(open(&*be, "mem", None).await, small());
+        let mut s = Wide::new(open(&*be, "mem", None).await, small());
         assert_eq!(s.memory_bytes(), 0, "{name}: empty");
         s.load_headers(&keys).await?;
         let empty = s.memory_bytes();
@@ -1294,7 +1370,7 @@ async fn a_stale_row_deletes_its_marker() -> Result<()> {
         for committed in [false, true] {
             let what = format!("{name}, committed {committed}");
             let ns = format!("stale{committed}");
-            let mut s = WideKeyState::new(open(&*be, &ns, None).await, rows_only());
+            let mut s = Wide::new(open(&*be, &ns, None).await, rows_only());
             s.load_headers(&[(g0(), key)]).await?;
             for t in 1..=3 {
                 let value = RowValue {
@@ -1310,13 +1386,17 @@ async fn a_stale_row_deletes_its_marker() -> Result<()> {
                 s.load_headers(&[(g0(), key)]).await?;
             }
             s.delete(g0(), key, &read[0])?;
-            let marker = marker_key(&row_key(&key_prefix(g0(), key), &read[0].sort, read[0].seq));
+            let marker = marker_key(&row_key(
+                &key_prefix(g0(), S, key),
+                &read[0].sort,
+                read[0].seq,
+            ));
             // The key's expiry is the first row left, not an empty first chunk's none.
             s.evict_below(g0(), key, &sort_i64(0)).await?;
             assert_eq!(s.header(g0(), key)?.expiry, Some(20), "{what}");
             let (snap, _) = s.commit_epoch(EpochId(2)).await?;
             drop(s);
-            let o = Overlay::new(open(&*be, &ns, Some(&snap)).await);
+            let o = Over::new(open(&*be, &ns, Some(&snap)).await);
             assert_eq!(o.get(&marker).await?, None, "{what}: marker left");
         }
     }
@@ -1328,7 +1408,7 @@ async fn a_stale_row_deletes_its_marker() -> Result<()> {
 async fn the_first_row_is_after_a_lone_marker() -> Result<()> {
     let key: &[u8] = b"k";
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(open(&*be, "lone", None).await, rows_only());
+        let mut s = Wide::new(open(&*be, "lone", None).await, rows_only());
         s.load_headers(&[(g0(), key)]).await?;
         for t in 1..=2 {
             s.append(g0(), key, &sort_i64(t), payload(5))?;
@@ -1357,7 +1437,7 @@ async fn a_lone_marker_is_not_taken_over() -> Result<()> {
                 back_inline_bytes: 0,
                 ..small()
             };
-            let mut s = WideKeyState::new(open(&*be, &ns, None).await, limits);
+            let mut s = Wide::new(open(&*be, &ns, None).await, limits);
             s.load_headers(&[(g0(), key)]).await?;
             // A second row keeps the key when the first is deleted.
             for t in 1..=2 {
@@ -1380,8 +1460,8 @@ async fn a_lone_marker_is_not_taken_over() -> Result<()> {
             s.set_matched(g0(), key, &row)?;
             let (snap, _) = s.commit_epoch(EpochId(2)).await?;
             drop(s);
-            let o = Overlay::new(open(&*be, &ns, Some(&snap)).await);
-            let marker = marker_key(&row_key(&key_prefix(g0(), key), &row.sort, row.seq));
+            let o = Over::new(open(&*be, &ns, Some(&snap)).await);
+            let marker = marker_key(&row_key(&key_prefix(g0(), S, key), &row.sort, row.seq));
             assert_eq!(o.get(&marker).await?, None, "{what}: marker left");
         }
     }
@@ -1394,7 +1474,7 @@ async fn a_failed_read_leaves_the_state_as_it_was() -> Result<()> {
     let key: &[u8] = b"k";
     for (name, be) in backends() {
         let (handle, calls) = counting(&*be, "fail").await;
-        let mut s = WideKeyState::new(handle, small());
+        let mut s = Wide::new(handle, small());
         s.load_headers(&[(g0(), key)]).await?;
         for t in 0..20 {
             s.append(g0(), key, &sort_i64(t), payload(20))?;
@@ -1431,11 +1511,11 @@ async fn a_failed_read_leaves_the_state_as_it_was() -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_expiry_index_reports_its_memory() -> Result<()> {
     for (name, be) in backends() {
-        let mut x = ExpiryIndex::new(open(&*be, "xm", None).await, 0..1);
+        let mut x = Index::new(open(&*be, "xm", None).await, 0..1);
         assert_eq!(x.memory_bytes(), 0, "{name}: empty");
         x.put(g0(), 1, b"abc");
         let written = x.memory_bytes();
-        assert!(written >= 2 * 13, "{name}: held and buffered: {written}");
+        assert!(written >= 2 * 15, "{name}: held and buffered: {written}");
         x.flush().await?;
         assert!(x.memory_bytes() < written, "{name}: flushed");
         x.commit_epoch(EpochId(1)).await?;
@@ -1451,10 +1531,10 @@ async fn a_failed_take_removes_nothing() -> Result<()> {
     for (name, be) in backends() {
         let calls = Arc::new(Calls::default());
         let handle = Counting {
-            inner: be.open(&ns("xf"), 1, 0..2, &[]).await?,
+            inner: be.open(&ns("xf"), 1, 0..2, &slots(), None).await?,
             calls: Arc::clone(&calls),
         };
-        let mut x = ExpiryIndex::new(Box::new(handle), 0..2);
+        let mut x = Index::new(Box::new(handle), 0..2);
         x.put(g0(), 1, b"a");
         x.put(g1, 2, b"b");
         x.commit_epoch(EpochId(1)).await?;
@@ -1482,7 +1562,7 @@ async fn a_cut_sort_is_found_past_the_first_chunk() -> Result<()> {
         s
     };
     for (name, be) in backends() {
-        let mut s = WideKeyState::new(open(&*be, "cut", None).await, rows_only());
+        let mut s = Wide::new(open(&*be, "cut", None).await, rows_only());
         s.load_headers(&[(g0(), key)]).await?;
         for n in 0..400u16 {
             let value = RowValue::new(Bytes::from(n.to_be_bytes().to_vec()));
@@ -1514,7 +1594,7 @@ async fn an_eviction_passes_over_rows_without_an_expiry() -> Result<()> {
     let key: &[u8] = b"k";
     for (name, be) in backends() {
         for (form, limits) in [("rows", rows_only()), ("inline", WideKeyLimits::default())] {
-            let mut s = WideKeyState::new(open(&*be, form, None).await, limits);
+            let mut s = Wide::new(open(&*be, form, None).await, limits);
             s.load_headers(&[(g0(), key)]).await?;
             for (t, expiry) in [(0, Some(50)), (1, None), (2, Some(100)), (3, None)] {
                 let value = RowValue {

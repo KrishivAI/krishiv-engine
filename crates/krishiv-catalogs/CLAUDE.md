@@ -17,16 +17,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - HMS egress: `HmsConfig::egress` makes `HmsClient` dial only the resolved addresses the rule allows for the declared host
 - `src/hive/` the Hive metastore: `types.rs` the structs of `hive_metastore.thrift` by field id, `limits.rs` the budget of one call
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
+- `src/iceberg_rest/metric_views.rs`, `src/declared/metric_views.rs` metric views kept by the platform (`option.metricViewsUrl`)
 - `src/http/` and `src/auth/` the layer the REST catalogs share
+- `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
+- `src/declared/rest_views.rs`, `src/declared/sql_views.rs` creating and changing the views of a declared REST or SQL catalog
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
-- `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
+- `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns, `mvs.rs` (feature `mv-store`) the materialized view store
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
+- `src/sigv4.rs` AWS SigV4 signing for Glue and Iceberg REST
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
+- `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
-- `src/lance_namespace/` (feature `lance-namespace`) the Lance Namespace client: REST and directory form, no Lance code
-- `src/declared/lance.rs` `LanceFactory`, the registry's `lance` factory (feature `lance-namespace-session`)
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`

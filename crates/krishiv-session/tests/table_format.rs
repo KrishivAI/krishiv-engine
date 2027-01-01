@@ -31,7 +31,7 @@ use krishiv_session::{
     AccessPolicy, AllowAll, PathPrefixPolicy, Principal, PrincipalKind, Session,
     table_format::{TableFormat, TableFormatInputs, TableFormatReads, fields_columns},
 };
-use krishiv_types::batch::Batch;
+use krishiv_types::{DataType, batch::Batch};
 
 use crate::connector_sdk::{Journal, SinkTable, schema};
 
@@ -39,7 +39,7 @@ use crate::connector_sdk::{Journal, SinkTable, schema};
 struct Mem(&'static str, Arc<Journal>);
 
 #[derive(Debug)]
-struct MemReads(TableFormatInputs, Arc<Journal>);
+struct MemReads(TableFormatInputs, Arc<Journal>, &'static str);
 
 #[derive(Debug)]
 struct MemTable(MemoryTable, ConnectorTable);
@@ -50,7 +50,7 @@ impl TableFormat for Mem {
     }
 
     fn reads(&self, inputs: TableFormatInputs) -> Arc<dyn TableFormatReads> {
-        Arc::new(MemReads(inputs, Arc::clone(&self.1)))
+        Arc::new(MemReads(inputs, Arc::clone(&self.1), self.0))
     }
 }
 
@@ -62,11 +62,17 @@ impl TableFormatReads for MemReads {
             panic!("a read of paths: {source:?}");
         };
         self.0.located(paths, options, "Mem")?;
+        if self.2 == CAPPED {
+            return Ok(capped());
+        }
         fields_columns(&schema())
     }
 
-    async fn target_columns(&self, _: &ReadSource) -> Result<Vec<TableColumn>, KrishivError> {
-        fields_columns(&schema())
+    async fn target_columns(&self, source: &ReadSource) -> Result<Vec<TableColumn>, KrishivError> {
+        if self.2 == CAPPED {
+            return Ok(capped());
+        }
+        self.columns(source).await
     }
 
     async fn open_scanned(
@@ -107,6 +113,18 @@ impl TableProvider for MemTable {
     fn writer(&self, request: &WriteRequest) -> krishiv_exec::Result<Arc<dyn Sink>> {
         self.1.writer(request)
     }
+}
+
+/// The format whose one column is a `VARCHAR(2)`.
+const CAPPED: &str = "capped";
+
+fn capped() -> Vec<TableColumn> {
+    vec![TableColumn {
+        name: "s".to_owned(),
+        data_type: DataType::String,
+        nullable: true,
+        char_varchar: Some("varchar(2)".to_owned()),
+    }]
 }
 
 fn session(journal: &Arc<Journal>) -> Session {
@@ -249,6 +267,25 @@ fn a_save_with_a_server_scoped_option_needs_manage() {
     let policy = Limited { filtered: false };
     let got = save_under(policy, Some("fs.s3a.endpoint"));
     assert_eq!(got, (ErrorClass::KrishivInsufficientPermissions, 0));
+}
+
+#[test]
+fn a_save_of_a_value_over_the_column_length_is_exceed_limit_length() {
+    let journal = Arc::new(Journal::default());
+    let s = Session::builder()
+        .table_format(Arc::new(Mem(CAPPED, Arc::clone(&journal))))
+        .build()
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let long = block_on(s.sql("SELECT 'abc' AS s")).unwrap();
+    let write = long.write().format(CAPPED).mode("append");
+    let error = block_on(write.save(folder.path().to_str().unwrap())).unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::ExceedLimitLength,
+        "{error}"
+    );
+    assert_eq!(journal.rows.load(Ordering::SeqCst), 0);
 }
 
 #[test]

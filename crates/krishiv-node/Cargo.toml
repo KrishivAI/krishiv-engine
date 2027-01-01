@@ -23,8 +23,6 @@ mimalloc = ["dep:mimalloc"]
 cloud = ["krishiv-session/cloud"]
 # Delta tables, as in every wheel.
 delta = ["krishiv-session/delta"]
-# Lance tables (experimental, never on by default).
-lance = ["krishiv-session/lance"]
 # Paimon tables (experimental, never on by default).
 paimon = ["dep:krishiv-connectors-paimon"]
 
@@ -49,3 +47,6 @@ tokio = { workspace = true, features = ["sync"] }
 
 [build-dependencies]
 napi-build.workspace = true
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

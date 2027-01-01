@@ -45,6 +45,7 @@ tracing = { workspace = true, features = ["std"] }
 url.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

@@ -24,11 +24,13 @@ From a worktree, the docs repo is `$(git rev-parse --path-format=absolute --git-
 cargo build --workspace                          # toolchain pinned: rust-toolchain.toml (1.99.1); MSRV 1.97
 cargo nextest run --workspace --all-features --locked --no-tests=pass   # CI form (empty crates have no tests yet)
 cargo nextest run -p <crate> --no-tests=pass     # one crate (krishiv-python is test=false)
+cargo xtask test-changed [--base REF] [--list] [-- NEXTEST_ARGS]   # the tests PR CI selects: changed crates (uncommitted too) + their dependents
 cargo test --workspace --doc --locked            # doctests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings   # incl. missing_docs + pedantic subset
 cargo deny check                                 # licenses, bans, advisories, duplicate versions
 cargo machete                                    # unused deps
+cargo hakari generate [--diff]                   # crates/krishiv-workspace-hack: rerun after any dependency or feature change (`cargo install cargo-hakari --locked`)
 cargo hack check --each-feature --workspace --locked   # features stay additive
 cargo xtask layering                             # L0–L7 layer rule (xtask/layers.toml)
 cargo xtask quarantine [--list|--flaky LOG]     # --flaky: fail on nextest FLAKY tests (passed only on retry) not in the registry; flaky-test registry tests/quarantine.toml vs .config/nextest.toml; a test is quarantined at most 3 days (owner, issue, deadline), then fixed or removed
@@ -60,7 +62,7 @@ taplo fmt --check; typos                         # TOML format, spelling (markdo
 ```
 **Every commit needs a DCO sign-off: `git commit -s`** (ADR 0033; CI fails otherwise). Source files start with
 `SPDX-License-Identifier: Apache-2.0`. Lint exceptions are `#[expect(lint, reason = "...")]`, never bare `#[allow]`.
-Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed), then fmt, clippy and nextest for the crates changed since the branch left `origin/main` or the nearest `origin/release/*`, without their dependents (`cargo xtask hook-scope`; dependents run in CI and the merge queue; documentation, scripts and workflows run none; a `Cargo.lock` or `deny.toml` change runs `cargo build` and `cargo deny check`; `KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests, `SKIP_CLIPPY=1` clippy; CI runs everything). All hook builds share one folder without debug info (`KRISHIV_HOOK_TARGET_DIR`; its build is deleted past `KRISHIV_HOOK_TARGET_MAX_GB`, default 70). It skips these
+Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed), then fmt, clippy and nextest for the crates changed since the branch left `origin/main` or the nearest `origin/release/*` or `origin/dev/*`, without their dependents (`cargo xtask hook-scope`; dependents run in CI and the merge queue; documentation, scripts and workflows run none; a change of `Cargo.lock`, `deny.toml` or only `[workspace.dependencies]` runs `cargo build` and `cargo deny check`; `KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests, `SKIP_CLIPPY=1` clippy; CI runs everything). All hook builds share one folder without debug info (`KRISHIV_HOOK_TARGET_DIR`; its build is deleted past `KRISHIV_HOOK_TARGET_MAX_GB`, default 70). It skips these
 scoped checks when there is no comparison base (no merge base with `origin/main` or a release branch, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
 runs no tests when the selected scope is empty or `cargo-nextest` is missing. Run the tests yourself in those cases.
 CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, `main` pushes and nightly the rest (coverage, images, binaries, npm). PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
@@ -78,8 +80,8 @@ stops below apply regardless. Refspec pushes (`git push origin HEAD:p0/x`) are n
 they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 
 ## Layout
-- `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly-bench, compat.
-- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, or on demand: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
+- `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly, nightly-bench.
+- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, on demand, or after a merge labelled `budget-approved` or `unsafe-reviewed`: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
 - `bench/` (uv harness; baselines in `bench/baselines/`, see `bench/README.md`), `tests/` (`spark-golden/` vendored
   Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`),
   `python/` (maturin package), `ui/` (Svelte source; built assets are committed in `crates/krishiv-ui-assets`).
@@ -90,16 +92,18 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 A crate depends only on crates in the same or a lower layer.
 - L0 common
 - L1 types, memory; SDKs udf-sdk, connector-sdk (L1: depend on L0–L1 only)
-- L2 kernels, functions, io
+- L2 kernels, functions, io, aws
 - L3 sql, plan, optimizer
 - L4 exec, plan-codec, state, stream, sql-wasm
-- L5 shuffle, scheduler, connectors-{kafka,iceberg,delta,lance,paimon,cdc}
-- L6 connect, flight-sql, mcp, server, python, ui-assets
+- L5 metadata, shuffle, scheduler, connectors-{kafka,kinesis,pulsar,nats,redis,fluss,iceberg,delta,paimon,cdc}
+- L6 connect, flight-sql, mcp, assistant, server, python, ui-assets
 - L7 krishiv (facade), krishiv-cli (binary `krishiv`), krishiv-cluster-operator (Kubernetes operator, own binary); test
   infrastructure krishiv-testkit (conformance harness) and krishiv-sim (deterministic simulation), both
   `publish = false` and never depended on by product crates
+- no layer: krishiv-workspace-hack (generated by cargo-hakari), a dev-dependency of every crate, so `-p` test builds
+  pick the features of the workspace build
 
-New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its `CLAUDE.md`.
+New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, add the `krishiv-workspace-hack` dev-dependency, and write its `CLAUDE.md`.
 
 ## Hard rules
 - **No DataFusion, RocksDB or OpenSSL** (ADR 0002, 0019, 0028); full ban list in `deny.toml`. Arrow sub-crates at the
@@ -115,7 +119,7 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
   loosen an assertion or raise a limit to hide a flake.
 - **Cargo features are additive only**; behaviour flags are runtime config `krishiv.*` / `krishiv.experimental.*`
   (ADR 0027).
-- **`unsafe` only** in krishiv-memory, krishiv-kernels and FFI crates (krishiv-python, krishiv-sql-wasm, SDK bridges, the temporary
+- **`unsafe` only** in krishiv-memory, krishiv-kernels, krishiv-alloc and FFI crates (krishiv-python, krishiv-sql-wasm, SDK bridges, the temporary
   krishiv-arrow-bridge), each block with `// SAFETY:`; everything else `#![forbid(unsafe_code)]` (ADR 0029).
 - No `unwrap`/`expect`/`panic` in library code; `thiserror` errors with a Spark error class + SQLSTATE from
   the generated registry (`crates/krishiv-common/vendored/`, the union of Spark 4.2.1 and 4.3.0); no `anyhow` in libraries.

@@ -39,11 +39,13 @@ Stop the client before the server where you can. PySpark's exit hook sends a cle
 
 ## Plotting
 
+This section is about the Connect client. A DataFrame of `krishiv.session()` has the same `df.plot`, with `hist` and `box` too; install it with `pip install "krishiv[plotly]"`.
+
 `DataFrame.plot` (Spark 4.0+, needs `plotly` and `pandas` in the client) runs in the client against Krishiv's server. `line`, `bar`, `barh`, `scatter`, `area`, `pie` and `kde` work. The client reads `spark.sql.pyspark.plotting.max_rows` (default 1000; the Krishiv key is `krishiv.sql.pyspark.plotting.max_rows`) and shows at most that many rows: a top-n plot (`bar`, `barh`, `pie`) fetches one row more to tell whether it was cut, then trims to the first rows up to the limit; a sampled plot (`line`, `scatter`, `area`) takes a random sample of about that size, and when the sample comes out larger the client keeps the first rows of it in input order, so a small table (say eight rows with `max_rows=7`) shows its first seven rows, not an unbiased sample; `kde` does not apply the setting. `hist` and `box` are refused for now: `hist` needs a generator (`posexplode`) in a Connect select list with two output names, and the internal function `array_binary_search`; `box` sends a `WithRelations` plan.
 
 ## What it is, and what it is not
 
 - The server's sessions start from a new Krishiv session, separate from the one `krishiv.session()` returns: tables and views you created through the embedded API are not visible to the client. Pass `krishiv.start_local({"krishiv.some.key": "value"})` to set `krishiv.*` configuration for its sessions.
 - Python UDFs (`F.udf`, `F.pandas_udf`, `mapInPandas`) run on Linux, in sandboxed worker processes of the interpreter that called `start_local()`; that interpreter needs `pyarrow` and `pyspark-client`. Keys: `krishiv.python.worker.executables` (another interpreter), `krishiv.python.worker.memoryLimit` (address space per worker, 1 GiB; raise it, for example `"4g"`, when a worker cannot import `pyarrow`, as on free-threaded Python) and `krishiv.udf.sandbox=off`. On other platforms a Python UDF is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
-- It is the same Connect server as `krishiv server`, with one fixed token and no TLS, for one process. For a server other machines use, see [Securing a single-node server](single-node-server-security.md).
+- It is the same Connect server as `krishiv server`, with one fixed token and no TLS, for one process. For a server other machines use, see [Securing a single-node server](../deploy/single-node-server-security.md).
 - It does not implement `SparkSession.builder.remote("local")`. In Spark that starts a JVM and needs the full `pyspark` package; Krishiv has no JVM. See [known differences](../concepts/known-differences.md).

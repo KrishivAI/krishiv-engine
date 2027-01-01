@@ -1,7 +1,7 @@
 # Use Dagster with Krishiv
 
 `dagster-krishiv` ([`integrations/dagster-krishiv`](../../integrations/dagster-krishiv)) is a Dagster resource for a
-[`krishiv server`](deploy.md). It is Alpha and not on PyPI yet:
+[`krishiv server`](../deploy/index.md). It is Alpha and not on PyPI yet:
 
 ```sh
 pip install './integrations/dagster-krishiv[pyspark]'   # leave out [pyspark] for SQL only

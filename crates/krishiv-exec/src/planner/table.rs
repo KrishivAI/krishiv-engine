@@ -4,22 +4,67 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
-use krishiv_memory::{RelationLease, SpillFile};
+use krishiv_common::error::{
+    KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature, TableOrViewNotFound,
+};
+use krishiv_memory::{MemoryPool, RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::error::Result;
+use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
+
+/// The partitioning of a table ([`TableProvider::partitioning`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TablePartitioning {
+    /// The columns the table is partitioned by as they are (identity), in the
+    /// order of the partitioning: those a static `PARTITION` clause may name.
+    pub identity: Vec<String>,
+}
+
+/// The future of [`TableProvider::ingest_mark`].
+pub type HeldMark<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<i64>, KrishivError>> + Send + 'a>>;
+
+/// Which table, at which version, a provider reads: what lineage consumers join on, whatever the
+/// table is called today. Every member is `None` when it is not known, never a guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TableIdentity {
+    /// The table format: `iceberg` or `delta`.
+    pub format: Option<String>,
+    /// The table's own id, which a rename keeps: Iceberg's `table-uuid`, Delta's `metaData.id`.
+    pub table_uuid: Option<String>,
+    /// The version read, as text: an Iceberg snapshot id (which may be above 2^53), a Delta table
+    /// version.
+    pub snapshot_id: Option<String>,
+    /// The Iceberg branch or tag the version was found by.
+    pub reference: Option<String>,
+    /// The table's root. It can tell a reader where the data is: keep it out of what a user is shown.
+    pub location: Option<String>,
+}
+
+impl TableIdentity {
+    /// The identity of a table of `format`, nothing else known yet.
+    #[must_use]
+    pub fn of_format(format: &str) -> Self {
+        Self {
+            format: Some(format.to_owned()),
+            ..Self::default()
+        }
+    }
+}
 
 /// How a partitioned table's rows are spread over the drivers of a write
 /// task: rows with equal keys go to one driver, so a partition value gets one
@@ -86,6 +131,28 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         TableCapabilities::default()
     }
 
+    /// How the table is partitioned now, for the `PARTITION` clause and the
+    /// dynamic overwrite of an `INSERT`. The default, `None`, says it is not
+    /// known, and the session refuses both instead of guessing.
+    fn partitioning(&self) -> Option<TablePartitioning> {
+        None
+    }
+
+    /// The offset the opened version of the table holds for push stream
+    /// `stream`; `None` when it holds none. Only a table that declares
+    /// [`TableCapabilities::ingest_marks`] answers.
+    ///
+    /// # Errors
+    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for every other table; the
+    /// format's own errors when the mark cannot be read.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> HeldMark<'a> {
+        let _ = stream;
+        Box::pin(std::future::ready(Err(KrishivIngestUnsupportedTable {
+            table_name: format!("{self:?}"),
+        }
+        .into())))
+    }
+
     /// How the rows of the write `request` describes are clustered before
     /// they reach [`writer`](Self::writer)'s sink; `None` (the default) leaves
     /// each driver its own rows.
@@ -95,6 +162,12 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     fn write_clustering(&self, request: &WriteRequest) -> Result<Option<Arc<dyn WriteClustering>>> {
         let _ = request;
         Ok(None)
+    }
+
+    /// The `onBadRecord` action the table was declared with, for the
+    /// operators above a scan of it; `None` (the default) when it has none.
+    fn on_bad_record(&self) -> Option<&str> {
+        None
     }
 
     /// The sink a write ends in. Every write commits atomically through the
@@ -122,12 +195,29 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         None
     }
 
+    /// The sink a refresh writes this table's branch `ref_name` through, reserving its memory in
+    /// `pool`. `None`, the default: the table takes no refresh (a read-only one, or a format
+    /// without such a sink).
+    ///
+    /// # Errors
+    /// A table the format can write but not as a refresh's target.
+    fn mv_sink(&self, ref_name: &str, pool: Arc<dyn MemoryPool>) -> Result<Option<MvTarget>> {
+        let _ = (ref_name, pool);
+        Ok(None)
+    }
+
     /// Whether every scan of this provider reads the same rows (a table-format snapshot at one
     /// version, an immutable in-memory table): a statement that reads it twice, as `MERGE`
     /// reads its source, need not copy it first. The default is no (a file listing is taken
     /// again per scan).
     fn pinned(&self) -> bool {
         false
+    }
+
+    /// Which table at which version the scans read ([`TableIdentity`]): from what the provider was
+    /// opened with, no I/O. The default does not know. A provider that wraps another passes its on.
+    fn identity(&self) -> Option<TableIdentity> {
+        None
     }
 
     /// Sets of column names, each unique among the table's rows whose

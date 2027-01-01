@@ -242,6 +242,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                         && matches!(condition, JoinCondition::None | JoinCondition::On(_))
                 }
                 PlanNode::Scan(_)
+                | PlanNode::StreamScan(_)
                 | PlanNode::Range { .. }
                 | PlanNode::OneRowRelation
                 | PlanNode::CteRef(_)
@@ -285,6 +286,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | ExprNode::Pipe { .. }
                 | ExprNode::Collate { .. }
                 | ExprNode::StoredField { .. }
+                | ExprNode::WithMetadata { .. }
                 | ExprNode::MultiAlias { .. } => false,
                 ExprNode::Cast { mode, .. } => match mode {
                     CastMode::Default => false,
@@ -369,6 +371,7 @@ impl Teardown {
         match node {
             PlanNode::Read(_)
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::Range { .. }
             | PlanNode::UnionLoopRef { .. }
             | PlanNode::CteRef(_)
@@ -623,6 +626,7 @@ impl Teardown {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }

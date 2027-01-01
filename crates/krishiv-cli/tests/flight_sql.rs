@@ -33,8 +33,8 @@ fn start(spill: &std::path::Path, conf: &[&str]) -> (Running, bool) {
     start_inner(spill, conf, false)
 }
 
-/// [`start`], also reading the admin address and the token the server prints once (only with
-/// `krishiv.metrics.enabled=true` or the `ui` feature: pass the former).
+/// [`start`], also reading the admin address and the token the server prints once (not with
+/// `krishiv.metrics.enabled=false`, unless the `ui` feature is on).
 fn start_with_admin_token(spill: &std::path::Path, conf: &[&str]) -> (Running, bool) {
     start_inner(spill, conf, true)
 }
@@ -42,8 +42,8 @@ fn start_with_admin_token(spill: &std::path::Path, conf: &[&str]) -> (Running, b
 fn start_inner(spill: &std::path::Path, conf: &[&str], want_token: bool) -> (Running, bool) {
     // Without either, the server never prints a token and the read below would wait for ever.
     assert!(
-        !want_token || cfg!(feature = "ui") || conf.contains(&"krishiv.metrics.enabled=true"),
-        "the admin token is printed only with krishiv.metrics.enabled=true or the `ui` feature"
+        !want_token || cfg!(feature = "ui") || !conf.contains(&"krishiv.metrics.enabled=false"),
+        "the admin token is not printed with krishiv.metrics.enabled=false without the `ui` feature"
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_krishiv"))
         .args([
@@ -382,6 +382,25 @@ fn adbc_flight_sql_tpch_q1() {
 #[ignore = "needs uv and the network (ADBC and PySpark drivers): --run-ignored only"]
 fn adbc_flight_sql_tpch_q1_tls() {
     adbc_q1(true);
+}
+
+/// The Python push ingest client loses and doubles no row while its server is killed again and
+/// again (`tests/scripts/push_ingest.py`, which starts and kills its own servers).
+#[cfg(all(unix, feature = "delta"))]
+#[test]
+#[ignore = "needs uv and the network (pyarrow and the ADBC driver): --run-ignored only"]
+fn python_push_ingest_survives_kills() {
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scripts/push_ingest.py");
+    let out = Command::new("uv")
+        .args(["run", "--quiet", "--script"])
+        .arg(&script)
+        .args(["--server", env!("CARGO_BIN_EXE_krishiv"), "check"])
+        .output()
+        .expect("uv runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
 }
 
 /// Apache Superset 6.1 over Flight SQL with the `flightsql-dbapi` SQLAlchemy dialect (IE-8c): its

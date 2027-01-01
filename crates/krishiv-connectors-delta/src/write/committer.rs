@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use delta_kernel::SnapshotRef;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::IngestMarks;
 use object_store::path::Path;
 
 use super::checkpoint::spawn_checkpoint;
 use super::files::delete_files;
+use crate::commit::actions::SchemaOp;
 use crate::commit::prepared::{CommitKey, PreparedCommit, TaskCounts};
 use crate::commit::winner::{files_of, read_one};
 use crate::commit::{
@@ -24,6 +26,28 @@ use crate::engine::DeltaEngine;
 
 /// Delta's `delta.checkpointInterval` default.
 const DEFAULT_CHECKPOINT_INTERVAL: u64 = 10;
+
+/// Starts a checkpoint of the version `committed` made when `snapshot`'s table has
+/// `delta.checkpointInterval` commits since its last one.
+pub(crate) fn checkpoint_if_due(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    committed: &Committed,
+    name: String,
+) {
+    let interval = snapshot
+        .table_properties()
+        .checkpoint_interval
+        .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
+    if committed
+        .commits_since_checkpoint
+        .is_some_and(|n| n >= interval)
+    {
+        // The commit has landed: the checkpoint runs detached from the statement (its
+        // cancellation and its end), so it can never turn a landed write into a failure.
+        spawn_checkpoint(engine, committed.version, name);
+    }
+}
 
 /// What a commit did.
 #[derive(Debug)]
@@ -89,9 +113,59 @@ impl<'a> DeltaCommitter<'a> {
         prepared: Vec<PreparedCommit>,
         read: ReadSet,
     ) -> Result<CommitOutcome, CommitFailure> {
+        self.commit_evolving(key, prepared, read, Vec::new(), IngestMarks::default())
+            .await
+    }
+
+    /// [`Self::commit`], which also makes the schema changes `schema_ops` and moves the push-ingest
+    /// marks `marks`. They are the driver's to give: no part carries them.
+    pub(super) async fn commit_evolving(
+        &self,
+        key: CommitKey,
+        prepared: Vec<PreparedCommit>,
+        read: ReadSet,
+        schema_ops: Vec<SchemaOp>,
+        marks: IngestMarks,
+    ) -> Result<CommitOutcome, CommitFailure> {
         let files: Vec<Path> = prepared.iter().flat_map(|p| p.files.clone()).collect();
         let recovered = prepared.iter().any(|p| p.recovered);
-        let (committed, counts) = match self.commit_parts(key.clone(), prepared, read).await {
+        let done = self
+            .commit_parts(key.clone(), prepared, read, schema_ops, marks)
+            .await;
+        let (committed, counts) = self.settle(&key, files, recovered, done).await?;
+        Ok(CommitOutcome { committed, counts })
+    }
+
+    /// Commits `staged` as it is: a write that also changes the table (its schema, metadata or
+    /// protocol), so it cannot be a part. `files` are settled as [`Self::commit`] settles the
+    /// files of fresh parts.
+    pub(crate) async fn commit_whole(
+        &self,
+        staged: StagedCommit,
+        files: Vec<Path>,
+    ) -> Result<Committed, CommitFailure> {
+        let key = CommitKey::Batch {
+            write_id: staged.write_id.clone(),
+            user_key: staged.idempotency_key.clone(),
+        };
+        let snapshot = Arc::clone(self.snapshot);
+        let done = commit_known(self.engine, snapshot, staged, self.limits)
+            .await
+            .map(|committed| (committed, ()));
+        let (committed, ()) = self.settle(&key, files, false, done).await?;
+        Ok(committed)
+    }
+
+    /// Deletes or keeps `files` by how the commit of `key` ended (see [`Self::commit`]), and
+    /// writes a checkpoint when one is due.
+    async fn settle<T>(
+        &self,
+        key: &CommitKey,
+        files: Vec<Path>,
+        recovered: bool,
+        done: Result<(Committed, T), CommitFailure>,
+    ) -> Result<(Committed, T), CommitFailure> {
+        let (committed, rest) = match done {
             Ok(done) => done,
             Err(failure) => {
                 if failure.not_landed && !recovered {
@@ -103,23 +177,12 @@ impl<'a> DeltaCommitter<'a> {
         if committed.deduplicated && !recovered {
             self.delete(files).await;
         } else if committed.deduplicated || committed.found_by_landed_check {
-            self.delete_unused(&key, &committed, files).await;
+            self.delete_unused(key, &committed, files).await;
         }
-        let interval = self
-            .snapshot
-            .table_properties()
-            .checkpoint_interval
-            .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
-        if !committed.deduplicated
-            && committed
-                .commits_since_checkpoint
-                .is_some_and(|n| n >= interval)
-        {
-            // The commit has landed: the checkpoint runs detached from the statement (its
-            // cancellation and its end), so it can never turn a landed write into a failure.
-            spawn_checkpoint(self.engine, committed.version, self.name.to_owned());
+        if !committed.deduplicated {
+            checkpoint_if_due(self.engine, self.snapshot, &committed, self.name.to_owned());
         }
-        Ok(CommitOutcome { committed, counts })
+        Ok((committed, rest))
     }
 
     async fn commit_parts(
@@ -127,14 +190,16 @@ impl<'a> DeltaCommitter<'a> {
         key: CommitKey,
         prepared: Vec<PreparedCommit>,
         read: ReadSet,
+        schema_ops: Vec<SchemaOp>,
+        marks: IngestMarks,
     ) -> Result<(Committed, TaskCounts), CommitFailure> {
-        let (staged, counts) =
-            PreparedCommit::merge(prepared, key, read, self.snapshot).map_err(|error| {
-                CommitFailure {
-                    error,
-                    not_landed: true,
-                }
+        let (mut staged, counts) = PreparedCommit::merge(prepared, key, read, self.snapshot)
+            .map_err(|error| CommitFailure {
+                error,
+                not_landed: true,
             })?;
+        staged.actions.schema_ops = schema_ops;
+        staged.ingest_marks = marks;
         let snapshot = Arc::clone(self.snapshot);
         let committed = commit_known(self.engine, snapshot, staged, self.limits).await?;
         Ok((committed, counts))

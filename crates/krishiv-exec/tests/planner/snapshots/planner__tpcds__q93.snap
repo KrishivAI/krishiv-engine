@@ -1,0 +1,21 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [sumsales#47 ASC NULLS FIRST, ss_customer_sk#3 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [sumsales#47 ASC NULLS FIRST, ss_customer_sk#3 ASC NULLS FIRST]
+      +- Project [ss_customer_sk#3, sum(act_sales#46)#4611686018427387939 AS sumsales#47]
+         +- HashAggregate keys=[ss_customer_sk#3], functions=[sum(act_sales#46)]
+            +- Exchange hashpartitioning(ss_customer_sk#3)
+               +- PartialHashAggregate keys=[ss_customer_sk#3], functions=[sum(act_sales#46)]
+                  +- Project [ss_customer_sk#3, CASE WHEN isnotnull(sr_return_quantity#33) THEN (CAST((ss_quantity#10 - sr_return_quantity#33) AS DECIMAL(10,0)) * ss_sales_price#13) ELSE (CAST(ss_quantity#10 AS DECIMAL(10,0)) * ss_sales_price#13) END AS act_sales#46]
+                     +- HashJoin Inner, [ss_item_sk#2, ss_ticket_number#9] = [sr_item_sk#25, sr_ticket_number#32], RuntimeFilter #2: ss_item_sk#2 -> spark_catalog.default.store_sales.ss_item_sk (bloom), RuntimeFilter #3: ss_ticket_number#9 -> spark_catalog.default.store_sales.ss_ticket_number (bloom)
+                        :- Scan spark_catalog.default.store_sales [ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_quantity#10, ss_sales_price#13], PushedFilters: [(isnotnull(ss_item_sk#2) and isnotnull(ss_ticket_number#9))]
+                        +- BroadcastExchange
+                           +- Project [sr_item_sk#25, sr_ticket_number#32, sr_return_quantity#33]
+                              +- HashJoin Inner, [sr_reason_sk#31] = [r_reason_sk#43], RuntimeFilter #1: sr_reason_sk#31 -> spark_catalog.default.store_returns.sr_reason_sk (bloom)
+                                 :- Scan spark_catalog.default.store_returns [sr_item_sk#25, sr_reason_sk#31, sr_ticket_number#32, sr_return_quantity#33], PushedFilters: [((isnotnull(sr_item_sk#25) and isnotnull(sr_ticket_number#32)) and isnotnull(sr_reason_sk#31))]
+                                 +- BroadcastExchange
+                                    +- Project [r_reason_sk#43]
+                                       +- Scan spark_catalog.default.reason [r_reason_sk#43, r_reason_desc#45], PushedFilters: [((r_reason_desc#45 == 'reason 28') and isnotnull(r_reason_sk#43))]

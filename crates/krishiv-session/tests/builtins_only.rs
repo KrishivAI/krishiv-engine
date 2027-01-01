@@ -504,3 +504,13 @@ fn a_denied_user_function_is_answered_as_denied() {
         assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{sql}: {e}");
     }
 }
+
+#[test]
+fn a_read_only_copy_still_runs_built_ins_only() {
+    let (base, caller, _dir) = sessions();
+    run(&base, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x").unwrap();
+    let copy = caller.clone_read_only().unwrap();
+    let sql = "SELECT 1 WHERE abs(-1) = 1";
+    assert_eq!(run(&copy, sql).unwrap(), 1);
+    refusal(&copy, "SELECT f(1)");
+}

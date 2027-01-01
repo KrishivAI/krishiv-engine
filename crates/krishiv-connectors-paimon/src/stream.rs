@@ -309,7 +309,7 @@ impl Budget {
             *own = Some(own.map_or(n, |own| own.min(n)));
         };
         match limit {
-            ReadLimit::All => {}
+            ReadLimit::SourceDefault | ReadLimit::All => {}
             ReadLimit::MaxRows(n) => tighter(&mut self.rows, *n),
             ReadLimit::MaxFiles(n) => tighter(&mut self.files, *n),
             ReadLimit::MaxBytes(n) => tighter(&mut self.bytes, *n),

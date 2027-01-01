@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and DML nodes, and the `impl Expr` helpers.
+//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and
+//! DML nodes, and the `impl Expr` helpers.
 
 use super::*;
 
@@ -809,6 +810,8 @@ pub enum AlterTableAction {
     AddColumns(Vec<ColumnDef>, Vec<Option<ChangeColumnAction>>),
     /// `DROP [COLUMN|COLUMNS] [IF EXISTS] ...`: the columns, and whether `IF EXISTS` was written.
     DropColumns(Vec<ColumnName>, bool),
+    /// `CLUSTER BY (column, ...)`, or `CLUSTER BY NONE` (no columns).
+    ClusterBy(Vec<ColumnName>),
     /// `RENAME [COLUMN] from TO to`.
     RenameColumn {
         /// The column to rename.
@@ -825,7 +828,8 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `CHANGE [COLUMN] name ...` (the legacy column change).
+    /// `CHANGE [COLUMN] name ...` (the legacy column change), and the `TYPE`, `FIRST` and `AFTER` of
+    /// `ALTER [COLUMN]`.
     ChangeColumn {
         /// The column to change.
         name: ColumnName,
@@ -834,7 +838,7 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `ALTER [COLUMN] name ...`.
+    /// `ALTER [COLUMN] name ...`, and the `SET DEFAULT` and `DROP DEFAULT` of `CHANGE [COLUMN]`.
     AlterColumn {
         /// The column to change.
         name: ColumnName,
@@ -919,23 +923,6 @@ pub enum AlterTableAction {
     RecoverPartitions,
     /// `CREATE [OR REPLACE] BRANCH|TAG ..` or `REPLACE BRANCH|TAG ..` (Iceberg's extension grammar).
     CreateRef(RefDef),
-    /// `CREATE INDEX name USING method (cols) [WITH (options)]` (the Lance connector's grammar, as
-    /// are the next two).
-    CreateIndex(Box<CreateIndex>),
-    /// `DROP INDEX name`.
-    DropIndex {
-        /// The index.
-        name: Ident,
-        /// Source text.
-        span: Span,
-    },
-    /// `OPTIMIZE INDEX name`.
-    OptimizeIndex {
-        /// The index.
-        name: Ident,
-        /// Source text.
-        span: Span,
-    },
     /// `DROP BRANCH|TAG [IF EXISTS] name`.
     DropRef {
         /// A tag (else a branch).
@@ -947,15 +934,26 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `REPLACE COLUMNS (columns)`.
+    ReplaceColumns(Vec<ColumnDef>),
+    /// `ALTER COLUMN` of several columns: each one a [`Self::ChangeColumn`] or
+    /// [`Self::AlterColumn`].
+    AlterColumns(Vec<AlterTableAction>),
+    /// `ADD|DROP|REPLACE PARTITION FIELD ..` (Iceberg's extension grammar).
+    PartitionField(PartitionFieldChange),
+    /// `WRITE ..` (Iceberg's extension grammar).
+    WriteOrder(WriteSpec),
+    /// `SET|DROP IDENTIFIER FIELDS ..` (Iceberg's extension grammar).
+    IdentifierFields(IdentifierFields),
     /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
     AddConstraint(TableConstraint),
     /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
     DropConstraint {
-        /// The constraint.
+        /// The constraint's name.
         name: Ident,
-        /// `IF EXISTS` was written.
+        /// `IF EXISTS`.
         if_exists: bool,
-        /// Source range.
+        /// Source text.
         span: Span,
     },
 }
@@ -1010,6 +1008,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.
@@ -1235,6 +1243,8 @@ pub struct Update {
 /// `MERGE INTO target USING source ON ... WHEN ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Merge {
+    /// `WITH SCHEMA EVOLUTION` was written.
+    pub with_schema_evolution: bool,
     /// The target table.
     pub target: DdlName,
     /// `WITH (...)` target options.
@@ -1552,16 +1562,6 @@ pub enum DescribeKind {
         /// Source text.
         span: Span,
     },
-    /// `DESCRIBE HISTORY table [LIMIT n]` (Delta Lake's SQL, a Krishiv extension: open Spark has no
-    /// such grammar and reads `HISTORY` as a table name).
-    History {
-        /// The table.
-        table: DdlName,
-        /// `LIMIT n`, if written.
-        limit: Option<Box<Expr>>,
-        /// Source text.
-        span: Span,
-    },
     /// `DESCRIBE [QUERY] query`.
     Query {
         /// The query.
@@ -1875,27 +1875,29 @@ pub struct ShowDropped {
     pub span: Span,
 }
 
-/// The `CREATE INDEX name USING method (cols) [WITH (options)]` action of an `ALTER TABLE` (the
-/// Lance connector for Spark; a Krishiv extension). An index of the same name is replaced.
+/// `OPTIMIZE table [FULL] [WHERE predicate] [ZORDER BY (cols)]` (Delta Lake's grammar).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CreateIndex {
-    /// The index's name.
-    pub name: Ident,
-    /// The index method as written (`btree`, `zonemap`, `fts`, a vector method, ...).
-    pub method: Ident,
-    /// The indexed columns; a nested field is a dotted name.
-    pub columns: Vec<ObjectName>,
-    /// `WITH (key = value, ...)`.
-    pub options: Vec<TableOption>,
+pub struct Optimize {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// `FULL`: a liquid clustered table is clustered again in whole.
+    pub full: bool,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
+    /// The `ZORDER BY` columns, dotted for a nested field; empty without the clause.
+    pub zorder_by: Vec<ObjectName>,
     /// Source text.
     pub span: Span,
 }
 
-/// `SHOW INDEXES { FROM | IN } table` (the Lance connector for Spark; a Krishiv extension).
+/// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
+/// that hold soft-deleted data.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ShowIndexes {
-    /// The table.
+pub struct Reorg {
+    /// The table; a quoted path is `` delta.`<path>` ``.
     pub table: DdlName,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
     /// Source text.
     pub span: Span,
 }

@@ -34,10 +34,10 @@ Paths are relative to this crate.
   tonic service for `ConnectServer::with_routes`; `spawn_sweeper` (abort-on-drop `SweepGuard`), `sweep_at`,
   `close_all` (after `serve` returns); a handle's `Payload` (full owner, SQL, pinned clock, `Kind`: pending, query
   schema, or a command's stored rows held as `flight_sql_handles` past 64 KiB)
-- `src/call.rs` the session of one call (design §3.2): the cookie's, else created once (provisional without a cookie,
+- `src/call.rs` the session of one call (design §3.2; `CallSession::session` is the handle every call runs through: it carries that call's own user token for the delegated catalogs): the cookie's, else created once (provisional without a cookie,
   a cookie session for a refused one, "session reset" at info); `CallSession` is the drop guard that ends the call in
   the table and releases a session the call created unless its answer went out (`kept`): an error or a dropped
-  future, whatever the row's state (review M4); `traced` gives the queries a request starts its `traceparent` / `baggage` headers (P3-T068: per request, as Connect's `ExecutePlan`; applied where a query or update runs: `DoGet` of a statement, a command run by `GetFlightInfo`, `run_update`; `tests/service.rs` `a_requests_traceparent_names_the_trace_of_its_query_and_update`)
+  future, whatever the row's state (review M4); `traced` gives the queries a request starts its `traceparent` / `baggage` headers (P3-T068: per request, as Connect's `ExecutePlan`; applied where a query or update runs: `DoGet` of a statement, a command run by `GetFlightInfo`, `run_update`; `tests/service.rs` `a_requests_traceparent_names_the_trace_of_its_query_and_update`; `traced` also tags them from the `krishiv-operation-tags` header (ML-E4; comma-separated, empty value, an empty tag is `InvalidArgument`; `a_requests_operation_tags_reach_its_query_history_row`))
 - `src/statement.rs` `GetFlightInfo(CommandStatementQuery)` (slot, `Operation`, classify with `sql_query_with`, a
   command runs once and is stored), `DoGet(TicketStatementQuery)` (re-analysis with the pinned clock,
   `SCHEMA_CHANGED`, the stored rows of a command), `described` (the announced schemas carry `ARROW:FLIGHT:SQL:PRECISION`/`SCALE`
@@ -53,6 +53,16 @@ Paths are relative to this crate.
   become `krishiv_session::IngestTarget`; a transaction, any `options` key and an unspecified option are refused
   before the stream is read; the rows go to `Session::ingest` (spooled to a spill file, then the `DataFrame`
   writers); a cookie-less permanent load runs in a transient session (`tests/service/ingest.rs`)
+- `src/push_ingest.rs` `DoPut(krishiv.ingest.v1.OpenStream)`, push streams into a Delta or Iceberg table
+  (`Session::open_push`): `Source` reads the client's messages and checks their offsets, `group` cuts them into
+  commits (`PushLimits`: linger, bytes) under the `PushClock` of `PushIngest::join`, which streams of one table share;
+  `Push::commit` answers each stream its own offset; a newer call of the same id ends the older one
+  (`PushIngest::taken_over`), idle or not; a drain commits the open group and ends the call; `PushSlots` counts open
+  streams, and its slot is taken before an older call is ended (`tests/service/push_ingest.rs`)
+- `src/ingest_client.rs` (feature `client`) `IngestStream`, the Rust client of a push stream: keeps the batches the
+  table does not hold yet, opens again after a lost connection and resends them; `KRISHIV_INGEST_FENCED` is final
+  (`tests/service/ingest_client.rs`)
+- `src/ingest_proto.rs` the messages of `proto/krishiv/ingest/v1/ingest.proto`, hand-written; a test compares them
 - `src/prepared.rs` prepared statements (design §4.4): `CreatePreparedStatement` classifies with `sql_query_with`
   (a parameterized statement with each `?` bound to `NULL`; nothing runs), stores a `Kind::Prepared` handle (never
   evicted) and marks the session changed; `dataset_schema` of every query, `parameter_schema` one nullable field per

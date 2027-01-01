@@ -36,7 +36,22 @@ fn missing_table(error: KrishivError, table: &TableIdent, title: &str) -> Krishi
     .into()
 }
 
-pub(crate) async fn load(
+/// `loaded` with a registered format's table opened; any other table as it is.
+pub(crate) async fn resolve(
+    formats: &Arc<QueryFormats>,
+    paths: &dyn PathLocator,
+    mut loaded: LoadedDeclared,
+) -> Result<LoadedDeclared, KrishivError> {
+    match loaded.format.take() {
+        Some((name, location)) => {
+            let read_only = loaded.read_only;
+            load(formats, paths, loaded.meta, &name, &location, read_only).await
+        }
+        None => Ok(loaded),
+    }
+}
+
+async fn load(
     formats: &Arc<QueryFormats>,
     paths: &dyn PathLocator,
     mut meta: TableMeta,

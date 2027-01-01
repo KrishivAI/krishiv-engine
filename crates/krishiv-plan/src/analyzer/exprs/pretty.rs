@@ -122,6 +122,7 @@ pub(super) fn pretty_node(
         // (`CAST(array() AS ARRAY<FLOAT>)` is `array()`).
         ExprNode::Pipe { .. }
         | ExprNode::StoredField { .. }
+        | ExprNode::WithMetadata { .. }
         | ExprNode::Cast {
             to: DataType::Array(_) | DataType::Map(_) | DataType::Struct(_),
             ..
@@ -375,7 +376,9 @@ pub(super) fn pretty_node(
             let op = match &f.id {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { name, .. } => builtin_op(name, f.args.len()),
-                FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } => None,
+                FunctionId::Udf { .. }
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // As above: the argument children come first, then the
             // filter child, then any ordering keys.
@@ -416,7 +419,7 @@ pub(super) fn pretty_node(
                     })
                     .collect();
                 format!("{name}({})", args.join(", "))
-            } else if matches!(f.id, FunctionId::Udf { .. })
+            } else if matches!(f.id, FunctionId::Udf { .. } | FunctionId::WasmUdf { .. })
                 && f.id.name().eq_ignore_ascii_case("spark_partition_id")
             {
                 // Only the built-in is Spark's `SPARK_PARTITION_ID`; a
@@ -428,7 +431,7 @@ pub(super) fn pretty_node(
                 let name = match f.id.name() {
                     "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
                     "__product" if matches!(f.id, FunctionId::Registry { .. }) => "product",
-                    "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
+                    "random" if !f.id.is_session() => "rand",
                     name => name,
                 };
                 call(name, op, f.distinct, kids, None, Some(&f.data_type))

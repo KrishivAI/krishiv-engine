@@ -8,7 +8,8 @@ use std::sync::Arc;
 use super::{Built, Instantiation};
 use crate::error::{Result, internal};
 use crate::operators::Repartition;
-use crate::physical::PhysNode;
+use crate::physical::{Partitioning, PhysNode};
+use crate::planner::nodes::OrderedInput;
 
 impl Instantiation<'_> {
     /// A [`PhysNode::TableWrite`]: the input built and its columns checked against the request's
@@ -22,7 +23,20 @@ impl Instantiation<'_> {
         request: &crate::physical::TableWriteRequest,
     ) -> Result<Built> {
         use crate::physical::TableWriteRequest;
+        // A write over rows that `gathered` put into one partition is one task of one driver, so
+        // a connector that commits per writer commits once. The outer exchange is the one
+        // `into_table_write` adds to every write.
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(outer) if matches!(
+                outer.input.as_ref(),
+                PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+            )
+        );
         let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let want = request.input_schema();
         let same = input.schema.fields().len() == want.fields().len()
             && input
@@ -61,6 +75,31 @@ impl Instantiation<'_> {
             .into());
         }
         let provider = self.worker.tables.provider(table)?;
+        // A connector that does not know the mark would write the rows and lose it, so a client that
+        // resumes would send them again.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && !(matches!(w.mode, crate::planner::WriteMode::Append)
+                && provider.capabilities().ingest_marks)
+        {
+            return Err(krishiv_common::error::KrishivIngestUnsupportedTable {
+                table_name: w.table_name.clone(),
+            }
+            .into());
+        }
+        // The key would make a later group a duplicate that writes nothing. Checked on the
+        // request itself: a `SET` can come after push ingest has looked at the session.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && w.idempotency_key().is_some()
+        {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "krishiv.write.idempotencyKey with push ingest, which deduplicates by \
+                          offset; unset it"
+                    .to_owned(),
+            }
+            .into());
+        }
         let sink = match request {
             TableWriteRequest::Write(w) => {
                 // The table may ask for the rows of one partition on one driver.

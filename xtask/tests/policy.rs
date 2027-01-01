@@ -82,11 +82,39 @@ fn notice_skeleton_exists() {
     assert!(n.contains("Apache Spark"));
 }
 
-#[test]
-#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
-fn pre_push_hook_refuses_main_and_force_pushes() {
-    let script = root().join(".githooks/test-pre-push.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
+/// Runs a hook test script as if it came from `git -c remote.origin.pushurl=... push`: git hands that setting to
+/// the hook and everything it starts. The script's pushes must stay in its own temporary remote, not the decoy.
+#[cfg(unix)]
+fn run_hook_script_with_inherited_push_url(name: &str) {
+    let decoy = std::env::temp_dir().join(format!("krishiv-decoy-{}-{name}", std::process::id()));
+    let init = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&decoy)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let out = Command::new("sh")
+        .arg(root().join(".githooks").join(name))
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'remote.origin.pushurl={}'", decoy.display()),
+        )
+        // Even a script that leaks the setting can only reach local repositories here.
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .output()
+        .unwrap();
+    let refs = Command::new("git")
+        .arg("--git-dir")
+        .arg(&decoy)
+        .arg("for-each-ref")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&decoy).unwrap();
+    assert!(
+        refs.stdout.is_empty(),
+        "{name} pushed to an inherited remote:\n{}",
+        String::from_utf8_lossy(&refs.stdout)
+    );
     assert!(
         out.status.success(),
         "{}\n{}",
@@ -97,15 +125,14 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn pre_push_hook_refuses_main_and_force_pushes() {
+    run_hook_script_with_inherited_push_url("test-pre-push.sh");
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn scope_helper_maps_changed_files_to_packages_and_the_push_skips_work_it_may() {
-    let script = root().join(".githooks/test-scope.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    run_hook_script_with_inherited_push_url("test-scope.sh");
 }
 
 #[test]
@@ -164,6 +191,19 @@ fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn the_identity_check_refuses_emails_off_the_allowlist() {
     let script = root().join(".githooks/test-identity.sh");
+    let out = Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn stop_hook_warns_only_when_code_is_over_two_hours_newer() {
+    let script = root().join(".githooks/test-stop-hook.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
     assert!(
         out.status.success(),
@@ -477,20 +517,21 @@ fn ci_policy_wiring() {
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
-        "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        "    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]\n",
         // A docs-only change under docs/reference/rust/ has rust=false but runs docs-rust, so `hack` must run too.
         "    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')\n",
         "FUZZ: ${{ needs.fuzz-build.result }}",
         "DOCS: ${{ needs.docs-rust.result }}",
+        "VORTEX: ${{ needs.vortex.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
     }
     // The rejecting loop itself, run for each result: success and skipped pass; failure and cancelled fail.
-    let reject = "for r in \"$FUZZ\" \"$DOCS\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
+    let reject = "for r in \"$FUZZ\" \"$DOCS\" \"$VORTEX\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
     assert!(
         hack.contains(reject),
-        "hack lacks the loop rejecting failed fuzz-build and docs-rust results"
+        "hack lacks the loop rejecting failed fuzz-build, docs-rust and vortex results"
     );
     for (result, passes) in [
         ("success", true),
@@ -498,21 +539,32 @@ fn ci_policy_wiring() {
         ("failure", false),
         ("cancelled", false),
     ] {
-        for (fuzz, docs) in [(result, "success"), ("success", result)] {
+        for (fuzz, docs, vortex) in [
+            (result, "success", "success"),
+            ("success", result, "success"),
+            ("success", "success", result),
+        ] {
             let status = std::process::Command::new("bash")
                 .args(["-c", reject])
                 .env("FUZZ", fuzz)
                 .env("DOCS", docs)
+                .env("VORTEX", vortex)
                 .status()
                 .expect("bash runs");
-            assert_eq!(status.success(), passes, "FUZZ={fuzz} DOCS={docs}");
+            assert_eq!(
+                status.success(),
+                passes,
+                "FUZZ={fuzz} DOCS={docs} VORTEX={vortex}"
+            );
         }
     }
     // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
         "    needs: changes\n",
-        "        run: cargo \"+$NIGHTLY\" fuzz build --target x86_64-unknown-linux-gnu\n",
+        "        run: cargo \"+$NIGHTLY\" fuzz build $PROFILE_FLAG --target x86_64-unknown-linux-gnu\n",
+        // A pull request's build is cold, so it skips optimisation; other runs build optimised with debug assertions.
+        "          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '' }}\n",
     ] {
         // Whole lines: a deeper-indented step-level `if:` or `run:` must not match.
         assert!(
@@ -521,7 +573,7 @@ fn ci_policy_wiring() {
         );
     }
     // Each gate runs once (owner 2026-11-08): ci.yml has no push or schedule trigger; the nightly run is
-    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml, codspeed.yml).
+    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml after approved growth, codspeed.yml).
     let on_block: Vec<&str> = ci
         .lines()
         .skip_while(|l| *l != "on:")
@@ -582,25 +634,25 @@ fn ci_policy_wiring() {
         );
     }
     // Shorter queue runs (owner 2026-12-27): the image and npm builds do not decide a merge, so they run on
-    // every push to main instead, and `test` no longer waits for them.
+    // night instead, and `test` no longer waits for them.
     assert!(
         job(&ci, "test").contains("    needs: [changes, test-shard, test-extra]\n"),
         "test waits for the shards only"
     );
-    let pushed = read(".github/workflows/main-push.yml");
+    let nightly = read(".github/workflows/nightly.yml");
     for name in ["docker", "js-packages"] {
         assert!(
             !ci.contains(&format!("\n  {name}:\n")),
             "{name} does not run in ci.yml"
         );
         assert!(
-            pushed.contains(&format!("\n  {name}:\n")),
-            "{name} runs on a push to main"
+            nightly.contains(&format!("\n  {name}:\n")),
+            "{name} runs every night"
         );
     }
     // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
     assert!(
-        job(&pushed, "js-packages").contains("      id-token: write\n"),
+        job(&nightly, "js-packages").contains("      id-token: write\n"),
         "js-packages grants what the npm release job asks for"
     );
     let wheels_if = job(&ci, "wheels")
@@ -614,6 +666,21 @@ fn ci_policy_wiring() {
         !wheels_if.contains("merge_group")
             && wheels_if.contains("needs.changes.outputs.python == 'true'"),
         "the wheels run when the wheels can change: {wheels_if}"
+    );
+    // The Python diff coverage gate needs a wheel on the pull request: `run-full-ci` plus python/krishiv.
+    for needle in [
+        "      pycov: ${{ steps.full.outputs.pycov }}\n",
+        "git diff --name-only \"$BASE_SHA...$HEAD_SHA\" -- python/krishiv",
+    ] {
+        assert!(changes.contains(needle), "changes lacks {needle:?}");
+    }
+    assert!(
+        wheels_if.contains("needs.changes.outputs.pycov == 'true' ||"),
+        "the Python diff coverage gate is reachable on a pull request: {wheels_if}"
+    );
+    assert!(
+        job(&ci, "wheels-ok").contains("[ \"$PYCOV\" != true ] || exit 1"),
+        "a skipped wheel fails when the diff gate was asked for"
     );
     assert!(
         changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
@@ -698,7 +765,7 @@ fn ci_policy_wiring() {
             "diff-coverage: a step runs without the CI split decision: {step}"
         );
     }
-    // Tier D: CodeQL and the full wheel matrix with the publish dry run on each push to main (and nightly).
+    // Tier D: CodeQL on each push to main and nightly; the wheel matrix and the publish dry run nightly and by hand.
     let codeql = read(".github/workflows/codeql.yml");
     assert!(
         codeql.contains("  push:\n    branches: [main]\n  schedule:")
@@ -707,14 +774,15 @@ fn ci_policy_wiring() {
     );
     let main_push = read(".github/workflows/main-push.yml");
     assert!(
-        main_push.contains("  push:\n    branches: [main]\n")
+        !main_push.contains("  push:\n")
+            && main_push.contains("  workflow_dispatch:\n")
             && main_push.contains("    uses: $/.github/workflows/wheels.yml\n")
             && main_push.contains("      - run: .github/scripts/publish-dry-run.sh\n")
             && !main_push.contains("pull_request")
             && !main_push.contains("merge_group"),
-        "main-push.yml builds the wheel matrix and runs the publish dry run on main only"
+        "main-push.yml builds the wheel matrix and runs the publish dry run by hand only"
     );
-    // The nightly and the push run must not cancel each other, and a nightly failure is reported.
+    // Runs of different events must not cancel each other, and a nightly failure is reported.
     assert!(
         ci.contains("group: ci-${{ github.workflow }}-${{ github.event_name }}-"),
         "the concurrency group must include the event"
@@ -782,10 +850,13 @@ fn ci_policy_wiring() {
         ),
         "budgets-measure is for pull requests (CI split, tier C)"
     );
-    // Main measurement: every commit, never cancelled, 90 days.
+    // Main measurement: nightly and after approved growth, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
         "cron: \"0 23 * * *\"",
+        "push:\n    branches: [main]",
+        "measure=$(.github/scripts/main-measure-needed.sh)",
+        "if: needs.needed.outputs.measure == 'true'",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -1033,6 +1104,27 @@ fn main_baseline_script_selects_the_merge_base_measurement() {
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn a_push_to_main_is_measured_only_after_approved_growth() {
+    let script = root().join(".github/scripts/test-main-measure-needed.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Every measuring job waits for the decision.
+    let main_measure = read(".github/workflows/main-measure.yml");
+    assert_eq!(
+        main_measure
+            .matches("if: needs.needed.outputs.measure == 'true'")
+            .count(),
+        3
     );
 }
 
@@ -1380,6 +1472,24 @@ fn security_workflows_are_wired() {
             "{name} is a license exception but the Jupyter example does not pin it"
         );
     }
+    // Go modules of the Connect test client only.
+    const GO_MODULES: [&str; 3] = ["golang.org/x/exp", "golang.org/x/net", "golang.org/x/sys"];
+    let mut golang: Vec<&str> = purls
+        .iter()
+        .filter_map(|p| p.strip_prefix("pkg:golang/"))
+        .collect();
+    golang.sort_unstable();
+    assert_eq!(
+        golang, GO_MODULES,
+        "pkg:golang purls must be the Go Connect client's"
+    );
+    let go_mod = read("tests/connect-clients/go/go.mod");
+    for name in GO_MODULES {
+        assert!(
+            go_mod.contains(&format!("\t{name} v")),
+            "{name} is a license exception but the Go Connect client does not require it"
+        );
+    }
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -1392,7 +1502,9 @@ fn security_workflows_are_wired() {
             );
         } else {
             assert!(
-                purl.starts_with("pkg:cargo/") || purl.starts_with("pkg:pypi/"),
+                ["pkg:cargo/", "pkg:pypi/", "pkg:golang/"]
+                    .iter()
+                    .any(|category| purl.starts_with(category)),
                 "unknown exception category: {purl}"
             );
         }
@@ -1893,8 +2005,14 @@ fn release_publishing_is_manual_and_gated() {
     // krishiv-arrow-bridge (krishiv-catalogs' declared-table reads depend on them); R1 (G5/G6)
     // adds krishiv-access-proto (krishiv-server's external access provider depends on it); ADR 0050
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
-    // as experimental, 0.0.x with no semver promise (owner 2026-12-21).
-    assert_eq!(listed.len(), 32, "the release publishes 32 crates");
+    // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
+    // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
+    // which depends on krishiv-state. krishiv-metadata is listed because krishiv-cli depends on it
+    // (release 0.4, `raft-log-one`). krishiv-connectors-jdbc and krishiv-format-vortex are listed
+    // because krishiv-session depends on them (#1630, V5). krishiv-connectors-kafka is listed because the
+    // krishiv crate depends on it (owner 2026-12-30). krishiv-ext-wasm, krishiv-ext-js and the guest
+    // library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner 2026-12-29).
+    assert_eq!(listed.len(), 41, "the release publishes 41 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
