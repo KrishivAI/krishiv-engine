@@ -255,7 +255,8 @@ async fn entries_that_a_watermark_removes_have_no_ttl() {
         };
         let run = &mut Run::new(spec).await;
         assert!(run.task().ttl.is_none());
-        assert_eq!(run.op.no_data_epoch(), NoDataEpoch::Never);
+        // As without a TTL: not at every trigger, which the processing clock would ask for.
+        assert_eq!(run.op.no_data_epoch(), NoDataEpoch::OnWatermarkAdvance);
     }
 }
 

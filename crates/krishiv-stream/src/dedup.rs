@@ -781,9 +781,13 @@ impl StreamStateOp for StreamDedup {
     }
 
     /// Spark asks whenever the watermark moved, also when no entry can leave
-    /// (`BaseStreamingDeduplicateExec.shouldRunAnotherBatch`).
+    /// (`BaseStreamingDeduplicateExec.shouldRunAnotherBatch`). On the processing clock of a TTL, entries must expire
+    /// in a stream whose watermark stands still too.
     fn no_data_epoch(&self) -> NoDataEpoch {
-        NoDataEpoch::OnWatermarkAdvance
+        match self.ttl_clock() {
+            Some(TtlClock::Processing) => NoDataEpoch::Always,
+            Some(TtlClock::Event) | None => NoDataEpoch::OnWatermarkAdvance,
+        }
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
@@ -833,11 +837,6 @@ impl StreamStateOp for StreamDedup {
             }
             Ok(EmitStep::Done(None))
         })
-    }
-
-    /// Entries must expire in a stream without new rows too.
-    fn no_data_epoch(&self) -> NoDataEpoch {
-        BufferedTtl::no_data_epoch(self.ttl_clock())
     }
 
     /// Nothing: the writes since the last checkpoint must stay readable, and are written out by the next one.
