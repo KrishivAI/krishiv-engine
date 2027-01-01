@@ -72,6 +72,22 @@ pub struct TtlStart {
     pub previous: Option<StateTtl>,
 }
 
+impl TtlStart {
+    /// Refuses another clock: the stamps of the two cannot be compared.
+    pub(crate) fn check_clock(&self) -> Result<(), KrishivError> {
+        if let (Some(new), Some(old)) = (self.ttl, self.previous)
+            && new.clock != old.clock
+        {
+            return Err(KrishivStateTtlClockChanged {
+                previous: old.clock.name().to_owned(),
+                current: new.clock.name().to_owned(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
 /// Whether `key` is an index key or a note of this module, and no entry of the operator.
 pub(crate) fn is_ttl_key(key: &[u8]) -> bool {
     matches!(key.get(KEY_HEAD_BYTES), Some(&(INDEX | NOTE)))
@@ -179,15 +195,7 @@ impl BufferedTtl {
         groups: &Range<u32>,
         start: TtlStart,
     ) -> Result<Self, KrishivError> {
-        if let (Some(new), Some(old)) = (start.ttl, start.previous)
-            && new.clock != old.clock
-        {
-            return Err(KrishivStateTtlClockChanged {
-                previous: old.clock.name().to_owned(),
-                current: new.clock.name().to_owned(),
-            }
-            .into());
-        }
+        start.check_clock()?;
         let mut state = Self {
             place,
             ttl: start.ttl,

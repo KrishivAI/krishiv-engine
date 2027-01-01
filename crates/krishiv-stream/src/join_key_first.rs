@@ -9,6 +9,9 @@
 //! A side that can expire also keeps an [`ExpiryIndex`] with one entry per key, at the expiry of the key's first
 //! row. A row expires once `time + offset <= watermark`.
 //!
+//! A side that no watermark bounds can have a state TTL instead ([`KeyFirstSide::set_ttl`], `ttl/key_first.rs`): then
+//! the index has one entry per row, and a row that has expired no longer matches.
+//!
 //! The rows and the index are two states of the operator, in its one handle: the task owns the handle, passes it to
 //! every call, and commits it once at the barrier.
 //!
@@ -27,6 +30,10 @@ use krishiv_state::wide::{
     BarrierReport, Expired, ExpiryIndex, OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{KeyGroup, StateHandle, StateSlot};
+use krishiv_types::stream::EpochContext;
+
+use crate::ttl::KeyFirstTtl;
+use crate::ttl::key_first::{SideTtl, stored_row, take_clocks};
 
 fn internal(message: &str) -> KrishivError {
     InternalError {
@@ -80,14 +87,18 @@ struct Expiry {
 #[derive(Debug)]
 pub struct KeyFirstSide {
     rows: WideKeyState,
+    slot: StateSlot,
+    spill: Option<OverlaySpill>,
     expiry: Option<Expiry>,
+    /// Never together with `expiry`.
+    ttl: Option<SideTtl>,
     preserved: bool,
     eviction: Option<Eviction>,
 }
 
 impl KeyFirstSide {
     /// A side whose rows are in `slot`. `preserved` is true when the join emits this side's unmatched rows with nulls.
-    /// Without an `expiry`, rows are kept for ever.
+    /// Without an `expiry`, rows are kept for ever, or as long as [`set_ttl`](Self::set_ttl) says.
     #[must_use]
     pub fn new(
         slot: StateSlot,
@@ -101,10 +112,40 @@ impl KeyFirstSide {
                 index: ExpiryIndex::with_spill(e.slot, e.groups, spill.clone()),
                 offset: e.offset,
             }),
-            rows: WideKeyState::with_spill(slot, limits, spill),
+            rows: WideKeyState::with_spill(slot, limits, spill.clone()),
+            slot,
+            spill,
+            ttl: None,
             preserved,
             eviction: None,
         }
+    }
+
+    /// Gives a side without an expiry a state TTL. Call it at the start, before the first epoch, when the TTL is on.
+    ///
+    /// The operator must list the state of `ttl.slot` only then. A side whose TTL was turned off needs no call: the
+    /// index goes with its state, and the rows are kept for ever again.
+    ///
+    /// # Errors
+    /// `KRISHIV_STATE_TTL_CLOCK_CHANGED` when the TTL before had another clock; what reads of the handle return.
+    pub async fn set_ttl(&mut self, handle: &mut dyn StateHandle, ttl: KeyFirstTtl) -> Result<()> {
+        if self.expiry.is_some() {
+            return Err(internal("a join side bounded by the watermark has no TTL"));
+        }
+        self.ttl = SideTtl::open(handle, self.slot, ttl, self.spill.clone()).await?;
+        Ok(())
+    }
+
+    /// Starts an epoch. A side with a TTL needs it before every other call of the epoch.
+    pub fn start_epoch(&mut self, epoch: &EpochContext) {
+        if let Some(ttl) = &mut self.ttl {
+            ttl.start_epoch(epoch);
+        }
+    }
+
+    /// The rows that the TTL removed since the last call.
+    pub fn take_ttl_removed(&mut self) -> u64 {
+        self.ttl.as_mut().map_or(0, SideTtl::take_removed)
     }
 
     /// Loads the headers of `keys`. Every key must be loaded, once per epoch, before another call names it.
@@ -116,7 +157,8 @@ impl KeyFirstSide {
         self.rows.load_headers(handle, keys).await
     }
 
-    /// Stores a row with event time `time` in microseconds.
+    /// Stores a row with event time `time` in microseconds. With a TTL on event time, a row without one is stored at the
+    /// epoch's eviction watermark.
     pub fn store(
         &mut self,
         handle: &mut dyn StateHandle,
@@ -126,6 +168,18 @@ impl KeyFirstSide {
         payload: Bytes,
     ) -> Result<()> {
         self.check_no_eviction()?;
+        if let Some(ttl) = &mut self.ttl {
+            let value = ttl.value(time, &payload)?;
+            let sort = sort_i64(time);
+            let seq = self.rows.append(handle, group, key, &sort, value.clone())?;
+            let row = Row {
+                sort: sort.into(),
+                seq,
+                value,
+            };
+            ttl.stored(handle, group, key, &row);
+            return Ok(());
+        }
         let before = self.first_expiry(group, key)?;
         let value = RowValue {
             expiry: self.expiry.as_ref().map(|e| time.saturating_add(e.offset)),
@@ -156,6 +210,12 @@ impl KeyFirstSide {
             let to = sort_i64(to);
             truncate_from(&mut rows, |row| row.full_sort() > to.as_slice())
         });
+        if let Some(ttl) = &self.ttl {
+            ttl.retain_live(&mut rows)?;
+        }
+        if self.expiry.is_none() {
+            take_clocks(&mut rows)?;
+        }
         Ok((rows, if past_end { None } else { next }))
     }
 
@@ -182,6 +242,13 @@ impl KeyFirstSide {
         row: &Row,
     ) -> Result<()> {
         self.check_no_eviction()?;
+        if self.expiry.is_none() {
+            self.rows.delete(handle, group, key, &stored_row(row))?;
+            if let Some(ttl) = &mut self.ttl {
+                ttl.deleted(handle, group, key, row);
+            }
+            return Ok(());
+        }
         let before = self.first_expiry(group, key)?;
         self.rows.delete(handle, group, key, row)?;
         self.move_entry(handle, group, key, before)
@@ -191,7 +258,8 @@ impl KeyFirstSide {
     /// side, or `None` once every expired row is gone. Call it until it returns `None`, with the same watermark:
     /// the side takes no new rows and no barrier in between.
     ///
-    /// `limit` is the number of keys taken from the index at a time, `budget` the bytes read at a time.
+    /// `limit` is the number of index entries taken at a time, `budget` the bytes read at a time. A side with a TTL
+    /// removes what expired by its own clock in the epoch, whatever `watermark` says.
     pub async fn evict_step(
         &mut self,
         handle: &mut dyn StateHandle,
@@ -199,6 +267,16 @@ impl KeyFirstSide {
         limit: usize,
         budget: usize,
     ) -> Result<Option<Evicted>> {
+        if let Some(ttl) = &mut self.ttl {
+            let (rows, preserved) = (&mut self.rows, self.preserved);
+            let mut evicted = ttl
+                .evict_step(rows, handle, preserved, limit, budget)
+                .await?;
+            if let Some(evicted) = &mut evicted {
+                take_clocks(&mut evicted.rows)?;
+            }
+            return Ok(evicted);
+        }
         let Some(expiry) = &mut self.expiry else {
             return Ok(None);
         };
@@ -286,13 +364,17 @@ impl KeyFirstSide {
     #[must_use]
     pub fn memory_bytes(&self) -> usize {
         let index = self.expiry.as_ref().map_or(0, |e| e.index.memory_bytes());
-        self.rows.memory_bytes() + index
+        let ttl = self.ttl.as_ref().map_or(0, SideTtl::memory_bytes);
+        self.rows.memory_bytes() + index + ttl
     }
 
     /// With an [`OverlaySpill`], moves the epoch's writes to disk: call it, and flush the handle, when the task is
     /// over its budget.
     pub async fn spill(&mut self) -> Result<()> {
         self.rows.spill().await?;
+        if let Some(ttl) = &mut self.ttl {
+            ttl.spill().await?;
+        }
         match &mut self.expiry {
             Some(e) => e.index.spill().await,
             None => Ok(()),
@@ -312,11 +394,14 @@ impl KeyFirstSide {
         if let Some(e) = &mut self.expiry {
             e.index.committed();
         }
+        if let Some(ttl) = &mut self.ttl {
+            ttl.committed();
+        }
     }
 
     /// Between two eviction steps some keys have no index entry, so nothing may change or be committed.
     fn check_no_eviction(&self) -> Result<()> {
-        if self.eviction.is_some() {
+        if self.eviction.is_some() || self.ttl.as_ref().is_some_and(SideTtl::evicting) {
             return Err(internal("a stream join eviction is not finished"));
         }
         Ok(())

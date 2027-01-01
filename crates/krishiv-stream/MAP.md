@@ -165,6 +165,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `BufferedTtl` keeps the expiry index and the notes of a TTL that was turned off in the operator's own slot, under the
   first user-key bytes `0x02` and `0x03`, which its entry keys must not start with. Entries expire by the epoch's
   recorded times only, and are removed at checkpoint barriers. Without a TTL the stored bytes do not change.
+  `ttl/key_first.rs`: `KeyFirstTtl` and the TTL of a `KeyFirstSide` without a watermark bound: every row has its expiry, and
+  the clock of it before the payload; an index with one entry per row is a state of its own, listed only while the TTL is
+  on, and written back from the rows when it is turned on again. Its tests are `join_key_first/tests/ttl.rs`.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints` and the append-only merge of new columns, `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart. `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log (not for `cloudFiles`), the `AvailableNow` listing included.
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
@@ -319,3 +322,6 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `join_key_first.rs` (+ `join_key_first/tests.rs`): `KeyFirstSide`, `KeyFirstSnapshot` (design 0.4-S8, D7; a join side
   stored key first on `krishiv_state::wide`, read and evicted in chunks so a wide key does not grow the memory in use).
+  A side that no watermark bounds can have a state TTL: `set_ttl` at the start, `start_epoch` before every epoch's first
+  call, and `evict_step` at every epoch's end, which returns the unmatched rows of a preserved side as for a watermark. A
+  row that has expired as it arrives still joins within its epoch and leaves once the clock moves on.

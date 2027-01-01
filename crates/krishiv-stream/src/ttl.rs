@@ -15,6 +15,7 @@
 
 pub(crate) mod buffered;
 mod check;
+pub(crate) mod key_first;
 
 use std::ops::Range;
 
@@ -31,6 +32,7 @@ use krishiv_types::stream::{EpochContext, EpochId};
 
 pub use buffered::TtlStart;
 pub use check::TtlQuery;
+pub use key_first::KeyFirstTtl;
 
 use crate::state_layout::StatePlace;
 
