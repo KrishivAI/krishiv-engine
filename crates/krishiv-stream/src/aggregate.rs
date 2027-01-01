@@ -364,7 +364,11 @@ impl StreamAggregate {
             return Ok(false);
         };
         if let Some(late) = late {
-            let bytes = new_bytes([&kept, &late], batch);
+            // A part with every row shares them with the batch.
+            let bytes = match kept.num_rows() {
+                0 => 0,
+                _ => new_bytes([&kept, &late], batch),
+            };
             let held = task.pinned.size();
             if (task.pinned.try_grow(bytes.saturating_sub(held))).is_err() {
                 // The next try asks for less than it then holds.
