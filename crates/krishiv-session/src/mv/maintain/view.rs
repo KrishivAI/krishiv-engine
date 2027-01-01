@@ -371,11 +371,12 @@ impl Session {
 /// Whether the values of the rows can have made an expression fail. Spark's SQLSTATEs do not say it: text that does not
 /// match the format of `to_number` is a syntax error (42). So every error may be one but those that the machine, the
 /// stores, other writers, limits on the run, a cancel or a fault of the engine give, by the class of the SQLSTATE.
+/// Spark's older errors (`_LEGACY_ERROR_TEMP_3243`, the bounds of `sequence`) have no SQLSTATE and may be one too.
 fn may_be_of_a_row(error: &KrishivError) -> bool {
     const NEVER: [&str; 13] = [
         "08", "2D", "40", "53", "55", "56", "57", "58", "82", "HV", "HY", "KD", "XX",
     ];
-    (error.sql_state()).is_some_and(|state| !NEVER.iter().any(|class| state.starts_with(class)))
+    (error.sql_state()).is_none_or(|state| !NEVER.iter().any(|class| state.starts_with(class)))
 }
 
 /// Why the changes of the sources do not lead from what the saved state read to the versions of this refresh, if they do
