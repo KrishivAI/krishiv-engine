@@ -82,6 +82,7 @@ use crate::physical::{ScanDeal, SplitFileRef};
 
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
+pub(crate) use meta_cols::spark_file_uri;
 use meta_cols::{
     any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
     with_row_id,
@@ -342,6 +343,11 @@ impl FileScan {
     /// The roots `_metadata.file_path` prints files under.
     pub(crate) fn path_roots(&self) -> &PathRoots {
         &self.roots
+    }
+
+    /// The URI of each of [`Self::files`], as Spark's `inputFiles` and `input_file_name()` print it.
+    pub(crate) fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files.iter().map(|f| spark_file_uri(f, &self.roots))
     }
 
     /// The format the files are read with.

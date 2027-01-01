@@ -18,8 +18,8 @@ use super::{
     Bind, Feed, LoweredQuery, StagePlan, StageState, StatefulStage, internal, lower_chain,
 };
 use crate::definition::Definition;
-use crate::join::bounds::{JoinSide, key_first_expiry};
-use crate::join::lower::{JoinState, join_spec, state_bounds};
+use crate::join::bounds::JoinSide;
+use crate::join::lower::{JoinState, join_spec, state_expiry};
 use crate::join::symmetric::{META, SymmetricJoin, expiry_state, output_schema, rows_state};
 use crate::local::LocalInput;
 use crate::operator::StreamStateOp;
@@ -150,10 +150,9 @@ fn join_stage(
     descriptor
         .states
         .extend([right_state, (META.to_owned(), meta.clone())]);
-    let late = |side: &StreamJoinSide| side.time.is_some_and(|time| time.late);
-    let both_late = late(&node.left) && late(&node.right);
-    let expiry = key_first_expiry(&state_bounds(node)?, both_late).unwrap_or_default();
-    let expiring = [JoinSide::Left, JoinSide::Right].into_iter().zip(expiry);
+    let expiring = [JoinSide::Left, JoinSide::Right]
+        .into_iter()
+        .zip(state_expiry(node)?);
     descriptor.states.extend(
         expiring
             .filter(|(_, offset)| offset.is_some())
@@ -178,6 +177,7 @@ fn join_stage(
                 &state.conf,
                 JoinState {
                     backend: state.backend,
+                    layout: state.layout,
                     restore: state.restore,
                     spill: spill.clone(),
                 },

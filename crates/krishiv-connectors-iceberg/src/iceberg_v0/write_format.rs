@@ -8,13 +8,20 @@
 //!   `write.avro.compression-codec` (`gzip`; `uncompressed`, `snappy`,
 //!   `zstd`, any case; otherwise "Unsupported compression codec: " + codec)
 //!   and `write.avro.compression-level` (gzip 9, zstd 1; the others have
-//!   none).
+//!   none). ORC has `write.orc.compression-codec` (`zlib`; `none`, `snappy`,
+//!   `lz4`, `zstd`), `write.orc.compression-strategy` (`speed`;
+//!   `compression`) and `write.orc.stripe-size-bytes` (64 MiB), each falling
+//!   back to its `orc.*` key as `ORC.WriteBuilder` does.
+//!   `write.orc.block-size-bytes` and `write.orc.vectorized.batch-size` are
+//!   checked but not applied: Krishiv pads no stripe to a block and has its
+//!   own batches. The bloom-filter properties are checked and not applied:
+//!   no bloom filter is written, as for Parquet.
 //! - **Position delete files:** `write.delete.format.default`, else the data
-//!   files' format. Each `write.delete.parquet.*` and `write.delete.avro.*` key
+//!   files' format. Each `write.delete.{parquet,avro,orc}.*` key
 //!   overrides its data key, one by one as `SparkWriteConf` does (Java's
 //!   `Avro.deleteContext` alone would ignore a level without a codec).
 //!
-//! ORC is refused: Krishiv has no ORC writer yet.
+//! The `lzo` and `brotli` codecs of ORC are refused: Krishiv does not write them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,7 +30,8 @@ use iceberg::spec::DataFileFormat;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    Encoder, FileFormat as _, FormatOptions, IcebergAvroCodec, IoContext, iceberg_avro_encoder,
+    Encoder, FileFormat as _, FormatOptions, IcebergAvroCodec, IcebergOrcCodec, IcebergOrcOptions,
+    IoContext, iceberg_avro_encoder, iceberg_orc_encoder,
 };
 
 use super::write::parquet_options;
@@ -36,6 +44,23 @@ const AVRO_CODEC: &str = "write.avro.compression-codec";
 const AVRO_LEVEL: &str = "write.avro.compression-level";
 const DELETE_AVRO_CODEC: &str = "write.delete.avro.compression-codec";
 const DELETE_AVRO_LEVEL: &str = "write.delete.avro.compression-level";
+/// Each ORC property with the ORC library's own key, read when it is not set.
+const ORC_CODEC: [&str; 2] = ["write.orc.compression-codec", "orc.compress"];
+const ORC_STRATEGY: [&str; 2] = ["write.orc.compression-strategy", "orc.compression.strategy"];
+const ORC_STRIPE: [&str; 2] = ["write.orc.stripe-size-bytes", "orc.stripe.size"];
+const ORC_BLOCK: [&str; 2] = ["write.orc.block-size-bytes", "orc.block.size"];
+const ORC_BATCH: &str = "write.orc.vectorized.batch-size";
+const ORC_BLOOM_FPP: [&str; 2] = ["write.orc.bloom.filter.fpp", "orc.bloom.filter.fpp"];
+/// `ORC_STRIPE_SIZE_BYTES_DEFAULT`, 64 MiB.
+const ORC_STRIPE_DEFAULT: i64 = 64 * 1024 * 1024;
+/// `write.delete.orc.<name>` overrides `write.orc.<name>` for these names.
+const DELETE_ORC_NAMES: [&str; 5] = [
+    "compression-codec",
+    "compression-strategy",
+    "stripe-size-bytes",
+    "block-size-bytes",
+    "vectorized.batch-size",
+];
 
 /// The format and settings of the files of one write.
 #[derive(Debug, Clone)]
@@ -44,6 +69,8 @@ pub(super) enum WriteFormat {
     Parquet(Box<FormatOptions>),
     /// Avro with this codec.
     Avro(IcebergAvroCodec),
+    /// ORC with these options.
+    Orc(IcebergOrcOptions),
 }
 
 impl WriteFormat {
@@ -57,6 +84,7 @@ impl WriteFormat {
         match format.to_ascii_lowercase().as_str() {
             "parquet" => Ok(Self::Parquet(Box::new(parquet_options(props)?))),
             "avro" => Ok(Self::Avro(avro_codec(props)?)),
+            "orc" => Ok(Self::Orc(orc_options(props)?)),
             _ => Err(unsupported(format!(
                 "writing Iceberg {format} data files ({FILE_FORMAT})"
             ))),
@@ -75,6 +103,7 @@ impl WriteFormat {
         match format.to_ascii_lowercase().as_str() {
             "parquet" => Self::parquet_deletes(props),
             "avro" => Ok(Self::Avro(avro_codec(&avro_delete_properties(props))?)),
+            "orc" => Ok(Self::Orc(orc_options(&orc_delete_properties(props))?)),
             _ => Err(unsupported(format!(
                 "writing Iceberg {format} position delete files ({key})"
             ))),
@@ -100,6 +129,7 @@ impl WriteFormat {
         match self {
             Self::Parquet(_) => "parquet",
             Self::Avro(_) => "avro",
+            Self::Orc(_) => "orc",
         }
     }
 
@@ -108,13 +138,14 @@ impl WriteFormat {
         match self {
             Self::Parquet(_) => DataFileFormat::Parquet,
             Self::Avro(_) => DataFileFormat::Avro,
+            Self::Orc(_) => DataFileFormat::Orc,
         }
     }
 
     /// Whether files record column counts and bounds: Java's Avro writer
     /// records the row count alone.
     pub(super) fn has_metrics(&self) -> bool {
-        matches!(self, Self::Parquet(_))
+        !matches!(self, Self::Avro(_))
     }
 
     /// Refuses a file schema this format cannot hold, before any file is
@@ -132,11 +163,13 @@ impl WriteFormat {
                 .check_write(schema, o)
                 .map_err(|e| e.into_error(what)),
             Self::Avro(codec) => iceberg_avro_encoder(schema, *codec, &[], "").map(drop),
+            Self::Orc(options) => iceberg_orc_encoder(schema, *options, &[]).map(drop),
         }
     }
 
     /// An encoder of one file of rows of `schema`. `seed` is unique to the
-    /// file; `properties` go into an Avro header; `what` names the file in an
+    /// file; `properties` go into an Avro header or
+    /// an ORC footer; `what` names the file in an
     /// error.
     ///
     /// # Errors
@@ -159,6 +192,7 @@ impl WriteFormat {
                 .await
                 .map_err(|e| e.into_error(what)),
             Self::Avro(codec) => iceberg_avro_encoder(schema, *codec, properties, &seed),
+            Self::Orc(options) => iceberg_orc_encoder(schema, *options, properties),
         }
     }
 }
@@ -208,6 +242,65 @@ fn avro_codec(props: &HashMap<String, String>) -> Result<IcebergAvroCodec, Krish
     })
 }
 
+/// The properties an ORC delete file's settings are read from.
+fn orc_delete_properties(props: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut own = props.clone();
+    for name in DELETE_ORC_NAMES {
+        if let Some(value) = props.get(&format!("write.delete.orc.{name}")) {
+            own.insert(format!("write.orc.{name}"), value.clone());
+        }
+    }
+    own
+}
+
+fn orc_options(props: &HashMap<String, String>) -> Result<IcebergOrcOptions, KrishivError> {
+    let get = |keys: &[&str]| keys.iter().find_map(|k| props.get(*k)).map(String::as_str);
+    let refused = |what: String| unsupported(format!("writing Iceberg ORC files: {what}"));
+    let positive = |keys: &[&str], max: i64, default: i64, what: &str| match get(keys) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<i64>()
+            .ok()
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| refused(format!("{what} must be > 0, not {v:?}"))),
+    };
+    let stripe = positive(&ORC_STRIPE, i64::MAX, ORC_STRIPE_DEFAULT, "Stripe size")?;
+    // Only checked (module docs).
+    positive(&ORC_BLOCK, i64::MAX, 1, "Block size")?;
+    positive(&[ORC_BATCH], i32::MAX.into(), 1, "VectorizedRow batch size")?;
+    if let Some(fpp) = get(&ORC_BLOOM_FPP)
+        && !fpp.parse::<f64>().is_ok_and(|p| p > 0.0 && p < 1.0)
+    {
+        return Err(refused(format!(
+            "Bloom filter fpp must be > 0.0 and < 1.0, not {fpp:?}"
+        )));
+    }
+    let strategy = get(&ORC_STRATEGY).unwrap_or("speed");
+    let small = match strategy.to_ascii_lowercase().as_str() {
+        "speed" => false,
+        "compression" => true,
+        _ => {
+            return Err(refused(format!(
+                "Unsupported compression strategy: {strategy}"
+            )));
+        }
+    };
+    let codec = get(&ORC_CODEC).unwrap_or("zlib");
+    let codec = match codec.to_ascii_lowercase().as_str() {
+        "none" => IcebergOrcCodec::None,
+        "zlib" => IcebergOrcCodec::Zlib { small },
+        "snappy" => IcebergOrcCodec::Snappy,
+        "lz4" => IcebergOrcCodec::Lz4,
+        "zstd" => IcebergOrcCodec::Zstd,
+        // `lzo` and `brotli` are Java's too (module docs).
+        _ => return Err(refused(format!("Unsupported compression codec: {codec}"))),
+    };
+    Ok(IcebergOrcOptions {
+        codec,
+        stripe_bytes: usize::try_from(stripe).unwrap_or(usize::MAX),
+    })
+}
+
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
@@ -227,8 +320,115 @@ mod tests {
     fn codec(f: &WriteFormat) -> IcebergAvroCodec {
         match f {
             WriteFormat::Avro(c) => *c,
-            WriteFormat::Parquet(_) => panic!("Parquet"),
+            other => panic!("{}", other.extension()),
         }
+    }
+
+    fn orc(f: &WriteFormat) -> IcebergOrcOptions {
+        match f {
+            WriteFormat::Orc(o) => *o,
+            other => panic!("{}", other.extension()),
+        }
+    }
+
+    #[test]
+    fn orc_settings_of_data_files() {
+        use IcebergOrcCodec::{Lz4, None, Snappy, Zlib, Zstd};
+        let fast = Zlib { small: false };
+        for (kv, codec, stripe_bytes) in [
+            (vec![], fast, 64 << 20),
+            (
+                vec![("write.orc.compression-codec", "ZSTD")],
+                Zstd,
+                64 << 20,
+            ),
+            (
+                vec![("write.orc.compression-codec", "none")],
+                None,
+                64 << 20,
+            ),
+            (vec![("orc.compress", "LZ4")], Lz4, 64 << 20),
+            (
+                vec![
+                    ("orc.compress", "lz4"),
+                    ("write.orc.compression-codec", "snappy"),
+                ],
+                Snappy,
+                64 << 20,
+            ),
+            (
+                vec![("write.orc.compression-strategy", "Compression")],
+                Zlib { small: true },
+                64 << 20,
+            ),
+            (vec![("orc.stripe.size", "4096")], fast, 4096),
+            (
+                vec![
+                    ("orc.stripe.size", "4096"),
+                    ("write.orc.stripe-size-bytes", "8192"),
+                ],
+                fast,
+                8192,
+            ),
+            // Checked, not applied.
+            (
+                vec![
+                    ("write.orc.block-size-bytes", "1"),
+                    ("write.orc.vectorized.batch-size", "1"),
+                    ("write.orc.bloom.filter.columns", "a"),
+                    ("write.orc.bloom.filter.fpp", "0.5"),
+                ],
+                fast,
+                64 << 20,
+            ),
+        ] {
+            let mut p = props(&kv);
+            p.insert(FILE_FORMAT.to_owned(), "ORC".to_owned());
+            let f = WriteFormat::of_data(&p).unwrap();
+            assert_eq!((f.extension(), f.has_metrics()), ("orc", true));
+            let want = IcebergOrcOptions {
+                codec,
+                stripe_bytes,
+            };
+            assert_eq!(orc(&f), want, "{kv:?}");
+        }
+        for (k, v) in [
+            ("write.orc.compression-codec", "lzo"),
+            ("write.orc.compression-codec", "brotli"),
+            ("write.orc.compression-codec", "gzip"),
+            ("write.orc.compression-strategy", "best"),
+            ("write.orc.stripe-size-bytes", "0"),
+            ("write.orc.block-size-bytes", "-1"),
+            ("write.orc.vectorized.batch-size", "3000000000"),
+            ("write.orc.bloom.filter.fpp", "1.0"),
+        ] {
+            let e = WriteFormat::of_data(&props(&[(FILE_FORMAT, "orc"), (k, v)])).unwrap_err();
+            let class = ErrorClass::KrishivUnsupportedFeature;
+            assert_eq!(e.error_class(), class, "{k}={v}: {e}");
+        }
+    }
+
+    #[test]
+    fn orc_delete_keys_override_data_keys_one_by_one() {
+        let data = [
+            (FILE_FORMAT, "orc"),
+            ("write.orc.compression-codec", "zstd"),
+            ("write.orc.stripe-size-bytes", "4096"),
+        ];
+        let of = |more: &[(&str, &str)]| {
+            let all = [&data[..], more].concat();
+            let o = orc(&WriteFormat::of_deletes(&props(&all)).unwrap());
+            (o.codec, o.stripe_bytes)
+        };
+        assert_eq!(of(&[]), (IcebergOrcCodec::Zstd, 4096));
+        assert_eq!(
+            of(&[("write.delete.orc.compression-codec", "snappy")]),
+            (IcebergOrcCodec::Snappy, 4096)
+        );
+        assert_eq!(
+            of(&[("write.delete.orc.stripe-size-bytes", "77")]),
+            (IcebergOrcCodec::Zstd, 77)
+        );
     }
 
     #[test]
@@ -252,7 +452,7 @@ mod tests {
             (AVRO_CODEC, "lz4"),
             (AVRO_LEVEL, "ten"),
             (AVRO_LEVEL, "10"),
-            (FILE_FORMAT, "orc"),
+            (FILE_FORMAT, "puffin"),
         ] {
             let mut p = props(&[(FILE_FORMAT, "avro")]);
             p.insert(k.to_owned(), v.to_owned());
@@ -286,7 +486,8 @@ mod tests {
         assert_eq!(codec(&of(&both)), Gzip(2));
         let snappy = [&data[..], &[(DELETE_AVRO_CODEC, "snappy")]].concat();
         assert_eq!(codec(&of(&snappy)), Snappy);
-        assert!(WriteFormat::of_deletes(&props(&[(DELETE_FILE_FORMAT, "orc")])).is_err());
+        assert_eq!(of(&[(DELETE_FILE_FORMAT, "orc")]).extension(), "orc");
+        assert!(WriteFormat::of_deletes(&props(&[(DELETE_FILE_FORMAT, "puffin")])).is_err());
     }
 
     #[test]

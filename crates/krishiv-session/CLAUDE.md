@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/records/` the in-memory record store behind `system.query_history` and `system.usage`, fed by the event bus
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/ingest_streams.rs` the runtime's push ingest calls behind `system.ingest_streams`
 - `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
 - `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
 - `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
@@ -48,12 +49,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
+- `src/catalog/declared.rs` the declared-catalog tables one query loads, by name, version and options
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
 - `src/stream/statics.rs` the tables a stream is joined with, read again when their files change; `src/catalog/followed.rs` which tables can be
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
+- `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
@@ -68,6 +71,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
 - `src/view_schema.rs` schema binding modes of permanent views
 - `src/view_session_refs.rs` the objects of the session a permanent view may not reference
+- `src/table_functions.rs` `Session::table_function`, a table-valued function called with columns (`spark.tvf`)
 - `src/dataframe.rs` DataFrame transformations and async actions
 - `src/functions/generated/` the generated builders, re-exported from `functions`
 - `src/progress.rs` `progress` samples of running queries (`LiveProbe`, `LiveUsage`, the sampler thread)
@@ -75,12 +79,21 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/admission.rs` the admission seam: `AdmissionController::admit(&QueryRequest) -> Permit` asked once per query in `run_on_query_logged`
 - `src/store_catalog.rs` `StoreCatalog`: the in-memory `CatalogStore` as a `krishiv_plan` `Catalog` and `CatalogWrite`
 - `src/resource_groups/` `ResourceGroups`, an `AdmissionController` over a Trino-shaped group file, selectors, and the tree with its dispatcher
-- `src/dataframe/keeping.rs` `DataFrame::keeping`: resources a frame owns (a Python data source's `SourceGuard`)
+- `src/dataframe/merge.rs` `DataFrame::merge_into` and `MergeIntoWriter`, run through the SQL merge
+- `src/dataframe/keeping.rs` `DataFrame::keeping`: resources a frame owns (a Python data source's `SourceGuard`); `hold`: a frame takes over what another it reads owns
 - `src/dataframe/metadata.rs` `DataFrame::schema_for_metadata` / `analyzed_for_metadata`
+- `src/dataframe/input_files.rs` `DataFrame::input_files` (Spark's `inputFiles`)
+- `src/dataframe/changes.rs` `DataFrameReader::changes`: the option checks and the refusal
+- `src/dataframe/pairs.rs` nearest-by joins and `zip`
+- `src/dataframe/subquery.rs` lateral joins and frames as subquery columns (`scalar`, `exists`, `Column::is_in_query`)
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
+- `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
+- `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query
+- `src/introspection/catalog_views.rs` SHOW / DESCRIBE of a catalog's view; `src/command/drop_view.rs` `DROP VIEW` of one
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
@@ -96,6 +109,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
+- `src/lerobot.rs` `format("lerobot")`: LeRobot datasets as tables, a plan rewrite after view expansion
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/table_commands/declared_views.rs` metric view create, drop and refusals on a declared catalog; `src/catalog_registry/views.rs` `CallerViews`
 - `src/catalog/expand/declared_views.rs`, `src/session/declared_views.rs` reads of a declared catalog's metric view: found in one analysis, inlined in the next
@@ -109,6 +123,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
+- `src/table_commands/declared_writes.rs` writes into a declared catalog's table: `INSERT`, and the target of a row-level statement, a branch included
+- `src/table_commands/push_ingest.rs` `Session::open_push` and `PushIngest`; `push_group.rs` the commits push ingest streams share
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/alter_columns.rs` `ALTER`/`CHANGE COLUMN` on session-catalog tables, and the refusals of `ADD`/`DROP CONSTRAINT`
 - `src/table_commands/declared_alter.rs` (+ `declared_alter/fields.rs`: `REPLACE COLUMNS`, partition fields, write order, identifier fields) `ALTER TABLE` columns and properties and `COMMENT ON TABLE` on a declared Iceberg catalog's table
@@ -138,7 +154,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 ## Writers (Spark 4.0 `DataFrameWriter` is the reference)
 - `saveAsTable` modes: `errorifexists` fails on an existing table, `ignore` leaves it, `append` adds by column name (a view, another format (the writer's default is `spark.sql.sources.default`), another column count or names, partitioning or bucketing are Spark's `_LEGACY_ERROR_TEMP_1158`, `1159`, `1161`-`1164`, checked in that order; bucketing is compared as options, so no `bucketBy` into a bucketed table is 1164), `overwrite` drops and recreates. `insertInto` is by position: `append`, `ignore` and `errorifexists` all append, `overwrite` is `INSERT OVERWRITE`. The format defaults to `spark.sql.sources.default` when `format()` was not called.
-- The file formats the engine writes are Parquet, CSV, JSON, Avro, XML (`read.xml`, `format("xml")`; `rowTag` required, `XML_ROW_TAG_MISSING` otherwise) and text (one string column); `orc` writes are `KRISHIV_UNSUPPORTED_FEATURE`.
+- The file formats the engine writes are Parquet, CSV, JSON, Avro, XML (`read.xml`, `format("xml")`; `rowTag` required, `XML_ROW_TAG_MISSING` otherwise), ORC (`lzo` and `brotli` are `KRISHIV_UNSUPPORTED_FEATURE`), Excel, LibSVM and text (one string column).
 
 ## Extension points
 - New DataFrame action: an async method in `src/dataframe.rs` running on the session executor; transformations only build IR.
@@ -166,7 +182,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points. `catalog/session_catalog.rs` holds `SessionCatalog`'s methods (temporary tables and views, current catalog, namespace, SQL path). `catalog/view_checks.rs` holds a new view's reference checks (`check_view_cycle`, `reads_temporary`, `session_view_name`).
-- `session/` `env.rs` (`QueryEnv`, parser options), `spill.rs` (per-query spill scopes, `WriteTarget`), `writes.rs` (write helpers), `ops.rs` (more `impl Session`, `on_executor`, `AbortOnDrop`, the admission wait `admit` / `admit_query`), `planning.rs` (`physical`, `physical_inspected`, `physical_traced`: files, optimizer, physical plan), `cache_commands.rs` (`clear_cache`, `uncache_table`, `refresh_table`, `refresh_files`, `cache_reserved`), `plan_frames.rs` (feature `unstable-ir`: `plan_frame`, `plan_statement`, the `spark.sql` statement a `from_plan` frame lists its runs under), `definer.rs` (`authorize_definer`: a `SQL SECURITY DEFINER` view's query read as its definer, bound through `ViewCatalogs`, with the stored functions its text calls and what their bodies look up asked of the definer, those of nested definer views' texts left to their own definers (`QueryFunctions::definer_scope`, review r5 M7, r6 M8/m1), and each body's own lookups and calls asked of its function's owner too (r7 M9); `authorize_body_reads`: the reader's body lookups, without the bodies only definer texts reach, a definer view's text read in a body redacted as a definer failure; `definer_failure`: what its reader is told; `check_stored_views`: the schema binding of the stored views a query inlined; `prepare_function_bodies`: the same for the views read by the SQL function bodies the query can reach (`CalledNames`), whose outcome counts only when the function is called), `view_table.rs` (`record_views`: where each inlined view landed, the read report, the views' securables); `catalog/expand.rs` (view expansion; a stored view's bare scalar and table function calls are qualified through its frozen path or namespace, `StoredViews::qualify`/`qualify_table`, review r5 Z1, r6 R6-1; a stored function body's under the body rule, `StoredViews::stored_body`, r7 R7-1), `command/tests.rs`, `command/frames.rs` (`string_frame`, the command result frames); `dataframe/reader.rs` (`DataFrameReader`, with the user schema of `schema`/`schema_ddl`); `dataframe/boxed.rs` (`collect_boxed`, `schema_boxed`, `execute_stream_boxed`: the `async fn`s as boxed futures compiled once in this crate, for callers in other crates such as the console, with `Session::sql_boxed`); `dataframe/writer.rs` (`DataFrameWriter`, `DataFrameWriterV2`); `table_commands/` `owned_directory.rs` (`OwnedDirectory`), `create.rs` (create, drop, truncate, analyze, row-level changes), `writes.rs` (INSERT, saveAsTable, v2 writes), `namespace_names.rs` (the namespace a command names: Spark's refusals per command, 4.3.0; `nested_namespace` / `Session::refuse_nested_name` refuse a table, schema or function name with too many namespace parts, 4.2.0 and 4.3.0).
+- `session/` `env.rs` (`QueryEnv`, parser options), `spill.rs` (per-query spill scopes, `WriteTarget`), `writes.rs` (write helpers), `ops.rs` (more `impl Session`, `on_executor`, `AbortOnDrop`, the admission wait `admit` / `admit_query`), `planning.rs` (`physical`, `physical_inspected`, `physical_traced`: files, optimizer, physical plan), `cache_commands.rs` (`clear_cache`, `uncache_table`, `refresh_table`, `refresh_files`, `cache_reserved`), `plan_frames.rs` (feature `unstable-ir`: `plan_frame`, `plan_statement`, the `spark.sql` statement a `from_plan` frame lists its runs under), `definer.rs` (`authorize_definer`: a `SQL SECURITY DEFINER` view's query read as its definer, bound through `ViewCatalogs`, with the stored functions its text calls and what their bodies look up asked of the definer, those of nested definer views' texts left to their own definers (`QueryFunctions::definer_scope`, review r5 M7, r6 M8/m1), and each body's own lookups and calls asked of its function's owner too (r7 M9); `authorize_body_reads`: the reader's body lookups, without the bodies only definer texts reach, a definer view's text read in a body redacted as a definer failure; `definer_failure`: what its reader is told; `check_stored_views`: the schema binding of the stored views a query inlined; `prepare_function_bodies`: the same for the views read by the SQL function bodies the query can reach (`CalledNames`), whose outcome counts only when the function is called), `view_table.rs` (`record_views`: where each inlined view landed, the read report, the views' securables; `authorize_client_sources`: `Usage` on `System("udf")` for a query that reads a client's data source, by name or through a view, asked in every analysis and always recorded, so a read-only session refuses it; not for an embedder's `register_batch_source` or a memory sink (`catalog.rs` `SourceCode`)); `catalog/expand.rs` (view expansion; a stored view's bare scalar and table function calls are qualified through its frozen path or namespace, `StoredViews::qualify`/`qualify_table`, review r5 Z1, r6 R6-1; a stored function body's under the body rule, `StoredViews::stored_body`, r7 R7-1), `command/tests.rs`, `command/frames.rs` (`string_frame`, the command result frames); `dataframe/reader.rs` (`DataFrameReader`, with the user schema of `schema`/`schema_ddl`); `dataframe/boxed.rs` (`collect_boxed`, `schema_boxed`, `execute_stream_boxed`: the `async fn`s as boxed futures compiled once in this crate, for callers in other crates such as the console, with `Session::sql_boxed`); `dataframe/writer.rs` (`DataFrameWriter`, `DataFrameWriterV2`); `table_commands/` `owned_directory.rs` (`OwnedDirectory`), `create.rs` (create, drop, truncate, analyze, row-level changes), `writes.rs` (INSERT, saveAsTable, v2 writes), `write_types.rs` (the column types a write can bucket and sort by), `namespace_names.rs` (the namespace a command names: Spark's refusals per command, 4.3.0; `nested_namespace` / `Session::refuse_nested_name` refuse a table, schema or function name with too many namespace parts, 4.2.0 and 4.3.0).
 
 ## Vector carrier (P3-T075)
 A column registered or read as `FixedSizeList<float|double, N>` runs as a vector carrier; callers, UDFs and `collect` see Spark `array<float>` (a plain list). Tests: `tests/vector_carrier.rs` (plain-list read, array functions, hash/equality, UDF edge, unions, Parquet path vs table).

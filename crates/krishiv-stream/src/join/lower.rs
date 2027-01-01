@@ -11,14 +11,15 @@ use krishiv_exec::physical::{
     StreamJoinRange, StreamJoinSide, StreamSymmetricJoinPlan,
 };
 use krishiv_memory::SpillScope;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
-use super::bounds::{JoinStateBounds, SideBound, TimeEnd};
+use super::bounds::{JoinStateBounds, SideBound, TimeEnd, key_first_expiry};
 use super::config::state_bucket_us;
 use super::symmetric::{
-    JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoinSpec, internal,
+    JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
 };
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// The field of a window that is its event time: Spark's window is `struct<start, end>`.
 const WINDOW_END: usize = 1;
@@ -28,10 +29,33 @@ const WINDOW_END: usize = 1;
 pub struct JoinState {
     /// The store.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots to start from; empty for new state.
-    pub restore: Vec<StateSnapshot>,
+    /// The places of the join's states ([`join_state_names`]).
+    pub layout: OperatorLayout,
+    /// The snapshots to start from; none for a first start.
+    pub restore: Option<RestoreFrom>,
     /// Where a join that stores its rows key first puts an epoch's writes when memory runs out.
     pub spill: Option<SpillScope>,
+}
+
+/// The names of the states of the operator that runs `plan`.
+///
+/// # Errors
+/// A key type that has no key encoding, and an internal error for a plan that is bounded by a key that is not both
+/// sides' event time.
+pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<Vec<String>> {
+    let keys: Vec<DataType> = plan.keys.iter().map(|key| key.data_type.clone()).collect();
+    SymmetricJoin::state_names(&keys, state_expiry(plan)?)
+}
+
+/// The offset from a row's event time to its expiry for the sides of `plan` that are stored key first and expire, left
+/// then right.
+///
+/// # Errors
+/// As [`state_bounds`].
+pub(crate) fn state_expiry(plan: &StreamSymmetricJoinPlan) -> Result<[Option<i64>; 2]> {
+    let late = |side: &StreamJoinSide| side.time.is_some_and(|time| time.late);
+    let both_late = late(&plan.left) && late(&plan.right);
+    Ok(key_first_expiry(&state_bounds(plan)?, both_late).unwrap_or_default())
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
@@ -72,6 +96,7 @@ pub fn join_spec(
         bucket_us: state_bucket_us(conf)?,
         spill: state.spill,
         backend: state.backend,
+        layout: state.layout,
         restore: state.restore,
     })
 }

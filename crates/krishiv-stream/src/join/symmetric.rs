@@ -25,12 +25,13 @@ use krishiv_common::error::{
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::physical::StreamJoinType;
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
-use krishiv_exec::rows::row_value::{decode_rows, encode_row};
+use krishiv_exec::rows::row_value::{ROW_VALUE_V1, decode_row_bodies, encode_row_body};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
+    KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, put_schema_id, take_schema_id,
 };
+use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, WatermarkView};
 
@@ -43,6 +44,7 @@ use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 mod input;
 mod key_first;
@@ -126,8 +128,10 @@ pub struct SymmetricJoinSpec {
     pub spill: Option<SpillScope>,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The places of the join's states ([`SymmetricJoin::state_names`]).
+    pub layout: OperatorLayout,
     /// The snapshots to start from; none for a first start.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The stream-stream join operator.
@@ -139,6 +143,12 @@ pub struct SymmetricJoin {
     joined: SchemaRef,
     encoder: NormKeyEncoder,
     layout: Layout,
+    /// Where the layout records are.
+    meta: StatePlace,
+    /// Where each side's rows are: left, then right.
+    rows: [StatePlace; 2],
+    /// Where the expiry of each side's rows is, for a side stored key first whose rows expire.
+    expiry: [Option<StatePlace>; 2],
 }
 
 /// How the join lays out its state.
@@ -185,7 +195,8 @@ pub struct SideCounters {
 struct JoinTask {
     /// Left, then right.
     sides: [SideState; 2],
-    meta: Box<dyn StateHandle>,
+    /// Both sides' rows and the layout records.
+    handle: Box<dyn StateHandle>,
     memory: Reservation,
     epoch: Option<EpochId>,
     watermark: WatermarkView,
@@ -198,7 +209,7 @@ struct JoinTask {
 }
 
 struct SideState {
-    handle: Box<dyn StateHandle>,
+    place: StatePlace,
     overlay: Overlay,
     /// By key group.
     meta: BTreeMap<KeyGroup, JoinMeta>,
@@ -379,14 +390,51 @@ impl SymmetricJoin {
                 }
             },
         };
+        let encoder = NormKeyEncoder::new(&types)?;
+        let expiry_us = match layout {
+            Layout::KeyFirst { expiry_us } => expiry_us,
+            Layout::Buckets(_) => [None; 2],
+        };
+        let expiry_place = |side: JoinSide| {
+            (expiry_us[index(side)].is_some())
+                .then(|| spec.layout.place(&expiry_state(&encoder, side)))
+                .transpose()
+        };
         let (left, right) = (&spec.left.schema, &spec.right.schema);
         Ok(Self {
             schema: output_schema(spec.join_type, left, right),
             joined: joined_schema(spec.join_type, left, right),
-            encoder: NormKeyEncoder::new(&types)?,
             layout,
+            meta: spec.layout.place(META)?,
+            rows: [
+                spec.layout.place(&rows_state(&encoder, JoinSide::Left))?,
+                spec.layout.place(&rows_state(&encoder, JoinSide::Right))?,
+            ],
+            expiry: [
+                expiry_place(JoinSide::Left)?,
+                expiry_place(JoinSide::Right)?,
+            ],
+            encoder,
             spec,
         })
+    }
+
+    /// The names of the states of a join on keys of the types `keys`, which its layout must place: the layout records',
+    /// the left and the right rows', and the expiry of each side that has an offset in `expiry_us`
+    /// ([`key_first_expiry`]).
+    ///
+    /// # Errors
+    /// A key type that has no key encoding.
+    pub fn state_names(keys: &[DataType], expiry_us: [Option<i64>; 2]) -> Result<Vec<String>> {
+        let encoder = NormKeyEncoder::new(keys)?;
+        let sides = [JoinSide::Left, JoinSide::Right];
+        let mut names = vec![META.to_owned()];
+        names.extend(sides.map(|side| rows_state(&encoder, side)));
+        let expiring = sides
+            .into_iter()
+            .filter(|side| expiry_us[index(*side)].is_some());
+        names.extend(expiring.map(|side| expiry_state(&encoder, side)));
+        Ok(names)
     }
 
     /// What the task that owns `local` did so far.
@@ -423,52 +471,25 @@ impl SymmetricJoin {
         }
     }
 
-    async fn open(
-        &self,
-        ctx: &StreamTaskContext,
-        name: &str,
-        groups: &Range<u32>,
-    ) -> Result<Box<dyn StateHandle>> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: name.into(),
-        };
-        // After a change of task count the groups can lie in several old tasks' snapshots; the backend checks that
-        // these cover them.
-        let from: Vec<StateSnapshot> = self
-            .spec
-            .restore
-            .iter()
-            .filter(|s| {
-                s.namespace == namespace
-                    && s.groups.start < groups.end
-                    && s.groups.end > groups.start
-            })
-            .cloned()
-            .collect();
-        if from.is_empty() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the join state `{name}` covers key groups {}..{}",
-                groups.start, groups.end
-            )));
-        }
-        self.spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await
-    }
-
     async fn start(&self, ctx: &StreamTaskContext, buckets: Buckets) -> Result<JoinTask> {
         let owned = groups(&ctx.key_groups)?;
-        let mut meta = self.open(ctx, META, &ctx.key_groups).await?;
-        let left = self.start_side(ctx, JoinSide::Left, buckets, &owned, &mut meta);
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let mut handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
+        let left = self.start_side(JoinSide::Left, buckets, &owned, &mut handle);
         let left = left.await?;
-        let right = self.start_side(ctx, JoinSide::Right, buckets, &owned, &mut meta);
+        let right = self.start_side(JoinSide::Right, buckets, &owned, &mut handle);
         let right = right.await?;
         Ok(JoinTask {
             sides: [left, right],
-            meta,
+            handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
             watermark: WatermarkView {
@@ -484,29 +505,28 @@ impl SymmetricJoin {
 
     async fn start_side(
         &self,
-        ctx: &StreamTaskContext,
         side: JoinSide,
         buckets: Buckets,
         owned: &[KeyGroup],
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
-        let handle = self
-            .open(ctx, &self.state_name(side), &ctx.key_groups)
-            .await?;
         let mut meta = BTreeMap::new();
         let matched = self.matched_rows(side);
-        if self.spec.restore.is_empty() {
+        if (self.spec.restore.as_ref()).is_none_or(|r| r.snapshots.is_empty()) {
             let new = JoinMeta {
                 buckets,
                 evicted_us: i64::MIN,
                 matched,
             };
             for &group in owned {
-                store.put(JoinMeta::key(group, side), new.encode());
+                store.put(JoinMeta::key(group, self.meta.slot, side), new.encode());
                 meta.insert(group, new);
             }
         } else {
-            let keys: Vec<Bytes> = owned.iter().map(|&g| JoinMeta::key(g, side)).collect();
+            let keys: Vec<Bytes> = owned
+                .iter()
+                .map(|&g| JoinMeta::key(g, self.meta.slot, side))
+                .collect();
             let keys: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
             let read = store.multi_get(&keys, LAST_COMMIT);
             let found = read.await?;
@@ -530,13 +550,13 @@ impl SymmetricJoin {
                 // Rows this run adds have no marker, so a later run must not take the state for a marked one.
                 if stored.matched != matched {
                     stored.matched = matched;
-                    store.put(JoinMeta::key(group, side), stored.encode());
+                    store.put(JoinMeta::key(group, self.meta.slot, side), stored.encode());
                 }
                 meta.insert(group, stored);
             }
         }
         Ok(SideState {
-            handle,
+            place: self.rows[index(side)],
             overlay: Overlay::default(),
             meta,
             moved: BTreeSet::new(),
@@ -588,7 +608,8 @@ impl SymmetricJoin {
                 }
             });
             if let Some(bucket) = buckets.next() {
-                let (from, to) = probe_scan(row.group, bucket, &row.key, from, to);
+                let (from, to) =
+                    probe_scan(row.group, other.place.slot, bucket, &row.key, from, to);
                 return Ok(Some(Probe {
                     at: cursor.at,
                     from,
@@ -714,7 +735,7 @@ impl SymmetricJoin {
                         to: &probe.to,
                         committed_from: if evicted { &probe.to } else { &probe.from },
                     };
-                    let handle = state.handle.as_ref();
+                    let handle = task.handle.as_ref();
                     reads.push(if at_once == 1 {
                         state.overlay.read(handle, LAST_COMMIT, span, left)
                     } else {
@@ -764,6 +785,23 @@ impl SymmetricJoin {
         }
     }
 
+    /// The columns of stored rows of `side`.
+    fn stored_rows<'a>(
+        &self,
+        side: JoinSide,
+        place: StatePlace,
+        values: impl Iterator<Item = &'a Bytes>,
+    ) -> Result<Vec<ArrayRef>> {
+        let bodies = values
+            .map(|value| match value.split_first() {
+                Some((&ROW_VALUE_V1, rest)) => Ok(take_schema_id(rest, &[place.value_schema])?.1),
+                _ => Err(corrupt("a stored join row has no known format".to_owned())),
+            })
+            .collect::<Result<Vec<&[u8]>>>()?;
+        decode_row_bodies(self.side(side).schema.fields(), &bodies)
+            .map_err(|e| corrupt(format!("a stored join row is unreadable: {e}")))
+    }
+
     /// The pinned pairs that pass the residual condition.
     fn join(&self, batch: &RecordBatch, pairs: &Pairs) -> Result<Joined> {
         if pairs.pinned.is_empty() {
@@ -775,9 +813,9 @@ impl SymmetricJoin {
             .map(|pair| pairs.rows.get(pair.at).map(|row| row.row))
             .collect();
         let own = taken(batch, &own)?;
-        let stored: Vec<&[u8]> = pairs.pinned.iter().map(|pair| &pair.value[..]).collect();
-        let stored = decode_rows(self.side(pairs.side.other()).schema.fields(), &stored)
-            .map_err(|e| corrupt(format!("a stored join row is unreadable: {e}")))?;
+        let other = pairs.side.other();
+        let values = pairs.pinned.iter().map(|pair| &pair.value);
+        let stored = self.stored_rows(other, self.rows[index(other)], values)?;
         let (mut columns, right) = match pairs.side {
             JoinSide::Left => (own, stored),
             JoinSide::Right => (stored, own),
@@ -852,7 +890,7 @@ impl SymmetricJoin {
     }
 
     /// How many of the batch's rows `rows` count as stored: see [`SideCounters::stored_rows`].
-    fn stored_rows(
+    fn kept_rows(
         &self,
         pairs: &Pairs,
         rows: Range<usize>,
@@ -958,6 +996,7 @@ impl SymmetricJoin {
                 .ok_or_else(|| internal("a stream join stored too many rows in one epoch"))?;
             let key = RowKey {
                 group: row.group,
+                slot: state.place.slot,
                 bucket_end_us: bucket_of(meta.buckets, row.event_us),
                 join_key: &row.key,
                 event_us: row.event_us,
@@ -966,8 +1005,9 @@ impl SymmetricJoin {
             }
             .encode();
             check_state_key_len(key.len(), self.spec.operator.0, &name)?;
-            let mut value = Vec::new();
-            encode_row(batch.columns(), row.row as usize, &mut value)
+            let mut value = vec![ROW_VALUE_V1];
+            put_schema_id(state.place.value_schema, &mut value);
+            encode_row_body(batch.columns(), row.row as usize, &mut value)
                 .map_err(|e| internal(format!("a join row cannot be stored: {e}")))?;
             let marker = (matched && marks).then(|| (marker_key(&key), Bytes::new()));
             entries.push((key, Bytes::from(value)));
@@ -1044,7 +1084,7 @@ impl SymmetricJoin {
             // Also at an unmoved watermark: an on-time row may have come in below it.
             for &group in &state.held {
                 if let Some(meta) = state.meta.get(&group) {
-                    let (from, to) = expired_buckets(group, meta.evicted_us);
+                    let (from, to) = state.place.expired(group, meta.evicted_us);
                     state.overlay.forget_range(&from, &to);
                 }
             }
@@ -1106,7 +1146,7 @@ impl SymmetricJoin {
         }
         if last {
             let kept = task.cursor.take().map_or(0, |cursor| {
-                self.stored_rows(
+                self.kept_rows(
                     &cursor.pairs,
                     0..cursor.pairs.rows.len(),
                     &matched,
@@ -1150,23 +1190,21 @@ impl SymmetricJoin {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
-        let mut snapshots = Vec::with_capacity(3);
         for side in [JoinSide::Left, JoinSide::Right] {
             let state = &mut task.sides[index(side)];
             for group in std::mem::take(&mut state.moved) {
                 if let Some(meta) = state.meta.get(&group) {
-                    let (from, to) = expired_buckets(group, meta.evicted_us);
-                    state.handle.delete_range(KeyRef(&from), KeyRef(&to));
-                    task.meta.put(JoinMeta::key(group, side), meta.encode());
+                    let (from, to) = state.place.expired(group, meta.evicted_us);
+                    task.handle.delete_range(KeyRef(&from), KeyRef(&to));
+                    let key = JoinMeta::key(group, self.meta.slot, side);
+                    task.handle.put(key, meta.encode());
                 }
             }
             state.held.clear();
-            state.overlay.drain_into(state.handle.as_mut());
-            let commit = task.released.commit(state.handle.as_mut(), frame.epoch);
-            snapshots.push(commit.await?);
+            state.overlay.drain_into(task.handle.as_mut());
         }
-        let commit = task.released.commit(task.meta.as_mut(), frame.epoch);
-        snapshots.push(commit.await?);
+        let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
+        let snapshots = vec![commit.await?];
         task.settle_memory();
         Ok(EmitStep::Done(Some(snapshots)))
     }

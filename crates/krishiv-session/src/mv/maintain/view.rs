@@ -11,7 +11,7 @@ use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
 use krishiv_exec::mv_table::{
     DELTA_MV_SOURCE_VERSIONS, MvSink, MvTable as _, OwnCommit, SinkMark, TableVersion,
 };
-use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReasons};
+use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason, RefreshReasons};
 
 use super::{Job, Maintained, Ran, Stopped, lost_source, new_root, recompute_after};
 use crate::dataframe::Analysis;
@@ -19,7 +19,7 @@ use crate::delta::DeltaReads;
 use crate::mv::choose::mode_of;
 use crate::mv::data_time::{Before, now_us};
 use crate::mv::pending::{Finished, Pending, resolve};
-use crate::mv::refresh::{RETENTION, Refreshed, SINK, internal, quoted, source_marks};
+use crate::mv::refresh::{Inputs, RETENTION, Refreshed, SINK, internal, quoted, source_marks};
 use crate::mv::refresher::RefreshMode;
 use crate::mv::store::{MvEntry, PendingRoot, SourceMark};
 use crate::session::Session;
@@ -52,7 +52,7 @@ impl Session {
         entry: &mut MvEntry,
         revision: &mut u64,
         mode: RefreshMode,
-        plan_fp: &str,
+        inputs: &Inputs,
         location: &str,
     ) -> Result<(), KrishivError> {
         if entry.state.pending_root.is_none() {
@@ -62,7 +62,11 @@ impl Session {
         // Kept until the table is read: dropping it cancels the reads.
         let env = self.query_env();
         let table = self.view_sink(&env.catalog.delta, location)?;
-        let found = resolve(&entry.state, plan_fp, async |pending| {
+        let sources = match &inputs.source_versions {
+            Some(versions) => source_marks(versions)?,
+            None => BTreeMap::new(),
+        };
+        let found = resolve(&entry.state, &inputs.plan_fp, &sources, async |pending| {
             commit = newest(&table, &pending.query_id).await?;
             commit.as_ref().map(version_of).transpose()
         })
@@ -107,6 +111,22 @@ impl Session {
         {
             *reasons = RefreshReasons::new([lost]);
         }
+        // A saved root has a checkpoint of the newest epoch the view's table took. A run without it would use the
+        // numbers of old epochs again, and the view would keep its old rows.
+        let mut gone = false;
+        if reasons.is_empty()
+            && let Some(root) = &entry.state.root
+        {
+            let table = self.view_sink(&view.analysis.env.catalog.delta, view.location)?;
+            let applied = newest(&table, &root.query_id).await?;
+            let epoch = applied.map_or(root.epoch, |commit| commit.epoch.max(root.epoch));
+            gone = self.checkpoint_is_gone(&root.location, epoch).await?;
+        }
+        if gone && let Some(root) = &entry.state.root {
+            tracing::warn!(target: "krishiv::mv", view = %name, folder = %root.location,
+                "the saved state of a materialized view is gone");
+            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
+        }
         if reasons.is_empty() {
             // Its result may come from another plan than the one now chosen; nothing may go on with it.
             entry.state.abandon_pending(now_us());
@@ -136,7 +156,10 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
-        if entry.state.pending_root.is_none() {
+        if let Some(pending) = &mut entry.state.pending_root {
+            // The run goes on to these versions.
+            pending.source_reads = view.maintained.reads();
+        } else {
             let (location, query_id) = new_root(view.location)?;
             let pending = PendingRoot {
                 location,
@@ -145,6 +168,7 @@ impl Session {
                 deployment_version: None,
                 reasons: reasons.as_slice().iter().map(ToString::to_string).collect(),
                 overwrite: true,
+                source_reads: view.maintained.reads(),
             };
             entry.state.begin_pending(pending, now_us());
         }
@@ -220,9 +244,9 @@ impl Session {
         };
         let ran = self.maintain(view.analysis, view.maintained, job).await?;
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
-        let committed = newest(&table, query_id).await?;
-        let committed = committed.as_ref().map(version_of).transpose()?;
+        self.view_written(&entry.name);
+        let newest = newest(&table, query_id).await?;
+        let committed = newest.as_ref().map(version_of).transpose()?;
 
         let query = entry.definition.query.clone();
         let state = &mut entry.state;
@@ -246,8 +270,10 @@ impl Session {
                 state.table_version = version;
                 state.row_sum = None;
             }
-            if let (Some(root), Some(epoch)) = (&mut state.root, ran.epoch) {
-                root.epoch = epoch;
+            if let Some(root) = &mut state.root {
+                // A run that only finished what an earlier one committed has no epoch of its own.
+                let epoch = ran.epoch.max(newest.map(|commit| commit.epoch));
+                root.epoch = epoch.map_or(root.epoch, |epoch| epoch.max(root.epoch));
             }
             state.source_versions = texts(&ran.reads);
             state.source_reads.clone_from(&ran.reads);

@@ -246,6 +246,113 @@ fn a_root_without_a_commit_is_taken_over() {
     assert_eq!(root(&w.state()).query_id, new.query_id);
 }
 
+/// The same, or the table committed too, and then the source was dropped and created again: the rows the root was
+/// built from are not the view's.
+#[test]
+fn a_root_of_a_dropped_source_is_not_taken_over() {
+    for committed in [false, true] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        let done = w.state();
+        let mut left = root(&done).clone();
+        if !committed {
+            left.query_id = uuid::Uuid::new_v4().to_string();
+            let folder = w.dir.path().join("wh/v").join(STATE_DIR);
+            left.location = (folder.join(&left.query_id).to_str().unwrap()).to_owned();
+        }
+        w.edit(|entry| {
+            entry.state = MvState {
+                pending_root: Some(pending(&left, &done)),
+                ..MvState::default()
+            };
+        });
+        w.ok("DROP TABLE s");
+        w.ok("CREATE TABLE s (k INT, v INT) USING delta");
+        w.ok("INSERT INTO s VALUES (7, 70)");
+        assert_ne!(w.refresh(GROUPED), [""; 0]);
+        assert_ne!(root(&w.state()).query_id, left.query_id);
+        w.ok("INSERT INTO s VALUES (7, 71)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
+}
+
+/// A run on an empty folder would start over, and the table would refuse its commits as repeats.
+#[test]
+fn a_view_whose_checkpoint_is_gone_is_recomputed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    for keep_folder in [false, true] {
+        let folder = root(&w.state()).location.clone();
+        std::fs::remove_dir_all(&folder).unwrap();
+        if keep_folder {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
+}
+
+/// A run on it would use the numbers of the epochs in between again, and the table would leave out their commits.
+#[test]
+fn an_older_copy_of_the_checkpoint_is_not_used() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let folder = std::path::PathBuf::from(&root(&w.state()).location);
+    let old = w.dir.path().join("old");
+    copy(&folder, &old);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    copy(&old, &folder);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// The view's table serves the declared key; its operators are those of the view without one.
+#[test]
+fn a_view_with_a_primary_key_follows_its_source() {
+    let w = World::new();
+    w.create("PRIMARY KEY (k) INCREMENTAL ALWAYS", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21), (3, 30)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// A scan with options is not followed; the view is recomputed each time instead of failing.
+#[test]
+fn a_source_read_with_options_is_recomputed() {
+    let query = "SELECT k, sum(v) AS total FROM s WITH ('ignoreMissingFiles' = 'false') GROUP BY k";
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    for text in [
+        "REFRESH MATERIALIZED VIEW v",
+        "REFRESH MATERIALIZED VIEW v FULL",
+    ] {
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        w.ok(text);
+        w.assert_holds(query);
+        assert!(w.state().root.is_none(), "{text}");
+    }
+}
+
 /// The process ended after an incremental commit.
 #[test]
 fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {
@@ -254,8 +361,10 @@ fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {
     let before = w.state();
     w.ok("INSERT INTO s VALUES (2, 22)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
+    let committed = root(&w.state()).epoch;
     w.edit(|entry| entry.state = before);
     assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert!(root(&w.state()).epoch >= committed);
     w.ok("INSERT INTO s VALUES (2, 23)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
 }
@@ -276,6 +385,63 @@ fn a_failed_refresh_does_not_block_the_view() {
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
+/// The folder with the saved state is gone: the changes since then are not the whole view.
+#[test]
+fn a_view_whose_saved_state_is_gone_is_recomputed() {
+    for query in [GROUPED, "SELECT k, v + 1 AS w FROM s"] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", query);
+        let state = (w.dir.path().join("wh/v").join(STATE_DIR)).join(&root(&w.state()).query_id);
+        std::fs::remove_dir_all(state).unwrap();
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(query), ["missing_operator_state"], "{query}");
+        w.ok("INSERT INTO s VALUES (2, 23)");
+        assert_eq!(w.refresh(query), [""; 0], "{query}");
+    }
+}
+
+/// A cached view shows the rows of its last refresh, in every session of the runtime.
+#[test]
+fn a_refresh_replaces_the_cached_rows_of_the_view() {
+    for clauses in ["INCREMENTAL AUTO", "INCREMENTAL NEVER"] {
+        let w = World::new();
+        w.create(clauses, GROUPED);
+        let other = Session::builder()
+            .runtime(w.session.runtime().clone())
+            .build()
+            .unwrap();
+        for session in [&w.session, &other] {
+            sql(session, "CACHE TABLE v").unwrap();
+        }
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        w.refresh(GROUPED);
+        let all = "SELECT * FROM v ORDER BY ALL";
+        assert_eq!(texts(&sql(&other, all).unwrap()), texts(&w.ok(all)));
+    }
+}
+
+/// The history tells a recomputed view from one that took its sources' changes.
+#[test]
+fn the_system_tables_tell_how_a_view_was_refreshed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let view = "SELECT refresh_mode, last_refresh_kind, row_count FROM system.materialized_views";
+    assert_eq!(texts(&w.ok(view)), [["incremental", "full", "2"]]);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    w.refresh(GROUPED);
+    assert_eq!(texts(&w.ok(view)), [["incremental", "incremental", "NULL"]]);
+    w.refresh(GROUPED);
+    let history = "SELECT kind, reason FROM system.mv_refreshes ORDER BY started_at";
+    assert_eq!(
+        texts(&w.ok(history)),
+        [
+            ["full", "initial_refresh"],
+            ["incremental", ""],
+            ["incremental", "no_source_change"]
+        ]
+    );
+}
+
 fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
     PendingRoot {
         location: root.location.clone(),
@@ -284,5 +450,6 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         deployment_version: None,
         reasons: vec!["initial_refresh".to_owned()],
         overwrite: true,
+        source_reads: state.source_reads.clone(),
     }
 }

@@ -11,12 +11,11 @@ use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions, new_null_array};
 use bytes::Bytes;
 use krishiv_exec::Result;
 use krishiv_exec::physical::StreamJoinType;
-use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_state::KeyGroup;
 use krishiv_types::batch::Batch;
 
 use super::super::bounds::JoinSide;
-use super::super::layout::{RowKey, expired_buckets};
+use super::super::layout::RowKey;
 use super::super::overlay::Span;
 use super::{JoinTask, LAST_COMMIT, SymmetricJoin, corrupt, index, internal};
 use crate::operator::EmitStep;
@@ -113,10 +112,10 @@ impl SymmetricJoin {
                     "a stream join evicts from a group it does not own",
                 ));
             };
-            let (start, to) = expired_buckets(group, meta.buckets.end_of(expired));
+            let (start, to) = state.place.expired(group, meta.buckets.end_of(expired));
             // The committed rows of the buckets below are gone. The bucket the last bound fell into is read again also
             // when the bound did not move: the overlay may have a marker of a committed row in it.
-            let (_, committed) = expired_buckets(group, meta.evicted_us);
+            let (_, committed) = state.place.expired(group, meta.evicted_us);
             let start = from.take().unwrap_or(start);
             let span = Span {
                 from: &start,
@@ -125,7 +124,7 @@ impl SymmetricJoin {
             };
             let chunk = state
                 .overlay
-                .read(state.handle.as_ref(), LAST_COMMIT, span, STEP_BYTES - read)
+                .read(task.handle.as_ref(), LAST_COMMIT, span, STEP_BYTES - read)
                 .await?;
             read += chunk.read;
             let mut entries = chunk.entries.into_iter().peekable();
@@ -158,9 +157,7 @@ impl SymmetricJoin {
         let output = if rows.is_empty() {
             None
         } else {
-            let stored: Vec<&[u8]> = rows.iter().map(|value| &value[..]).collect();
-            let own = decode_rows(self.side(side).schema.fields(), &stored)
-                .map_err(|e| corrupt(format!("a stored join row is unreadable: {e}")))?;
+            let own = self.stored_rows(side, task.sides[index(side)].place, rows.iter())?;
             Some(self.null_extended(side, own, rows.len())?)
         };
         let state = &mut task.sides[index(side)];

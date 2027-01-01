@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::sync::Arc;
-
 use futures::executor::block_on;
-use krishiv_state::{MemoryBackend, StateBackend as _, StateNamespace, StateOperatorId};
-use krishiv_types::stream::QueryId;
+use krishiv_state::{
+    MemoryBackend, Restore, StateBackend as _, StateNamespace, StateOperatorId, StateSlots,
+    StateSnapshot,
+};
+use krishiv_types::stream::{EpochId, QueryId};
 
 use super::*;
 
@@ -13,17 +14,66 @@ fn g() -> KeyGroup {
 
 type Test = std::result::Result<(), Box<dyn std::error::Error>>;
 
-fn open(
-    backend: &MemoryBackend,
-    name: &str,
-    from: &[StateSnapshot],
-) -> Result<Box<dyn StateHandle>> {
-    let ns = StateNamespace {
-        query: QueryId(1),
-        operator: StateOperatorId(3),
-        name: Arc::from(name),
-    };
-    block_on(backend.open(&ns, 1, 0..4, from))
+const ROWS: StateSlot = StateSlot(1);
+const EXPIRY: StateSlot = StateSlot(2);
+
+/// A side with the handle its task would own.
+struct Task {
+    side: KeyFirstSide,
+    handle: Box<dyn StateHandle>,
+}
+
+impl Task {
+    async fn load(&mut self, keys: &[(KeyGroup, &[u8])]) -> Result<()> {
+        self.side.load(self.handle.as_ref(), keys).await
+    }
+
+    fn store(
+        &mut self,
+        group: KeyGroup,
+        key: &[u8],
+        time: i64,
+        payload: Bytes,
+        matched: bool,
+    ) -> Result<()> {
+        let handle = self.handle.as_mut();
+        self.side.store(handle, group, key, time, payload, matched)
+    }
+
+    fn mark_matched(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
+        self.side
+            .mark_matched(self.handle.as_mut(), group, key, row)
+    }
+
+    fn delete(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
+        self.side.delete(self.handle.as_mut(), group, key, row)
+    }
+
+    fn unload_headers(&mut self) {
+        self.side.unload_headers(self.handle.as_mut());
+    }
+
+    async fn spill(&mut self) -> Result<()> {
+        self.side.spill(self.handle.as_mut()).await?;
+        self.handle.flush().await
+    }
+
+    async fn evict_step(
+        &mut self,
+        watermark: i64,
+        limit: usize,
+        budget: usize,
+    ) -> Result<Option<Evicted>> {
+        let handle = self.handle.as_mut();
+        self.side.evict_step(handle, watermark, limit, budget).await
+    }
+
+    async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
+        self.side.barrier(self.handle.as_mut()).await?;
+        let snapshot = self.handle.commit_epoch(epoch).await?;
+        self.side.committed();
+        Ok(snapshot)
+    }
 }
 
 /// `inline` 0 gives every key a row per entry from the start.
@@ -32,28 +82,33 @@ fn side(
     offset: Option<i64>,
     preserved: bool,
     inline: u64,
-    from: Option<&KeyFirstSnapshot>,
-) -> Result<KeyFirstSide> {
-    let rows = from.map(|s| s.rows.clone());
-    let index = from.and_then(|s| s.expiry.clone());
-    let expiry = match offset {
-        Some(offset) => Some(KeyFirstExpiry {
-            handle: open(backend, "expiry", index.as_slice())?,
-            groups: 0..4,
-            offset,
-        }),
-        None => None,
+    from: Option<&StateSnapshot>,
+) -> Result<Task> {
+    let ns = StateNamespace {
+        query: QueryId(1),
+        operator: StateOperatorId(3),
     };
+    let slots = StateSlots::new([ROWS, EXPIRY], []);
+    let from = from.map(|s| Restore {
+        epoch: s.epoch,
+        snapshots: std::slice::from_ref(s),
+    });
+    let handle = block_on(backend.open(&ns, 1, 0..4, &slots, from))?;
+    let expiry = offset.map(|offset| KeyFirstExpiry {
+        slot: EXPIRY,
+        groups: 0..4,
+        offset,
+    });
     let limits = WideKeyLimits {
         inline_bytes: inline,
         back_inline_bytes: inline / 4,
         ..WideKeyLimits::default()
     };
-    let rows = open(backend, "rows", rows.as_slice())?;
-    Ok(KeyFirstSide::new(rows, expiry, preserved, limits, None))
+    let side = KeyFirstSide::new(ROWS, expiry, preserved, limits, None);
+    Ok(Task { side, handle })
 }
 
-fn store(side: &mut KeyFirstSide, key: &[u8], times: &[i64]) -> Result<()> {
+fn store(side: &mut Task, key: &[u8], times: &[i64]) -> Result<()> {
     block_on(side.load(&[(g(), key)]))?;
     for t in times {
         side.store(g(), key, *t, Bytes::from(t.to_string()), false)?;
@@ -63,7 +118,7 @@ fn store(side: &mut KeyFirstSide, key: &[u8], times: &[i64]) -> Result<()> {
 
 /// Every matching row, and the number of chunks.
 fn probe(
-    side: &KeyFirstSide,
+    side: &Task,
     key: &[u8],
     from: Option<i64>,
     to: Option<i64>,
@@ -71,7 +126,11 @@ fn probe(
 ) -> Result<(Vec<Row>, usize)> {
     let (mut out, mut cursor, mut chunks) = (Vec::new(), None, 0);
     loop {
-        let (rows, next) = block_on(side.probe(g(), key, from, to, cursor, budget))?;
+        let (rows, next) =
+            block_on(
+                side.side
+                    .probe(side.handle.as_ref(), g(), key, (from, to), cursor, budget),
+            )?;
         out.extend(rows);
         chunks += 1;
         if next.is_none() {
@@ -87,16 +146,12 @@ fn payloads(rows: &[Row]) -> Vec<&str> {
         .collect()
 }
 
-fn all(side: &KeyFirstSide, key: &[u8]) -> Result<Vec<String>> {
+fn all(side: &Task, key: &[u8]) -> Result<Vec<String>> {
     let (rows, _) = probe(side, key, None, None, 1 << 20)?;
     Ok(payloads(&rows).into_iter().map(str::to_owned).collect())
 }
 
-fn evict(
-    side: &mut KeyFirstSide,
-    watermark: i64,
-    budget: usize,
-) -> Result<Vec<(Bytes, Vec<String>)>> {
+fn evict(side: &mut Task, watermark: i64, budget: usize) -> Result<Vec<(Bytes, Vec<String>)>> {
     let mut out = Vec::new();
     while let Some(e) = block_on(side.evict_step(watermark, 1, budget))? {
         if !e.rows.is_empty() {
@@ -193,7 +248,7 @@ fn nothing_changes_between_eviction_steps() -> Test {
     store(&mut s, b"k", &(0..50).collect::<Vec<_>>())?;
     assert!(block_on(s.evict_step(100, 8, 64))?.is_some());
     assert!(s.store(g(), b"k", 200, Bytes::new(), false).is_err());
-    assert!(block_on(s.commit_epoch(EpochId(1))).is_err());
+    assert!(block_on(s.commit(EpochId(1))).is_err());
     evict(&mut s, 100, 64)?;
     s.store(g(), b"k", 200, Bytes::from_static(b"200"), false)?;
     assert_eq!(all(&s, b"k")?, ["200"]);
@@ -214,9 +269,9 @@ fn deleted_rows_leave_no_index_entry() -> Test {
             s.delete(g(), b"k", &row)?;
         }
         assert!(all(&s, b"k")?.is_empty());
-        if let Some(e) = &mut s.expiry {
+        if let Some(e) = &mut s.side.expiry {
             assert!(
-                block_on(e.index.take_expired(100, 10))?.is_empty(),
+                block_on(e.index.take_expired(s.handle.as_mut(), 100, 10))?.is_empty(),
                 "inline {inline}"
             );
         }
@@ -265,7 +320,7 @@ fn a_row_without_an_event_time_never_expires() -> Test {
 }
 
 #[test]
-fn a_restart_goes_on_from_the_snapshots() -> Test {
+fn a_restart_goes_on_from_the_snapshot() -> Test {
     for inline in [4096, 0] {
         let backend = MemoryBackend::default();
         let mut s = side(&backend, Some(5), true, inline, None)?;
@@ -273,14 +328,14 @@ fn a_restart_goes_on_from_the_snapshots() -> Test {
         for row in probe(&s, b"k", None, Some(10), 1 << 20)?.0 {
             s.mark_matched(g(), b"k", &row)?;
         }
-        let snapshot = block_on(s.commit_epoch(EpochId(1)))?;
+        let snapshot = block_on(s.commit(EpochId(1)))?;
         let mut s = side(&backend, Some(5), true, inline, Some(&snapshot))?;
         store(&mut s, b"k", &[15])?;
         let got: Vec<_> = evict(&mut s, 20, 1 << 20)?;
         assert_eq!(got, [(Bytes::from_static(b"k"), vec!["15".to_owned()])]);
         assert_eq!(all(&s, b"k")?, ["20"], "inline {inline}");
-        block_on(s.flush())?;
-        assert!(s.memory_bytes() > 0);
+        block_on(s.spill())?;
+        assert!(s.side.memory_bytes() > 0);
     }
     Ok(())
 }

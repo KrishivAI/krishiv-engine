@@ -12,6 +12,7 @@ use crate::operator::StreamStateOp;
 use krishiv_exec::physical::StreamJoinType;
 
 use super::*;
+use crate::state_layout::test_layout;
 
 /// `k BIGINT, t` with `t` a timestamp or a window of them.
 fn schema(window: bool) -> SchemaRef {
@@ -110,7 +111,8 @@ fn lower_with(
         .collect();
     let state = JoinState {
         backend: Arc::new(MemoryBackend::new()),
-        restore: Vec::new(),
+        layout: test_layout(&join_state_names(plan)?),
+        restore: None,
         spill: None,
     };
     join_spec(

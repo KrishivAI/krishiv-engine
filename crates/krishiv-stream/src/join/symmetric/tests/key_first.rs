@@ -267,7 +267,7 @@ async fn random_run(how: StreamJoinType, shape: Shape, seed: u64) {
             if numbers.one_in(2) {
                 let (epoch, returned, keys) = (run.epoch, run.returned, run.keys);
                 let mut spec = spec();
-                spec.restore = restore;
+                spec.restore = RestoreFrom::for_tests(&restore);
                 run = Run::in_context(spec, &ctx).await;
                 (run.epoch, run.returned, run.keys) = (epoch, returned, keys);
             }
@@ -370,7 +370,7 @@ async fn state_with_other_bounds_is_refused() {
         let mut run = Run::new(first).await;
         run.begin(NO_WATERMARK).await;
         run.push(Left, &batch(&[row(1, 1, 10)])).await;
-        second.restore = run.checkpoint().await;
+        second.restore = RestoreFrom::for_tests(&run.checkpoint().await);
         let op = SymmetricJoin::new(second).expect("a join");
         let error = error(op.local_state(&context(None)).await);
         assert!(error.contains("other time bounds"), "{at}: {error}");
@@ -385,7 +385,7 @@ async fn an_outer_join_does_not_start_from_an_inner_ones_rows() {
     run.begin(NO_WATERMARK).await;
     run.push(Left, &batch(&[row(1, 1, 10)])).await;
     let mut inner = spec(StreamJoinType::Inner);
-    inner.restore = run.checkpoint().await;
+    inner.restore = RestoreFrom::for_tests(&run.checkpoint().await);
     let mut again = Run::new(inner).await;
     again.epoch = run.epoch;
     again.begin(NO_WATERMARK).await;
@@ -394,7 +394,7 @@ async fn an_outer_join_does_not_start_from_an_inner_ones_rows() {
         [(10, 20)]
     );
     let mut outer = spec(StreamJoinType::LeftOuter);
-    outer.restore = again.checkpoint().await;
+    outer.restore = RestoreFrom::for_tests(&again.checkpoint().await);
     let op = SymmetricJoin::new(outer).expect("a join");
     let error = error(op.local_state(&context(None)).await);
     assert!(error.contains("another join type"), "{error}");

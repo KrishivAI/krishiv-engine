@@ -1010,6 +1010,24 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["spark_dpp_filter".to_owned()]
         }
     );
+    // A reader without `pinned_schema` refuses a read and a write of a
+    // version under another schema (it would use the version's own).
+    for (name, missing) in [
+        ("pinned_schema", vec!["pinned_schema".to_owned()]),
+        (
+            "pinned_schema_write",
+            vec!["pinned_schema".to_owned(), "table_write".to_owned()],
+        ),
+        // A reader that dropped the branch would commit to main.
+        (
+            "table_write_branch",
+            vec!["table_write".to_owned(), "table_write_branch".to_owned()],
+        ),
+    ] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(err, CodecError::UnsupportedFeatures { missing }, "{name}");
+    }
     // A reader without `variant_scan_request` refuses a scan with pushed
     // variant extractions (it would return the variant, not the struct).
     let bytes = encode(
@@ -4297,6 +4315,56 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// An append with a push stream's mark needs `ingest_mark` (semantic: a reader without it would
+/// write the rows and lose the offset); an append without one lists none.
+#[test]
+fn an_append_with_an_ingest_mark_needs_its_feature() {
+    assert_eq!(Feature::IngestMark.kind(), FeatureKind::Semantic);
+    assert_eq!(feature_of(Construct::IngestMark), Some(Feature::IngestMark));
+    let name = "table_write_ingest_mark";
+    let features = message(name).features;
+    assert!(features.contains(&"ingest_mark".to_owned()), "{features:?}");
+    let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::IngestMark),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["ingest_mark".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    // The write reads its options whatever their case, so the feature is listed for any.
+    let mut upper = root.root().clone();
+    let PhysNode::TableWrite {
+        request: krishiv_exec::physical::TableWriteRequest::Write(w),
+        ..
+    } = &mut upper
+    else {
+        panic!("{upper:?}");
+    };
+    w.options = w
+        .options
+        .iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v.clone()))
+        .collect();
+    let listed = krishiv_plan_codec::features::plan_features(&plan_of(upper));
+    assert!(listed.contains(&Feature::IngestMark), "{listed:?}");
+    let features = message("table_write").features;
+    assert!(
+        !features.contains(&"ingest_mark".to_owned()),
+        "{features:?}"
+    );
+}
+
 /// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
 /// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
 #[test]
@@ -4329,22 +4397,35 @@ fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
     assert_eq!(missing, vec![id]);
     assert_eq!(decode(&bytes).unwrap(), root);
 
-    let mut node = root.root().clone();
-    let PhysNode::TableWrite {
-        request: TableWriteRequest::RowLevel(r),
-        ..
-    } = &mut node
-    else {
-        panic!("{node:?}");
+    let conflict = |filtered: bool, columns: bool| {
+        let mut node = root.root().clone();
+        let PhysNode::TableWrite {
+            request: TableWriteRequest::RowLevel(r),
+            ..
+        } = &mut node
+        else {
+            panic!("{node:?}");
+        };
+        // The fields themselves: `with_conflict_filter` never leaves one without the other.
+        if !filtered {
+            r.conflict_filter = None;
+        }
+        if !columns {
+            r.conflict_columns.clear();
+        }
+        krishiv_exec::physical::PhysicalPlan::new(
+            node,
+            std::sync::Arc::clone(root.schema()),
+            root.explain().clone(),
+            root.env().clone(),
+        )
+        .with_warnings(root.warnings().to_vec())
     };
-    *r = r.clone().with_conflict_filter(None, Vec::new());
-    let root = krishiv_exec::physical::PhysicalPlan::new(
-        node,
-        std::sync::Arc::clone(root.schema()),
-        root.explain().clone(),
-        root.env().clone(),
-    )
-    .with_warnings(root.warnings().to_vec());
+    for (filtered, columns) in [(true, false), (false, true)] {
+        let err = encode(&conflict(filtered, columns)).unwrap_err();
+        assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+    }
+    let root = conflict(false, false);
     let masked = encode(&root).unwrap();
     assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
     assert_eq!(
@@ -4758,7 +4839,7 @@ fn a_jdbc_scan_is_refused_at_encode() {
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
 #[test]
-fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+fn a_change_feed_scan_lists_the_variant_dpp_and_pin_features() {
     let base = cases()
         .into_iter()
         .find(|(n, _)| n == "ivm_delta_scan")
@@ -4772,11 +4853,14 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         column: krishiv_io::ColumnPath::new("v"),
         fields: Vec::new(),
     }];
-    let mut dpp = plan;
+    let mut dpp = plan.clone();
     dpp.scan.runtime_filters[0].spark_dpp = true;
+    let mut pinned = plan;
+    pinned.scan.scan.version = Some(inventory::pinned_schema());
     for (feature, kind, scan) in [
         ("variant_scan_request", Feature::VariantScanRequest, variant),
         ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+        ("pinned_schema", Feature::PinnedSchema, pinned),
     ] {
         let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
         let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();

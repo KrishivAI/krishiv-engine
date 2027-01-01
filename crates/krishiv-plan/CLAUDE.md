@@ -17,7 +17,7 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
-- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
+- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes (`ColumnRef::metadata`: `Dataset.metadataColumn`, hidden columns only)
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
 - `src/event_time.rs` the event time of a plan: `watermark_delay_ms`, `EventTimes`; `src/analyzer/event_time.rs` resolves `PlanNode::EventTimeWatermark`
 - `src/analyzer/dedup.rs` a stream's `dropDuplicates`, `dropDuplicatesWithinWatermark` and `distinct()` as `PlanNode::StreamDeduplicate`
@@ -25,8 +25,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `reads_clock` (`src/raises.rs`) whether a call reads the clock; `static_rows_vary` (`src/analyzer/streaming.rs`) whether the static rows of a stream's joins change with no change of a table
 - `src/analyzer/stream_join.rs` whether a watermark bounds an outer or semi join of two streams; `src/join_bounds.rs` Spark's rules for it
 - `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
+- `src/plan/rebuild.rs` `rebuild`: a node with its children or expressions mapped, the same `Arc` when none changed
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
+- `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`, `WriteBranchRequest`: what a query pins of a table and asks a catalog for
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
 - `src/encode.rs` canonical encoding and `StructuralHash`
@@ -48,16 +51,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
 - `src/analyzer/catalog_views.rs` `CatalogViews`, the metric views a catalog keeps
+- `src/analyzer/view_catalog.rs` `ViewCatalog`, `ViewDraft`, `StoredView`, `ViewText`: the views a catalog stores itself
 - `src/analyzer/contract.rs` the tests every catalog shares
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`
 - `src/analyzer/time_travel.rs` a read's `TimeTravel` at analysis
+- `src/analyzer/ops.rs` the operators of Resolve; `read_qualifier`, what qualifies a table read's columns
+- `src/analyzer/selected.rs` the tables Bind loaded, by name and selector
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
 - `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
 - `src/cache/definition.rs` `DefinitionHasher`, the encoding of the operator hashes in a streaming checkpoint
-- `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
+- `src/analyzer/resolve.rs` Resolve stage (`free_ids.rs`: the first free attribute id; `src/plan/keep.rs`: plan keep-alive handles); `src/analyzer/builtins.rs` `BuiltinFunctions`
 - `src/tests/inventory.rs` node inventory checked by the tests
 
 ## Extension points
@@ -88,7 +94,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   (`Cx::stars`, `StarUse`): in `ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING` and `QUALIFY` a star, a call's
   too but `count(*)` (`star::is_count_star`), names the operator (`Sort`, `Aggregate`, `Join`, `UnresolvedHaving`,
   `UnresolvedQualify`) at the star. Goldens: `krishiv-sql/tests/star_in_operators.rs`.
-- Analyzer: Bind (async) loads each table once, pins one version per table and calls `AccessPolicy` per
+- Analyzer: Bind (async) loads each table once per selector, pins one version per table and resolved selector
+  (`PinKey`, ADR 0037 §4) and calls `AccessPolicy` per
   securable before Resolve sees metadata; every denial or policy error fails closed. Resolve is sync and reads
   only `AnalysisContext` (its config is `ResolutionConf`); resolved plans are deterministic and a fixed point.
   Memo keys are addresses: keep every keyed `Arc` alive for the memo's lifetime. Walks over expressions use a

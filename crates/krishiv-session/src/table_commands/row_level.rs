@@ -133,7 +133,7 @@ pub(crate) fn with_conf_distribution_mode(
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]
-pub(crate) struct Assignment {
+pub(crate) struct Assignment<V = String> {
     /// The column's name parts joined by `.` (one part for a top-level column, whose name may
     /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
@@ -141,10 +141,10 @@ pub(crate) struct Assignment {
     pub(crate) parts: Vec<String>,
     /// The value is the `DEFAULT` the column declares, not one the statement spells.
     pub(crate) declared_default: bool,
-    pub(crate) value: Option<String>,
+    pub(crate) value: Option<V>,
 }
 
-impl Assignment {
+impl<V> Assignment<V> {
     /// The key names a nested field (more than one name part).
     pub(crate) fn nested(&self) -> bool {
         self.parts.len() > 1
@@ -256,13 +256,14 @@ impl Session {
         else {
             return Ok(None);
         };
-        let physical = match plain.physical_probe(&probe.analyzed, &probe.env).await {
-            Ok((_, physical)) => physical,
+        match plain.physical_probe(&probe.analyzed, &probe.env).await {
+            Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
             Err(_) => return Ok(None),
-        };
-        let Some(scan) = first_scan(physical.root()) else {
+        }
+        // The logical scan: a physical plan may read one table in parts, which take no writes.
+        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
             return Ok(None);
         };
         let Ok(provider) = probe.env.catalog.provider(&scan) else {
@@ -604,7 +605,7 @@ impl Session {
         let analysis = rewrite.action_analysis().await?;
         crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
         // The rewrite's own read is the hidden provider: a scan of the target in it is a subquery's
         // (or a view's) read of the table. A Delta target is compared by its resolved root, so
@@ -775,7 +776,7 @@ pub(super) fn note_target_read(target: &dyn TableProvider) {
 }
 
 /// The first table scan of the logical plan `plan`, depth first.
-fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
+pub(super) fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
     if let krishiv_plan::PlanNode::Scan(s) = &plan.node {
         return Some(s.clone());
     }
@@ -792,7 +793,7 @@ fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> 
 /// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
 /// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
 /// the statement keeps.
-fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+pub(super) fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
     use krishiv_plan::PlanNode;
     fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
         match &plan.node {
@@ -984,7 +985,7 @@ impl Session {
         let analysis = frame.action_analysis().await?;
         crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
         let mut request =
             RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
@@ -1229,7 +1230,7 @@ fn read_filter(
 }
 
 /// Whether `e` holds a subquery anywhere.
-fn has_subquery(e: &krishiv_plan::Expr) -> bool {
+pub(super) fn has_subquery(e: &krishiv_plan::Expr) -> bool {
     let mut stack: Vec<&krishiv_plan::Expr> = vec![e];
     while let Some(x) = stack.pop() {
         if matches!(x.node, krishiv_plan::ExprNode::Subquery { .. }) {

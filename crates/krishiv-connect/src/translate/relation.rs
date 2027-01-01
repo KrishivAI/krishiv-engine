@@ -16,8 +16,9 @@ use krishiv_common::secret::OptionValue;
 use krishiv_plan::event_time::watermark_delay_ms;
 use krishiv_plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, ColumnRef, Expr,
-    ExprNode, Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId,
-    PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    ExprNode, Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, NearestBy, Origin,
+    PivotValue, PlanId, PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs,
+    UnpivotColumnSet,
 };
 
 use super::data_source::DataSourceRead;
@@ -74,6 +75,7 @@ impl Translator<'_> {
             },
             RelType::Join(j) => self.join(j)?,
             RelType::AsOfJoin(j) => self.as_of_join(j)?,
+            RelType::NearestByJoin(j) => self.nearest_by_join(j)?,
             RelType::Sort(s) => {
                 if s.order.is_empty() {
                     return Err(assertion("'order' must be present and contain elements."));
@@ -223,6 +225,7 @@ impl Translator<'_> {
                     name: parse_attribute_name(&w.event_time)?,
                     plan_id: None,
                     by_identifier: false,
+                    metadata: false,
                 }))),
             },
             RelType::Cov(c) => {
@@ -849,7 +852,7 @@ impl Translator<'_> {
     /// never enters the IR as plain text.
     fn read(&mut self, r: &pb::Read, plan_id: Option<i64>) -> Result<PlanNode> {
         if r.is_streaming {
-            return Err(unsupported_field("Read", "is_streaming", "streaming reads"));
+            return self.stream_read(r);
         }
         let typed = |options: &BTreeMap<String, String>| -> BTreeMap<String, OptionValue> {
             options
@@ -920,6 +923,44 @@ impl Translator<'_> {
                 }
             }
         }))
+    }
+
+    /// `Read` with `is_streaming` (`readStream.load` and `readStream.table`).
+    fn stream_read(&mut self, r: &pb::Read) -> Result<PlanNode> {
+        let Some(read_type) = &r.read_type else {
+            return Err(not_set("spark.connect.Read", "READ_TYPE_NOT_SET"));
+        };
+        let read = match read_type {
+            ReadType::NamedTable(t) => super::stream::StreamRead {
+                format: String::new(),
+                schema: None,
+                paths: Vec::new(),
+                options: t.options.clone(),
+                table: Some(t.unparsed_identifier.clone()),
+            },
+            ReadType::DataSource(d) => {
+                let schema = match d.schema.as_deref() {
+                    Some(s) if !s.is_empty() => {
+                        Some(super::schema::parse_table_schema(s, &self.conf.parser)?)
+                    }
+                    _ => None,
+                };
+                super::stream::StreamRead {
+                    format: d
+                        .format
+                        .clone()
+                        .unwrap_or_else(|| self.conf.default_data_source.clone()),
+                    schema,
+                    paths: d.paths.clone(),
+                    options: d.options.clone(),
+                    table: None,
+                }
+            }
+        };
+        match self.udfs.as_deref_mut() {
+            Some(host) => host.stream_read(read),
+            None => Err(unsupported_field("Read", "is_streaming", "streaming reads")),
+        }
     }
 
     /// `SQL`. The parameters are, in Spark's order of precedence, the named
@@ -1021,6 +1062,39 @@ impl Translator<'_> {
             kind,
             condition,
         })
+    }
+
+    /// `NearestByJoin`, as Spark's `transformNearestByJoin` and `Dataset.nearestByJoin` (v4.2.1): the
+    /// message's own checks, both sides and the ranking, then the arguments.
+    #[inline(never)]
+    fn nearest_by_join(&mut self, j: &pb::NearestByJoin) -> Result<PlanNode> {
+        let (Some(left), Some(right)) = (&j.left, &j.right) else {
+            return Err(assertion("Both join sides must be present"));
+        };
+        let Some(ranking) = &j.ranking_expression else {
+            return Err(assertion("Ranking expression must be present"));
+        };
+        for (name, value) in [
+            ("join_type", &j.join_type),
+            ("mode", &j.mode),
+            ("direction", &j.direction),
+        ] {
+            if value.is_empty() {
+                return Err(assertion(format!("NearestByJoin.{name} must be set")));
+            }
+        }
+        let left = self.relation(left)?;
+        let right = self.relation(right)?;
+        let ranking = self.expression(ranking)?;
+        let by = NearestBy::parse(
+            &j.join_type,
+            &j.mode,
+            &j.direction,
+            i64::from(j.num_results),
+            self.conf.parser.cross_join,
+        )?;
+        let plan = krishiv_plan::nearest_by_join(left, right, ranking, by, Origin::default());
+        Ok(plan.node.clone())
     }
 
     /// `AsOfJoin`, as Spark's `transformAsOfJoin` and `Dataset.joinAsOf` (v4.3.0): an inner or
@@ -1323,16 +1397,10 @@ impl Translator<'_> {
                     .into(),
                 );
             };
-            if alias.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                return Err(unsupported_field(
-                    "Expression.Alias",
-                    "metadata",
-                    "column aliases with metadata",
-                ));
-            }
+            let value = self.required_expression(alias.expr.as_deref())?;
             columns.push((
                 name.clone(),
-                self.required_expression(alias.expr.as_deref())?,
+                super::expression::with_metadata(value, alias.metadata.as_deref())?,
             ));
         }
         let input = self.input("WithColumns", w.input.as_deref())?;

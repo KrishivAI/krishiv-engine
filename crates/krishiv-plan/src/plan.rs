@@ -13,13 +13,20 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 mod asof;
 mod compare;
 mod generator;
+mod keep;
+mod rebuild;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+mod pin;
+pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
+
+use keep::KeepAlive;
+use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    without_generated_marker,
+    VersionClause, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
@@ -88,6 +95,8 @@ pub struct LogicalPlan {
     pub node: PlanNode,
     /// Where it came from.
     pub origin: Origin,
+    /// See [`LogicalPlan::keeping`].
+    keep: KeepAlive,
 }
 
 /// What joins the parts of a qualified table-function name in
@@ -1070,6 +1079,7 @@ impl LogicalPlan {
         Self {
             node,
             origin: Origin::UNKNOWN,
+            keep: KeepAlive(None),
         }
     }
 
@@ -1955,37 +1965,6 @@ impl LogicalPlan {
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
     }
-}
-
-/// Visits a node's `Arc` slots of one kind (children or expressions).
-type Slots<T> = fn(&mut LogicalPlan, &mut dyn FnMut(&mut Arc<T>));
-
-/// Maps `old` (the current slots, in visiting order) through `f` and writes
-/// the results back with `slots` when any changed.
-fn rebuild<T, E>(
-    plan: Arc<LogicalPlan>,
-    old: Vec<Arc<T>>,
-    f: &mut impl FnMut(Arc<T>) -> Result<Arc<T>, E>,
-    slots: Slots<T>,
-) -> Result<Arc<LogicalPlan>, E> {
-    let mut new = Vec::with_capacity(old.len());
-    let mut changed = false;
-    for item in old {
-        let next = f(Arc::clone(&item))?;
-        changed |= !Arc::ptr_eq(&next, &item);
-        new.push(next);
-    }
-    if !changed {
-        return Ok(plan);
-    }
-    let mut plan = Arc::unwrap_or_clone(plan);
-    let mut new = new.into_iter();
-    slots(&mut plan, &mut |slot| {
-        if let Some(next) = new.next() {
-            *slot = next;
-        }
-    });
-    Ok(Arc::new(plan))
 }
 
 fn arcs(exprs: Vec<Expr>) -> Vec<Arc<Expr>> {

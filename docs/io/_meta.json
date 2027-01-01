@@ -9,6 +9,7 @@
   "libsvm": "LibSVM",
   "mcap": "MCAP (preview)",
   "binaryFile": "Binary files",
+  "image": "Images",
   "xml": "XML",
   "excel": "Excel",
   "vortex": "Vortex"

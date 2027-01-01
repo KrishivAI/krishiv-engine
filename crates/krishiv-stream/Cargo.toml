@@ -19,19 +19,20 @@ workspace = true
 default = []
 # Durable state for checkpointed stateful queries (ADR 0019).
 slatedb = ["krishiv-state/slatedb"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
-# The staged rows of a materialized view's sink.
-arrow-ipc.workspace = true
+# The inbox segments' bodies, and the staged rows of a materialized view's sink.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true
+# One batch per inbox segment.
 arrow-select.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
@@ -75,4 +76,5 @@ async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 futures = { workspace = true, features = ["executor"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

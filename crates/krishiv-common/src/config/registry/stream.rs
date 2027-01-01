@@ -344,10 +344,9 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "No effect yet. How long a streaming query that fails before its first checkpoint waits for each task to \
-     close its state before it deletes the state the attempt wrote. A task that does not close in \
-     time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \
-     of a retry.",
+    "How long a streaming query waits for its tasks to close their state when a run ends, and \
+     how long closing a session waits for its queries to end. A task that does not close in time \
+     keeps its state until a later checkpoint cleans it up.",
     None,
 );
 /// How long a failed sink commit is retried before the query fails.
@@ -401,8 +400,7 @@ pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
           is behind the watermark, so a wider bucket keeps rows longer and a narrower one makes \
           an input row read more buckets. Unset: a quarter of the join's time interval, at least \
           one second. A query restarted from a checkpoint keeps the width its state was written \
-          with. Joins on a window ignore it: their bucket is the window. SQL and \
-          DataFrame queries cannot plan a stream-stream join yet, so it has no effect on them so far.",
+          with. Joins on a window ignore it: their bucket is the window.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

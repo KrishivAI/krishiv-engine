@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! An expiry index (S8 design D5): entries `(key group)(expiry, order-preserving)(rest)` -> empty
-//! in a handle of its own, so the entries a bound passed are one scan per key group in expiry
+//! An expiry index (S8 design D5): entries `(key group)(slot)(expiry, order-preserving)(rest)` ->
+//! empty in a slot of its own, so the entries a bound passed are one scan per key group in expiry
 //! order. The per-key index has `rest` = the escaped key; the per-entry TTL index has `rest` = the
 //! row key's tail (key, `sort`, `seq`). Taking expired entries removes them; the caller deletes an
 //! entry it renews before that.
@@ -8,11 +8,10 @@
 use std::ops::Range;
 
 use bytes::Bytes;
-use krishiv_types::stream::EpochId;
 
 use crate::backend::{Result, StateHandle};
-use crate::key::{decode_ordered_i64, encode_window_key, window_bound};
-use crate::snapshot::{KeyGroup, StateSnapshot};
+use crate::key::{KEY_HEAD_BYTES, StateSlot, decode_ordered_i64, encode_window_key, window_bound};
+use crate::snapshot::KeyGroup;
 use crate::wide::overlay::Overlay;
 use crate::wide::runs::OverlaySpill;
 
@@ -27,42 +26,53 @@ pub struct Expired {
     pub rest: Bytes,
 }
 
+/// Where an entry's `rest` starts.
+const REST: usize = KEY_HEAD_BYTES + 8;
+
 /// Entries ordered by expiry within each key group.
 #[derive(Debug)]
 pub struct ExpiryIndex {
     overlay: Overlay,
+    slot: StateSlot,
     groups: Range<u32>,
 }
 
 impl ExpiryIndex {
-    /// An index over `handle`, which owns the key groups `groups`.
+    /// The index in `slot` of a handle that owns the key groups `groups`.
     #[must_use]
-    pub fn new(handle: Box<dyn StateHandle>, groups: Range<u32>) -> Self {
-        Self::with_spill(handle, groups, None)
+    pub fn new(slot: StateSlot, groups: Range<u32>) -> Self {
+        Self::with_spill(slot, groups, None)
     }
 
-    /// [`ExpiryIndex::new`] whose [`flush`](Self::flush) spills the epoch's writes as `spill` says.
+    /// [`ExpiryIndex::new`] whose [`spill`](Self::spill) spills the epoch's writes as `spill` says.
     #[must_use]
-    pub fn with_spill(
-        handle: Box<dyn StateHandle>,
-        groups: Range<u32>,
-        spill: Option<OverlaySpill>,
-    ) -> Self {
+    pub fn with_spill(slot: StateSlot, groups: Range<u32>, spill: Option<OverlaySpill>) -> Self {
         Self {
-            overlay: Overlay::with_spill(handle, spill),
+            overlay: Overlay::with_spill(spill),
+            slot,
             groups,
         }
     }
 
     /// Adds `(group, expiry, rest)`.
-    pub fn put(&mut self, group: KeyGroup, expiry: i64, rest: &[u8]) {
-        self.overlay
-            .put(encode_window_key(group, expiry, rest), Bytes::new());
+    pub fn put(&mut self, handle: &mut dyn StateHandle, group: KeyGroup, expiry: i64, rest: &[u8]) {
+        self.overlay.put(
+            handle,
+            encode_window_key(group, self.slot, expiry, rest),
+            Bytes::new(),
+        );
     }
 
     /// Removes `(group, expiry, rest)`.
-    pub fn delete(&mut self, group: KeyGroup, expiry: i64, rest: &[u8]) {
-        self.overlay.delete(encode_window_key(group, expiry, rest));
+    pub fn delete(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        expiry: i64,
+        rest: &[u8],
+    ) {
+        self.overlay
+            .delete(handle, encode_window_key(group, self.slot, expiry, rest));
     }
 
     /// Removes and returns up to `limit` entries with `expiry <= bound` (`i64::MAX` never
@@ -73,7 +83,12 @@ impl ExpiryIndex {
     ///
     /// # Errors
     /// The handle's read error.
-    pub async fn take_expired(&mut self, bound: i64, limit: usize) -> Result<Vec<Expired>> {
+    pub async fn take_expired(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        bound: i64,
+        limit: usize,
+    ) -> Result<Vec<Expired>> {
         let mut out = Vec::new();
         // Per key group: where its index starts, and the first and last entry taken.
         let mut ranges = Vec::new();
@@ -85,19 +100,19 @@ impl ExpiryIndex {
             let Some(group) = KeyGroup::new(g) else {
                 break;
             };
-            let from = encode_window_key(group, i64::MIN, &[]);
-            let to = window_bound(group, end);
+            let from = encode_window_key(group, self.slot, i64::MIN, &[]);
+            let to = window_bound(group, self.slot, end);
             let mut at = from.clone();
             let mut taken: Option<(Bytes, Bytes)> = None;
             'group: loop {
-                let (chunk, next) = self.overlay.scan(&at, &to, 64 * 1024).await?;
+                let (chunk, next) = self.overlay.scan(handle, &at, &to, 64 * 1024).await?;
                 for (k, _) in chunk {
                     if out.len() >= limit {
                         break 'group;
                     }
                     let first = taken.take().map_or_else(|| k.clone(), |(first, _)| first);
                     taken = Some((first, k.clone()));
-                    let Some(e) = k.get(2..10) else {
+                    let Some(e) = k.get(KEY_HEAD_BYTES..REST) else {
                         continue;
                     };
                     let mut b = [0; 8];
@@ -105,7 +120,7 @@ impl ExpiryIndex {
                     out.push(Expired {
                         group,
                         expiry: decode_ordered_i64(b),
-                        rest: k.slice(10..),
+                        rest: k.slice(REST..),
                     });
                 }
                 match next {
@@ -123,36 +138,27 @@ impl ExpiryIndex {
             let start = Bytes::copy_from_slice(self.overlay.skip_deleted(&from).min(&first));
             let mut end = last.to_vec();
             end.push(0);
-            self.overlay.delete_range(&start, &end);
+            self.overlay.delete_range(handle, &start, &end);
         }
         Ok(out)
     }
 
-    /// Bytes held for reads of the epoch's own writes and buffered in the handle.
+    /// Bytes held for reads of the epoch's own writes (the handle counts its own buffer).
     #[must_use]
     pub fn memory_bytes(&self) -> usize {
-        self.overlay.held_bytes() + self.overlay.buffered_bytes()
+        self.overlay.held_bytes()
     }
 
-    /// Flushes the handle's buffered writes and, with an [`OverlaySpill`], moves the epoch's
-    /// writes to local disk.
+    /// Moves the epoch's writes to local disk, with an [`OverlaySpill`].
     ///
     /// # Errors
-    /// As [`Overlay::flush`].
-    pub async fn flush(&mut self) -> Result<()> {
-        self.overlay.flush().await
+    /// As [`Overlay::spill`].
+    pub async fn spill(&mut self) -> Result<()> {
+        self.overlay.spill().await
     }
 
-    /// Commits the epoch.
-    ///
-    /// # Errors
-    /// The handle's commit error.
-    pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        self.overlay.commit_epoch(epoch).await
-    }
-
-    /// As [`Overlay::release`].
-    pub async fn release(&mut self, through: EpochId) {
-        self.overlay.release(through).await;
+    /// The handle committed the epoch ([`Overlay::committed`]).
+    pub fn committed(&mut self) {
+        self.overlay.committed();
     }
 }

@@ -14,33 +14,32 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStreamKeysEmpty, KrishivUnsupportedFeature,
+};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
     StreamExchangePlan, StreamSourcePlan, StreamWatermarkPlan, WorkerContext,
     stream_aggregate_rules, stream_operators_over,
 };
-use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
-use crate::aggregate::{
-    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, aggregate_state_name,
-};
+use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
-use crate::dedup::lower::dedup_spec;
-use crate::dedup::{StreamDedup, entries_name, index_name};
+use crate::dedup::StreamDedup;
+use crate::dedup::lower::{dedup_spec, dedup_state_names};
 use crate::definition::Definition;
-use crate::future_rows::EventTimeGuard;
+use crate::future_rows::{EventTimeGuard, FutureRowsPolicy, refuse_side_output};
 use crate::late::EventTimeColumn;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
@@ -49,6 +48,7 @@ use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
 
 mod join;
@@ -72,8 +72,10 @@ pub struct StageState {
     pub operator: StateOperatorId,
     /// Where its state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots it goes on from; empty when it starts without state.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states.
+    pub layout: OperatorLayout,
+    /// The checkpoint it goes on from; `None` without one.
+    pub restore: Option<RestoreFrom>,
     /// The confs fixed for the run.
     pub conf: Arc<BTreeMap<String, String>>,
 }
@@ -150,7 +152,7 @@ pub struct LoweredQuery {
     /// What the rows after the last stage are; `None` after a stage added by [`Self::then`].
     definition: Option<Definition>,
     /// The watermarks, each with the stage whose input its event times are read from; at most one
-    /// per stage.
+    /// per stage. They have no future-row policy here: that is a conf of the run ([`Self::tasks`]).
     guards: Vec<(usize, EventTimeGuard)>,
     /// Each watermark's delay in milliseconds.
     delays_ms: BTreeMap<WatermarkId, i64>,
@@ -235,6 +237,12 @@ fn lower_chain(
                     definition: Some(definition),
                     ..input.then(stage, schema)
                 }
+            }
+            (PhysNode::StreamDedup(dedup), _) if dedup.keys.is_empty() => {
+                let mut input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let fails = NoKeys(Arc::clone(input.schema()));
+                input.stages.push(StagePlan::Stateless(Arc::new(fails)));
+                input
             }
             (PhysNode::StreamDedup(dedup), _) => {
                 let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
@@ -347,7 +355,7 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?);
+    let state_name = StreamAggregate::state_name(&key_types)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
@@ -361,6 +369,7 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 output,
                 backend: state.backend,
+                layout: state.layout,
                 restore: state.restore,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
@@ -396,8 +405,12 @@ fn dedup_stage(
         let nullable = field.is_nullable();
         key.push(StructField::new(name, part.data_type.clone(), nullable));
     }
-    let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
-    let encoder = NormKeyEncoder::new(&types)?;
+    let names = dedup_state_names(node)?;
+    let mut names = names.into_iter();
+    let unnamed = || InternalError {
+        message: "a stream deduplication has a state without a name".to_owned(),
+    };
+    let state_name = names.next().ok_or_else(unnamed)?;
     let (kind, value, index) = match node.kind {
         StreamDedupKind::Keys => (OperatorKind::Dedupe, Vec::new(), None),
         StreamDedupKind::WithinWatermark { .. } => {
@@ -408,7 +421,7 @@ fn dedup_stage(
                 value: Vec::new(),
                 value_encoding_version: 1,
             };
-            let index = (index_name(&encoder), index);
+            let index = (names.next().ok_or_else(unnamed)?, index);
             (
                 OperatorKind::DedupeWithinWatermark,
                 vec![expires],
@@ -416,7 +429,6 @@ fn dedup_stage(
             )
         }
     };
-    let state_name = entries_name(&encoder, node.kind.into());
     let mut descriptor = OperatorDescriptor::new(kind, key, value)
         .with_state_name(state_name)
         .with_lineage(hashes.lineage)
@@ -428,7 +440,7 @@ fn dedup_stage(
         descriptor,
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
-            let mut spec = dedup_spec(&node, schema, state.backend, state.restore)?;
+            let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
             spec.operator = state.operator;
             Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
         }),
@@ -459,6 +471,31 @@ impl LoweredQuery {
     #[must_use]
     pub fn delays_ms(&self) -> &BTreeMap<WatermarkId, i64> {
         &self.delays_ms
+    }
+
+    /// What the query's watermarks do with rows too far in the future, by the run's fixed confs
+    /// `conf`: `None` without a limit or without a watermark.
+    fn future_rows(
+        &self,
+        conf: &BTreeMap<String, String>,
+    ) -> Result<Option<FutureRowsPolicy>, KrishivError> {
+        if self.guards.is_empty() && self.feeds.iter().all(|feed| feed.guards.is_empty()) {
+            return Ok(None);
+        }
+        // `run_query` refuses the continuous profile, the only one with a lowest limit.
+        let policy = FutureRowsPolicy::resolve(conf, None)?;
+        refuse_side_output(policy.as_ref())?;
+        Ok(policy)
+    }
+
+    /// Checks the confs the query's watermarks read, before a checkpoint is touched. [`Self::tasks`]
+    /// checks them again.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a future-row limit or action that is not valid, and for
+    /// `side_output` with a limit: no query has a future-row table yet.
+    pub fn check_at_start(&self, conf: &BTreeMap<String, String>) -> Result<(), KrishivError> {
+        self.future_rows(conf).map(|_| ())
     }
 
     /// Gives a watermark on the last stage's rows a stage to be read at: event times are read from a stage's input.
@@ -543,7 +580,7 @@ impl LoweredQuery {
     /// # Errors
     /// Those of a stage's factory; `UNSUPPORTED_FEATURE` for a query with state in more than one
     /// task or over more than one state partition; `INTERNAL_ERROR` when `state` is not of this
-    /// query.
+    /// query; those of [`Self::check_at_start`] for the run's confs.
     pub fn tasks(
         &self,
         run: &TaskRun,
@@ -562,17 +599,26 @@ impl LoweredQuery {
             }
             .into());
         }
+        let policy = self.future_rows(&run.conf)?;
         let mut tasks = Vec::new();
         for ((fragment, feed), stages) in (0..).zip(&self.feeds).zip(built) {
             let output = LocalOutput::Exchange(Arc::clone(&feed.exchange));
-            let parts = (&feed.input, &feed.stages[..], &feed.guards);
+            let parts = (
+                &feed.input,
+                &feed.stages[..],
+                &guarded(&feed.guards, policy),
+            );
             tasks.extend(fragment_tasks(
                 run, fragment, count, parts, &stages, &output,
             ));
         }
         let fragment = u32::try_from(self.feeds.len())
             .map_err(|_| internal("a streaming query of too many fragments".to_owned()))?;
-        let parts = (&self.input, &self.stages[..], &self.guards);
+        let parts = (
+            &self.input,
+            &self.stages[..],
+            &guarded(&self.guards, policy),
+        );
         let output = LocalOutput::Sink;
         tasks.extend(fragment_tasks(run, fragment, count, parts, &last, &output));
         Ok(tasks)
@@ -604,6 +650,7 @@ impl LoweredQuery {
                 let operator = (stage.build)(StageState {
                     operator: given.id,
                     backend: Arc::clone(backend),
+                    layout: given.layout.clone(),
                     restore: given.restore.clone(),
                     conf: Arc::clone(&run.conf),
                 })?;
@@ -619,6 +666,16 @@ impl LoweredQuery {
             None => Ok(built),
         }
     }
+}
+
+/// `guards` with the run's future-row `policy`.
+fn guarded(
+    guards: &[(usize, EventTimeGuard)],
+    policy: Option<FutureRowsPolicy>,
+) -> Vec<(usize, EventTimeGuard)> {
+    (guards.iter())
+        .map(|&(at, guard)| (at, EventTimeGuard { policy, ..guard }))
+        .collect()
 }
 
 /// Partitions `0..count` of `fragment`, which reads, runs and guards `parts`; `stages` are its operators.
@@ -734,6 +791,40 @@ impl Operator for Select {
         Ok(OperatorOutput::NeedMoreInput(Some(
             input.project(&self.columns)?,
         )))
+    }
+}
+
+/// The stage of a deduplication by no columns (`dropDuplicates([])`). As in Spark the query starts, and
+/// its first batch with rows fails.
+struct NoKeys(SchemaRef);
+
+impl Operator for NoKeys {
+    fn name(&self) -> &'static str {
+        "StreamDedup"
+    }
+
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.0)
+    }
+
+    fn keeps_partitioning(&self) -> bool {
+        true
+    }
+
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
+    fn local_state(&self, _ctx: &TaskContext) -> krishiv_exec::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn execute(
+        &self,
+        _input: &Batch,
+        _local: &mut LocalState,
+    ) -> krishiv_exec::Result<OperatorOutput> {
+        Err(KrishivStreamKeysEmpty {}.into())
     }
 }
 
