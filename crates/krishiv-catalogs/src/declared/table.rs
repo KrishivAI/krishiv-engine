@@ -19,9 +19,9 @@
 //!   With no signer (another storage, a signer off the catalog's origin) the table is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). The commit itself is an ordinary catalog request, not signed.
 //! - **Metadata cache (§3.5).** A `loadTable` answer is kept [`METADATA_TTL`] per table and
-//!   identity key (the caller's on a `delegated` catalog, the catalog's otherwise), so a revoked
-//!   grant is seen within the TTL; `REFRESH TABLE` drops the table's entries for every identity
-//!   and moves the catalog's epoch.
+//!   cache identity (the caller's and its token's claims on a `delegated` catalog, the catalog's
+//!   otherwise; `cache_identity`), so a revoked grant is seen within the TTL; `REFRESH TABLE`
+//!   drops the table's entries for every identity and moves the catalog's epoch.
 //! - **Reads.** `storage = allowed-prefixes`: the query's I/O and path placement (confined by the
 //!   session in server mode). `storage = vended`: only the vended credentials, only under their prefixes
 //!   (`vended.rs`); no ambient fallback is tried.
@@ -66,15 +66,16 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey,
-    LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
+    ScanInputs,
 };
 
 use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
 use super::vended::{
-    Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
+    CacheIdentity, Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead,
+    cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
 use crate::iceberg_rest::signer::{RestSigner, SignerKeys};
@@ -144,8 +145,8 @@ struct Loaded {
 mod create;
 mod ddl;
 
-/// A `loadTable` cache key: the identity, the namespace and the table as asked.
-type Key = (IdentityKey, Vec<String>, String);
+/// A `loadTable` cache key: the cache identity, the namespace and the table as asked.
+type Key = (CacheIdentity, Vec<String>, String);
 
 /// The `loadTable` cache, shared with the commit endpoints of the tables it served.
 type SharedCache = Arc<Mutex<HashMap<Key, (Instant, Arc<Loaded>)>>>;
@@ -172,7 +173,7 @@ pub(crate) struct RestCatalog {
 
 impl RestCatalog {
     /// `per_user`: the catalog answers per user (`delegated`, or `option.actAsUser`), so a
-    /// `loadTable` answer is cached per identity key, never shared between users.
+    /// `loadTable` answer is cached per cache identity, never shared between users.
     pub(crate) fn new(
         decl: &CatalogDecl,
         per_user: bool,
@@ -200,7 +201,7 @@ impl RestCatalog {
     /// The cache key of `caller`'s load of `namespace.name`: per caller on a delegated
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
-        let identity = cache_identity(&caller.identity, &self.name, self.delegated);
+        let identity = cache_identity(caller, &self.name, self.delegated);
         (identity, namespace.to_vec(), name.to_owned())
     }
 

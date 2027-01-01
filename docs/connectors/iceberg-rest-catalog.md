@@ -107,8 +107,8 @@ with `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
 | No login on the server | There are no users to tell apart. A delegated catalog refuses, but listed paths are open to everyone |
 | An embedded session | The process holds the keys, so its user has the rights of those keys |
 
-**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user, so a user who has just read the table
-can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
+**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user and the claims of their token, so a
+user who has just read the table can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
 that time.
 
 A permanent view made in Krishiv over such a table is not under the catalog's rights; see

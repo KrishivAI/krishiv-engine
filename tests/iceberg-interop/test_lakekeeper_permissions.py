@@ -462,17 +462,18 @@ def test_a_view_does_not_lend_its_owners_right(peter, anna):
     assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql("SELECT * FROM peters_view").collect())
 
 
-def test_the_catalog_decides_after_a_token_exchange(stack):
+def test_the_catalog_decides_after_a_token_exchange(stack, peter):
     """These users' tokens are not for the catalog, so only the exchange with Keycloak gets peter his rows."""
-    anna, peter = (stack.connect(user, "krishiv-only") for user in ("anna", "peter"))
+    anna, limited = (stack.connect(user, "krishiv-only") for user in ("anna", "peter"))
     query = "SELECT * FROM exchanged.tpch.nation"
     assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql(query).collect())
-    assert _rows(peter, query) == ROWS
+    assert _rows(limited, query) == ROWS
     assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql(query).collect())
     assert _rows(anna, "SELECT * FROM exchanged.annas.own") == ROWS
-    # Without the exchange they get nothing. The refresh first drops what the server kept from peter's other reads.
-    for statement in (f"REFRESH TABLE {TABLE}", f"SELECT * FROM {TABLE}"):
-        refusal = _refusal(lambda q=statement: peter.sql(q).collect())
+    # Without the exchange they get nothing, also right after a read with a token that is for the catalog.
+    assert _rows(peter, f"SELECT * FROM {TABLE}") == ROWS
+    for statement in (f"SELECT * FROM {TABLE}", f"REFRESH TABLE {TABLE}"):
+        refusal = _refusal(lambda q=statement: limited.sql(q).collect())
         assert "[KRISHIV_CATALOG_DELEGATION_UNAVAILABLE]" in refusal, statement
 
 

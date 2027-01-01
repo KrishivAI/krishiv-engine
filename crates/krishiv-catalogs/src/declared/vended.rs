@@ -2,10 +2,10 @@
 //! Reads of a declared Iceberg REST table with `storage = vended` (design P3-T067 §4.1, §4.3, §4.4).
 //!
 //! - **Answers.** The vended part of a `loadTable` answer (its `storage-credentials`, the credential keys of its
-//!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per identity key and table: the
-//!   caller's on a `delegated` catalog, the catalog's otherwise, never shared across identity keys. The cache is one
-//!   per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out first); an entry is dropped
-//!   at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
+//!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per cache identity and table: the
+//!   caller's and its token's claims on a `delegated` catalog, the catalog's otherwise ([`cache_identity`]), never shared
+//!   across them. The cache is one per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out
+//!   first); an entry is dropped at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
 //!   on `REFRESH TABLE`, when its catalog is dropped, or on eviction. Not when the last session of its identity
 //!   ends: the expiry bounds it (design §4.3 as amended in unit 3).
 //! - **Table token.** A `token` in the `loadTable` answer's `config` is kept with the answer and sent as the bearer
@@ -41,7 +41,8 @@ use async_trait::async_trait;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::{IdentityKey, ScanInputs};
+use krishiv_session::auth::CredentialKind;
+use krishiv_session::catalog_registry::{CatalogCaller, IdentityKey, ScanInputs};
 use krishiv_store::{
     CacheScope, CredentialScope, CredentialSource, ObjectScheme, ParsedUrl, ScopedCredential,
     effective_skew, parse_object_url,
@@ -66,8 +67,8 @@ pub(crate) enum VendedOp {
 }
 
 /// A vended-answer cache key: the catalog instance (two runtimes declaring a catalog of one name against different
-/// servers never share an answer), the identity, the namespace, the table as asked and the operation.
-pub(crate) type Key = (u64, IdentityKey, Vec<String>, String, VendedOp);
+/// servers never share an answer), the cache identity, the namespace, the table as asked and the operation.
+pub(crate) type Key = (u64, CacheIdentity, Vec<String>, String, VendedOp);
 
 /// The vended part of one catalog answer (module docs). Holds secrets: its `Debug` shows none.
 pub(crate) struct VendedAnswer {
@@ -803,21 +804,41 @@ impl CredentialSource for VendedSource {
     }
 }
 
-/// Whose entry a declared catalog's table and credential caches use: the caller's own on a
-/// `delegated` catalog, the server's otherwise (§3.5). The actor is left out: two agents of one
-/// person read as that person, so they share the entry. That is sound only while the platform never
-/// gives an actor fewer rights than its person; if it starts to, the actor belongs in this key.
+/// Whose entry a declared catalog's table and credential caches use (`cache_identity`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CacheIdentity {
+    pub(crate) identity: IdentityKey,
+    /// The kind and claims fingerprint of the token the answer was asked with; `None` for the server's own entry
+    /// and for a caller without a token (`option.actAsUser`).
+    pub(crate) claims: Option<(CredentialKind, [u8; 16])>,
+}
+
+/// The cache identity of `caller`: on a `delegated` catalog the caller's own identity and its token's claims, the
+/// server's otherwise (§3.5). The catalog answers the token, not only the person: one person's tokens may differ in
+/// audience or scope, so each set of claims has an entry of its own; a refreshed token with the same claims keeps its
+/// entry. The actor is left out: two agents of one person read as that person, so they share the entry. That is sound
+/// only while the platform never gives an actor fewer rights than its person; if it starts to, the actor belongs in
+/// this key.
 pub(crate) fn cache_identity(
-    identity: &IdentityKey,
+    caller: &CatalogCaller,
     catalog: &str,
     delegated: bool,
-) -> IdentityKey {
+) -> CacheIdentity {
     if !delegated {
-        return IdentityKey::server(catalog);
+        return CacheIdentity {
+            identity: IdentityKey::server(catalog),
+            claims: None,
+        };
     }
-    let mut key = identity.clone();
-    key.actor = None;
-    key
+    let mut identity = caller.identity.clone();
+    identity.actor = None;
+    CacheIdentity {
+        identity,
+        claims: caller
+            .credential
+            .as_ref()
+            .map(|c| (c.kind(), c.claims_fingerprint())),
+    }
 }
 
 /// The block-cache scope of a vended read (§4.4): every part length-prefixed, an absent part `-`.

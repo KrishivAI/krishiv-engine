@@ -496,6 +496,60 @@ fn delegated_metadata_cache_keyed_by_identity() {
     );
 }
 
+/// §3.5: the `loadTable` cache belongs to a user and the claims of the token. With `delegation = forward` a token
+/// that names the catalog loads the table; the same user's token that does not name it is refused, also while the
+/// first answer is fresh. A refreshed token with the same claims is served from the cache.
+#[test]
+fn delegated_metadata_cache_keyed_by_token_claims() {
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+    use krishiv_session::catalog_registry::IdentityKey;
+    let server = catalog_server();
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.allowInsecure", "true"),
+            ("krishiv.catalog.lake.auth", "delegated"),
+            ("krishiv.catalog.lake.audience", "lake"),
+            ("krishiv.catalog.lake.delegation", "forward"),
+        ],
+        DeclMode::Server,
+    );
+    let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
+    IcebergRestFactory.validate(&d, &deps).unwrap();
+    let catalog = IcebergRestFactory.build(&d, &deps).unwrap();
+    let alice = |token: &str, audiences: &[&str]| {
+        CatalogCaller::new(
+            IdentityKey::of("lake", &Principal::new("alice", PrincipalKind::User)),
+            Some(Method::Oidc),
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                krishiv_common::secret::SecretString::new(token),
+                ExchangeClaims::with_audiences(audiences.iter().map(|a| (*a).to_owned()).collect()),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            )),
+        )
+    };
+    let t = ident(&["db"], "t");
+    let first = alice("first", &["krishiv", "lake"]);
+    assert!(load_as(&catalog, &first, &t).unwrap().is_some());
+    let e = load_as(&catalog, &alice("other", &["krishiv"]), &t).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogDelegationUnavailable,
+        "{e}"
+    );
+    let refreshed = alice("refreshed", &["krishiv", "lake"]);
+    assert!(load_as(&catalog, &refreshed, &t).unwrap().is_some());
+    let loads = server
+        .seen()
+        .iter()
+        .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
+        .count();
+    assert_eq!(loads, 1);
+}
+
 /// Review 58b2 F3 (§3.5): with both users granted, each gets an answer of their own (two loads,
 /// each with its own exchanged token, then one cache entry each); once Bob's grant is revoked in
 /// the catalog, Alice's cached entry never answers him. A catalog that is not delegated keeps one
