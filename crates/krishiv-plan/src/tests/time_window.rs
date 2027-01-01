@@ -11,7 +11,10 @@ use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf,
     TableColumn,
 };
-use crate::{Expr, ExprNode, Grouping, LogicalPlan, Origin, Plan, PlanNode};
+use crate::{
+    ColumnRef, Expr, ExprNode, FunctionCall, Grouping, Literal, LogicalPlan, Origin, Plan, PlanId,
+    PlanNode, SortOrder,
+};
 
 fn catalog() -> MemoryCatalog {
     let col = |name: &str, data_type: DataType| TableColumn {
@@ -774,4 +777,100 @@ fn a_session_window_next_to_a_positional_or_all_key_is_refused() {
             "{message}"
         );
     }
+}
+
+/// `SELECT window(ts, '10 seconds') AS w FROM t` as the derived table `q`.
+fn windows_of_t() -> LogicalPlan {
+    LogicalPlan::table(["t"])
+        .project(vec![window("ts", &["10 seconds"]).alias("w")])
+        .alias("q")
+}
+
+fn names(plan: LogicalPlan) -> Vec<String> {
+    let analyzed = run(plan).unwrap_or_else(|e| panic!("{:?}", e.error));
+    analyzed.output.iter().map(|a| a.name.clone()).collect()
+}
+
+/// Spark 4.2.0 puts the columns a window call adds to a `WHERE` or an `ORDER BY` in front of the input's (run on
+/// 2027-01-02). No name of the rewrite shows.
+#[test]
+fn a_star_over_a_filter_or_a_sort_by_a_window_starts_with_the_added_columns() {
+    let not_null = |e| f("isnotnull", vec![e]);
+    let t = || LogicalPlan::table(["t"]);
+    let mut all = names(t().project(vec![star()]));
+    all.insert(0, "window".to_owned());
+    let filtered = || t().filter(not_null(window("ts", &["10 seconds"])));
+    assert_eq!(names(filtered()), all);
+    assert_eq!(names(filtered().project(vec![star()])), all);
+    // The table's name still reaches its columns.
+    assert_eq!(
+        names(filtered().project(vec![c("t.ts"), c("window")])),
+        ["ts", "window"]
+    );
+
+    let by_time = f(
+        "window",
+        vec![f("window_time", vec![c("w")]), s("20 seconds")],
+    );
+    let by_window = f("window", vec![c("w"), s("20 seconds")]);
+    for call in [by_time, by_window] {
+        let filtered = windows_of_t().filter(not_null(call));
+        let want = ["window", "window_time(w)", "w"];
+        assert_eq!(names(filtered.clone().project(vec![star()])), want);
+        assert_eq!(names(filtered.project(vec![c("q.w")])), ["w"]);
+    }
+    let sorted = t().sort(vec![SortOrder::asc(window("ts", &["10 seconds"]))]);
+    assert_eq!(names(sorted.project(vec![star()])), all);
+    let nested = f(
+        "window",
+        vec![window("ts", &["10 seconds"]), s("20 seconds")],
+    );
+    let shown = names(t().filter(not_null(nested)));
+    assert_eq!(shown[..3], ["window", "window_time(window)", "window"]);
+    assert_eq!(shown[3..], all[1..]);
+}
+
+/// A reference to another DataFrame's column is not the derived table's column of the same name.
+#[test]
+fn a_window_over_another_data_frames_window_column_is_not_resolved() {
+    let other = || {
+        Expr::new(ExprNode::Column(ColumnRef {
+            plan_id: Some(PlanId(7)),
+            ..ColumnRef::new(vec!["w".to_owned()])
+        }))
+    };
+    for time in [other(), f("window_time", vec![other()])] {
+        let call = f("window", vec![time, s("20 seconds")]);
+        let r = run(windows_of_t().project(vec![call]));
+        assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN");
+    }
+}
+
+/// The classes are those of Spark 4.2.0 (run on 2027-01-02).
+#[test]
+fn a_window_time_with_a_clause_is_refused_inside_a_window() {
+    const SYNTAX: &str = "INVALID_SQL_SYNTAX.FUNCTION_WITH_UNSUPPORTED_SYNTAX";
+    let of = |change: fn(&mut FunctionCall)| {
+        let mut time = f("window_time", vec![c("w")]);
+        let ExprNode::Function(call) = &mut time.node else {
+            panic!("a call");
+        };
+        change(call);
+        let window = f("window", vec![time, s("20 seconds")]);
+        class(&run(windows_of_t().project(vec![window])))
+    };
+    assert_eq!(of(|_| ()), "OK");
+    assert_eq!(of(|call| call.distinct = true), SYNTAX);
+    assert_eq!(
+        of(|call| call.filter = Some(Expr::literal(Literal::Boolean(true)).into())),
+        SYNTAX
+    );
+    assert_eq!(
+        of(|call| call.within_group = vec![SortOrder::asc(c("w"))]),
+        SYNTAX
+    );
+    assert_eq!(
+        of(|call| call.arg_names = vec![Some("windowColumn".to_owned())]),
+        "NAMED_PARAMETERS_NOT_SUPPORTED"
+    );
 }

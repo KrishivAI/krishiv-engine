@@ -179,6 +179,7 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("stream_aggregate_time").features,
         ["stream_aggregate_time_v1"]
     );
+    assert_eq!(message("stream_session").features, ["stream_session_v1"]);
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(
         message("stream_watermark").features,
@@ -927,6 +928,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
         ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
+        ("stream_session", &["stream_session_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
         ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
@@ -3288,6 +3290,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamTopN(_)
                     | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
+                    | pb::node::Kind::StreamSessionAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
             )
@@ -3417,6 +3420,46 @@ fn malformed_stream_nodes_are_refused() {
     assert_eq!(
         encode(&plan_of(PhysNode::StreamIncAggregate(plan))).unwrap_err(),
         CodecError::Unsupported(no_key.to_owned())
+    );
+    // A session aggregate groups by its window, once, and by another key.
+    let (no_window, no_key) = (
+        "a session aggregate whose window is not one of its grouping keys",
+        "a session aggregate without another grouping key",
+    );
+    let sessions = |change: fn(&mut pb::StreamSessionNode), what: &str| {
+        corrupt(
+            corrupted("stream_session", |k| {
+                if let Kind::StreamSessionAggregate(a) = k {
+                    change(a);
+                }
+            }),
+            what,
+        );
+    };
+    sessions(|a| a.operator_id = 0, "a stream operator with id 0");
+    sessions(
+        |a| a.aggregate = None,
+        "a session aggregate's aggregate is missing",
+    );
+    sessions(|a| a.session = 1, no_window);
+    sessions(|a| a.aggregate.as_mut().unwrap().group_by = vec![2], no_key);
+    sessions(
+        |a| a.aggregate.as_mut().unwrap().unique_keys = true,
+        "a stream aggregate with unique keys",
+    );
+    let refused = |change: fn(&mut krishiv_exec::physical::StreamSessionPlan), what: &str| {
+        let mut plan = inventory::stream_session();
+        change(&mut plan);
+        assert_eq!(
+            encode(&plan_of(PhysNode::StreamSessionAggregate(plan))).unwrap_err(),
+            CodecError::Unsupported(what.to_owned())
+        );
+    };
+    refused(|p| p.session = 1, no_window);
+    refused(|p| p.aggregate.group_by = vec![2], no_key);
+    refused(
+        |p| p.aggregate.unique_keys = true,
+        "a stream aggregate with unique keys",
     );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP BY` over a stream with time windows and plain keys, started from SQL (feature `streaming`):
+//! `GROUP BY` over a stream with time windows, session windows and plain keys, started from SQL (feature `streaming`):
 //! every batch's rows as Spark 4.2.0 emitted them, its refusals, and its restarts with an edited query
 //! (`tests/fixtures/spark-4.2.0/stream-aggregation`). The cases of `tests/scripts/gen_stream_aggregation_goldens.py`.
 #![cfg(feature = "streaming")]
@@ -37,9 +37,6 @@ const NOT_SPARK: &str = "multi_agg_windowed_chain_append_allowMultiple_false";
 
 /// The cases of other tests: every aggregate function (`krishiv-stream`), windows of a batch, state layouts.
 const ELSEWHERE: [&str; 4] = ["_meta", "agg_fn_", "expansion_", "state_format_"];
-
-/// Session windows are not lowered yet: the part after this one.
-const SESSION: &str = "session";
 
 /// The rows added so far, for every source built from them.
 #[derive(Debug, Default)]
@@ -162,6 +159,7 @@ fn query(name: &str) -> (Option<&'static str>, String) {
             None,
             windowed("window(ts, '10 seconds', '5 seconds')", "", BOTH),
         ),
+        "session_complete_before_1970" => (None, windowed(five, "k,", BOTH)),
         _ if name.starts_with("session_") => (Some("1 second"), windowed(five, "k,", BOTH)),
         _ if name.starts_with("sliding_10s_5s") => (
             wm,
@@ -297,7 +295,6 @@ fn goldens() -> Map<String, Value> {
 fn cases() -> Vec<(String, Value)> {
     let cases = goldens().into_iter().filter(|(name, _)| {
         name != NOT_SPARK
-            && !name.contains(SESSION)
             && !name.starts_with("restart_")
             && !ELSEWHERE.iter().any(|other| name.starts_with(other))
     });
@@ -367,7 +364,7 @@ fn a_running_query_emits_what_spark_emitted() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(ran, 25);
+    assert_eq!(ran, 37);
 }
 
 /// A new query over the same checkpoint for every step: the groups, the sessions and the watermark come back from it.
@@ -433,6 +430,8 @@ fn a_refused_query_is_refused_as_in_spark() {
             "multi_agg_plain_chain_complete",
             "multi_agg_plain_chain_update",
             "plain_append_refused",
+            "session_update",
+            "session_without_key_refused",
             "tumbling_append_nowm_refused",
         ]
     );
@@ -458,7 +457,7 @@ fn restarted(query: &str) -> (&'static str, String) {
             "update",
             windowed(ten, "", ", count(*) AS c, collect_list(v) AS l"),
         ),
-        "ro_sess5" => (
+        "ro_sess5" | "ro_sess5_complete" => (
             "complete",
             windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
@@ -473,6 +472,10 @@ fn restarted(query: &str) -> (&'static str, String) {
                 "k,",
                 ", count(*) AS c, sum(v) AS s",
             ),
+        ),
+        "ro_sess5_append" => (
+            "append",
+            windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
         "ro_plain_k_complete" => ("complete", plain(COUNT)),
         "ro_plain_k_update" => ("update", plain(COUNT)),
@@ -510,16 +513,19 @@ fn an_edited_query_restarts_or_is_refused_as_in_spark() {
     ];
     let mut wrong = Vec::new();
     for (name, case) in goldens() {
-        if !name.starts_with("restart_") || name.contains(SESSION) {
+        if !name.starts_with("restart_") {
             continue;
         }
         let run = Run::new(&Value::Null);
         let dir = tempfile::tempdir().unwrap();
         let once = async |which: &str| {
             run.steps.add(&rows);
-            let (mode, sql) = restarted(case[which].as_str().unwrap());
+            let query = case[which].as_str().unwrap();
+            let (mode, sql) = restarted(query);
+            let timed = ["ro_sess5_append", "ro_sess5_complete"].contains(&query);
+            let watermark = timed.then_some("1 second");
             let (now, at) = (Trigger::AvailableNow, dir.path().to_str());
-            let started = run.start(&(None, sql), mode, now, at).await?;
+            let started = run.start(&(watermark, sql), mode, now, at).await?;
             started.await_termination().await
         };
         block_on(once("base")).unwrap_or_else(|e| panic!("{name}: {e}"));

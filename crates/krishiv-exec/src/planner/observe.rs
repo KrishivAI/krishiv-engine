@@ -129,7 +129,14 @@ impl Planner<'_> {
             placement: Placement::Single,
             ordering: Vec::new(),
         };
-        let measured = self.aggregate(rows, &Grouping::GroupBy(Vec::new()), metrics, None, None)?;
+        let measured = self.aggregate(
+            rows,
+            &Grouping::GroupBy(Vec::new()),
+            metrics,
+            None,
+            None,
+            None,
+        )?;
         if !matches!(measured.node, PhysNode::Project { .. }) {
             return Err(internal("observed metrics did not plan as a projection"));
         }

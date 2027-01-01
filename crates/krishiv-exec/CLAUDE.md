@@ -78,6 +78,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/planner/incremental.rs` `plan_incremental`: a view's change plan to the incremental physical nodes
 - `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
 - `src/planner/event_time.rs` `withWatermark` as `PhysNode::StreamWatermark`: numbers a query's watermarks
+- `src/planner/session.rs` a stream's `GROUP BY session_window(..)` as `PhysNode::StreamSessionAggregate`
 - `src/planner/stream_dedup.rs` a stream's deduplication as `PhysNode::StreamDedup`
 - `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
 - `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)

@@ -245,6 +245,8 @@ message Node {
     StreamSourceNode stream_source = 51;
     // feature: stream_watermark_v1
     StreamWatermarkNode stream_watermark = 53;
+    // feature: stream_session_v1
+    StreamSessionNode stream_session_aggregate = 54;
   }
 }
 
@@ -496,6 +498,20 @@ message StreamAggregateNode {
   // feature: stream_aggregate_time_v1
   // The event time among the grouping keys (0.4 S4). Absent: no watermark closes a group.
   StreamDedupTime time = 3;
+}
+
+// feature: stream_session_v1
+// The `GROUP BY session_window(..)` of a stream (0.4 S4): each input row holds its own window and the operator
+// merges those that touch. `aggregate.input` is the input stream; its batch-only settings are refused on both sides,
+// as those of `StreamAggregateNode`.
+message StreamSessionNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  AggregateNode aggregate = 2;
+  // The input column of each row's own window; one of at least two grouping keys.
+  uint64 session = 3;
+  // Whether a watermark closes the sessions.
+  bool watermark = 4;
 }
 
 // feature: ivm_v1

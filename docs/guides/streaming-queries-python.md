@@ -43,7 +43,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
-| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode, and in `append` mode when grouped by an event time with a watermark (or a `window` of one) | other aggregations in `append` mode, `GROUPING SETS`, `CUBE` and `ROLLUP`, `SELECT DISTINCT` in SQL (use `distinct()`), joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
+| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode, and in `append` mode when grouped by an event time with a watermark (or a `window` of one); `session_window` in `append` and `complete` mode; in `append` mode also an aggregation of another aggregation's rows | other aggregations in `append` mode, `GROUPING SETS`, `CUBE` and `ROLLUP`, `SELECT DISTINCT` in SQL (use `distinct()`), joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
@@ -51,6 +51,10 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part. These methods raise `NOT_IMPLEMENTED` when you call them:
 `readStream.name`, `readStream.changes`, `writeStream.clusterBy`, `streams.addListener` and `streams.removeListener`.
+
+Only one watermark may apply around an aggregation: `withWatermark` on an aggregation's result, when its input already
+has one, is refused when the query starts (`_LEGACY_ERROR_TEMP_3076`). Spark starts such a query and fails in a later
+batch.
 
 ## Your own code as the sink
 

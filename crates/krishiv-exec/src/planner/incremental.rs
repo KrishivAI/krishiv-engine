@@ -197,8 +197,14 @@ impl Planner<'_> {
         };
         // One phase: the operator's input is moved by the group key before it.
         input.placement = Placement::Single;
-        let mut planned =
-            self.aggregate(input, grouping, aggregates, *unsorted_map_keys_from, None)?;
+        let mut planned = self.aggregate(
+            input,
+            grouping,
+            aggregates,
+            *unsorted_map_keys_from,
+            None,
+            None,
+        )?;
         planned.placement = Placement::Unknown;
         let mut node = &mut planned.node;
         while let PhysNode::Project { input, .. } | PhysNode::Filter { input, .. } = node {

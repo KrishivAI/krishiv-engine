@@ -48,6 +48,27 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+- `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the
+  sessions that end at or below the eviction watermark, once) or complete mode (every session every batch), built from a
+  `StreamSessionPlan` by `lower.rs` `session_stage`. Each row arrives with its own window `[t, t + gap)` in the session
+  column; a NULL or empty window is dropped and not counted. A row is late by its **own** window, before the merge, also
+  beside an open session, in both modes (Spark filters where it restores the sessions), but only in a query with a
+  watermark (`watermark` in the spec: without one the view is 0 too, and would drop the sessions that end before 1970);
+  append mode without one is refused; complete mode evicts nothing. Windows that overlap or touch merge, in the order of
+  their starts, the stored one first at a tie.
+  `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
+  `[group][slot][key][start]` -> flag, schema id, format byte, end, partial row (the id right after the flag, where
+  `StatePlace::start_value` puts it); `session_expiry_index` holds `[group][slot][end][key][start]` -> flag and the size class of the
+  session's value (no schema id), so that a barrier reserves the memory of the closing sessions before it reads them; the entry is
+  written again when the class changes. A session that grows deletes its old index entry, and its
+  old session entry when the start moved, also when they are only in the overlay. Both states are in the operator's one handle: a barrier stages both and
+  commits once, so a task acks one snapshot, and an idle epoch writes nothing and acks the last one again. The mode and the gap are not in the
+  state, so both may change at a restart; what append mode emitted has left the state, so complete mode does not show it
+  after such a change (`restart_session_append_to_complete` is Spark's run of it). A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
+  a prefetch holds only the stored sessions that a new window touches; the sessions one merge joins must fit in memory
+  together. A barrier step that the pool refuses is tried with half the sessions, down to one.
+  `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against a reference model, restores, two
+  tasks from one, a full pool, the stored bytes; `tests/goldens.rs` replays Spark 4.2.0's session runs of `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
@@ -215,20 +236,21 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   a negative value is `None` there, but `check_at_start` accepts one as Spark does).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters, generators (`explode`, time windows; no Python UDTF) and
   streaming aggregates (update and complete mode: at most one; append: any number, each with a watermark on a grouping key,
-  since the rows one emits are final) to a source and
+  since the rows one emits are final; by a session window: append and complete mode) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
   `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` gives each guard the run's `FutureRowsPolicy`
   (`check_at_start` refuses `side_output` with a limit, because no query writes the table yet) and refuses state
   in more than one task or partition. A deduplication without keys (`dropDuplicates([])`) is a stage that fails its first
   batch with `KRISHIV_STREAM_KEYS_EMPTY`, Spark's text.
-  A second watermark between
-  two aggregates is `_LEGACY_ERROR_TEMP_3076` at the start; Spark raises it in the first batch after its watermark moved.
+  A second watermark above an aggregate
+  that has one below it (`one_watermark`; a second aggregate or the sink reads it) is `_LEGACY_ERROR_TEMP_3076` at the start. Spark raises it in the first batch
+  after its watermark moved; on the query's result and with the `min` policy it emits nothing instead.
   `spark.sql.streaming.statefulOperator.allowMultiple` is not read: with `false` Spark drops the second aggregate's rows as late.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
   code. The size and start of a tumbling window are in the `detail` of the first operator that reads it (a key, a call, an
-  event time or a filter below), not in the `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
+  event time or a filter below), not in the `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. The end of a row's own session window, so the gap, is in the `detail` alone too (`SessionEnd`, which finds it under the session aggregate). A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests

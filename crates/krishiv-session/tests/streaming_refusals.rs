@@ -21,6 +21,13 @@ use serde_json::{Map, Value};
 /// most have an operator without a streaming form.
 const ACCEPTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
 
+/// A query that Spark starts and whose first batch then fails with this error (`session_without_key_refused` of the
+/// streaming aggregation goldens): the plan is made before the start here, so the start is refused with it.
+const REFUSED_EARLIER: (&str, &str) = (
+    "aggregate-session-window-complete",
+    "_LEGACY_ERROR_TEMP_3068",
+);
+
 fn cases(prefix: &str) -> Vec<(String, Value)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/spark-golden/streaming/refusals/spark-4.2.0.json");
@@ -154,6 +161,12 @@ fn queries_start_or_are_refused_as_spark_does() {
                 .stop()
                 .await
         });
+        if id == REFUSED_EARLIER.0 {
+            assert_eq!(case["result"], "started", "{id}");
+            let class = started.as_ref().map_err(|e| e.error_class().name());
+            assert_eq!(class, Err(REFUSED_EARLIER.1), "{id}");
+            continue;
+        }
         if let Some(d) = difference(&case["result"], &started) {
             differences.push(format!("{id}: {d}"));
         }

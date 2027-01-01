@@ -18,8 +18,8 @@ use krishiv_exec::physical::{
     StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan,
     StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
     StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
-    StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
-    StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamMatchJoinPlan, StreamSessionPlan, StreamSourcePlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
@@ -163,6 +163,24 @@ impl Encoder {
             operator_id: operator_id(a.operator_id)?,
             aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),
             time: a.time.map(stream_time),
+        })
+    }
+
+    /// An aggregate by session window, with the same refusals.
+    pub(crate) fn stream_session(&self, a: &StreamSessionPlan) -> Result<pb::StreamSessionNode> {
+        if let Some(setting) = batch_only_setting(&a.aggregate) {
+            return Err(CodecError::Unsupported(format!(
+                "a stream aggregate with {setting}"
+            )));
+        }
+        if let Some(fault) = a.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        Ok(pb::StreamSessionNode {
+            operator_id: operator_id(a.operator_id)?,
+            aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),
+            session: a.session as u64,
+            watermark: a.watermark,
         })
     }
 

@@ -20,9 +20,10 @@ use krishiv_common::error::{
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
-    StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
-    stream_operators_over,
+    StreamSessionPlan, StreamSourcePlan, StreamWatermarkPlan, WorkerContext,
+    stream_aggregate_rules, stream_operators_over,
 };
+use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
@@ -46,6 +47,7 @@ use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
 use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
+use crate::session::{SessionAggregate, SessionAggregateSpec, SessionOutput, session_state_names};
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
 use crate::state_layout::{OperatorLayout, RestoreFrom};
@@ -174,9 +176,9 @@ impl fmt::Debug for TaskRun {
 ///
 /// # Errors
 /// Those of `bind`; `UNSUPPORTED_FEATURE` for any other node, naming it, for an aggregate in
-/// append mode without a watermark on a grouping key, and for an expression a stream cannot evaluate (see
-/// [`stream_operators_over`]); `_LEGACY_ERROR_TEMP_3076` for a watermark on the rows of an aggregate that read
-/// another one, below a second aggregate;
+/// append mode without a watermark on a grouping key, for a session window in update mode, and for an
+/// expression a stream cannot evaluate (see [`stream_operators_over`]); `_LEGACY_ERROR_TEMP_3076` for a
+/// watermark above an aggregate that has another one below it;
 /// `INTERNAL_ERROR` when a bound column is not in the source's schema.
 pub fn lower(
     plan: &PhysicalPlan,
@@ -184,7 +186,8 @@ pub fn lower(
     mode: OutputMode,
     bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
 ) -> Result<LoweredQuery, KrishivError> {
-    let mut lowered = lower_chain(plan, plan.root(), worker, Some(mode), bind)?;
+    let mut lowered = lower_chain(plan, plan.root(), worker, Some(mode), None, bind)?;
+    lowered.one_watermark()?;
     // Event times are read from a stage's input, so a watermark on the query's result needs one.
     if lowered
         .guards
@@ -196,26 +199,31 @@ pub fn lower(
     Ok(lowered)
 }
 
+/// The mode of the aggregates below one in `mode`: its rows are final only in append mode, so only then can another
+/// aggregate read them.
+fn below(mode: OutputMode) -> Option<OutputMode> {
+    Some(mode).filter(|mode| *mode == OutputMode::Append)
+}
+
 /// The stages from `node` down to the source. `mode` is the output mode of an aggregate among them,
-/// `None` below one in update and complete mode, where a second aggregate is refused.
+/// `None` below one in update and complete mode, where a second aggregate is refused. `session` is the column of
+/// these stages' rows that holds each row's own session window, for the aggregate by session that reads them.
 fn lower_chain<B>(
     plan: &PhysicalPlan,
     node: &PhysNode,
     worker: &WorkerContext,
     mode: Option<OutputMode>,
+    session: Option<usize>,
     bind: B,
 ) -> Result<LoweredQuery, KrishivError>
 where
     B: FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
 {
-    let mut below = None;
+    let mut under = None;
     let chain = stream_operators_over(node, plan.env(), worker, |node| {
         let lowered = match (node, mode) {
             (PhysNode::StreamIncAggregate(aggregate), Some(mode)) => {
-                // Its rows are final only in append mode, so only then can another aggregate read them.
-                let below = Some(mode).filter(|mode| *mode == OutputMode::Append);
-                let input = lower_chain(plan, &aggregate.input, worker, below, bind)?;
-                input.one_watermark()?;
+                let input = lower_chain(plan, &aggregate.input, worker, below(mode), None, bind)?;
                 let (stage, schema, definition) =
                     aggregate_stage(plan, aggregate, worker, mode, &input)?;
                 LoweredQuery {
@@ -223,14 +231,23 @@ where
                     ..input.then(stage, schema)
                 }
             }
+            (PhysNode::StreamSessionAggregate(node), Some(mode)) => {
+                let window = Some(node.session);
+                let input = lower_chain(plan, &node.input, worker, below(mode), window, bind)?;
+                let (stage, schema, definition) = session_stage(plan, node, worker, mode, &input)?;
+                LoweredQuery {
+                    definition: Some(definition),
+                    ..input.then(stage, schema)
+                }
+            }
             (PhysNode::StreamDedup(dedup), _) if dedup.keys.is_empty() => {
-                let mut input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let mut input = lower_chain(plan, &dedup.input, worker, mode, None, bind)?;
                 let fails = NoKeys(Arc::clone(input.schema()));
                 input.stages.push(StagePlan::Stateless(Arc::new(fails)));
                 input
             }
             (PhysNode::StreamDedup(dedup), _) => {
-                let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let input = lower_chain(plan, &dedup.input, worker, mode, None, bind)?;
                 let (stage, definition) = dedup_stage(dedup, &input)?;
                 let schema = Arc::clone(input.schema());
                 LoweredQuery {
@@ -239,22 +256,24 @@ where
                 }
             }
             (PhysNode::StreamWatermark(watermark), _) => {
-                lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
+                lower_chain(plan, &watermark.input, worker, mode, None, bind)?
+                    .watermark(watermark)?
             }
             (node, _) => lower_source(node, bind)?,
         };
         let schema = Arc::clone(&lowered.schema);
-        below = Some(lowered);
+        under = Some(lowered);
         Ok(schema)
     })?;
-    above(below, node, chain.operators)
+    above(under, node, session, chain.operators)
 }
 
 /// `below` with `operators`, lowered from the filters, projections and generators at `top`, between it and
-/// the sink.
+/// the sink or the aggregate that reads the window in the column `session`.
 fn above(
     below: Option<LoweredQuery>,
     top: &PhysNode,
+    session: Option<usize>,
     operators: Vec<Arc<dyn Operator>>,
 ) -> Result<LoweredQuery, KrishivError> {
     let mut lowered = below.ok_or_else(|| {
@@ -266,7 +285,7 @@ fn above(
         lowered.schema = last.schema();
     }
     if let Some(definition) = &lowered.definition {
-        lowered.definition = Some(definition.above(top)?);
+        lowered.definition = Some(definition.above(top, session)?);
     }
     lowered
         .stages
@@ -319,25 +338,13 @@ fn aggregate_stage(
             ));
         }
     };
-    let (moments, udafs) = stream_aggregate_rules(plan, worker);
-    let eval = StreamAggregateEval {
-        ansi: plan.env().ansi,
-        moments,
-        udafs,
-    };
-    let (aggregate, key_types) = aggregate_parts(node, Arc::clone(input.schema()), eval)?;
+    let (aggregate, key_types) = aggregate_parts(
+        &node.aggregate,
+        Arc::clone(input.schema()),
+        aggregate_eval(plan, worker),
+    )?;
     let keyed = KeyedAggregate::new(aggregate.clone())?;
-    let mut key = Vec::new();
-    let mut value = Vec::new();
-    for (at, field) in keyed.state_schema().fields().iter().enumerate() {
-        let data_type = DataType::from_arrow_field(field)?;
-        let column = StructField::new(field.name(), data_type, field.is_nullable());
-        if at < keyed.keys() {
-            key.push(column);
-        } else {
-            value.push(column);
-        }
-    }
+    let (key, value) = state_columns(&keyed)?;
     let schema = Arc::clone(keyed.output_schema());
     let state_name = StreamAggregate::state_name(&key_types, time)?;
     let stage = StatefulStage {
@@ -353,6 +360,115 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 time,
                 output,
+                backend: state.backend,
+                layout: state.layout,
+                restore: state.restore,
+            })?;
+            Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
+        }),
+    };
+    Ok((stage, schema, definition))
+}
+
+/// How the query of `plan` evaluates its aggregate functions.
+fn aggregate_eval(plan: &PhysicalPlan, worker: &WorkerContext) -> StreamAggregateEval {
+    let (moments, udafs) = stream_aggregate_rules(plan, worker);
+    StreamAggregateEval {
+        ansi: plan.env().ansi,
+        moments,
+        udafs,
+    }
+}
+
+/// The columns of an aggregate's state: its grouping keys, and what its functions keep.
+fn state_columns(
+    keyed: &KeyedAggregate,
+) -> Result<(Vec<StructField>, Vec<StructField>), KrishivError> {
+    let mut key = (keyed.state_schema().fields().iter())
+        .map(|field| {
+            let data_type = DataType::from_arrow_field(field)?;
+            Ok(StructField::new(
+                field.name(),
+                data_type,
+                field.is_nullable(),
+            ))
+        })
+        .collect::<Result<Vec<_>, KrishivError>>()?;
+    let value = key.split_off(keyed.keys().min(key.len()));
+    Ok((key, value))
+}
+
+/// The stage of the aggregate by session `node` over `input`, and the columns of its rows.
+fn session_stage(
+    plan: &PhysicalPlan,
+    node: &StreamSessionPlan,
+    worker: &WorkerContext,
+    mode: OutputMode,
+    input: &LoweredQuery,
+) -> Result<(StatefulStage, SchemaRef, Definition), KrishivError> {
+    if let Some(fault) = node.fault() {
+        return Err(InternalError {
+            message: fault.to_owned(),
+        }
+        .into());
+    }
+    let output = match mode {
+        OutputMode::Complete => SessionOutput::Complete,
+        OutputMode::Append if node.watermark => SessionOutput::Append,
+        // `output_mode.rs` refuses both with Spark's error before a plan is lowered.
+        OutputMode::Append => {
+            return Err(unsupported(
+                "a streaming aggregate without a watermark in append output mode".to_owned(),
+            ));
+        }
+        OutputMode::Update => {
+            return Err(unsupported(
+                "a session window in update output mode".to_owned(),
+            ));
+        }
+    };
+    let (hashes, definition) = input.defined()?.aggregate(&node.aggregate)?;
+    let (aggregate, key_types) = aggregate_parts(
+        &node.aggregate,
+        Arc::clone(input.schema()),
+        aggregate_eval(plan, worker),
+    )?;
+    let session = (aggregate.group_by.iter())
+        .position(|&column| column == node.session)
+        .ok_or_else(|| {
+            KrishivError::from(InternalError {
+                message: "the session of a stream aggregate is no grouping key".to_owned(),
+            })
+        })?;
+    let keyed = KeyedAggregate::new(aggregate.clone())?;
+    let (key, value) = state_columns(&keyed)?;
+    let mut others = key_types.clone();
+    others.remove(session);
+    let watermark = node.watermark;
+    let [sessions, index] = session_state_names(&NormKeyEncoder::new(&others)?);
+    let index_schemas = StateSchemas {
+        key: key.clone(),
+        value: Vec::new(),
+        value_encoding_version: 1,
+    };
+    let mut descriptor =
+        OperatorDescriptor::new(OperatorKind::SessionWindowStateStoreSave, key, value)
+            .with_state_name(sessions)
+            .with_lineage(hashes.lineage)
+            .with_detail(hashes.detail);
+    descriptor.states.insert(index, index_schemas);
+    let schema = Arc::clone(keyed.output_schema());
+    let stage = StatefulStage {
+        name: "StreamSessionAggregate",
+        descriptor,
+        build: Arc::new(move |state: StageState| {
+            let operator = SessionAggregate::new(SessionAggregateSpec {
+                operator: state.operator,
+                aggregate: aggregate.clone(),
+                key_types: key_types.clone(),
+                session,
+                output,
+                watermark,
                 backend: state.backend,
                 layout: state.layout,
                 restore: state.restore,
@@ -448,12 +564,14 @@ impl LoweredQuery {
         })
     }
 
-    /// Refuses these rows as an aggregate's input when a watermark was set above another aggregate that has one
-    /// below it. Spark refuses it too, once its watermark first advances: neither one says which rows are late.
+    /// Refuses a watermark set above an aggregate that has another watermark below it, whether a second aggregate or
+    /// the sink reads the rows. Spark refuses it once its watermark first advances; with the `min` policy and no
+    /// aggregate above, it emits nothing instead. Neither watermark says which rows are late.
     fn one_watermark(&self) -> Result<(), KrishivError> {
-        let aggregate = (self.stages.iter()).position(
-            |stage| matches!(stage, StagePlan::Stateful(s) if s.name == "StreamIncAggregate"),
-        );
+        let aggregate = self.stages.iter().position(|stage| {
+            matches!(stage, StagePlan::Stateful(s)
+                if matches!(s.name, "StreamIncAggregate" | "StreamSessionAggregate"))
+        });
         let above = |at: usize| self.guards.iter().any(|(guard, _)| *guard > at);
         if self.delays_ms.len() > 1 && aggregate.is_some_and(above) {
             return Err(LegacyErrorTemp3076 {

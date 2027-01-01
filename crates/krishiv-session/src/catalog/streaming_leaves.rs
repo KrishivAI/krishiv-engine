@@ -35,6 +35,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::StreamWatermark(_)
             | PhysNode::StreamTopN(_)
             | PhysNode::StreamWindow(_)
+            | PhysNode::StreamSessionAggregate(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_)
