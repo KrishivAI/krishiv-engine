@@ -86,6 +86,8 @@ pub(super) struct Bindings {
     pub(super) descriptors: HashMap<String, Result<Vec<u8>, krishiv_common::error::KrishivError>>,
     /// Securables of already-resolved scans, by name parts.
     pub(super) scans: HashMap<Vec<String>, usize>,
+    /// The versions those scans read. None has a restriction or a row policy: Bind refuses a scan of one that has.
+    pub(super) open_scans: HashSet<super::reads::VersionRead>,
     /// The declared `CHAR`/`VARCHAR` types of the columns of already-resolved scans (a DataFrame's stored
     /// plan), by name parts, then column name: the resolved plan holds the types, not the declarations.
     pub(super) scan_declared: HashMap<Vec<String>, HashMap<String, Arc<str>>>,
@@ -1601,6 +1603,8 @@ async fn load(
                 ));
             }
             b.scans.insert(name.to_vec(), securable);
+            b.open_scans
+                .insert((name.to_vec(), canonical.clone(), version));
             let declared: HashMap<String, Arc<str>> = meta
                 .columns
                 .iter()

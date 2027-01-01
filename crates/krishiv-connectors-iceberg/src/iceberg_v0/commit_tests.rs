@@ -26,7 +26,8 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    ErrorClass, InternalError, KrishivCatalogTableUnsupported, KrishivError,
+    ErrorClass, InternalError, KrishivCatalogLocationRefused, KrishivCatalogTableUnsupported,
+    KrishivError,
 };
 
 use super::append::{NewManifests, WRITE_ID_PROP, WriteIds, prepare_attempt, write_new_manifests};
@@ -111,6 +112,15 @@ struct Pending {
     loads_left: Option<usize>,
 }
 
+/// What a load refuses of the table it was answered with.
+#[derive(Debug, Clone, Copy)]
+enum Refusing {
+    /// The table, which this write may no longer change.
+    Table,
+    /// A location, which is checked before the rest of the answer is looked at.
+    Location,
+}
+
 pub(super) struct State {
     meta: TableMetadata,
     location: String,
@@ -122,8 +132,8 @@ pub(super) struct State {
     loads: Vec<bool>,
     /// Loads still to fail (a 503 on `loadTable`).
     failing_loads: usize,
-    /// Every load answers a table this write may no longer change.
-    refusing: bool,
+    /// What every load refuses, if it does.
+    refusing: Option<Refusing>,
     foreign: Vec<(When, Action)>,
 }
 
@@ -303,7 +313,7 @@ impl TestCatalog {
                 requests: 0,
                 loads: Vec::new(),
                 failing_loads: 0,
-                refusing: false,
+                refusing: None,
                 foreign: Vec::new(),
             }),
         }
@@ -418,13 +428,22 @@ impl CommitTable for TestCatalog {
         };
         self.foreign(When::BeforeLoad(n)).await;
         let mut s = self.state.lock().unwrap();
-        let answer = if s.refusing {
-            Err(KrishivCatalogTableUnsupported {
-                catalog: "`lake`".to_owned(),
-                relation_name: "`t`".to_owned(),
-                feature: "a write planned before".to_owned(),
-            }
-            .into())
+        let answer = if let Some(what) = s.refusing {
+            let (catalog, relation_name) = ("`lake`".to_owned(), "`t`".to_owned());
+            Err(match what {
+                Refusing::Table => KrishivCatalogTableUnsupported {
+                    catalog,
+                    relation_name,
+                    feature: "a write planned before".to_owned(),
+                }
+                .into(),
+                Refusing::Location => KrishivCatalogLocationRefused {
+                    catalog,
+                    relation_name,
+                    rule: "a write planned before".to_owned(),
+                }
+                .into(),
+            })
         } else if s.failing_loads > 0 {
             s.failing_loads -= 1;
             Err(error("503 on loadTable"))
@@ -1049,26 +1068,33 @@ fn a_5xx_before_apply_resends_the_same_attempt() {
 /// reason named, nothing deleted.
 #[test]
 fn a_refused_table_gets_no_second_request() {
-    for (fault, landed) in [
+    for (fault, landed, what) in [
         (Fault::ServerErrorBeforeApply, false),
         (Fault::Held, false),
         (Fault::LostResponse, true),
         (Fault::Conflict409, false),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|(f, l)| [Refusing::Table, Refusing::Location].map(|w| (f, l, w)))
+    {
         let mut c = case();
         c.cat.script(&[fault]);
-        c.cat.state.lock().unwrap().refusing = true;
+        c.cat.state.lock().unwrap().refusing = Some(what);
         let e = c.run().unwrap_err();
         assert_eq!(
             e.error_class(),
             ErrorClass::KrishivIcebergCommitStateUnknown,
-            "{fault:?}: {e}"
+            "{fault:?}, {what:?}: {e}"
         );
         assert!(
             e.to_string().contains("a write planned before"),
-            "{fault:?}: {e}"
+            "{fault:?}, {what:?}: {e}"
         );
-        assert_eq!((c.cat.requests(), c.cat.loads().len()), (1, 1), "{fault:?}");
+        assert_eq!(
+            (c.cat.requests(), c.cat.loads().len()),
+            (1, 1),
+            "{fault:?}, {what:?}"
+        );
         assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
         c.check(if landed { &[INIT, MINE] } else { &[INIT] });
     }

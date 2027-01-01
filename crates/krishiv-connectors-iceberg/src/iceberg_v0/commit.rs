@@ -1227,9 +1227,13 @@ const KEPT: &str = "the written files were kept, since an earlier request of thi
 
 /// Whether a load failed because of what the catalog said of the table (such as read restrictions
 /// it set after the write was planned), not because no answer arrived: no later load changes that
-/// for this write, and it must not be sent again.
+/// for this write, and it must not be sent again. A refused location counts: the locations of an
+/// answer are checked before its restrictions are looked at, so the refusal can hide them.
 fn refuses(e: &KrishivError) -> bool {
-    e.error_class() == ErrorClass::KrishivCatalogTableUnsupported
+    matches!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported | ErrorClass::KrishivCatalogLocationRefused
+    )
 }
 
 /// Removes `attempt`'s `set-statistics`; whether it had one.

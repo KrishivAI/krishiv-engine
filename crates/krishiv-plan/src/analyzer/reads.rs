@@ -14,8 +14,8 @@
 //! What a row policy or a catalog put under a [`PlanNode::SecurityBarrier`] is not the query's
 //! own read ([`Walk::guarded`]): a filter's column is not read by it, and a masked column is read
 //! when the query reads the mask's output, whatever the mask itself looks at. That holds only for a barrier Resolve
-//! placed, over a read of a table that is guarded ([`guarded_names`]): a plan's author can build a barrier too, and
-//! the expressions below that one are read as any other.
+//! placed, over a read of a table version that is guarded ([`guarded_reads`]): a plan's author can build a barrier
+//! too, and the expressions below that one are read as any other.
 //!
 //! Each scan is its own appearance: one that reads no column (as `count(*)` does) reads whole
 //! rows and asks the table, whatever other appearances of the same table read. A subtree shared
@@ -24,7 +24,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{ExprNode, JoinCondition, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
+use crate::{
+    Canonical, ExprNode, JoinCondition, LogicalPlan, Pin, PlanNode, ReadSource, ResolvedExpr,
+};
 
 use super::bind::{Bindings, BoundTable};
 
@@ -60,8 +62,10 @@ pub(super) fn column_reads(
     for (name, securable) in &b.scans {
         by_name.entry(name.clone()).or_default().push(*securable);
     }
+    let (guarded, told_apart) = guarded_reads(b);
     let mut walk = Walk {
-        guarded: guarded_names(b),
+        guarded,
+        unproven: !told_apart,
         ..Walk::default()
     };
     walk.refs.extend(hinted.0.iter().copied());
@@ -141,25 +145,33 @@ pub(super) fn hint_reads(plan: &LogicalPlan) -> (HashSet<u64>, bool) {
     (ids, unproven)
 }
 
-/// The tables Resolve puts a barrier of its own over, at every read: the policy answered a filter or masks for them,
-/// or their catalog restricts them. Bind refuses a scan of one that was resolved before, so the filters and
+/// What a scan in the resolved plan reads: the table's name parts, and which version of it. One table can be read at
+/// several versions, each loaded on its own and each with its own restriction.
+pub(super) type VersionRead = (Vec<String>, Canonical, Option<Pin>);
+
+/// The table versions Resolve puts a barrier of its own over, at every read: the policy answered a filter or masks for
+/// them, or their catalog restricts them. Bind refuses a scan of one that was resolved before, so the filters and
 /// projections between such a barrier and the scan are all Resolve's, and a barrier the plan came with never stands
-/// directly over the scan. A name that is also read unguarded is not one of them (that over-denies, never under).
-fn guarded_names(b: &Bindings) -> HashSet<Vec<String>> {
-    let mut names: HashMap<Vec<String>, bool> = HashMap::new();
+/// directly over the scan.
+///
+/// `false` when one version was bound both guarded and not (the catalog answered two loads of it differently): its
+/// scans cannot be told apart. Exempting them could hide a read of the query's, and not exempting them could pass the
+/// policy's read of a column for the query's and so skip the question about the whole table.
+fn guarded_reads(b: &Bindings) -> (HashSet<VersionRead>, bool) {
+    let mut guarded = HashSet::new();
+    let mut open = b.open_scans.clone();
     for bound in b.tables.values() {
         if let BoundTable::Found { meta, securable } = bound {
-            let guarded = meta.restriction.is_some() || b.policies.contains_key(securable);
-            *names.entry(meta.ident.parts()).or_insert(true) &= guarded;
+            let read = (meta.ident.parts(), meta.canonical.clone(), meta.pin);
+            if meta.restriction.is_some() || b.policies.contains_key(securable) {
+                guarded.insert(read);
+            } else {
+                open.insert(read);
+            }
         }
     }
-    for name in b.scans.keys() {
-        names.insert(name.clone(), false);
-    }
-    names
-        .into_iter()
-        .filter_map(|(name, guarded)| guarded.then_some(name))
-        .collect()
+    let told_apart = guarded.is_disjoint(&open);
+    (guarded, told_apart)
 }
 
 /// One scan of a table: its name parts and its columns (attribute id as seen from the root,
@@ -176,8 +188,8 @@ struct Walk {
     /// `(a, b)`: if `a` is read, so is `b` (positional consumption).
     edges: Vec<(u64, u64)>,
     scans: Vec<Scan>,
-    /// The tables whose reads Resolve guards ([`guarded_names`]).
-    guarded: HashSet<Vec<String>>,
+    /// The table versions whose reads Resolve guards ([`guarded_reads`]).
+    guarded: HashSet<VersionRead>,
     /// A node the walk does not prove: every read is whole rows.
     unproven: bool,
     /// Expressions visited, per offset (expressions are DAGs too).
@@ -395,9 +407,18 @@ impl Walk {
                     p = input;
                 }
                 PlanNode::Scan(crate::Scan {
-                    source: ReadSource::Table { name, .. },
+                    source:
+                        ReadSource::Table {
+                            name, time_travel, ..
+                        },
+                    version,
                     ..
-                }) if self.guarded.contains(name) => break,
+                }) if Canonical::of_scan(time_travel.as_ref()).is_some_and(|canonical| {
+                    self.guarded.contains(&(name.clone(), canonical, *version))
+                }) =>
+                {
+                    break;
+                }
                 _ => return None,
             }
         }

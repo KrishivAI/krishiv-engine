@@ -730,6 +730,37 @@ fn an_uncertain_commit_is_not_sent_again_to_a_table_restricted_since() {
     assert!(lake.lock().unwrap().version() == before);
 }
 
+/// The same when that look is refused for a location: the locations are checked before the restrictions are looked at,
+/// so the refusal may hide them.
+#[test]
+fn an_uncertain_commit_is_not_sent_again_to_a_table_whose_location_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, lake) = catalog(&table, &[Fault::Unavailable]);
+    lake.lock().unwrap().metadata["properties"]["commit.status-check.num-retries"] = json!("0");
+    let s = writer(&server);
+    assert_eq!(rows(&s, READ).len(), 3);
+    let before = {
+        let mut lake = lake.lock().unwrap();
+        lake.restrictions = Some(json!({"required-row-filter": up_to(2)}));
+        lake.metadata["location"] = json!("s3://key:secret@elsewhere/t");
+        lake.version()
+    };
+    let sql = "CALL lake.system.rewrite_data_files(table => 'db.t', options => map('rewrite-all', 'true'))";
+    let e = run(&s, sql).map(|_| ()).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown,
+        "{e}"
+    );
+    let text = e.to_string();
+    assert!(text.contains("returned a location"), "{text}");
+    assert!(!text.contains("elsewhere"), "{text}");
+    silent(sql, &text);
+    assert_eq!(posts(&server), 1);
+    assert!(lake.lock().unwrap().version() == before);
+}
+
 /// Push ingest into a restricted table only adds rows: its offsets and its second commit work, and the writer sees of
 /// the pushed rows what the restrictions allow.
 #[test]
