@@ -374,6 +374,8 @@ async fn t5_a_task_without_units_still_starts_and_ends_each_epoch() {
 async fn epoch_batched_input_keeps_releases_and_refuses_barrier_requests() {
     let (mut kept, _) = input([
         SourceControl::Release { epoch: EpochId(4) },
+        // It reads only what an epoch assigns, so there is nothing to halt.
+        SourceControl::Halt,
         start_epoch(1, Vec::new()),
         SourceControl::Release { epoch: EpochId(2) },
         SourceControl::End,
@@ -1015,6 +1017,30 @@ async fn continuous_input_protocol_violations_are_internal_errors() {
     let (mut skipping, _) = continuous_input(Vec::new(), after(0, barrier_request(2)));
     let err = drain(&mut skipping).await.unwrap_err().to_string();
     assert!(err.contains("BarrierRequest EpochId(2)"), "{err}");
+}
+
+/// After a refused epoch no barrier follows: the barrier sent before still goes out, then no row
+/// leaves the input, so none reaches a writer that no epoch would close.
+#[tokio::test(start_paused = true)]
+async fn a_halted_continuous_input_hands_on_no_further_row() {
+    let units = || vec![unit("a", 0, 3, UNIT_END), unit("b", 0, 3, IDLE_FIRST)];
+    let script = after(0, barrier_request(1))
+        .chain(after(0, SourceControl::Halt))
+        .chain(after(20, SourceControl::End));
+    let (mut input, _) = continuous_input(units(), script);
+    let (frames, _) = drain(&mut input).await.unwrap();
+    assert_eq!(frames, ["start1", "barrier1", "start2", "end"]);
+
+    // The same units without the halt are read in that time.
+    let script = after(0, barrier_request(1)).chain(after(20, SourceControl::End));
+    let (mut input, _) = continuous_input(units(), script);
+    let (frames, _) = drain(&mut input).await.unwrap();
+    assert!(frames.iter().any(|f| f.starts_with("data")), "{frames:?}");
+
+    let script = after(0, SourceControl::Halt).chain(after(0, barrier_request(1)));
+    let (mut late, _) = continuous_input(units(), script);
+    let err = drain(&mut late).await.unwrap_err().to_string();
+    assert!(err.contains("BarrierRequest EpochId(1)"), "{err}");
 }
 
 /// R10 replay, task side: an `at_units_end` request is held until every unit open in the epoch

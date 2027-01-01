@@ -3,8 +3,8 @@
 //! record as the other triggers, with [`ContinuousLoop`] in place of the epoch-batched loop.
 //!
 //! An epoch of a real-time trigger is a checkpoint. Every epoch reports its progress when it is
-//! over (S4 §7); the run is never idle. An epoch without rows tells the environment that the run
-//! has caught up ([`DriverEnv::caught_up`]).
+//! over (S4 §7); the run is never idle. A call that waits for all available data is answered when what
+//! the sources held at the call is committed ([`DriverEnv::wanted`], [`DriverEnv::processed`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -182,10 +182,6 @@ struct Hooks<'a> {
 struct Begun {
     /// When each epoch that is not over started.
     at_ms: BTreeMap<EpochId, i64>,
-    /// The ticks so far: one per epoch.
-    ticks: u64,
-    /// The tick of each epoch that is not over, and of the newest one that ended without rows.
-    tick: BTreeMap<EpochId, u64>,
 }
 
 impl Hooks<'_> {
@@ -203,23 +199,12 @@ impl EpochHooks for Hooks<'_> {
         self.env.tick();
         let now = self.env.now_ms();
         let mut begun = self.epochs();
-        begun.ticks += 1;
-        let tick = begun.ticks;
         let _new = begun.at_ms.insert(epoch, now);
-        let _new = begun.tick.insert(epoch, tick);
     }
 
     fn ended(&self, epoch: EpochId, rows: EpochRows) {
         let ended_ms = self.env.now_ms();
-        let started_ms = {
-            let mut begun = self.epochs();
-            if rows.rows_in > 0 {
-                let _old = begun.tick.remove(&epoch);
-            } else {
-                begun.tick.retain(|e, _| *e >= epoch);
-            }
-            begun.at_ms.remove(&epoch).unwrap_or(ended_ms)
-        };
+        let started_ms = self.epochs().at_ms.remove(&epoch).unwrap_or(ended_ms);
         self.env.progress(Progress::Epoch {
             epoch,
             started_ms,
@@ -228,14 +213,12 @@ impl EpochHooks for Hooks<'_> {
         });
     }
 
-    fn caught_up(&self, epoch: EpochId) {
-        let later = {
-            let begun = self.epochs();
-            (begun.tick.get(&epoch)).map(|tick| begun.ticks.saturating_sub(*tick))
-        };
-        if let Some(later) = later {
-            self.env.caught_up(later);
-        }
+    fn wanted(&self) -> u64 {
+        self.env.wanted()
+    }
+
+    fn processed(&self, call: u64) {
+        self.env.processed(call);
     }
 
     fn unfinished(&self, failure: &KrishivError) {

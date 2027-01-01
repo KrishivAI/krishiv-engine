@@ -40,7 +40,9 @@
 //!
 //! The driver may follow the epochs with [`EpochHooks`]: it is asked before each epoch and told when
 //! one starts and when it is over. A refused epoch ends the run as a `Stop` does, with the refusal as
-//! its error; the rows read since the last barrier are then left to the next start.
+//! its error. The tasks are told to read no more ([`SourceControl::Halt`]), since no epoch would hold
+//! a further row; the rows read between the last barrier and that message are left to the next start,
+//! so a sink that takes rows as they come gets those again (at least once).
 //!
 //! The continuous profile has no `foreachBatch` (Spark refuses it with a continuous trigger at
 //! analysis): a query that reaches this loop with a hook is a planner bug, `INTERNAL_ERROR`.
@@ -77,7 +79,7 @@ use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{EpochCut, RecordHeader, cut_path, encode_record, record_path};
-use crate::source::ReadUnit;
+use crate::source::{ReadLimit, ReadUnit};
 use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 use krishiv_types::stream::SourceOffset;
@@ -109,13 +111,28 @@ pub trait EpochHooks: Send + Sync {
     /// without a checkpoint is aligned). Told once per epoch this loop ran.
     fn ended(&self, epoch: EpochId, rows: EpochRows);
 
-    /// `epoch` read no rows, and the rows of every epoch before it are committed: all that was in
-    /// the source when `epoch` began ([`EpochHooks::begun`]) is processed. Told for the newest such
-    /// epoch only, before or after its [`EpochHooks::ended`].
-    fn caught_up(&self, _epoch: EpochId) {}
+    /// The number of the newest call that waits until all data that was in the sources when it was
+    /// made is processed; the calls are numbered from 1. `0`: none was made.
+    fn wanted(&self) -> u64 {
+        0
+    }
+
+    /// What was in the sources when the call `call` ([`EpochHooks::wanted`]) and every one before
+    /// it were made is read and committed.
+    fn processed(&self, _call: u64) {}
 
     /// The run ends with a refusal, and the epochs before it could not be finished for `failure`.
     fn unfinished(&self, failure: &KrishivError);
+}
+
+/// What a call of [`EpochHooks::wanted`] waits for.
+struct Goal {
+    call: u64,
+    /// The sources' latest offsets, asked after the call was made.
+    offsets: Offsets,
+    /// The newest aligned epoch when the positions reached `offsets`: once the rows up to it are
+    /// committed, the call is answered.
+    met: Option<EpochId>,
 }
 
 /// What one turn of the loop's `select` yielded.
@@ -168,6 +185,8 @@ pub struct ContinuousLoop<'a> {
     first_checkpoint: Option<EpochId>,
     /// [`Resume::starts`].
     starts: Offsets,
+    /// [`Resume::recorded`].
+    recorded: bool,
     /// Per open epoch, the units of the splits its record starts, per task: sent with the
     /// request that opens the epoch (R2).
     assigning: BTreeMap<EpochId, BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>>,
@@ -205,9 +224,15 @@ pub struct ContinuousLoop<'a> {
     rows: BTreeMap<EpochId, EpochRows>,
     /// The aligned epochs that read rows and are not committed.
     with_rows: BTreeSet<EpochId>,
-    /// The newest aligned epoch without rows, until the hooks hear of it
-    /// ([`EpochHooks::caught_up`]).
-    empty: Option<EpochId>,
+    /// The newest epoch aligned by this loop.
+    aligned: Option<EpochId>,
+    /// What the calls not answered yet wait for.
+    goal: Option<Goal>,
+    /// An epoch without rows did not reach `goal`: its offsets are asked again. Opaque offsets
+    /// only compare as equal, and a position may have passed such a goal between two cuts.
+    goal_stale: bool,
+    /// The newest call answered ([`EpochHooks::processed`]).
+    answered: u64,
     /// The newest epoch whose barrier the hooks allowed.
     asked: Option<EpochId>,
     /// The hooks refused the next epoch: the run stops, then ends with this.
@@ -267,6 +292,7 @@ impl<'a> ContinuousLoop<'a> {
             b_max: None,
             first_checkpoint: None,
             starts: Offsets::new(),
+            recorded: false,
             assigning: BTreeMap::new(),
             positions: Offsets::new(),
             moved: Offsets::new(),
@@ -284,7 +310,10 @@ impl<'a> ContinuousLoop<'a> {
             hooks: None,
             rows: BTreeMap::new(),
             with_rows: BTreeSet::new(),
-            empty: None,
+            aligned: None,
+            goal: None,
+            goal_stale: false,
+            answered: 0,
             asked: None,
             refused: None,
             started: false,
@@ -346,6 +375,7 @@ impl<'a> ContinuousLoop<'a> {
         self.with_rows
             .extend(resume.durable.filter(|_| resume.b_max.is_some()));
         self.starts = resume.starts;
+        self.recorded = resume.recorded;
         let newest_cut = self.cuts.keys().next_back().copied();
         if let Some(c) = newest_cut {
             let mut epoch = next;
@@ -517,13 +547,67 @@ impl<'a> ContinuousLoop<'a> {
         }
     }
 
-    /// Tells the hooks of the newest epoch without rows, once the rows before it are committed.
-    fn tell_caught_up(&mut self) {
-        if let (Some(hooks), Some(epoch)) = (self.hooks, self.empty)
-            && self.with_rows.first().is_none_or(|e| *e > epoch)
+    /// Asks the sources for their latest offsets when a call waits for them, and only then. An
+    /// epoch without rows says nothing by itself: it may be a replayed one, or its barrier came
+    /// before a slow fetch.
+    async fn take_goal(&mut self) -> Result<(), KrishivError> {
+        let Some(hooks) = self.hooks else {
+            return Ok(());
+        };
+        let call = hooks.wanted();
+        if self.core.stopping
+            || self.core.cancelled
+            || call <= self.answered
+            || (self.goal.is_some() && !self.goal_stale)
+            || self.goal.as_ref().is_some_and(|goal| goal.met.is_some())
         {
-            self.empty = None;
-            hooks.caught_up(epoch);
+            return Ok(());
+        }
+        let io = self.core.io;
+        let mut offsets = Offsets::new();
+        for source in self.core.config.sources.clone() {
+            let at: Offsets = (self.positions.iter())
+                .filter(|(split, _)| split.source == source.id)
+                .map(|(split, at)| (split.clone(), at.clone()))
+                .collect();
+            let latest = io.latest_offset(source.id, &at, &ReadLimit::All);
+            offsets.extend(raced!(self.core, latest, Ok(())));
+        }
+        self.goal_stale = false;
+        self.goal = Some(Goal {
+            call,
+            offsets,
+            met: None,
+        });
+        self.settle_goal();
+        Ok(())
+    }
+
+    /// Answers the calls that wait, once the aligned positions reached their goal and the rows up
+    /// to there are committed.
+    fn settle_goal(&mut self) {
+        let (Some(hooks), Some(goal), Some(aligned)) = (self.hooks, &mut self.goal, self.aligned)
+        else {
+            return;
+        };
+        if goal.met.is_none() {
+            let core = &self.core;
+            let positions = &self.positions;
+            let reached = goal.offsets.iter().all(|(split, latest)| {
+                core.ended_splits.contains(split)
+                    || (positions.get(split)).is_some_and(|at| core.io.reached(split, at, latest))
+            });
+            if !reached {
+                return;
+            }
+            goal.met = Some(aligned);
+        }
+        let met = goal.met;
+        if self.with_rows.first().is_none_or(|e| Some(*e) > met) {
+            let call = goal.call;
+            self.goal = None;
+            self.answered = call;
+            hooks.processed(call);
         }
     }
 
@@ -605,11 +689,13 @@ impl<'a> ContinuousLoop<'a> {
         let mut at = Offsets::new();
         let mut new_starts = Offsets::new();
         // Only a query without a checkpoint, a record or a planned start is at its start: a manifest
-        // may hold no position at all, and a split found after it starts at the earliest offset.
+        // or a skipped record may name no split at all, and a split found after it starts at the
+        // earliest offset.
         let fresh = self.prev_epoch.is_none()
             && restored.is_empty()
             && self.stored.is_empty()
-            && self.starts.is_empty();
+            && self.starts.is_empty()
+            && !self.recorded;
         let gone = self.lost_splits(restored, &stored_starts, &listed);
         for source in self.core.config.sources.clone() {
             let lost: Offsets = (gone.iter())
@@ -623,6 +709,7 @@ impl<'a> ContinuousLoop<'a> {
         // The source goes on without them: no later cut or manifest names them, so one that comes
         // back is a new split.
         stored_starts.retain(|split, _| !gone.contains_key(split));
+        self.starts.retain(|split, _| !gone.contains_key(split));
         for record in self.stored.values_mut() {
             record
                 .start_offsets
@@ -733,9 +820,9 @@ impl<'a> ContinuousLoop<'a> {
         stored_starts: &BTreeMap<SourceSplit, (EpochId, SourceOffset)>,
         listed: &[SourceSplit],
     ) -> Offsets {
-        let mut known: Offsets = (stored_starts.iter())
-            .map(|(split, (_, at))| (split.clone(), at.clone()))
-            .collect();
+        // Oldest first: a skipped record's start, a replayed one's, the checkpoint, each cut.
+        let mut known = self.starts.clone();
+        known.extend((stored_starts.iter()).map(|(split, (_, at))| (split.clone(), at.clone())));
         known.extend(restored.clone());
         let mut ended = self.core.ended_splits.clone();
         for cut in self.cuts.values() {
@@ -825,6 +912,7 @@ impl<'a> ContinuousLoop<'a> {
                 // Events read while a call ran (R12) may have ended a task or completed an epoch.
                 self.take_orphans()?;
                 self.align_ready()?;
+                self.take_goal().await?;
                 self.request().await?;
             }
             self.start_commit();
@@ -1076,6 +1164,13 @@ impl<'a> ContinuousLoop<'a> {
                 Some(Err(refused)) => {
                     self.refused = Some(refused);
                     self.core.stopping = true;
+                    // No barrier follows, so a row read from here on would reach a writer and no
+                    // epoch: the tasks stop reading, and only the epochs already requested finish.
+                    let tasks: Vec<TaskId> = self.core.assignment.tasks().collect();
+                    let io = self.core.io;
+                    for task in tasks {
+                        raced!(self.core, io.send(task, SourceControl::Halt), Ok(false));
+                    }
                     return Ok(false);
                 }
                 None => return Ok(false),
@@ -1200,10 +1295,10 @@ impl<'a> ContinuousLoop<'a> {
         let _new = self.rows.insert(epoch, rows);
         if rows.rows_in > 0 {
             let _new = self.with_rows.insert(epoch);
-        } else {
-            self.empty = Some(epoch);
-            self.tell_caught_up();
         }
+        self.aligned = Some(epoch);
+        self.settle_goal();
+        self.goal_stale |= rows.rows_in == 0 && self.goal.is_some();
         let checkpoint = self.core.tracker.is_checkpoint(epoch) == Some(true);
         if checkpoint {
             self.core.source_commits.note(epoch, positions.clone());
@@ -1261,7 +1356,7 @@ impl<'a> ContinuousLoop<'a> {
                 self.uncommitted = self.uncommitted.saturating_sub(1);
                 self.ended(epoch);
                 self.with_rows.retain(|e| *e > epoch);
-                self.tell_caught_up();
+                self.settle_goal();
                 if self.core.source_committed(epoch).await?.is_none() {
                     return Ok(());
                 }

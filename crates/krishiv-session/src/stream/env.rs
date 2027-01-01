@@ -142,8 +142,12 @@ impl DriverEnv for Env {
         self.launch.idle();
     }
 
-    fn caught_up(&self, later: u64) {
-        self.launch.caught_up(later);
+    fn wanted(&self) -> u64 {
+        self.launch.wanted()
+    }
+
+    fn processed(&self, call: u64) {
+        self.launch.processed(call);
     }
 
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {

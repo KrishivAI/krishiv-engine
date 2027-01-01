@@ -887,6 +887,10 @@ impl StreamSource for KafkaSource {
         self.latest(start, limit).boxed()
     }
 
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode_offset(at), decode_offset(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
     fn supports_available_now(&self) -> bool {
         true
     }

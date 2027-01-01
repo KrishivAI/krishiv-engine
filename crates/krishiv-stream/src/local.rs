@@ -362,14 +362,18 @@ fn run_task(
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        drop(task);
-        let error = match ended {
-            Ok(Ok(_times)) => None,
-            Ok(Err(error)) => Some(error),
-            Err(panic) => Some(internal(format!(
+        // A user writer's `close` runs when the task is dropped, and may panic as `process` may.
+        let dropped = std::panic::catch_unwind(AssertUnwindSafe(|| drop(task)));
+        let panicked = |panic: Box<dyn std::any::Any + Send>| {
+            internal(format!(
                 "streaming task {id:?} panicked: {}",
                 panic_text(panic.as_ref())
-            ))),
+            ))
+        };
+        let error = match ended {
+            Ok(Ok(_times)) => dropped.err().map(panicked),
+            Ok(Err(error)) => Some(error),
+            Err(panic) => Some(panicked(panic)),
         };
         // A closed inbox means the run is over: nobody is left to tell.
         if let Some(error) = error {
@@ -765,7 +769,11 @@ impl CoordinatorIo for LocalIo {
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
             let reads = self.sources.get(source)?;
-            reads.splits_lost(&LocalSources::by_split(source, splits)?)
+            reads.splits_lost(&LocalSources::by_split(source, splits)?)?;
+            // The run goes on without them, so no later manifest may carry their old positions: a
+            // split that comes back is a new one.
+            (lock(&self.writer.state).offsets).retain(|split, _| !splits.contains_key(split));
+            Ok(())
         })
     }
 

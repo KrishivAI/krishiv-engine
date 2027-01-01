@@ -4,20 +4,24 @@
 use super::*;
 use crate::coordinator::continuous::EpochHooks;
 use crate::coordinator::run::EpochRows;
+use std::sync::atomic::AtomicU64;
 
 /// Logs each call. `before_epoch` allows this many epochs, then refuses or never answers.
-struct Told {
+pub(super) struct Told {
     log: Log,
     allow: AtomicUsize,
     hangs: bool,
+    /// The newest call that waits for all available data.
+    pub(super) wanted: AtomicU64,
 }
 
 impl Told {
-    fn new(log: &Log, allow: usize) -> Self {
+    pub(super) fn new(log: &Log, allow: usize) -> Self {
         Self {
             log: Arc::clone(log),
             allow: AtomicUsize::new(allow),
             hangs: false,
+            wanted: AtomicU64::new(0),
         }
     }
 }
@@ -53,8 +57,12 @@ impl EpochHooks for Told {
         );
     }
 
-    fn caught_up(&self, epoch: EpochId) {
-        note(&self.log, format!("caught up {}", epoch.0));
+    fn wanted(&self) -> u64 {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    fn processed(&self, call: u64) {
+        note(&self.log, format!("processed {call}"));
     }
 
     fn unfinished(&self, failure: &KrishivError) {
@@ -141,37 +149,79 @@ async fn the_rows_of_an_epoch_are_summed_over_its_tasks() {
     assert_eq!(starting(&lines(&log), "ended"), ["ended 0 in 5 out 2"]);
 }
 
-/// An epoch without rows is told once the rows before it are committed, not when it ends.
+/// Acks epoch `n` of `epochs` (rows per task, position of both splits) at `n` + 1.5 s.
+fn acked_later(io: &FakeIo, start: &ContinuousStart, epochs: &[(u64, u8)]) {
+    for (epoch, (rows_in, at)) in (0..).zip(epochs) {
+        for (task, units) in &start.units {
+            let positions = (units.iter())
+                .map(|(split, unit)| (split.clone(), unit.clone(), off(*at)))
+                .collect();
+            let acked = BarrierAck {
+                rows_in: *rows_in,
+                ..ack(EpochId(epoch), *task, positions)
+            };
+            let after = Duration::from_millis(1_500 + 1_000 * epoch);
+            send_after(io, after, CoordinatorEvent::Ack(acked));
+        }
+    }
+}
+
+/// A waiting call is answered when what the sources held is committed, not when it is read, and
+/// without an epoch that read nothing.
 #[tokio::test(start_paused = true)]
-async fn an_empty_epoch_is_caught_up_when_the_rows_before_it_are_committed() {
+async fn a_waiting_call_is_answered_when_the_rows_before_it_are_committed() {
     let log = Log::default();
     let mut io = FakeIo::new(&log);
     io.auto_ack.store(false, Ordering::SeqCst);
     io.writer.commit_takes = Duration::from_secs(5);
+    *io.latest.lock().unwrap() = [(split(0), off(1)), (split(1), off(1))].into();
     let store = LogStore::new(Arc::clone(&log));
     let hooks = Told::new(&log, usize::MAX);
+    hooks.wanted.store(1, Ordering::SeqCst);
     let cadence = cadence(Duration::ZERO, 8, 1);
     let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
     let start = started(&mut lp, &io).await;
-    for (epoch, rows_in) in [(0, 2), (1, 0), (2, 0)] {
-        for (task, units) in &start.units {
-            let positions = (units.iter())
-                .map(|(split, unit)| (split.clone(), unit.clone(), off(1)))
-                .collect();
-            let acked = BarrierAck {
-                rows_in,
-                ..ack(EpochId(epoch), *task, positions)
-            };
-            let after = Duration::from_millis(1_500 + 1_000 * epoch);
-            send_after(&io, after, CoordinatorEvent::Ack(acked));
-        }
-    }
+    acked_later(&io, &start, &[(2, 1), (1, 2), (0, 2)]);
     run_for(&mut lp, Duration::from_secs(13)).await;
     let log = lines(&log);
-    let caught_up = starting(&log, "caught up");
-    assert_eq!(caught_up, ["caught up 2"], "the newest one only: {log:?}");
-    assert!(index_of(&log, "commit end 0") < index_of(&log, "caught up 2"));
-    assert!(index_of(&log, "caught up 2") < index_of(&log, "commit end 1"));
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 0") < index_of(&log, "processed 1"));
+    assert!(index_of(&log, "processed 1") < index_of(&log, "commit end 1"));
+}
+
+/// Epochs that end before a slow fetch brought the rows do not answer the call.
+#[tokio::test(start_paused = true)]
+async fn epochs_without_rows_do_not_answer_a_call_while_the_source_holds_more() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    *io.latest.lock().unwrap() = [(split(0), off(1)), (split(1), off(1))].into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    hooks.wanted.store(1, Ordering::SeqCst);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    acked_later(&io, &start, &[(0, 0), (0, 0), (2, 1)]);
+    run_for(&mut lp, Duration::from_secs(6)).await;
+    let log = lines(&log);
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 2") < index_of(&log, "processed 1"));
+    assert!(io.latest_asked.load(Ordering::SeqCst) > 1, "asked again");
+}
+
+/// Nobody waits: the sources are not asked.
+#[tokio::test(start_paused = true)]
+async fn the_latest_offsets_are_asked_for_a_waiting_call_only() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    assert_eq!(io.latest_asked.load(Ordering::SeqCst), 0);
+    assert!(starting(&lines(&log), "processed").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -209,6 +259,12 @@ async fn a_later_refusal_commits_the_epochs_before_it() {
     let marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
     assert!(index_of(&log, "refused") < marker);
     assert!(starting(&log, "request 2").is_empty(), "{log:?}");
+    // No barrier follows, so the tasks are told to read no more.
+    assert_eq!(
+        starting(&log[index_of(&log, "refused")..], "halt to").len(),
+        2
+    );
+    assert_eq!(starting(&log, "halt to").len(), 2, "{log:?}");
     // The next epoch is not planned either: no listing and no record.
     let refused = index_of(&log, "refused");
     assert!(starting(&log[refused..], "splits").is_empty(), "{log:?}");

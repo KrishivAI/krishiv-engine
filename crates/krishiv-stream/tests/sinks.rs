@@ -98,6 +98,42 @@ fn console_renders_as_spark_shows() -> TestResult {
     Ok(())
 }
 
+/// The writer keeps the text of the first rows only, whatever the batches are.
+#[test]
+fn console_prints_the_same_for_one_batch_and_for_many() -> TestResult {
+    let whole = text_batch(22)?;
+    let expected = observed("console-defaults")?;
+    let expected = expected["stdout"].as_str().ok_or("stdout")?;
+    for size in [1, 7, 20, 21] {
+        let batches: Vec<RecordBatch> = (0..22)
+            .step_by(size)
+            .map(|at| whole.slice(at, size.min(22 - at)))
+            .collect();
+        assert_eq!(render(0, &batches, 20, true)?, expected, "{size}");
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink_seen = Arc::clone(&seen);
+        let out: krishiv_stream::sinks::console::Output = Arc::new(move |t: &str| {
+            sink_seen
+                .lock()
+                .map(|mut s| s.push_str(t))
+                .unwrap_or_default();
+        });
+        let sink = ConsoleSink::try_new(SinkId::default_single(), &opts(&[]), out)?;
+        let mut writer = sink.task_writer();
+        for batch in batches {
+            now(writer.write(&Batch::new(batch)))?;
+        }
+        now(writer.prepare(EpochId(0)))?;
+        assert_eq!(*seen.lock().map_err(|_| "lock")?, expected, "{size}");
+        // The next epoch starts empty.
+        seen.lock().map_err(|_| "lock")?.clear();
+        now(writer.prepare(EpochId(1)))?;
+        assert!(!seen.lock().map_err(|_| "lock")?.contains('|'));
+    }
+    Ok(())
+}
+
 /// Spark escapes `\\n`, `\\t` and the like in a cell (`Dataset.scala:344-348`).
 #[test]
 fn console_escapes_control_characters_in_a_cell() -> TestResult {

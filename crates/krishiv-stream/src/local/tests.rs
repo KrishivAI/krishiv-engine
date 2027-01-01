@@ -30,6 +30,7 @@ use crate::sources::memory::MemorySource;
 
 mod continuous;
 mod exchange;
+pub(crate) mod wrapped;
 
 const WRITER: WriterId = WriterId([3; 16]);
 
@@ -545,6 +546,38 @@ async fn a_panicking_operator_fails_the_epoch_and_every_task_closes() {
     io.end_tasks();
     assert!(run.wait_for_close().await);
     assert_eq!(tables.rows("t").len(), 0);
+}
+
+/// A split the source gave up is a new one when it comes back: a later manifest with its old
+/// position would make the next start read it from there.
+#[tokio::test]
+async fn a_split_the_source_lost_leaves_the_next_manifest() {
+    let split = |id: &str| SourceSplit {
+        source: SourceId(0),
+        split: SplitId::new(id),
+    };
+    for may_lose in [false, true] {
+        let mut setup = Setup::new();
+        let at = MemorySource::new(SourceId(0), schema());
+        let at = at.initial_offset(SplitId::new("gone"), true).await.unwrap();
+        setup.start.offsets = [(split("gone"), at.clone()), (split("kept"), at.clone())].into();
+        let tables = MemoryTables::new();
+        let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+        let mut query = setup.query(Arc::new(sink));
+        query.sources = vec![Arc::new(wrapped::Wrapped {
+            may_lose,
+            ..wrapped::Wrapped::new(&setup.source)
+        })];
+        let io = query.start().unwrap();
+        let lost = [(split("gone"), at)].into();
+        let told = io.splits_lost(SourceId(0), &lost).await;
+        assert_eq!(told.is_ok(), may_lose, "{told:?}");
+        let state = lock(&io.writer.state);
+        assert_eq!(state.offsets.contains_key(&split("gone")), !may_lose);
+        assert!(state.offsets.contains_key(&split("kept")));
+        drop(state);
+        io.stop_tasks().await;
+    }
 }
 
 #[tokio::test]

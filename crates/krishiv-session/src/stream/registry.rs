@@ -214,13 +214,18 @@ impl Launch {
         self.0.signals.send_modify(|s| s.idle_tick = tick);
     }
 
-    /// The check that began `later` checks before the last one is processed in full: what the
-    /// sources held when it began is committed. The query goes on reading, so its status stays.
-    pub(super) fn caught_up(&self, later: u64) {
-        let tick = (self.0.ticks.load(Ordering::Acquire)).saturating_sub(later);
+    /// The number of the newest [`StreamingQuery::process_all_available`](super::StreamingQuery);
+    /// 0 before the first.
+    pub(super) fn wanted(&self) -> u64 {
+        self.0.calls.load(Ordering::Acquire)
+    }
+
+    /// What the sources held at the call `call` ([`Self::wanted`]) is committed. The query goes on
+    /// reading, so its status stays.
+    pub(super) fn processed(&self, call: u64) {
         self.0
             .signals
-            .send_modify(|s| s.idle_tick = s.idle_tick.max(tick));
+            .send_modify(|s| s.processed = s.processed.max(call));
     }
 
     /// Epoch `batch_id` is committed, or, with no duration, nothing arrived for it.
@@ -339,12 +344,14 @@ where
         signals: watch::Sender::new(Signals {
             phase: Phase::Starting,
             idle_tick: 0,
+            processed: 0,
         }),
         result: OnceLock::new(),
         ended: Mutex::new(false),
         ended_cv: Condvar::new(),
         stop: Mutex::new(StopState::default()),
         ticks: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
         status: Mutex::new(StreamingQueryStatus::new(
             "Initializing sources",
             false,

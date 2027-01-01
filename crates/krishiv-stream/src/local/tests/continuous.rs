@@ -125,6 +125,64 @@ async fn a_task_without_a_split_opens_no_foreach_writer() {
     );
 }
 
+/// A `foreach` sink gets each row as it comes, so a row read after the last barrier would be an
+/// effect of no epoch.
+#[tokio::test]
+async fn a_halted_run_hands_no_later_row_to_a_foreach_writer() {
+    let setup = Setup::new();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let sink = ForeachSink::new(
+        sink_id(),
+        Arc::new(move || Box::new(Calls(Arc::clone(&seen)))),
+    );
+    let io = setup.query(Arc::new(sink)).prepare_continuous().unwrap();
+    let mut run = continuous_loop(&io);
+    let start = run.start(&Offsets::new(), 1_000).await.unwrap().unwrap();
+    io.launch(start).unwrap();
+    for task in [task_id(0), task_id(1)] {
+        io.send(task, SourceControl::Halt).await.unwrap();
+    }
+    setup.source.add(rows(&[1])).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+    let calls = lock(&calls);
+    assert!(!calls.iter().any(|c| c.starts_with("process")), "{calls:?}");
+}
+
+/// Panics on a row, and again when it is closed for it.
+struct Breaks;
+
+impl ForeachWriter for Breaks {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn process(&mut self, _batch: &RecordBatch, _row: usize) -> Result<(), String> {
+        panic!("the row broke")
+    }
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        panic!("the close broke")
+    }
+}
+
+/// The writer left open is closed as the task is dropped; a panic there hides neither the first
+/// error nor the task's end.
+#[tokio::test]
+async fn a_writer_that_panics_as_it_is_dropped_still_ends_its_task() {
+    let setup = Setup::new();
+    let sink = ForeachSink::new(sink_id(), Arc::new(|| Box::new(Breaks)));
+    let io = setup.query(Arc::new(sink)).prepare_continuous().unwrap();
+    let mut run = continuous_loop(&io);
+    let start = run.start(&Offsets::new(), 1_000).await.unwrap().unwrap();
+    io.launch(start).unwrap();
+    setup.source.add(rows(&[1])).unwrap();
+    let error = run.run().await.unwrap_err().to_string();
+    assert!(error.contains("the row broke"), "{error}");
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
 #[tokio::test]
 async fn a_cancel_ends_the_run_and_its_tasks() {
     let setup = Setup::new();
