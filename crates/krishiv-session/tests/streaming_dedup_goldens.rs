@@ -373,7 +373,7 @@ fn a_query_restarted_before_every_step_emits_what_spark_emitted() {
             }
             Ok(())
         })
-        .unwrap_or_else(|e: KrishivError| panic!("{id}: {e}"));
+        .unwrap_or_else(|e: KrishivError| panic!("{id}: {e:?}"));
     }
 }
 
