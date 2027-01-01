@@ -7,13 +7,17 @@ use std::time::Instant;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::ErrorClass;
-use krishiv_plan::analyzer::{AccessDecision, AccessPolicy, PolicyVersion, Privilege, Securable};
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, PolicyVersion, Privilege, Securable, SparkProfile,
+};
 
 use super::*;
+use crate::auth::Method;
 use crate::mv::create::tests::World;
 use crate::mv::refresh::internal;
+use crate::mv::refresh::tests::block_on;
 use crate::mv::store::{
-    CheckRecord, MemoryMvStore, MvStore, RefreshRecord, RefreshTrigger, StoredMv,
+    CheckRecord, MemoryMvStore, MvState, MvStore, RefreshRecord, RefreshTrigger, StoredMv,
 };
 use crate::store::CreateMode;
 
@@ -66,7 +70,7 @@ fn entry(w: &World, view: &str) -> MvEntry {
 /// One scheduled refresh of `view`, chosen when its newest had started at `newest`.
 fn refresh_once(w: &World, view: &str, newest: Option<i64>) -> Result<(), KrishivError> {
     let sessions = sessions(w, &Arc::default());
-    futures::executor::block_on(refresh(&*sessions, entry(w, view), newest))
+    block_on(refresh(&*sessions, entry(w, view), newest))
 }
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -163,7 +167,7 @@ fn a_view_whose_table_was_dropped_is_left_alone() {
     let refresh = |entry| {
         let sessions = sessions(&w, &Arc::default());
         let newest = newest(&w, "v");
-        futures::executor::block_on(refresh(&*sessions, entry, newest)).unwrap();
+        block_on(refresh(&*sessions, entry, newest)).unwrap();
     };
     refresh(entry.clone());
     assert_eq!(scheduled(&w, "v"), 1);
@@ -275,6 +279,63 @@ fn a_view_means_what_it_did_when_it_was_created() {
     );
 }
 
+#[test]
+fn a_view_reads_the_tables_it_did_when_it_was_created() {
+    let w = world();
+    w.ok("CREATE DATABASE other");
+    w.ok("CREATE TABLE other.src (a INT) USING delta");
+    w.ok("INSERT INTO other.src VALUES (10)");
+    w.ok("SET spark.sql.path.enabled = true");
+    w.ok("SET PATH = spark_catalog.other, spark_catalog.default");
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    assert_eq!(w.ok("SELECT * FROM default.v WHERE a = 10"), 1);
+    assert_eq!(w.ok("SELECT * FROM default.v"), 1);
+    w.ok("SET PATH = spark_catalog.default, spark_catalog.other");
+    w.ok("INSERT INTO other.src VALUES (11)");
+    w.ok("REFRESH MATERIALIZED VIEW default.v");
+    assert_eq!(w.ok("SELECT * FROM default.v WHERE a IN (10, 11)"), 2);
+    assert_eq!(w.ok("SELECT * FROM default.v"), 2);
+    // The sessions of a schedule have no path of their own.
+    w.ok("INSERT INTO other.src VALUES (12)");
+    refresh_once(&w, "v", newest(&w, "v")).unwrap();
+    assert_eq!(w.ok("SELECT * FROM default.v WHERE a >= 10"), 3);
+    assert_eq!(w.ok("SELECT * FROM default.v"), 3);
+}
+
+/// Spark 3.5 casts without errors, which no setting of the session says.
+#[test]
+fn a_view_keeps_the_defaults_of_the_release_it_was_created_under() {
+    let w = world();
+    let old = w.session.new_session_with_profile(SparkProfile::V3_5);
+    let text = "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT CAST(b AS INT) AS n FROM src";
+    crate::mv::refresh::tests::sql(&old, text).unwrap();
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE n IS NULL"), 3);
+}
+
+/// A view over a delegated catalog is read with the token of the request, whatever the settings.
+#[test]
+fn a_session_with_other_settings_keeps_the_request() {
+    let w = world();
+    let mut settings = w.session.meaning_settings();
+    settings.insert("spark.sql.caseSensitive".to_owned(), "true".to_owned());
+    let asks = |session: &Session| {
+        let other = session.with_meaning_settings(&settings).unwrap();
+        assert_eq!(other.meaning_settings(), settings);
+        format!("{:?}", other.inbound())
+    };
+    w.session.set_inbound_credential(Method::Oidc, None);
+    assert_eq!(asks(&w.session), format!("{:?}", w.session.inbound()));
+    assert!(asks(&w.session).contains("Oidc"));
+    let options = crate::QueryOptions {
+        inbound_credential: Some((Method::Mtls, None)),
+        ..crate::QueryOptions::default()
+    };
+    let request = w.session.with_options(options).unwrap();
+    assert!(asks(&request).contains("Mtls"));
+}
+
 /// Allows everything but to manage the server, which `REFRESH MATERIALIZED VIEW` needs.
 struct NoManage;
 
@@ -305,7 +366,7 @@ fn an_owner_who_lost_the_right_to_refresh_does_not() {
     w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
     let base = w.session.clone();
     let owner = move |principal| Ok(base.new_session_as(principal, Arc::new(NoManage)));
-    let refused = futures::executor::block_on(refresh(&owner, entry(&w, "v"), newest(&w, "v")));
+    let refused = block_on(refresh(&owner, entry(&w, "v"), newest(&w, "v")));
     assert_eq!(refused.unwrap_err().sql_state(), Some("42501"));
     assert_eq!(scheduled(&w, "v"), 0);
 }
@@ -331,6 +392,26 @@ fn a_view_that_was_never_filled_is_tried_again() {
     w.ok("INSERT OVERWRITE d VALUES (1)");
     refresh_once(&w, "v", newest(&w, "v")).unwrap();
     assert_eq!(w.ok("SELECT * FROM v"), 1);
+}
+
+/// The server ended before the first refresh made the table, and after the restart the catalog does not know it.
+#[test]
+fn a_view_without_a_table_is_filled_after_a_restart() {
+    let w = world();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    let mvs = &w.session.runtime().mvs;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let stored = mvs.store.get(&name).unwrap().unwrap();
+    let mut new = stored.entry;
+    new.table_id = None;
+    new.state = MvState::default();
+    w.session.save(new, stored.revision).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("wh/v")).unwrap();
+    let catalog = &w.session.state.catalog.store;
+    catalog.drop_table("default", "v").unwrap();
+    refresh_once(&w, "v", newest(&w, "v")).unwrap();
+    assert!(entry(&w, "v").table_id.is_some());
+    assert_eq!(scheduled(&w, "v"), 1);
 }
 
 /// What the schedule plans at `now` for the view `v`.

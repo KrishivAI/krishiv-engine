@@ -1691,19 +1691,24 @@ impl DeclaredView {
 }
 
 impl crate::Session {
-    /// The declared catalogs as this session's principal sees them.
-    pub(crate) fn declared_catalogs(&self) -> DeclaredView {
+    /// How the request that this handle runs for authenticated, with its user token.
+    pub(crate) fn inbound(&self) -> Option<Inbound> {
         // The statement's own request first, else the session's latest RPC. A statement handle
         // that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
         // drop, until the handle goes: the snapshot is the design's (one credential per query),
         // and once the token expires no new exchange is made with it.
-        let inbound = self.request_inbound.clone().or_else(|| {
+        self.request_inbound.clone().or_else(|| {
             self.state
                 .inbound
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
-        });
+        })
+    }
+
+    /// The declared catalogs as this session's principal sees them.
+    pub(crate) fn declared_catalogs(&self) -> DeclaredView {
+        let inbound = self.inbound();
         DeclaredView::new(
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),

@@ -253,6 +253,13 @@ fn a_first_refresh_that_fails_on_a_part_reads_its_sources_whole() {
     w.ok("INSERT INTO z1 VALUES (1, 1)");
     assert_eq!(w.refresh(query), [""; 0]);
 
+    // The same for a map with one key twice, which is no data exception.
+    let twice = "SELECT k, size(map(sum(v), 1, 0L, 2)) AS n FROM z1 GROUP BY k";
+    w.ok(&format!(
+        "CREATE MATERIALIZED VIEW m INCREMENTAL ALWAYS AS {twice}"
+    ));
+    assert_eq!(texts(&w.ok("SELECT * FROM m WHERE n = 2")).len(), 2);
+
     // A row the query does have fails the view.
     w.ok("INSERT INTO z2 VALUES (0)");
     let refused = sql(

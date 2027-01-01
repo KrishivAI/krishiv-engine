@@ -51,6 +51,19 @@ fn one(element: &PathElement, live: &[Entry], default_conf: &str) -> Vec<Entry> 
     }
 }
 
+/// `entries` as a value of `krishiv.sql.defaultPath`: [`default_entries`] reads them back.
+#[cfg(feature = "delta")]
+pub(crate) fn conf_text(entries: &[Entry]) -> String {
+    let texts: Vec<String> = entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Schema(parts) => render(parts),
+            Entry::CurrentSchema => "current_schema".to_owned(),
+        })
+        .collect();
+    texts.join(", ")
+}
+
 /// Expands `elements` against the `live` path; two entries naming one
 /// namespace (also after expansion) are `DUPLICATE_SQL_PATH_ENTRY`.
 pub(crate) fn expand(

@@ -2,6 +2,8 @@
 //! The session's per-query environment, parser options and statement-context helpers.
 
 use super::*;
+#[cfg(feature = "delta")]
+use krishiv_common::config::SQL_DEFAULT_PATH;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
 pub(super) const PARSER_KEYS: [&str; 26] = [
@@ -101,16 +103,30 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 
 #[cfg(feature = "delta")]
 impl Session {
-    /// The settings that say what the text of a query means, as they are now: the parser's and name resolution's.
+    /// The settings that say what the text of a query means, as its queries see them now: the parser's and name
+    /// resolution's, with the defaults of the session's Spark release and the local time zone. The SQL path, also
+    /// one of `SET PATH`, is the value of `krishiv.sql.defaultPath`.
     pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
-        let config = self.state.conf.snapshot();
+        let config = self.state.conf.effective();
         let values = conf_values(&config, &PARSER_KEYS)
             .into_iter()
             .chain(conf_values(&config, &ResolutionConf::KEYS));
-        values.map(|(key, value)| (key.to_owned(), value)).collect()
+        let mut settings: BTreeMap<String, String> =
+            values.map(|(key, value)| (key.to_owned(), value)).collect();
+        let path = self.state.catalog.stored_path().unwrap_or_else(|| {
+            let default = conf::get(&config, SQL_DEFAULT_PATH.key).unwrap_or_default();
+            crate::sql_path::default_entries(&default)
+        });
+        settings.insert(
+            SQL_DEFAULT_PATH.key.to_owned(),
+            crate::sql_path::conf_text(&path),
+        );
+        settings
     }
 
-    /// This session when its [`Self::meaning_settings`] are `settings`, else a copy of it where they are.
+    /// This session when its [`Self::meaning_settings`] are `settings`, else a copy of it where they are. The copy
+    /// runs for the same request: it keeps the time limit, the trace and the user token that a
+    /// [`Self::clone_session`] leaves behind.
     ///
     /// # Errors
     /// The session is closed, or this version does not take one of the values.
@@ -122,7 +138,14 @@ impl Session {
         if now == *settings {
             return Ok(self.clone());
         }
-        let copy = self.clone_session()?;
+        let mut copy = self.clone_session()?;
+        copy.deadline = self.deadline;
+        copy.query_start = self.query_start;
+        copy.drain_exempt = self.drain_exempt;
+        copy.request_tags = Arc::clone(&self.request_tags);
+        copy.inbound_trace.clone_from(&self.inbound_trace);
+        copy.inbound_baggage = Arc::clone(&self.inbound_baggage);
+        copy.request_inbound = self.inbound();
         copy.state.conf.update(|config| {
             for key in now.keys().filter(|key| !settings.contains_key(*key)) {
                 config.unset(key);
@@ -135,6 +158,10 @@ impl Session {
             }
             Ok(())
         })?;
+        if let Some(path) = settings.get(SQL_DEFAULT_PATH.key) {
+            let entries = crate::sql_path::default_entries(path);
+            copy.state.catalog.set_path(entries);
+        }
         Ok(copy)
     }
 }
