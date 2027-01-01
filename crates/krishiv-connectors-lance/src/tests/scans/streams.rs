@@ -2,6 +2,7 @@
 //! Streams over a table: the source's versions, limits and refusals, and the sink's epochs.
 
 use krishiv_exec::testing::standalone_task_context;
+use krishiv_memory::{ConsumerHandle, MemoryConfig, TreePool};
 use krishiv_stream::sink::{PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink as _};
 use krishiv_stream::{ReadLimit, SplitEvent, StreamSource as _, StreamTaskContext};
 use krishiv_types::stream::{EpochId, QueryId, SinkId, SourceId, SourceOffset, SplitId, TaskId};
@@ -90,6 +91,44 @@ async fn replay(
 }
 
 #[tokio::test]
+async fn a_blob_over_the_block_bound_needs_a_memory_consumer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut blobs = BlobArrayBuilder::new(1);
+    blobs.push_bytes([7_u8; 200]).unwrap();
+    let field = blob_field_with_options("data", true, BlobFieldOptions::default());
+    let schema = Arc::new(Schema::new(vec![field]));
+    let row = RecordBatch::try_new(schema, vec![blobs.finish().unwrap()]).unwrap();
+    write_as(dir.path(), row, LanceFileVersion::V2_2).await;
+
+    let options = from(LanceStreamStart::Snapshot);
+    let stream = source(dir.path(), options).await;
+    let error = stream_blobs(&stream).await.unwrap_err();
+    assert!(error.to_string().contains("200 bytes of blobs"), "{error}");
+
+    let pool = TreePool::new(&MemoryConfig::default());
+    let consumer = ConsumerHandle::register(pool, "lance-stream", None);
+    let stream = source(dir.path(), options).await.with_memory(consumer);
+    assert_eq!(stream_blobs(&stream).await.unwrap(), 1);
+}
+
+/// Reads every row of the first range, returning how many there were.
+async fn stream_blobs(source: &LanceStreamSource) -> krishiv_exec::Result<usize> {
+    let from = start(source).await;
+    let split = SplitId::new("0");
+    let starts = [(split.clone(), from.clone())].into();
+    let ends = source.latest_offset(&starts, &ReadLimit::All).await?;
+    let to = ends[&split].clone();
+    let mut rows = 0;
+    for unit in source.read_units(split, from, Some(to)).await? {
+        let mut reader = source.reader(unit).await?;
+        while let SplitEvent::Data(batch) = reader.next().await? {
+            rows += batch.data().num_rows();
+        }
+    }
+    Ok(rows)
+}
+
+#[tokio::test]
 async fn a_stream_reads_the_table_and_then_each_append_once() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), rows(0..3)).await;
@@ -160,6 +199,26 @@ async fn a_stream_starts_where_the_option_says() {
 }
 
 #[tokio::test]
+async fn a_stream_starts_after_a_cleaned_up_version() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), rows(0..1)).await;
+    write(dir.path(), rows(1..2)).await;
+    // Remove version 1 as cleaning up old versions does: the older manifest sorts last.
+    let mut manifests: Vec<_> = std::fs::read_dir(dir.path().join("_versions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "manifest"))
+        .collect();
+    manifests.sort();
+    assert_eq!(manifests.len(), 2);
+    std::fs::remove_file(manifests.pop().unwrap()).unwrap();
+
+    let stream = source(dir.path(), from(LanceStreamStart::Version(2))).await;
+    let mut at = start(&stream).await;
+    assert_eq!(trigger(&stream, &mut at, &ALL).await.unwrap(), [1]);
+}
+
+#[tokio::test]
 async fn a_version_that_deletes_fails_the_stream_unless_it_is_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let table = write(dir.path(), rows(0..3)).await;
@@ -217,10 +276,10 @@ fn task() -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
-        writer: krishiv_stream::WriterId([0; 16]),
+        writer: krishiv_stream::WriterId::random(),
         conf: Arc::default(),
         key_groups: 0..1,
-        released: krishiv_stream::ReleasedThrough::default(),
+        released: Default::default(),
         exec: standalone_task_context().unwrap(),
     }
 }

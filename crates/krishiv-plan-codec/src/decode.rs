@@ -28,14 +28,13 @@ use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
-    SourceId, Span, TableVersion, YearMonthField,
+    SourceId, Span, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
 use crate::decode_join::{distribution, join_filter, join_type, partitioning};
-use crate::decode_python::python_relation;
 use crate::decode_sketch::ThetaKind;
 use crate::decode_stream::stream_source;
 use crate::decode_window::{group_limit, window_plan};
@@ -617,11 +616,17 @@ impl Decoder {
             },
             Kind::PythonMap(p) => PhysNode::PythonMap {
                 input: self.boxed(p.input)?,
-                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+                udf: crate::decode_python::python_relation(required(
+                    &p.udf,
+                    "a Python relation UDF",
+                )?)?,
             },
             Kind::PythonUdtf(p) => PhysNode::PythonUdtf {
                 input: self.boxed(p.input)?,
-                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+                udf: crate::decode_python::python_relation(required(
+                    &p.udf,
+                    "a Python relation UDF",
+                )?)?,
                 call: krishiv_exec::physical::PythonUdtfPlan {
                     arg_names: p.arg_names.iter().map(|n| n.name.clone()).collect(),
                     table: p
@@ -656,13 +661,19 @@ impl Decoder {
             Kind::PythonGroupMap(p) => PhysNode::PythonGroupMap {
                 input: self.boxed(p.input)?,
                 keys: usizes(&p.keys)?,
-                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+                udf: crate::decode_python::python_relation(required(
+                    &p.udf,
+                    "a Python relation UDF",
+                )?)?,
             },
             Kind::PythonCoGroupMap(p) => PhysNode::PythonCoGroupMap {
                 input: self.boxed(p.input)?,
                 keys: usizes(&p.keys)?,
                 side: usize_of(p.side)?,
-                udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
+                udf: crate::decode_python::python_relation(required(
+                    &p.udf,
+                    "a Python relation UDF",
+                )?)?,
             },
             Kind::PythonAggregate(p) => PhysNode::PythonAggregate {
                 input: self.boxed(p.input)?,
@@ -848,14 +859,15 @@ impl Decoder {
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
             table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
+                source: crate::decode_scan::write_source(table)?,
                 output: table
                     .output
                     .iter()
                     .map(bound_column)
                     .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
+                version: crate::decode_scan::pin(table.version, table.schema_id)?,
                 variant_requests: Vec::new(),
+                approx_nearest: None,
             },
             request,
         })

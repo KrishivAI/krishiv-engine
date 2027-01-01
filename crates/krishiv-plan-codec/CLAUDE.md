@@ -52,11 +52,18 @@ Feature `mode_built_values` (proto `AGGREGATE_FUNCTION_MODE_BUILT` with a `ModeV
 
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 
+Feature `pinned_schema` (Semantic; `ScanNode.schema_id`, `TableRef.schema_id`; ADR 0037 §4): a table version read under another schema than its own (an Iceberg branch). `Pin::schema_id` is written as it is: the catalog leaves an id out when it is the version's own schema. A resolved time-travel clause (`TimeTravel::Resolved`) is not written, since the pin says what to read; every other clause is refused. Goldens: `tests/golden/pinned_schema/`, `tests/golden/table_write/` (the write). Table reads are encoded in `src/encode_source.rs`.
+Feature `table_write_branch` (Semantic; `TableRef.branch`; ADR 0037 §4): the Iceberg branch a table write commits to, from `TimeTravel::Resolved(Canonical::Branch)` on the written table; absent means main. A reader without it would commit to main, so it refuses the plan. A write whose table resolved to a fixed version is refused at encode; an empty name, or a branch on something other than a table, is corrupt. Golden: `tests/golden/table_write/`. In `src/encode_source.rs` (`write_branch`) and `src/decode_scan.rs` (`write_source`).
 Feature `table_write_conflict` (Optimization): a row-level write's `conflict_filter` and `conflict_columns` (proto `RowLevelWriteRequest` 10 and 11; design 0.4-iceberg-merge-on-read §4), always both or neither, one alone is refused as corrupt; without them the commit's check takes every row as read. Golden `tests/golden/table_write_conflict/`; code in `src/write_base.rs`.
 
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
+Feature `ingest_mark` (Semantic): an append with `INGEST_MARK_OPTION`, a push-ingest stream's offset committed with its rows (an older reader would commit the rows without it); golden `tests/golden/table_write/table_write_ingest_mark.bin`.
+
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.
+
+Feature `vector_top_k` (Optimization): a scan's nearest-neighbour request (ADR 0047). Code in `src/encode_vector_topk.rs` and `src/decode_vector_topk.rs`. Golden `tests/golden/vector_top_k/`.
+
 Feature `ivm_v1` (proto `Node` 38 to 42; 36 and 37 are S1's `stream_exchange`): the five incremental-view stream nodes (change feed, delta join, incremental and recompute aggregates, distinct; design 0.4-M1 §8). Code in `src/encode_stream.rs` and `src/decode_stream.rs`. Change-feed versions are never compared (Iceberg snapshot ids are unordered). A stream aggregate with partial output, unique keys or a sorted-runs key is refused on both sides. Golden `tests/golden/ivm_v1/`.
 Feature `stream_source` (Semantic; proto `Node` 51 `StreamSourceNode`; 0.4 DS-2 §2): a streaming read, its `ReadSource` and output columns. Code in `src/encode_stream.rs` and `src/decode_stream.rs`. Golden `tests/golden/stream_source/`.
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The states of one operator share a handle, each in its own slot: every case runs over `Memory` and `SlateDb`.
+//! The states of one operator share a handle, each in its own slot: every case runs over `Memory` and, with `slatedb`,
+//! `SlateDb`.
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -15,12 +16,10 @@ use futures::TryStreamExt as _;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
-    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::memory::InMemory;
-use object_store::path::Path;
 
 /// Two neighbouring slots, so that the end of one is the start of the other.
 const A: StateSlot = StateSlot(7);
@@ -34,15 +33,25 @@ fn g(n: u32) -> KeyGroup {
 }
 
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-    let slate = SlateDbBackend::new(
-        StateStore::for_tests(Arc::new(InMemory::new())),
-        Path::from("q1"),
-        &SlateDbOptions::default(),
+    let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
+        vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.extend(slatedb());
+    all
+}
+
+#[cfg(not(feature = "slatedb"))]
+fn slatedb() -> Option<(&'static str, Arc<dyn StateBackend>)> {
+    None
+}
+
+#[cfg(feature = "slatedb")]
+fn slatedb() -> Option<(&'static str, Arc<dyn StateBackend>)> {
+    let slate = krishiv_state::SlateDbBackend::new(
+        krishiv_state::StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
+        object_store::path::Path::from("q1"),
+        &krishiv_state::SlateDbOptions::default(),
     );
-    vec![
-        ("memory", Arc::new(MemoryBackend::new())),
-        ("slatedb", Arc::new(slate)),
-    ]
+    Some(("slatedb", Arc::new(slate)))
 }
 
 async fn open(

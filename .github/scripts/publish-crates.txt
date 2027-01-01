@@ -19,12 +19,12 @@ krishiv-state
 krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
+krishiv-connectors-lance
 krishiv-metadata
 krishiv-connectors-jdbc
 krishiv-ext-guest
 krishiv-ext-wasm
 krishiv-ext-js
-krishiv-connectors-lance
 krishiv-udf-pool
 krishiv-sql
 krishiv-session

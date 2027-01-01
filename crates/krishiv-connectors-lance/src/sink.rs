@@ -27,7 +27,7 @@ use lance_io::object_store::{ObjectStore, ObjectStoreParams};
 use lance_io::stream::RecordBatchStreamAdapter;
 use lance_select::RowAddrTreeMap;
 use lance_table::format::Fragment;
-use lance_table::io::commit::ConditionalPutCommitHandler;
+use lance_table::io::commit::{CommitHandler, ConditionalPutCommitHandler};
 use lance_table::transaction::{Operation, TransactionBuilder};
 use lance_table_runtime::commit::CommitDestination;
 use lance_table_runtime::write::{
@@ -39,6 +39,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::error::{from_lance, internal};
+use crate::keyed::{self, OnlyVersion};
 use crate::options::LanceWriteOptions;
 use crate::row_level::{self, Changes, split};
 use crate::stored::to_stored;
@@ -51,6 +52,8 @@ const UPLOAD_BYTES: usize = 55 << 20;
 const WRITER_BYTES: usize = PAGE_CACHE_BYTES + UPLOAD_BYTES;
 /// The transaction property that holds a write's idempotency key.
 pub(crate) const IDEMPOTENCY_PROPERTY: &str = "krishiv.write.idempotencyKey";
+/// How often a row-level write with a key looks at newer versions before it gives up.
+const KEYED_ATTEMPTS: u32 = 20;
 
 /// What the write does to the table.
 #[derive(Clone, Debug)]
@@ -296,6 +299,7 @@ impl DriverWriter {
     ) -> Result<(), KrishivError> {
         let mut bytes = 0;
         if let Target::RowLevel(changes) = &self.job.target {
+            row_level::check_rewritten(&batch, &self.job.stored)?;
             let rows = split(&batch, changes.keeps_row_ids())?;
             drop(batch);
             for address in rows.deleted {
@@ -739,7 +743,8 @@ impl Job {
             });
         }
         let operation = match &self.idempotency_key {
-            // Lance looks for the key of an append only.
+            // Lance looks for the key of an append only: see `publish_once` for the other copies
+            // that run at the same time.
             Some(key) => match changes.planned.has_idempotency_key(key).await {
                 Ok(true) => {
                     self.delete(&all).await;
@@ -775,16 +780,91 @@ impl Job {
         all: &[Fragment],
         changed: Option<RowAddrTreeMap>,
     ) -> Result<(), KrishivError> {
-        let append = matches!(self.target, Target::Append(_));
+        if let (Some(key), Target::RowLevel(changes)) = (&self.idempotency_key, &self.target) {
+            return self
+                .publish_once(changes, key, read_version, operation, all, changed)
+                .await;
+        }
+        let handler = Arc::new(ConditionalPutCommitHandler);
+        let result = self
+            .execute(
+                self.commit_builder(handler, changed),
+                read_version,
+                operation,
+            )
+            .await;
+        self.settle(result, read_version, all).await
+    }
+
+    /// Commits a row-level statement with an idempotency key, unless a copy of it that ran at the
+    /// same time has done so.
+    async fn publish_once(
+        &self,
+        changes: &Changes,
+        key: &str,
+        read_version: u64,
+        operation: Operation,
+        all: &[Fragment],
+        changed: Option<RowAddrTreeMap>,
+    ) -> Result<(), KrishivError> {
+        // `change` looked through the versions up to the planned one.
+        let mut checked = changes.planned.version();
+        for _ in 0..KEYED_ATTEMPTS {
+            let newest = match keyed::landed_after(&changes.table, checked, key).await {
+                Ok((newest, false)) => newest,
+                Ok((_, true)) => {
+                    self.delete(all).await;
+                    return Ok(());
+                }
+                Err(e) => {
+                    // Nothing was committed yet.
+                    self.delete(all).await;
+                    return Err(from_lance(&e, &self.name));
+                }
+            };
+            let handler = Arc::new(OnlyVersion::new(newest + 1));
+            // Two: a write that finds the version taken asks once more, and is refused.
+            let commit = self
+                .commit_builder(Arc::<OnlyVersion>::clone(&handler), changed.clone())
+                .with_max_retries(2);
+            let result = self.execute(commit, read_version, operation.clone()).await;
+            if result.is_err() && handler.refused() {
+                checked = newest;
+                continue;
+            }
+            return self.settle(result, read_version, all).await;
+        }
+        self.delete(all).await;
+        Err(KrishivConcurrentCommit {
+            root: self.name.clone(),
+            version: (checked + 1).to_string(),
+        }
+        .into())
+    }
+
+    fn commit_builder(
+        &self,
+        handler: Arc<dyn CommitHandler>,
+        changed: Option<RowAddrTreeMap>,
+    ) -> CommitBuilder<'_> {
         let mut commit = CommitBuilder::new(self.destination())
             .with_session(Arc::clone(&self.session))
-            .with_commit_handler(Arc::new(ConditionalPutCommitHandler));
+            .with_commit_handler(handler);
         if let Some(changed) = changed {
             commit = commit.with_affected_rows(changed);
         }
         if let Some(stable) = self.options.stable_row_ids {
             commit = commit.use_stable_row_ids(stable);
         }
+        commit
+    }
+
+    async fn execute(
+        &self,
+        mut commit: CommitBuilder<'_>,
+        read_version: u64,
+        operation: Operation,
+    ) -> Result<(), Error> {
         let mut transaction = TransactionBuilder::new(read_version, operation);
         if let Some(key) = &self.idempotency_key {
             let property = (IDEMPOTENCY_PROPERTY.to_owned(), key.clone());
@@ -793,11 +873,21 @@ impl Job {
                 transaction.transaction_properties(Some(Arc::new(HashMap::from([property]))));
             // Lance looks only at the versions after the one this write was planned on: that finds a
             // copy that ran at the same time. `LanceTable::has_idempotency_key` finds earlier ones.
-            if append {
+            if matches!(self.target, Target::Append(_)) {
                 commit = commit.with_append_idempotency_property(IDEMPOTENCY_PROPERTY);
             }
         }
-        let Err(e) = commit.execute(transaction.build()).await else {
+        commit.execute(transaction.build()).await.map(drop)
+    }
+
+    /// The outcome of a commit, and the end of the files it did not take.
+    async fn settle(
+        &self,
+        result: Result<(), Error>,
+        read_version: u64,
+        all: &[Fragment],
+    ) -> Result<(), KrishivError> {
+        let Err(e) = result else {
             return Ok(());
         };
         // The same write landed before: these files are a second copy of its rows.

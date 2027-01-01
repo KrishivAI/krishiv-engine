@@ -373,6 +373,15 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -2112,6 +2121,15 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The top-k by vector distance the read may answer with candidate rows.
+    /// feature: vector_top_k
+    #[prost(message, optional, tag = "12")]
+    pub vector_top_k: ::core::option::Option<VectorTopK>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request
@@ -2138,6 +2156,37 @@ pub struct VariantScanField {
     pub fail_on_error: bool,
     #[prost(string, tag = "5")]
     pub time_zone: ::prost::alloc::string::String,
+}
+/// The rows a table's vector index is asked for (ADR 0047,
+/// `krishiv_exec::VectorTopK`).
+/// feature: vector_top_k
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct VectorTopK {
+    #[prost(message, optional, tag = "1")]
+    pub column: ::core::option::Option<ColumnPath>,
+    #[prost(float, repeated, tag = "2")]
+    pub query: ::prost::alloc::vec::Vec<f32>,
+    #[prost(enumeration = "VectorMetric", tag = "3")]
+    pub metric: i32,
+    #[prost(enumeration = "VectorRankOrder", tag = "4")]
+    pub order: i32,
+    #[prost(uint64, tag = "5")]
+    pub k: u64,
+    #[prost(bool, tag = "6")]
+    pub nulls_first: bool,
+    /// The Spark version whose distance values decide the ranking ("4.2").
+    #[prost(string, tag = "7")]
+    pub spark_version: ::prost::alloc::string::String,
+    /// Set when the query allows an approximate index.
+    #[prost(message, optional, tag = "8")]
+    pub approximate: ::core::option::Option<VectorApproximate>,
+}
+/// feature: vector_top_k
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct VectorApproximate {
+    /// In (0, 1]; unset for the index's default.
+    #[prost(double, optional, tag = "1")]
+    pub target_recall: ::core::option::Option<f64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ColumnPath {
@@ -3932,6 +3981,69 @@ impl HashScheme {
             "HASH_SCHEME_UNPINNED" => Some(Self::Unpinned),
             "HASH_SCHEME_KEY_GROUP_V1" => Some(Self::KeyGroupV1),
             "HASH_SCHEME_KEY_GROUP_V2" => Some(Self::KeyGroupV2),
+            _ => None,
+        }
+    }
+}
+/// feature: vector_top_k
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum VectorMetric {
+    Unspecified = 0,
+    L2 = 1,
+    Cosine = 2,
+    InnerProduct = 3,
+}
+impl VectorMetric {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "VECTOR_METRIC_UNSPECIFIED",
+            Self::L2 => "VECTOR_METRIC_L2",
+            Self::Cosine => "VECTOR_METRIC_COSINE",
+            Self::InnerProduct => "VECTOR_METRIC_INNER_PRODUCT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "VECTOR_METRIC_UNSPECIFIED" => Some(Self::Unspecified),
+            "VECTOR_METRIC_L2" => Some(Self::L2),
+            "VECTOR_METRIC_COSINE" => Some(Self::Cosine),
+            "VECTOR_METRIC_INNER_PRODUCT" => Some(Self::InnerProduct),
+            _ => None,
+        }
+    }
+}
+/// feature: vector_top_k
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum VectorRankOrder {
+    Unspecified = 0,
+    Smallest = 1,
+    Greatest = 2,
+}
+impl VectorRankOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "VECTOR_RANK_ORDER_UNSPECIFIED",
+            Self::Smallest => "VECTOR_RANK_ORDER_SMALLEST",
+            Self::Greatest => "VECTOR_RANK_ORDER_GREATEST",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "VECTOR_RANK_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "VECTOR_RANK_ORDER_SMALLEST" => Some(Self::Smallest),
+            "VECTOR_RANK_ORDER_GREATEST" => Some(Self::Greatest),
             _ => None,
         }
     }

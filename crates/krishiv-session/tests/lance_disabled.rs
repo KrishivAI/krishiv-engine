@@ -17,6 +17,10 @@ fn lance_is_not_a_data_source_without_the_feature() {
     let e = block_on(s.read().format("lance").load([&path]).collect()).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");
     assert_eq!(e.sql_state(), Some("42K02"));
+    let create = format!("CREATE TABLE t USING lance LOCATION '{path}'");
+    let e = block_on(s.sql(&create)).err().unwrap();
+    assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");
+    assert_eq!(e.sql_state(), Some("42K02"));
 }
 
 #[test]

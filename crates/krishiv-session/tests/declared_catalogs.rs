@@ -12,10 +12,10 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, PolicyVersion, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
@@ -29,6 +29,8 @@ use krishiv_types::DataType;
 struct Shape {
     epoch: AtomicU64,
     string: AtomicBool,
+    /// The table has a snapshot: a current read carries its pin, a pinned read names it.
+    snapshot: AtomicBool,
 }
 
 /// A catalog holding `db.t (x INT)` (`x STRING` once its [`Shape`] says so).
@@ -47,7 +49,7 @@ impl Catalog for OneTable {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let ty = if self.1.string.load(Ordering::SeqCst) {
@@ -55,6 +57,10 @@ impl Catalog for OneTable {
         } else {
             DataType::Integer
         };
+        let pin = self.1.snapshot.load(Ordering::SeqCst).then(|| match read {
+            TableRead::Pinned(pin) => (pin, Canonical::Snapshot(1)),
+            _ => (TableVersion(1).into(), Canonical::Current),
+        });
         Box::pin(async move {
             Ok(((id.namespace == ["db"] && id.name == "t")
                 || (id.namespace == ["default"] && id.name == "bare")
@@ -63,7 +69,8 @@ impl Catalog for OneTable {
                 .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
-                    version: None,
+                    pin: pin.as_ref().map(|(pin, _)| *pin),
+                    canonical: pin.map_or(Canonical::Current, |(_, canonical)| canonical),
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
@@ -204,6 +211,21 @@ fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
     .unwrap();
     run(&s, "USE spark_catalog").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
+}
+
+/// Analysing a temporary view again loads the snapshot its scan was pinned to; the scan still
+/// reads the table by the selector it was written with.
+#[test]
+fn a_temporary_view_over_a_table_with_a_snapshot_can_be_read() {
+    let fake = Arc::<Fake>::default();
+    fake.shape.snapshot.store(true, Ordering::SeqCst);
+    let rt = EngineRuntime::builder()
+        .catalogs(setup(DeclMode::Server, &LAKE, fake))
+        .build()
+        .unwrap();
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "CREATE TEMPORARY VIEW lv AS SELECT x FROM lake.db.t").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x"]);
 }
 
 /// A two-part name in a temporary view's text is a namespace of the catalog the view was created
@@ -925,7 +947,7 @@ impl CallerCatalog for Recording {
         &'a self,
         caller: &'a krishiv_session::catalog_registry::CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         self.1.lock().unwrap().push((
@@ -936,7 +958,7 @@ impl CallerCatalog for Recording {
                 .as_ref()
                 .map(|c| c.token().expose_secret().to_owned()),
         ));
-        self.0.load_table(caller, id, version, form)
+        self.0.load_table(caller, id, read, form)
     }
 }
 

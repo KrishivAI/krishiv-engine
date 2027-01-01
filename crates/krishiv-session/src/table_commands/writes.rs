@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
+mod checks;
 use super::column_mapping::{Assigned, write_lineage};
+use super::declared_writes::DeclaredMode;
 use super::view_insert::Target;
 use super::write_helpers::*;
 use super::*;
 use crate::dead_letters::DeadLetters;
+pub(super) use checks::StaticOverwrite;
+use checks::*;
 use krishiv_common::error::LegacyErrorTemp1012;
 
 /// Spark's `DataFrameWriterV2` refuses `partitionedBy` with `clusterBy` in the builder, so for
@@ -87,7 +91,20 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                #[cfg(not(feature = "delta"))]
+                // INSERT writes a Lance table through its writer (`insert_lance`), DELETE and UPDATE
+                // through its row-level table; the metadata `ALTER`s never reach here
+                // (`lance_alterable`). SQL MERGE is not supported yet.
+                #[cfg(feature = "lance")]
+                if access == Access::Write
+                    && is_lance_table(&table)
+                    && !matches!(
+                        operation,
+                        "INSERT" | "INSERT OVERWRITE" | "DELETE" | "UPDATE TABLE"
+                    )
+                {
+                    return Err(lance_write_refused(name.quoted(), operation));
+                }
+                #[cfg(not(any(feature = "delta", feature = "lance")))]
                 let _ = access;
                 return Ok(table);
             }
@@ -327,9 +344,9 @@ impl Session {
             },
             Some(_) => None,
         };
-        if declared.is_some() && (replace || c.partition.is_some()) {
+        if declared.is_some() && (c.replace_on.is_some() || c.replace_using.is_some()) {
             return Err(unsupported(
-                "INSERT ... PARTITION or REPLACE into a declared catalog's table",
+                "INSERT ... REPLACE ON or USING into a declared catalog's table",
             ));
         }
         // Asked before the defaults or the source are read, so a refused write reads no file.
@@ -340,7 +357,7 @@ impl Session {
             Some(d) => d.entry().0,
             None => self.table_or_session_view(&c.name, &env)?,
         };
-        if replace {
+        if replace && declared.is_none() {
             self.refuse_replace_into_view(&name, c.replace_where.is_some(), &env)?;
         }
         let Target {
@@ -353,8 +370,10 @@ impl Session {
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(&table).await?;
         let table = self.with_logged_defaults(table, &env).await?;
-        if replace {
+        if replace && declared.is_none() {
             if c.replace_where.is_some() {
                 // delta-spark runs REPLACE WHERE on a Delta table (`OverwriteByExpression`); the engine
                 // does not yet, so that table is refused by an engine class, not Spark's.
@@ -391,11 +410,24 @@ impl Session {
             Some(spec) => {
                 // A Delta table overwrites a static partition by filter; for any other see
                 // `static_overwrite`.
-                // Spark ignores `IF NOT EXISTS` when the target is a view's folder.
-                if c.if_not_exists && view.is_none() {
-                    return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
+                if let Some(d) = &declared {
+                    if c.if_not_exists {
+                        return Err(
+                            krishiv_common::error::UnsupportedFeatureInsertPartitionSpecIfNotExists {
+                                table_name: d.quoted(),
+                            }
+                            .into(),
+                        );
+                    }
+                    self.insert_declared_partition_values(&table, spec, original)
+                        .await?
+                } else {
+                    // Spark ignores `IF NOT EXISTS` when the target is a view's folder.
+                    if c.if_not_exists && view.is_none() {
+                        return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
+                    }
+                    self.insert_partition_values(&table, spec, original).await?
                 }
-                self.insert_partition_values(&table, spec, original).await?
             }
         };
         // Spark resolves a scalar subquery in the rows of `INSERT ... VALUES` (an unknown column is
@@ -459,6 +491,29 @@ impl Session {
                 _ => Err(unsupported("IDENTIFIER() column names")),
             })
             .collect::<Result<_, _>>()?;
+        if declared.is_some() {
+            let case_sensitive = env.analysis.conf.case_sensitive;
+            let twice = listed.iter().find(|l| {
+                statics
+                    .iter()
+                    .any(|(k, _)| crate::partitions::same_name(k, l, case_sensitive))
+            });
+            if let Some(name) = twice {
+                return Err(
+                    krishiv_common::error::StaticPartitionColumnInInsertColumnList {
+                        static_name: name.clone(),
+                    }
+                    .into(),
+                );
+            }
+        }
+        let replace =
+            match &c.replace_where {
+                Some(e) => Some(original.get(e.span.start..e.span.end).ok_or_else(|| {
+                    unsupported("a REPLACE WHERE condition outside its statement")
+                })?),
+                None => None,
+            };
         let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
             .into_iter()
             .collect();
@@ -479,7 +534,9 @@ impl Session {
             &InsertTarget {
                 listed: &listed,
                 by_name: c.by_name,
-                overwrite: c.overwrite,
+                overwrite: c.overwrite || replace.is_some(),
+                overwrite_partitions: false,
+                replace,
                 statics: &statics,
                 dry,
                 options: None,
@@ -507,11 +564,15 @@ impl Session {
             listed,
             by_name,
             overwrite,
+            overwrite_partitions,
+            replace,
             statics,
             dry,
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(table).await?;
         #[cfg(feature = "delta")]
         let entry = table;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
@@ -525,6 +586,10 @@ impl Session {
         let delta = is_delta_table(table);
         #[cfg(not(feature = "delta"))]
         let delta = false;
+        #[cfg(feature = "lance")]
+        let lance = is_lance_table(table);
+        #[cfg(not(feature = "lance"))]
+        let lance = false;
         let reads_target = crate::catalog::reads_stored_table(
             analysis.analyzed.plan.root(),
             &name.namespace,
@@ -641,7 +706,19 @@ impl Session {
             env.analysis.conf.case_sensitive,
             legacy_store,
             self.state.profile,
-        )?;
+        );
+        #[cfg(feature = "lance")]
+        let assignment = assignment.map_err(|e| {
+            let shown = spark_name.clone().unwrap_or_else(|| name.quoted());
+            super::lance::hidden_column_listed(
+                e,
+                table,
+                shown,
+                listed,
+                env.analysis.conf.case_sensitive,
+            )
+        });
+        let assignment = assignment?;
         // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
         // How an overwrite of a partitioned file table replaces, decided once from the statement's
         // configuration and the merged options; the write takes that decision.
@@ -656,6 +733,7 @@ impl Session {
         // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
         // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
         // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        // A Lance table is read at one version and its older files stay, so it may be overwritten too.
         let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
         if let Some(view) = target.view {
             let root = view.single_root()?;
@@ -666,6 +744,7 @@ impl Session {
         }
         if overwrite
             && !delta
+            && !lance
             && !dynamic
             && target.declared.is_none()
             && target.view.is_none()
@@ -692,10 +771,9 @@ impl Session {
         for column in &table.columns {
             if let Some((_, value)) = statics.iter().find(|(k, _)| *k == column.name) {
                 mapping.push((column.name.clone(), Assigned::Static));
-                let value = if value == krishiv_io::partition::DEFAULT_PARTITION {
-                    lit_null().cast(column.data_type.clone())
-                } else {
-                    crate::functions::lit(value.as_str()).cast_ansi(column.data_type.clone())
+                let value = match crate::partitions::static_value(value) {
+                    None => lit_null().cast(column.data_type.clone()),
+                    Some(v) => crate::functions::lit(v).cast_ansi(column.data_type.clone()),
                 };
                 values.push((value, column));
                 continue;
@@ -793,7 +871,13 @@ impl Session {
             if let Some(writer) = target.options {
                 options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-            self.write_declared(declared, &df, overwrite, statics, &options)
+            let mode = match (replace, overwrite, overwrite_partitions) {
+                (Some(condition), ..) => DeclaredMode::Replace(condition),
+                (None, _, true) => DeclaredMode::OverwritePartitions,
+                (None, true, false) => DeclaredMode::Overwrite,
+                (None, false, false) => DeclaredMode::Append,
+            };
+            self.write_declared(declared, &df, mode, statics, &options)
                 .await
                 .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
             self.record_lineage(row.id(), lineage);
@@ -826,6 +910,33 @@ impl Session {
             written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
             self.record_lineage(row.id(), lineage);
             return Ok(());
+        }
+        #[cfg(feature = "lance")]
+        if lance {
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            // A key given as a secret is refused, never dropped.
+            crate::session::writes::write_idempotency_key(&self.state.runtime.config, &options)?;
+            // Checked here, so a multi-table insert refuses a named version before any clause writes.
+            super::lance_writes::refuse_read_only(&options)?;
+            if dry {
+                return Ok(());
+            }
+            let written = self
+                .insert_lance(table, &df, overwrite, &options, &name.quoted())
+                .await;
+            // The rows may be committed even when the write failed late.
+            self.state.catalog.store.bump();
+            self.forget_column_stats(name);
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
         }
         let _ = reads_target;
         let key = target
@@ -930,6 +1041,18 @@ impl Session {
         refuse_partitioned_writer_clustering(spec)?;
         self.warehouse_dir()?;
         let provider = self.provider_of(spec.provider.clone())?;
+        // Before an overwrite drops the old table.
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider)
+            || self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|old| is_lance_table(&old))
+        {
+            return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+        }
         refuse_writer_clustering(&spec.cluster_by, &provider)?;
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
@@ -1052,7 +1175,7 @@ impl Session {
         if mode == SaveMode::Append
             && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
             && self
-                .writer_insert_declared(&parts, df, true, false, &spec.options, &env)
+                .writer_insert_declared(&parts, df, true, DeclaredMode::Append, &spec.options, &env)
                 .await?
         {
             return Ok(());
@@ -1094,6 +1217,10 @@ impl Session {
                     return Err(krishiv_common::error::LegacyErrorTemp1158 {}.into());
                 }
                 let table = self.table_for_write(&name, "INSERT", &env)?;
+                #[cfg(feature = "lance")]
+                if is_lance_table(&table) {
+                    return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+                }
                 // Spark refuses an append whose format, schema, partitioning or bucketing differs from
                 // the table's (`PreprocessTableCreation`), in this order: 1159, 1160, 1161, 1162, 1163,
                 // 1164.
@@ -1506,9 +1633,14 @@ impl Session {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
         if let Some(parts) = self.writer_declared_parts(table, &env)? {
+            let mode = if overwrite {
+                DeclaredMode::Overwrite
+            } else {
+                DeclaredMode::Append
+            };
             // Boxed: the declared write keeps this future under clippy's large_futures limit.
             return Box::pin(
-                self.writer_insert_declared_existing(&parts, df, false, overwrite, options, &env),
+                self.writer_insert_declared_existing(&parts, df, false, mode, options, &env),
             )
             .await;
         }
@@ -1542,6 +1674,8 @@ impl Session {
             listed: &[],
             by_name: false,
             overwrite,
+            overwrite_partitions: false,
+            replace: None,
             statics: &[],
             dry: false,
             options: Some(options),
@@ -1585,6 +1719,8 @@ impl Session {
             listed: &[],
             by_name: true,
             overwrite: true,
+            overwrite_partitions: false,
+            replace: None,
             statics: &[],
             dry: false,
             options: Some(&spec.options),
@@ -1614,7 +1750,15 @@ impl Session {
     ) -> Result<(), KrishivError> {
         refuse_partitioned_writer_clustering(&spec)?;
         let env = self.query_env();
-        if mode == V2Mode::Append
+        let declared = match mode {
+            V2Mode::Append => Some(DeclaredMode::Append),
+            V2Mode::OverwritePartitions => Some(DeclaredMode::OverwritePartitions),
+            V2Mode::Overwrite => Some(DeclaredMode::Replace(
+                spec.condition.as_deref().unwrap_or("true"),
+            )),
+            V2Mode::Create | V2Mode::Replace | V2Mode::CreateOrReplace => None,
+        };
+        if let Some(declared) = declared
             && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
         {
             // An append ignores the layout the builder was given, as below.
@@ -1623,7 +1767,7 @@ impl Session {
                 &parts,
                 df,
                 true,
-                false,
+                declared,
                 &spec.options,
                 &env,
             ))
@@ -1637,14 +1781,19 @@ impl Session {
                     .await?;
             }
             V2Mode::Create => self.authorize_table_write(&name, true, &env).await?,
-            V2Mode::Append => self.authorize_table_write(&name, false, &env).await?,
+            V2Mode::Append | V2Mode::Overwrite => {
+                self.authorize_table_write(&name, false, &env).await?;
+            }
             // The rights of the statement it stands for: no namespace `Create` is needed.
             V2Mode::OverwritePartitions => {
                 self.authorize_equivalent(&name, "INSERT OVERWRITE TABLE {} SELECT 1", &env)
                     .await?;
             }
         }
-        if matches!(mode, V2Mode::Append | V2Mode::OverwritePartitions) {
+        if matches!(
+            mode,
+            V2Mode::Append | V2Mode::OverwritePartitions | V2Mode::Overwrite
+        ) {
             self.refuse_v2_write_into_view(&name, &env)?;
         }
         match mode {
@@ -1656,6 +1805,8 @@ impl Session {
                     listed: &[],
                     by_name: true,
                     overwrite: false,
+                    overwrite_partitions: false,
+                    replace: None,
                     statics: &[],
                     dry: false,
                     options: Some(&spec.options),
@@ -1670,6 +1821,7 @@ impl Session {
             V2Mode::OverwritePartitions => {
                 return self.overwrite_partitions_v2(&name, df, &spec, &env).await;
             }
+            V2Mode::Overwrite => return Err(unsupported("INSERT OVERWRITE")),
             V2Mode::Replace | V2Mode::CreateOrReplace | V2Mode::Create => {}
         }
         self.authorize_write_options(&spec.options, &BTreeMap::new())
@@ -1677,6 +1829,10 @@ impl Session {
         let warehouse = self.warehouse_dir()?;
         let provider_written = self.written_provider(spec.provider.clone());
         let provider = self.provider_of(spec.provider)?;
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider) {
+            return Err(lance_write_refused(name.quoted(), "writeTo"));
+        }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         refuse_writer_clustering(&spec.cluster_by, &provider)?;
@@ -1862,56 +2018,4 @@ impl Session {
             }
         }
     }
-}
-
-/// A static overwrite of a partitioned table.
-pub(super) struct StaticOverwrite {
-    /// The directory below the table's that is replaced; `None`: the whole table.
-    under: Option<String>,
-}
-
-/// How an overwrite of the partitioned `table` with the `statics` of its `PARTITION (...)` replaces
-/// (Spark 4.2.0): `None` when only the partitions written are replaced, which is a `DYNAMIC` overwrite
-/// that leaves some partition column to the query. Else everything matching `statics` is replaced,
-/// even by a query with no rows.
-fn static_overwrite(
-    env: &QueryEnv,
-    table: &CatalogTable,
-    statics: &[(String, String)],
-    options: Option<&BTreeMap<String, OptionValue>>,
-) -> Result<Option<StaticOverwrite>, KrishivError> {
-    let mut merged: BTreeMap<String, OptionValue> = table
-        .options
-        .iter()
-        .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
-        .collect();
-    merged.extend(
-        options
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let columns = &table.layout.partition_columns;
-    let full_spec = statics.len() == columns.len();
-    if !full_spec && crate::session::partition_overwrite_is_dynamic(&env.config, &merged)? {
-        return Ok(None);
-    }
-    // The static columns lead, in the table's order (`insert_partition_values`).
-    let (names, segments): (Vec<String>, Vec<String>) = columns
-        .iter()
-        .map_while(|c| statics.iter().find(|(k, _)| k == c))
-        .map(|(k, v)| (k.clone(), krishiv_io::partition::partition_segment(Some(v))))
-        .unzip();
-    let under =
-        (!names.is_empty()).then(|| krishiv_io::partition::partition_dir_name(&names, &segments));
-    Ok(Some(StaticOverwrite { under }))
-}
-
-/// What a table command does to the stored table it names.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
-    /// Only reads it (`ANALYZE TABLE`).
-    Read,
-    /// Writes or changes it.
-    Write,
 }

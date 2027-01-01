@@ -123,8 +123,12 @@ pub struct EngineRuntime {
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The streaming queries (`system.streams`).
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The push ingest calls (`system.ingest_streams`).
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// The push ingest streams by table, which share commits.
+    pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -147,11 +151,11 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// Lance's file metadata, kept across queries.
+    pub(crate) lance: Arc<crate::lance::LanceCache>,
     /// The materialized views ([`crate::mv`]).
     #[cfg(feature = "delta")]
     pub(crate) mvs: crate::mv::Mvs,
-    /// Lance's file metadata, kept across queries.
-    pub(crate) lance: Arc<crate::lance::LanceCache>,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -528,7 +532,7 @@ impl EngineRuntime {
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
-                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress)?
+                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress, &io)?
             }
             None => crate::catalog_registry::CatalogRegistry::empty(
                 crate::catalog_decl::DeclMode::Embedded,
@@ -608,9 +612,9 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
+        let lance = Arc::new(crate::lance::LanceCache::from_config(&config));
         // A root that is no storage location fails the start, not every deploy after it.
         crate::pipelines::managed_root(&config)?;
-        let lance = Arc::new(crate::lance::LanceCache::from_config(&config));
         let resource_groups = match config
             .get(&krishiv_common::config::WORKLOAD_RESOURCE_GROUPS_FILE)
             .and_then(krishiv_common::config::ConfigValue::as_str)
@@ -661,10 +665,12 @@ impl EngineRuntime {
             streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
                 &work,
             ))),
+            ingest_streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            pushes: Arc::default(),
             io,
             egress,
             catalogs,
@@ -672,9 +678,9 @@ impl EngineRuntime {
             stream_sources,
             private,
             delta,
+            lance,
             #[cfg(feature = "delta")]
             mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
-            lance,
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
@@ -1115,6 +1121,7 @@ impl EngineRuntime {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
             streams: Arc::clone(&self.streams),
+            ingest_streams: Arc::clone(&self.ingest_streams),
         })
     }
 
@@ -1388,6 +1395,9 @@ impl EngineRuntime {
                 Some(slot.as_ref().map_or(0, SpillManager::used_bytes))
             })?;
         }
+        metrics.add_gauge("krishiv.iceberg.signer.calls", Vec::new(), || {
+            Some(krishiv_io::signer_calls::total())
+        })?;
         #[cfg(feature = "delta")]
         {
             use krishiv_connectors_delta::engine::pool::LogPool;

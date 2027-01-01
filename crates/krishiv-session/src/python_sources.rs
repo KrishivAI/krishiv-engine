@@ -10,7 +10,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::KrishivError;
 use sha2::{Digest as _, Sha256};
 
-use crate::catalog::SessionCatalog;
+use crate::catalog::{SessionCatalog, SourceCode};
 use crate::memory_table::SourcePlanner;
 use crate::partitioned_source::SourceRead;
 use crate::session::Session;
@@ -159,7 +159,7 @@ impl Session {
                 "`{name}` is not a Python data source's derived name"
             )));
         }
-        let table = self.source_table(label, schema, source.into(), planner)?;
+        let table = self.source_table(label, schema, source.into(), planner, SourceCode::Client)?;
         self.state.catalog.hold_source(name, table);
         Ok(SourceGuard {
             catalog: Arc::clone(&self.state.catalog),

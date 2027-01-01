@@ -37,6 +37,7 @@ use tokio::sync::OnceCell;
 
 use crate::blobs::rows_within;
 use crate::error::{from_lance, internal};
+use crate::extension;
 use crate::matching::FilterFirst;
 use crate::metadata::{MetadataColumn, extended, joined, reading, stored_only, taken};
 use crate::row_level::fragment_name;
@@ -70,6 +71,16 @@ pub(crate) struct ReadSchemas {
 }
 
 impl ReadSchemas {
+    /// An upper bound of the memory that converting the extension columns of `batch` adds: JSONB
+    /// written as text is at most six times its stored size.
+    pub(crate) fn conversion_bound(&self, batch: &arrow_array_59::RecordBatch) -> usize {
+        let columns = self.stored_types.fields().iter().zip(batch.columns());
+        columns
+            .filter(|(field, _)| extension::holds(field))
+            .map(|(_, column)| column.get_array_memory_size().saturating_mul(6))
+            .fold(0, usize::saturating_add)
+    }
+
     /// `batch`, which has the columns of `view`, in engine types.
     pub(crate) fn engine_batch(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
         to_engine(batch, &self.stored_types, &self.pruned)
@@ -403,7 +414,8 @@ impl LanceSource {
             )
             .with_base_schedulers(global.schedulers.clone())
             .with_reader_priority(u32::try_from(index).unwrap_or(u32::MAX));
-        let whole = reading(config.clone(), &self.schemas.metadata);
+        let stable = table.manifest().uses_stable_row_ids();
+        let whole = reading(config.clone(), &self.schemas.metadata, stable);
         let batch_size = self
             .table
             .batch_size
@@ -458,6 +470,9 @@ impl LanceSource {
         if self.schemas.view.fields.is_empty() && self.schemas.metadata.is_empty() {
             let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
             let ids = ids.map_or_else(Vec::new, Vec::from);
+            // The row ids are all this batch holds, and they are charged too.
+            let held = array_bytes(&ids);
+            share.resize(open.ahead.saturating_add(held)).await?;
             let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
             return RecordBatch::try_new_with_options(Arc::clone(&self.output), ids, &rows)
                 .map(Some)
@@ -487,8 +502,14 @@ impl LanceSource {
             batch = stored_only(&batch)?;
         }
         // Measured here: past the bridge a slice hides the page it keeps alive.
+        // The metadata columns and row ids are not in `batch`, so they are added.
+        let row_ids_bytes = ids.as_ref().map_or(0, |ids| array_bytes(ids));
+        let hidden = array_bytes(&metadata).saturating_add(row_ids_bytes);
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
-        share.resize(held).await?;
+        let held = held.saturating_add(hidden);
+        // Converting extension values builds new arrays: that memory is waited for first.
+        let converted = self.schemas.conversion_bound(&batch);
+        share.resize(held.saturating_add(converted)).await?;
         let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
         let batch = if metadata.is_empty() {
             batch
@@ -504,6 +525,13 @@ impl LanceSource {
             .map(Some)
             .map_err(|e| internal(&e.to_string()))
     }
+}
+
+fn array_bytes(arrays: &[ArrayRef]) -> usize {
+    arrays
+        .iter()
+        .map(arrow_array::Array::get_array_memory_size)
+        .sum()
 }
 
 impl Source for LanceSource {

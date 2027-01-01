@@ -223,22 +223,6 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
-        #[cfg(feature = "jdbc")]
-        if crate::jdbc_write::handles(&self.format) {
-            self.assert_not_bucketed("save")?;
-            // The table is in the options: a path means nothing here, as in Spark.
-            let df = self.df;
-            let session = df.session.clone();
-            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
-            return session
-                .on_executor(async move {
-                    df.session
-                        .save_jdbc(&df, &mode, &options, &partition_by, admitted, dry)
-                        .await
-                })
-                .await
-                .map(|()| Vec::new());
-        }
         #[cfg(feature = "lance")]
         if !dry && crate::lance::handles(&self.format) {
             self.assert_not_bucketed("save")?;
@@ -251,6 +235,22 @@ impl DataFrameWriter {
                 .on_executor(async move {
                     df.session
                         .save_lance(&df, &path, &mode, &options, &partition_by)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            // The table is in the options: a path means nothing here, as in Spark.
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_jdbc(&df, &mode, &options, &partition_by, admitted, dry)
                         .await
                 })
                 .await
@@ -445,6 +445,7 @@ impl DataFrameWriter {
         };
         Ok(crate::table_commands::V2WriteSpec {
             bucket,
+            condition: None,
             table: table.to_owned(),
             provider: self.format_set.then(|| self.format.clone()),
             options: self.options.clone(),
@@ -685,9 +686,12 @@ impl DataFrameWriter {
 /// code path. The table's schema is the DataFrame's; a failed write leaves
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
-/// Delta table in place; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`. No table is
-/// created with `cluster_by`; `append` ignores it.
+/// Delta table in place; `overwrite_partitions` writes a declared catalog's
+/// table. `overwrite(condition)` is supported for some tables and conditions
+/// (see [`DataFrameWriterV2::overwrite`]). Where it is not, and for
+/// `overwrite_partitions` of any other table, the write fails
+/// with `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
+/// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -804,6 +808,7 @@ impl DataFrameWriterV2 {
             partitioned_by: self.partitioned_by.clone(),
             cluster_by: self.cluster_by.clone(),
             bucket: None,
+            condition: None,
         }
     }
 
@@ -812,6 +817,14 @@ impl DataFrameWriterV2 {
         #[cfg(feature = "streaming")]
         self.df.refuse_batch_write("writeTo").await?;
         let spec = self.spec();
+        self.run_spec(spec, mode).await
+    }
+
+    async fn run_spec(
+        self,
+        spec: crate::table_commands::V2WriteSpec,
+        mode: crate::table_commands::V2Mode,
+    ) -> Result<(), KrishivError> {
         let df = self.df;
         let session = df.session.clone();
         session
@@ -907,25 +920,32 @@ impl DataFrameWriterV2 {
         self.run(crate::table_commands::V2Mode::Append).await
     }
 
-    /// Overwrites the rows `condition` selects (`INSERT OVERWRITE`): always
-    /// fails naming it. The condition is
-    /// checked by the caller (a column or SQL text); it never runs.
+    /// Replaces the rows `condition` (SQL text over the table's columns)
+    /// selects by the rows of this DataFrame, by column name; `true` replaces
+    /// them all. The new rows need not match the condition. Only a declared
+    /// catalog's table that overwrites by filter (Iceberg) takes it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`.
-    pub async fn overwrite(self, _condition: &str) -> Result<(), KrishivError> {
-        Err(KrishivUnsupportedFeature {
-            feature: "INSERT OVERWRITE".to_owned(),
-        }
-        .into())
+    /// `TABLE_OR_VIEW_NOT_FOUND`; the errors of the condition and the
+    /// store-assignment errors of `INSERT`;
+    /// `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` when the condition selects a
+    /// part of a data file; `KRISHIV_UNSUPPORTED_FEATURE` for any other table
+    /// and for a condition the table cannot evaluate exactly.
+    pub async fn overwrite(self, condition: &str) -> Result<(), KrishivError> {
+        let mut spec = self.spec();
+        spec.condition = Some(condition.to_owned());
+        self.run_spec(spec, crate::table_commands::V2Mode::Overwrite)
+            .await
     }
 
-    /// Replaces the partitions of a Delta table that the rows fall in; an
-    /// unpartitioned table is replaced whole. Columns match by name.
+    /// Replaces the partitions of the table that the rows reach, by column
+    /// name, whatever `spark.sql.sources.partitionOverwriteMode` says; a
+    /// table without partitions is replaced whole. A Delta table and a
+    /// declared catalog's table that tells its partitioning (Iceberg) take it.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table, `_LEGACY_ERROR_TEMP_1012`
-    /// for a table that is not Delta, else the errors of an insert.
+    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table; `_LEGACY_ERROR_TEMP_1012`
+    /// for any other table of the session's catalog; else the errors of an insert.
     pub async fn overwrite_partitions(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::OverwritePartitions)
             .await

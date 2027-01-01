@@ -23,9 +23,19 @@ use crate::alter::{commit, refused};
 use crate::error::from_lance;
 use crate::table::LanceTable;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the index search that asks for an index is not written yet"
+    )
+)]
+mod choose;
 mod spec;
 
-pub use spec::{Codes, Distance, Graph, IndexRequest, IndexSpec, VectorSpec};
+pub use spec::{
+    Codes, Distance, FullTextSpec, Graph, IndexRequest, IndexSpec, Tokenizer, VectorSpec,
+};
 
 /// One index of a table: a row of `SHOW INDEXES`, in lance-spark's column order.
 ///

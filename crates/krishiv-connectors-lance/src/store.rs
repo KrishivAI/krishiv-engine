@@ -248,7 +248,8 @@ impl ObjectStore for IoStore {
             .boxed()
     }
 
-    /// The whole listing is held here: `IoContext` lists into a `Vec`. `list_with_delimiter` also lists everything below `prefix` and keeps one level.
+    /// The whole listing is held at once, reserved from the query's memory until it is read.
+    /// `list_with_delimiter` also lists everything below `prefix` and keeps one level.
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
         let (ctx, id) = (self.ctx.clone(), self.id.clone());
         let prefix = prefix.cloned().unwrap_or_default();

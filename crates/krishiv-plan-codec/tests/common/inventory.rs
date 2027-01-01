@@ -36,6 +36,7 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
+use krishiv_exec::{ApproxOptions, RankOrder, VectorMetric, VectorTopK};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{
@@ -155,6 +156,28 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// `ORDER BY vector_l2_distance(v, q) NULLS LAST LIMIT 10`.
+pub(crate) fn vector_top_k() -> VectorTopK {
+    VectorTopK {
+        column: ColumnPath::new("v"),
+        query: vec![0.5, -1.25, 3.0],
+        metric: VectorMetric::L2,
+        order: RankOrder::Smallest,
+        k: 10,
+        nulls_first: false,
+        profile: krishiv_kernels::SparkVersion::V4_2,
+        approximate: None,
+    }
+}
+
+/// A table version read under a schema that is not its own.
+pub(crate) fn pinned_schema() -> krishiv_plan::Pin {
+    krishiv_plan::Pin {
+        version: TableVersion(42),
+        schema_id: Some(3),
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -166,16 +189,18 @@ pub(crate) fn table_scan() -> ScanNode {
     ]);
     ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(7),
         scan: Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
                 options,
             },
             output: scan_columns(),
-            version: Some(TableVersion(42)),
+            version: Some(TableVersion(42).into()),
         },
         projection: vec![ColumnPath::new("a"), ColumnPath::nested(["s", "inner"])],
         filter: Some(ScanFilter {
@@ -201,9 +226,11 @@ pub(crate) fn table_scan() -> ScanNode {
 pub(crate) fn file_scan() -> ScanNode {
     ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(8),
         scan: Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -1710,6 +1737,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_ingest_mark",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write({
+                    let mut w =
+                        WriteRequest::new(WriteMode::Append, "`c`.`db`.`t`", written_schema());
+                    w.options = BTreeMap::from([(
+                        krishiv_exec::planner::INGEST_MARK_OPTION.to_owned(),
+                        "sensor-7:41:99".to_owned(),
+                    )]);
+                    w.write_id = Some("0b7f3a6e-5c1d-4e2a-9f8b-1a2b3c4d5e6f".to_owned());
+                    w
+                }),
+            },
+        ),
+        (
             "table_write_by_filter",
             PhysNode::TableWrite {
                 input: boxed(scan()),
@@ -2601,6 +2645,52 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // A branch: its snapshot under the table's current schema
+            // (ADR 0037 §4).
+            "pinned_schema",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.version = Some(pinned_schema());
+                s
+            }),
+        ),
+        (
+            "pinned_schema_write",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.version = Some(pinned_schema());
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
+            "table_write_branch",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.source = t
+                        .source
+                        .with_time_travel(krishiv_plan::TimeTravel::Resolved(
+                            krishiv_plan::Canonical::Branch("dev".to_owned()),
+                        ));
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
             // Variant extractions pushed into the scan (design 0.4-VS1 §3):
             // a value field and its 4.3 cast-error companion.
             "variant_scan_request",
@@ -2625,6 +2715,32 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         },
                     ],
                 }];
+                s
+            }),
+        ),
+        (
+            // A vector top-k served by a superset of the rows (ADR 0047).
+            "vector_top_k",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.vector_top_k = Some(Box::new(vector_top_k()));
+                s
+            }),
+        ),
+        (
+            // The approximate form the query's hint allows.
+            "vector_top_k_approximate",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.vector_top_k = Some(Box::new(VectorTopK {
+                    metric: VectorMetric::Cosine,
+                    order: RankOrder::Greatest,
+                    nulls_first: true,
+                    approximate: Some(ApproxOptions {
+                        target_recall: Some(0.95),
+                    }),
+                    ..vector_top_k()
+                }));
                 s
             }),
         ),

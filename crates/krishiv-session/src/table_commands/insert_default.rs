@@ -37,10 +37,12 @@ impl Session {
     }
 
     /// `table` with the defaults of a Delta table read from its log now (see
-    /// [`Self::logged_columns`]); any other table as it is.
+    /// [`Self::logged_columns`]), or with the columns a Lance table's manifest has now: an
+    /// `ALTER TABLE`, or another writer, may have changed them since `CREATE TABLE`. Any other
+    /// table as it is.
     ///
     /// # Errors
-    /// The log's read errors.
+    /// The log's or the manifest's read errors.
     pub(super) async fn with_logged_defaults(
         &self,
         table: Arc<crate::store::CatalogTable>,
@@ -59,6 +61,9 @@ impl Session {
             }
             return Ok(Arc::new(fresh));
         }
+        #[cfg(feature = "lance")]
+        let table = self.with_manifest_columns(table, env).await?;
+        #[cfg(not(feature = "lance"))]
         let _ = env;
         Ok(table)
     }
@@ -74,14 +79,18 @@ impl Session {
         env: &crate::session::QueryEnv,
     ) -> Result<Arc<crate::store::CatalogTable>, KrishivError> {
         // Loaded in this analysis, so the open below finds the table.
-        let loaded = self.load_declared_target(&declared.parts, env).await?;
-        let mut table = (*declared.entry().1).clone();
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
-        env.catalog
-            .open_declared_table(&name, version, &BTreeMap::new())
+        let loaded = self
+            .load_declared_as(&declared.written, &declared.read, env)
             .await?;
-        if let Some(provider) = env.catalog.declared_provider(&name, version) {
+        let mut table = (*declared.entry().1).clone();
+        let key = crate::catalog_registry::DeclaredKey::of(&loaded.meta);
+        env.catalog
+            .open_declared_table(&key, &BTreeMap::new())
+            .await?;
+        if let Some(provider) = env.catalog.declared_provider(&key) {
+            if let Some(p) = provider.partitioning() {
+                table.layout.partition_columns = p.identity;
+            }
             let schema = provider.scan()?.table_schema();
             for column in &mut table.columns {
                 column.default = schema

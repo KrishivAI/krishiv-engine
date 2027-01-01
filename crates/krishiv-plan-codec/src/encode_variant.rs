@@ -7,8 +7,20 @@ use crate::encode::{column_path, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
+/// A scan's pushed extractions (feature `variant_scan_request`).
+pub(crate) fn of_scan(
+    node: &krishiv_exec::physical::ScanNode,
+    nested: &Cell<bool>,
+) -> Result<Vec<pb::VariantScanRequest>> {
+    let requests = &node.scan.variant_requests;
+    requests
+        .iter()
+        .map(|r| variant_request(r, nested))
+        .collect()
+}
+
 /// One variant column's pushed extractions (feature `variant_scan_request`).
-pub(crate) fn variant_request(
+fn variant_request(
     r: &krishiv_io::VariantRequest,
     nested: &Cell<bool>,
 ) -> Result<pb::VariantScanRequest> {

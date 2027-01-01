@@ -1907,18 +1907,6 @@ pub struct Optimize {
     pub span: Span,
 }
 
-/// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
-/// that hold soft-deleted data.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Reorg {
-    /// The table; a quoted path is `` delta.`<path>` ``.
-    pub table: DdlName,
-    /// The partitions to rewrite.
-    pub where_clause: Option<Expr>,
-    /// Source text.
-    pub span: Span,
-}
-
 /// The `CREATE INDEX name USING method (cols) [WITH (options)]` action of an `ALTER TABLE` (the
 /// Lance connector for Spark; a Krishiv extension). An index of the same name is replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1931,6 +1919,18 @@ pub struct CreateIndex {
     pub columns: Vec<ObjectName>,
     /// `WITH (key = value, ...)`.
     pub options: Vec<TableOption>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
+/// that hold soft-deleted data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reorg {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
     /// Source text.
     pub span: Span,
 }

@@ -58,13 +58,14 @@ fn every_relation_prints_its_fields() {
         (
             PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: crate::ReadSource::Table {
                     time_travel: None,
                     name: vec!["db".to_owned(), "t".to_owned()],
                     options: BTreeMap::new(),
                 },
                 output: vec![bound("a", 1), bound("b", 2)],
-                version: Some(crate::TableVersion(3)),
+                version: Some(crate::TableVersion(3).into()),
             }),
             "Scan db.t [a#1, b#2] @ version 3",
         ),

@@ -15,12 +15,13 @@ use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_arrow_bridge::record_batch_59_to_60;
 use krishiv_exec::Result;
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_stream::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use lance_core::datatypes::Schema as LanceSchema;
 use lance_table::transaction::Operation;
-use lance_table::utils::stream::ReadBatchFutStream;
+use lance_table::utils::stream::{ReadBatchFut, ReadBatchFutStream};
 use lance_table_runtime::Table;
 use lance_table_runtime::blob::materialize_blob_v2_binary_batch;
 use lance_table_runtime::fragment::FragReadConfig;
@@ -32,7 +33,8 @@ use crate::metadata::stored_only;
 use crate::scan::{BLOB_BATCH_BYTES, ReadSchemas};
 use crate::table::{COUNTING, LanceLocation, LanceRef, ScanUnit, invalid, units_of};
 
-const OFFSET_VERSION: u16 = 1;
+/// Version 2 adds the identity of the table; version 1 offsets have none.
+const OFFSET_VERSION: u16 = 2;
 const UNIT_VERSION: u16 = 1;
 const BATCH_ROWS: u32 = 8192;
 
@@ -45,6 +47,9 @@ struct Offset {
     version: u64,
     /// The fragments of `version` that were read.
     fragments: u64,
+    /// When the newest version read was written, in nanoseconds: a table written again at the
+    /// same location has another time there. 0 is unknown.
+    table: u64,
 }
 
 impl Offset {
@@ -54,23 +59,39 @@ impl Offset {
             snapshot: false,
             version,
             fragments: 0,
+            table: 0,
         }
     }
 
+    /// The newest version whose rows were read, in part or whole; 0 for none.
+    fn read(self) -> u64 {
+        self.version
+            .saturating_sub(u64::from(!self.snapshot && self.fragments == 0))
+    }
+
     fn encode(self) -> SourceOffset {
-        let words = [u64::from(self.snapshot), self.version, self.fragments];
+        let words = [
+            u64::from(self.snapshot),
+            self.version,
+            self.fragments,
+            self.table,
+        ];
         SourceOffset::new(OFFSET_VERSION, &to_bytes(&words))
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
-        match words(&offset.bytes) {
-            Some([snapshot @ 0..=1, version, fragments]) if offset.version == OFFSET_VERSION => {
-                Ok(Self {
-                    snapshot: snapshot == 1,
-                    version,
-                    fragments,
-                })
-            }
+        let read = match offset.version {
+            1 => words(&offset.bytes).map(|[s, v, f]| [s, v, f, 0]),
+            OFFSET_VERSION => words(&offset.bytes),
+            _ => None,
+        };
+        match read {
+            Some([snapshot @ 0..=1, version, fragments, table]) => Ok(Self {
+                snapshot: snapshot == 1,
+                version,
+                fragments,
+                table,
+            }),
             _ => Err(internal("not a Lance stream offset")),
         }
     }
@@ -120,6 +141,7 @@ impl Unit {
                         snapshot: snapshot == 1,
                         version,
                         fragments,
+                        table: 0,
                     },
                     fragment,
                     start,
@@ -153,8 +175,8 @@ impl Budget {
     fn tighten(&mut self, limit: &ReadLimit) {
         let tighter = |own: &mut Option<u64>, n: u64| *own = Some(own.map_or(n, |o| o.min(n)));
         match limit {
-            // The source has no limit options of its own.
-            ReadLimit::All | ReadLimit::SourceDefault => {}
+            // The Lance stream has no limit option of its own.
+            ReadLimit::SourceDefault | ReadLimit::All => {}
             ReadLimit::MaxRows(n) => tighter(&mut self.rows, *n),
             ReadLimit::MaxFiles(n) => tighter(&mut self.fragments, *n),
             ReadLimit::MaxBytes(n) => tighter(&mut self.bytes, *n),
@@ -356,28 +378,65 @@ impl Inner {
             .boxed()
     }
 
+    /// When `version` was written, as [`Offset::table`] keeps it.
+    async fn written(&self, version: u64) -> Result<u64> {
+        let table = open(&self.location, &LanceRef::Version(version)).await?;
+        Ok(u64::try_from(table.manifest().timestamp_nanos).unwrap_or(0))
+    }
+
+    /// [`Self::written`], or 0 (unknown) when cleaning up old versions removed `version`: a
+    /// version that is gone says nothing about the table.
+    async fn written_if_kept(&self, version: u64) -> Result<u64> {
+        let error = match self.written(version).await {
+            Ok(written) => return Ok(written),
+            Err(error) => error,
+        };
+        let table = open(&self.location, &LanceRef::Latest).await?;
+        match table.versions().await {
+            Ok(all) if all.iter().all(|v| v.version != version) => Ok(0),
+            _ => Err(error),
+        }
+    }
+
     async fn latest(&self, from: Offset, limit: &ReadLimit) -> Result<Offset> {
-        let latest = open(&self.location, &LanceRef::Latest).await?.version_id();
-        let read = from.version - u64::from(!from.snapshot && from.version > 0);
-        if latest < read {
+        let table = open(&self.location, &LanceRef::Latest).await?;
+        let latest = table.version_id();
+        let read = from.read();
+        let replaced = |found: String| {
             let operation = format!(
-                "streaming on from version {read}, as its newest version is {latest}: the table \
-                 was replaced; start the query with a new checkpoint"
+                "streaming on from version {read}, as {found}: the table was replaced; start \
+                 the query with a new checkpoint"
             );
-            return Err(unsupported(&self.location.name, operation));
+            unsupported(&self.location.name, operation)
+        };
+        if latest < read {
+            return Err(replaced(format!("its newest version is {latest}")));
+        }
+        if from.table != 0 && read > 0 {
+            let written = self.written_if_kept(read).await?;
+            if written != 0 && written != from.table {
+                return Err(replaced("another table wrote that version".to_owned()));
+            }
         }
         let mut budget = Budget::new(limit);
         let mut at = from;
         let mut versions = self.walk(from, latest);
-        while let Some((offset, fragments)) = versions.try_next().await? {
+        'versions: while let Some((offset, fragments)) = versions.try_next().await? {
             at = offset;
             for units in fragments.iter().skip(index(offset.fragments)?) {
                 if !budget.admits(units) {
-                    return Ok(at);
+                    break 'versions;
                 }
                 at.fragments += 1;
             }
             at = Offset::before(offset.version + 1);
+        }
+        if at != from && at.read() > 0 {
+            at.table = if at.read() == read && from.table != 0 {
+                from.table
+            } else {
+                self.written(at.read()).await?
+            };
         }
         Ok(at)
     }
@@ -409,6 +468,7 @@ impl Inner {
                     let unit = Unit {
                         from: Offset {
                             fragments: at,
+                            table: 0,
                             ..offset
                         },
                         fragment: scan.fragment,
@@ -452,7 +512,9 @@ impl Inner {
             schemas,
             columns,
             batches,
+            pending: None,
             described: None,
+            memory: None,
             from: unit.from,
             source: self,
         })
@@ -478,6 +540,7 @@ pub struct LanceStreamSource {
     id: SourceId,
     split: SplitId,
     inner: Arc<Inner>,
+    memory: Option<Arc<ConsumerHandle>>,
 }
 
 impl fmt::Debug for LanceStreamSource {
@@ -491,6 +554,14 @@ impl fmt::Debug for LanceStreamSource {
 }
 
 impl LanceStreamSource {
+    /// Charges the blobs a reader loads to `consumer`. Without it, a row whose blobs are larger
+    /// than one block is refused.
+    #[must_use]
+    pub fn with_memory(mut self, consumer: Arc<ConsumerHandle>) -> Self {
+        self.memory = Some(consumer);
+        self
+    }
+
     /// The source `id` of a query, over the table at `location`.
     ///
     /// # Errors
@@ -505,6 +576,7 @@ impl LanceStreamSource {
         Ok(Self {
             id,
             split: SplitId::new("0"),
+            memory: None,
             inner: Arc::new(Inner {
                 options,
                 opened: table.version_id(),
@@ -529,6 +601,13 @@ impl LanceStreamSource {
                 let reason = format!("the newest version of the table is {latest}");
                 return Err(invalid(STARTING_VERSION, &version.to_string(), &reason));
             }
+        };
+        let start = match start.read() {
+            0 => start,
+            read => Offset {
+                table: inner.written_if_kept(read).await?,
+                ..start
+            },
         };
         Ok(start.encode())
     }
@@ -595,7 +674,8 @@ impl StreamSource for LanceStreamSource {
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
         async move {
             let unit = Unit::decode(&unit)?;
-            let reader = Arc::clone(&self.inner).reader(unit).await?;
+            let mut reader = Arc::clone(&self.inner).reader(unit).await?;
+            reader.memory = self.memory.as_ref().map(ConsumerHandle::reservation);
             Ok(Box::new(reader) as Box<dyn SplitReader>)
         }
         .boxed()
@@ -630,33 +710,53 @@ struct LanceReader {
     schemas: ReadSchemas,
     columns: Columns,
     batches: ReadBatchFutStream,
-    /// Rows whose blobs are not fetched yet.
+    /// The batch being read: kept here, so a dropped `read` loses no rows.
+    pending: Option<ReadBatchFut>,
+    /// Rows read but not yet returned.
     described: Option<arrow_array_59::RecordBatch>,
     from: Offset,
+    /// Holds the blobs of the last block returned.
+    memory: Option<Reservation>,
 }
 
 impl LanceReader {
     async fn read(&mut self) -> Result<Option<RecordBatch>> {
         let name = &self.source.location.name;
-        let mut batch = match self.described.take() {
-            Some(batch) => batch,
-            None => match self.batches.next().await {
-                Some(batch) => batch.await.map_err(|e| from_lance(&e, name))?,
-                None => return Ok(None),
-            },
+        // A dropped call must lose no rows: everything taken stays in `self` across each await.
+        if self.described.is_none() {
+            if self.pending.is_none() {
+                self.pending = self.batches.next().await;
+            }
+            let Some(pending) = self.pending.as_mut() else {
+                return Ok(None);
+            };
+            let read = pending.await;
+            self.pending = None;
+            self.described = Some(read.map_err(|e| from_lance(&e, name))?);
+        }
+        let Some(described) = self.described.clone() else {
+            return Ok(None);
         };
+        let mut batch = described.clone();
         if self.schemas.blobs && batch.num_rows() > 0 {
             let view = &self.schemas.view;
-            let (rows, _) =
+            let (rows, bytes) =
                 rows_within(view, &batch, BLOB_BATCH_BYTES).map_err(|e| from_lance(&e, name))?;
-            if rows < batch.num_rows() {
-                self.described = Some(batch.slice(rows, batch.num_rows() - rows));
-                batch = batch.slice(0, rows);
+            if let Some(memory) = &mut self.memory {
+                memory.shrink(memory.size());
+                memory.try_grow(usize::try_from(bytes).unwrap_or(usize::MAX))?;
+            } else if bytes > BLOB_BATCH_BYTES {
+                let what = format!("streaming a row with {bytes} bytes of blobs without memory");
+                return Err(unsupported(name, what));
             }
+            batch = batch.slice(0, rows);
             batch = materialize_blob_v2_binary_batch(&self.table, view, batch)
                 .await
                 .map_err(|e| from_lance(&e, name))?;
         }
+        let taken = batch.num_rows();
+        self.described = (taken < described.num_rows())
+            .then(|| described.slice(taken, described.num_rows() - taken));
         let batch = record_batch_59_to_60(&stored_only(&batch)?)?;
         let rows = batch.num_rows();
         let batch = self.schemas.engine_batch(&batch)?;
@@ -720,14 +820,17 @@ mod tests {
             snapshot: true,
             version: 7,
             fragments: 3,
+            table: 5,
         };
         assert_eq!(Offset::decode(&from.encode()).unwrap(), from);
-        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[0; 23])).is_err());
-        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[2; 24])).is_err());
-        assert!(Offset::decode(&SourceOffset::new(2, &[0; 24])).is_err());
+        let old = SourceOffset::new(1, &to_bytes(&[1, 7, 3]));
+        assert_eq!(Offset::decode(&old).unwrap(), Offset { table: 0, ..from });
+        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[0; 31])).is_err());
+        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[2; 32])).is_err());
+        assert!(Offset::decode(&SourceOffset::new(3, &[0; 32])).is_err());
 
         let unit = Unit {
-            from,
+            from: Offset { table: 0, ..from },
             fragment: 9,
             start: 10,
             end: 20,

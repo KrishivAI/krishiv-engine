@@ -106,7 +106,7 @@ bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 arrow-select.workspace = true
-futures = { workspace = true, features = ["alloc", "executor"] }
+futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
@@ -131,12 +131,12 @@ oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
 openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
+lance = ["dep:krishiv-connectors-lance", "dep:url"]
 # `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM` (links wasmtime; ADR 0066): U2.
 extensions-wasm = ["dep:krishiv-ext-wasm"]
 # `LANGUAGE JAVASCRIPT` and `TYPESCRIPT`: QuickJS and oxc as WebAssembly modules on that host (U4).
 extensions-js = ["extensions-wasm", "dep:krishiv-ext-js"]
-# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
-lance = ["dep:krishiv-connectors-lance", "dep:url"]
 # Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
 # this process (ADR 0016).
 streaming = ["dep:krishiv-stream", "dep:uuid"]
@@ -203,6 +203,10 @@ required-features = ["telemetry-logs"]
 workspace = true
 
 [[test]]
+name = "push_ingest"
+required-features = ["delta"]
+
+[[test]]
 name = "wasm_functions"
 required-features = ["extensions-wasm"]
 
@@ -231,15 +235,31 @@ name = "delta_tables"
 required-features = ["delta"]
 
 [[test]]
-name = "delta_sql"
-required-features = ["delta"]
+name = "lance_alter"
+required-features = ["lance"]
 
 [[test]]
-name = "delta_vacuum"
-required-features = ["delta"]
+name = "lance_dml"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_index"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_catalog_tables"
+required-features = ["lance"]
 
 [[test]]
 name = "lance_tables"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_vector_search"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_text_search"
 required-features = ["lance"]
 
 [[test]]
@@ -258,6 +278,14 @@ required-features = ["lance"]
 [[test]]
 name = "lance_object_stores"
 required-features = ["cloud", "lance"]
+
+[[test]]
+name = "delta_sql"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_vacuum"
+required-features = ["delta"]
 
 [[test]]
 name = "delta_writes"

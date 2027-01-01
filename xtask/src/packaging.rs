@@ -276,6 +276,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "lance-namespace",
+        name: "Lance Namespace catalogs",
+        source: Source::Feature("krishiv-catalogs", "lance-namespace"),
+        everywhere: Some(
+            "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "kafka",
         name: "Kafka source for `readStream` (preview)",
         source: Source::Crate("krishiv-connectors-kafka"),
@@ -335,6 +344,33 @@ const ROWS: &[Row] = &[
         source: Source::Crate("krishiv-connectors-redis"),
         everywhere: Some(
             "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "pubsub",
+        name: "Google Pub/Sub sources and sinks",
+        source: Source::Crate("krishiv-connectors-pubsub"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "rabbitmq",
+        name: "RabbitMQ sources and sinks",
+        source: Source::Crate("krishiv-connectors-rabbitmq"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "mqtt",
+        name: "MQTT sources and sinks",
+        source: Source::Crate("krishiv-connectors-mqtt"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)",
         ),
         reasons: &[],
     },

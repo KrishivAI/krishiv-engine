@@ -13,6 +13,7 @@ use arrow_schema::Field;
 use arrow_schema::Schema;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::physical::PhysNode;
 use krishiv_types::DataType;
 
 use crate::session::Session;
@@ -855,6 +856,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
 
     let scan = Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source,
         output: vec![BoundColumn {
             id: AttrId(1),
@@ -867,6 +869,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     PhysicalPlan::new(
         PhysNode::Scan(ScanNode {
             decided: None,
+            vector_top_k: None,
             id: ScanId(1),
             scan,
             projection: vec![ColumnPath::new("id")],
@@ -1519,12 +1522,12 @@ fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let entry = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(ReadsCatalogOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),
@@ -1570,12 +1573,12 @@ fn an_entry_displaced_by_a_source_hold_or_release_is_dropped_after_the_sources_l
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let releasing = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(ReleasesSourceOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
-        user_code: false,
+        code: crate::catalog::SourceCode::Engine,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),

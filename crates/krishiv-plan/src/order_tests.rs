@@ -127,8 +127,9 @@ fn scan(source: ReadSource, version: Option<i64>) -> Repeatability {
     Scan {
         source,
         output: Vec::new(),
-        version: version.map(TableVersion),
+        version: version.map(|v| TableVersion(v).into()),
         variant_requests: Vec::new(),
+        approx_nearest: None,
     }
     .repeatability()
 }

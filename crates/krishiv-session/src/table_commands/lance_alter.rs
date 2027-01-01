@@ -19,11 +19,6 @@ use super::*;
 /// The table property and config key of a table's comment.
 const COMMENT: &str = "comment";
 
-/// Whether `table` is a Lance table.
-pub(super) fn is_lance_table(table: &CatalogTable) -> bool {
-    table.provider.eq_ignore_ascii_case(crate::lance::LANCE)
-}
-
 /// Whether `action` changes only what the table's own metadata holds: every other `ALTER` on a
 /// Lance table keeps its ordinary refusal.
 fn lance_alter_action(action: &AlterTableAction) -> bool {

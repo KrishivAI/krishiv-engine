@@ -116,22 +116,27 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
+    pub(crate) lance: Arc<crate::lance::LanceReads>,
     #[cfg(feature = "jdbc")]
     jdbc: Arc<crate::jdbc_read::JdbcReads>,
-    pub(crate) lance: Arc<crate::lance::LanceReads>,
 }
 
 impl SessionFiles {
     /// The reads of one query, sharing the loads its planner scans.
+    #[cfg_attr(
+        not(feature = "jdbc"),
+        expect(unused_variables, reason = "read by the `jdbc` feature only")
+    )]
     pub(crate) fn new(
         files: Arc<FileReads>,
         delta: Arc<DeltaReads>,
         catalog: &crate::catalog::QueryCatalog,
+        lance: Arc<crate::lance::LanceReads>,
     ) -> Arc<Self> {
         Arc::new(Self {
             files,
             delta,
-            lance: Arc::clone(&catalog.scans.lance),
+            lance,
             #[cfg(feature = "jdbc")]
             jdbc: Arc::clone(&catalog.scans.jdbc),
         })
@@ -176,16 +181,16 @@ impl FileSchemaResolver for SessionFiles {
                 self.delta.columns(&source, None).await
             });
         }
-        #[cfg(feature = "jdbc")]
-        if crate::jdbc_write::handles(format) {
-            return Box::pin(self.jdbc.columns(options));
-        }
         if crate::lance::handles(format) {
             return Box::pin(async move {
                 let source =
                     ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone());
                 self.lance.columns(&source).await
             });
+        }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return Box::pin(self.jdbc.columns(options));
         }
         self.files.infer(format, paths, options)
     }
@@ -229,19 +234,19 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
+        if crate::lance::handles(format) {
+            return Box::pin(async {
+                Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "a user-specified schema on a Lance read".to_owned(),
+                }
+                .into())
+            });
+        }
         #[cfg(feature = "jdbc")]
         if crate::jdbc_write::handles(format) {
             return Box::pin(async {
                 Err(krishiv_common::error::KrishivUnsupportedFeature {
                     feature: "a user-specified schema on a JDBC read".to_owned(),
-                }
-                .into())
-            });
-        }
-        if crate::lance::handles(format) {
-            return Box::pin(async {
-                Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a user-specified schema on a Lance read".to_owned(),
                 }
                 .into())
             });

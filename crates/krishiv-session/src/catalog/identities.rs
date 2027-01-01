@@ -75,7 +75,9 @@ impl QueryCatalog {
         if crate::system::is_system_table(name) {
             return None;
         }
-        if let Some(provider) = self.declared_provider(name, scan.version) {
+        if let Some(provider) = crate::catalog_registry::DeclaredKey::of_scan(scan)
+            .and_then(|key| self.declared_provider(&key))
+        {
             return provider.identity();
         }
         let ReadSource::Table {

@@ -10,7 +10,7 @@
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
-//! (`glue-session`) build the other declared types.
+//! (`glue-session`) build the other declared types, and `LanceFactory` (`lance-namespace-session`) Lance Namespaces.
 
 use std::sync::Arc;
 
@@ -455,11 +455,19 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+mod iceberg_read;
+#[cfg(feature = "lance-namespace-session")]
+mod lance;
+#[cfg(all(test, unix, feature = "lance-namespace-session"))]
+mod lance_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod metric_views;
+mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -475,6 +483,8 @@ mod vended;
 pub use glue::GlueFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
+#[cfg(feature = "lance-namespace-session")]
+pub use lance::LanceFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
@@ -485,6 +495,8 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod alter_tests;
+#[cfg(test)]
+mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
@@ -514,6 +526,8 @@ mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
 #[cfg(test)]
+mod overwrite_tests;
+#[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
@@ -528,10 +542,14 @@ mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
+mod signed_write_tests;
+#[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
@@ -550,5 +568,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

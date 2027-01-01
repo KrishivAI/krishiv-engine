@@ -91,13 +91,15 @@ async fn json_and_wkb_go_from_lance_to_the_engine_and_back() {
         .unwrap();
     let after = latest(dir.path()).await;
     let after = values(&run(&after, None, &query()).await.unwrap());
-    assert_eq!(after.len(), 4);
-    let json: BTreeSet<_> = after.iter().filter_map(|r| r.0.as_deref()).collect();
-    assert_eq!(json, BTreeSet::from([object, "[true]", "1.50"]));
-    assert_eq!(
-        after.iter().filter(|r| r.1 == Some(first.clone())).count(),
-        2
-    );
+    let text = |t: &str| Some(t.to_owned());
+    let whole = [
+        (None, None),
+        // Stored as a 64-bit float, as every Lance writer does.
+        (text("1.5"), None),
+        (text("[true]"), Some(first.clone())),
+        (text(object), Some(first.clone())),
+    ];
+    assert_eq!(after, whole);
 
     // Lance still accepts the table's columns after our append.
     write(dir.path(), stored(&[Some("{}")], &[Some(&second)])).await;
@@ -124,4 +126,33 @@ async fn text_that_is_not_json_fails_the_write_and_leaves_the_table() {
     assert_eq!(error.error_class(), ErrorClass::KrishivInvalidArrowData);
     assert!(!error.to_string().contains("secret"), "{error}");
     assert_eq!(latest(dir.path()).await.version(), table.version());
+}
+
+#[tokio::test]
+async fn an_overwrite_keeps_a_json_column_json() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), stored(&[Some("{}")], &[None])).await;
+    let table = latest(dir.path()).await;
+    let schema = Arc::clone(table.schema());
+    let rows = run(&table, None, &query()).await.unwrap();
+    let text = |text: &str| {
+        let texts: ArrayRef = Arc::new(StringViewArray::from(vec![Some(text)]));
+        let wkb = Arc::clone(rows[0].data().column(1));
+        arrow_array::RecordBatch::try_new(Arc::clone(&schema), vec![texts, wkb]).unwrap()
+    };
+    let target = table.writable(Handle::current());
+    store(&target, WriteMode::Truncate, &schema, vec![text("[1]")])
+        .await
+        .unwrap();
+    let after = latest(dir.path()).await;
+    let read = values(&run(&after, None, &query()).await.unwrap());
+    assert_eq!(read, [(Some("[1]".to_owned()), None)]);
+
+    // Only a JSON column refuses text that is not JSON.
+    let target = after.writable(Handle::current());
+    let refused = store(&target, WriteMode::Append, &schema, vec![text("not json")]).await;
+    assert_eq!(
+        refused.unwrap_err().error_class(),
+        ErrorClass::KrishivInvalidArrowData
+    );
 }

@@ -666,6 +666,14 @@ impl DeltaReads {
     }
 }
 
+/// What is refused when the log's columns are no longer the ones a catalog table was made with.
+fn schema_changed(label: &str) -> String {
+    format!(
+        "reading the Delta table {label} after its schema changed in the log (the catalog \
+         keeps the schema the table was created with; create it again)"
+    )
+}
+
 /// Whether `scanned` is the log's columns `log` followed by a feed's three change columns.
 fn bound_as_feed(log: &[TableColumn], scanned: &arrow_schema::SchemaRef) -> bool {
     const CHANGE: [&str; 3] = ["_change_type", "_commit_version", "_commit_timestamp"];
@@ -678,14 +686,7 @@ fn bound_as_feed(log: &[TableColumn], scanned: &arrow_schema::SchemaRef) -> bool
             .all(|(f, c)| f.name() == c)
 }
 
-/// What is refused when the log's columns are no longer the ones a catalog table was made with.
-fn schema_changed(label: &str) -> String {
-    format!(
-        "reading the Delta table {label} after its schema changed in the log (the catalog \
-         keeps the schema the table was created with; create it again)"
-    )
-}
-
+/// The columns of `table`'s schema, nullability kept.
 pub(crate) fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }
@@ -726,6 +727,7 @@ fn now_micros() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
+
 /// A table as recorded versions name it: its store, without secrets, and its root.
 fn recorded_name(store: &StoreId, root: &Url) -> String {
     format!("{} {root}", store.redacted_key())

@@ -24,6 +24,7 @@ mod error;
 mod extension;
 pub mod index;
 mod jsonb;
+mod keyed;
 mod matching;
 mod metadata;
 mod optimize;

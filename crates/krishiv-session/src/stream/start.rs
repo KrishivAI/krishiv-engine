@@ -217,6 +217,7 @@ fn memory_view(
         Arc::clone(schema),
         crate::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
         None,
+        crate::catalog::SourceCode::Engine,
     )?;
     Ok((name, table))
 }
@@ -456,6 +457,9 @@ fn described_sink(target: &Target) -> (&'static str, bool) {
         Target::Noop => ("NoopTable", true),
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
         Target::Table { .. } => ("Table", true),
+        // A Lance table by path is a table sink too.
+        #[cfg(feature = "lance")]
+        Target::LancePath => ("Table", true),
     }
 }
 

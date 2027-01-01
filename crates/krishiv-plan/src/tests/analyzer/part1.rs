@@ -514,6 +514,7 @@ fn no_relation_bypasses_the_policy() {
     // is asked about first (`tests::files`).
     let file_scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Files {
             time_travel: None,
             format: "parquet".to_owned(),
@@ -553,7 +554,7 @@ fn every_scan_and_spelling_is_checked() {
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
     let mut versioned = scan(&["t"], &[("secret_column", DataType::Integer)]);
     if let PlanNode::Scan(s) = &mut versioned.node {
-        s.version = Some(crate::TableVersion(3));
+        s.version = Some(crate::TableVersion(3).into());
     }
     let crossed = valid.join(versioned, JoinKind::Cross, JoinCondition::None);
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -608,7 +609,7 @@ impl crate::analyzer::Catalog for NoUserToken {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogDelegationUnavailable {
@@ -634,7 +635,7 @@ impl crate::analyzer::Catalog for ExchangeLimit {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogLimitExceeded {
@@ -662,7 +663,7 @@ impl crate::analyzer::Catalog for Raises {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         Box::pin(std::future::ready(Err((self.0)())))
@@ -814,7 +815,11 @@ fn reads_a_barrier_cannot_guard_are_refused_under_a_policy() {
 #[test]
 fn pins_securables_and_fingerprint() {
     let a = run(QUERIES[20](), &ctx()).unwrap();
-    let pins: Vec<_> = a.pins.iter().map(|(t, v)| (t.to_string(), v.0)).collect();
+    let pins: Vec<_> = a
+        .pins
+        .iter()
+        .map(|(t, v)| (t.table.to_string(), v.version.0))
+        .collect();
     assert_eq!(
         pins,
         [("`spark_catalog`.`default`.`lineitem`".to_owned(), 7)]
@@ -1090,6 +1095,7 @@ fn unsupported_inputs_fail_explicitly() {
     }));
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Files {
             time_travel: None,
             format: "parquet".to_owned(),
@@ -1378,7 +1384,7 @@ impl crate::analyzer::Catalog for TableUnsupported {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogTableUnsupported {

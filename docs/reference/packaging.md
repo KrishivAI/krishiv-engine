@@ -15,11 +15,15 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
+| Lance Namespace catalogs | no | no | no | no | no | no | no | no |
 | Kafka source for `readStream` (preview) | no | no | no | no | no | no | yes | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
 | Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
 | NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
 | Redis Streams sources and sinks | no | no | no | no | no | no | no | no |
+| Google Pub/Sub sources and sinks | no | no | no | no | no | no | no | no |
+| RabbitMQ sources and sinks | no | no | no | no | no | no | no | no |
+| MQTT sources and sinks | no | no | no | no | no | no | no | no |
 | Apache Fluss sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
@@ -73,6 +77,10 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/hive` yet.
 
+### Lance Namespace catalogs
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them.
+
 ### Kafka source for `readStream` (preview)
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package cannot start a streaming query yet.
@@ -96,6 +104,18 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Redis Streams sources and sinks
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066).
+
+### Google Pub/Sub sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066).
+
+### RabbitMQ sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066).
+
+### MQTT sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066).
 
 ### Apache Fluss sources and sinks
 

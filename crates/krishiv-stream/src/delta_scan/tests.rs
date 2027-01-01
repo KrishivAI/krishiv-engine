@@ -91,6 +91,7 @@ pub(crate) fn plan(from: Option<i64>, to: Option<i64>) -> StreamDeltaScanPlan {
     StreamDeltaScanPlan {
         scan: ScanNode {
             decided: None,
+            vector_top_k: None,
             id: ScanId(1),
             scan: Scan {
                 source: ReadSource::Table {
@@ -101,6 +102,7 @@ pub(crate) fn plan(from: Option<i64>, to: Option<i64>) -> StreamDeltaScanPlan {
                 output: Vec::new(),
                 version: None,
                 variant_requests: Vec::new(),
+                approx_nearest: None,
             },
             projection: Vec::new(),
             filter: None,

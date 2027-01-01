@@ -106,7 +106,7 @@ async fn lists_indexes_by_name_with_what_they_cover() {
     assert_eq!(sizes, [Some(100), Some(100), Some(200)]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn drops_every_segment_of_one_index() {
     let dir = tempfile::tempdir().unwrap();
     let written = table(dir.path()).await;

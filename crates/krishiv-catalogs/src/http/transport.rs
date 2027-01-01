@@ -48,6 +48,8 @@ pub(crate) struct Request {
     /// An `application/json` body (a commit request); `post` or `put` must be set.
     pub(crate) json: Option<Vec<u8>>,
     pub(crate) headers: Vec<(&'static str, String)>,
+    /// Headers a catalog named for this request, their values secret.
+    pub(crate) named_headers: Vec<(String, SecretString)>,
 }
 
 impl Request {
@@ -61,6 +63,7 @@ impl Request {
             form: None,
             json: None,
             headers: Vec::new(),
+            named_headers: Vec::new(),
         }
     }
 }
@@ -132,7 +135,7 @@ const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 impl Transport {
     /// Starts the client thread, named `thread`; requests go out on `connector`'s catalog client.
-    #[cfg(feature = "unity")]
+    #[cfg(any(feature = "unity", feature = "lance-namespace"))]
     pub(crate) fn start(
         thread: &str,
         connector: &PolicyConnector,
@@ -411,6 +414,7 @@ async fn send(
         form,
         json,
         headers,
+        named_headers,
     } = request;
     // An address literal never reaches the egress resolver: checked here, before anything is sent. The
     // message never names the address.
@@ -429,6 +433,15 @@ async fn send(
     .header(ACCEPT, "application/json")
     .header(ACCEPT_ENCODING, "identity");
     for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    for (name, value) in named_headers {
+        let mut value = HeaderValue::from_str(value.expose_secret()).map_err(|_| {
+            SendFailure::unsent(HttpError::Protocol(
+                "a header the catalog named is not a valid value".to_owned(),
+            ))
+        })?;
+        value.set_sensitive(true);
         builder = builder.header(name, value);
     }
     if let Some(token) = bearer {

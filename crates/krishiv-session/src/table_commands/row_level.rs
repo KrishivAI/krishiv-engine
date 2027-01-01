@@ -341,6 +341,15 @@ impl Session {
             }
         }
         let mut with_row_id = columns.clone();
+        // Read only when the statement names them; what is written lists the table's own columns.
+        for field in table.hidden_columns() {
+            with_row_id.push(TableColumn {
+                name: field.name().clone(),
+                data_type: DataType::from_arrow_field(&field)?,
+                nullable: field.is_nullable(),
+                char_varchar: None,
+            });
+        }
         with_row_id.push(TableColumn {
             name: ROW_FILE_COLUMN.to_owned(),
             data_type: DataType::Binary,
@@ -793,7 +802,7 @@ pub(super) fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_p
 /// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
 /// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
 /// the statement keeps.
-fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+pub(super) fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
     use krishiv_plan::PlanNode;
     fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
         match &plan.node {
@@ -1149,6 +1158,7 @@ impl Session {
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: krishiv_plan::ReadSource::Table {
                     time_travel: None,
                     name: vec![name.to_owned()],
@@ -1230,7 +1240,7 @@ fn read_filter(
 }
 
 /// Whether `e` holds a subquery anywhere.
-fn has_subquery(e: &krishiv_plan::Expr) -> bool {
+pub(super) fn has_subquery(e: &krishiv_plan::Expr) -> bool {
     let mut stack: Vec<&krishiv_plan::Expr> = vec![e];
     while let Some(x) = stack.pop() {
         if matches!(x.node, krishiv_plan::ExprNode::Subquery { .. }) {

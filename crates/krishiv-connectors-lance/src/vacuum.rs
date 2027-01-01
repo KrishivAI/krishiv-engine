@@ -440,7 +440,7 @@ async fn delete(store: &Arc<ObjectStore>, files: Vec<Doomed>, done: &mut LanceVa
     while let Some((file, result)) = deleted.next().await {
         match result {
             Ok(()) => {
-                done.bytes_removed += file.bytes;
+                done.bytes_removed = done.bytes_removed.saturating_add(file.bytes);
                 *match file.kind {
                     Kind::Data => &mut done.data_files_removed,
                     Kind::Transaction => &mut done.transaction_files_removed,

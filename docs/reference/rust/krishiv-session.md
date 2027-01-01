@@ -1390,7 +1390,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -2797,6 +2797,7 @@ pub struct CatalogCaller {
     pub identity: IdentityKey,
     pub credential: Option<crate::auth::InboundCredential>,
     pub method: Option<crate::auth::Method>,
+    pub profile: krishiv_plan::analyzer::SparkProfile,
 }
 ```
 
@@ -2807,6 +2808,7 @@ pub struct CatalogCaller {
 | `identity` | `IdentityKey` | The identity key. |
 | `credential` | `Option<crate::auth::InboundCredential>` | The user token (OIDC or a signed assertion), when the session has one. |
 | `method` | `Option<crate::auth::Method>` | How the session's latest RPC authenticated; `None` for an embedded session. |
+| `profile` | `krishiv_plan::analyzer::SparkProfile` | The Spark version the session answers as: a catalog reads what differs between versions<br>(how Iceberg's time travel resolves a name) as that version does. |
 
 ##### Implementations
 
@@ -2815,12 +2817,17 @@ pub struct CatalogCaller {
 - ```rust
   pub fn server(catalog: impl Into<String>) -> Self { /* ... */ }
   ```
-  The server itself at `catalog` (no user token).
+  The server itself at `catalog` (no user token), with the default Spark version.
 
 - ```rust
   pub fn new(identity: IdentityKey, method: Option<Method>, credential: Option<InboundCredential>) -> Self { /* ... */ }
   ```
   A user caller.
+
+- ```rust
+  pub fn with_profile(self: Self, profile: SparkProfile) -> Self { /* ... */ }
+  ```
+  This caller in a session that answers as Spark `profile`.
 
 - ```rust
   pub fn authenticated_with(self: &Self) -> &'static str { /* ... */ }
@@ -3232,119 +3239,6 @@ pub struct LoadedDeclared {
     fn clone_into(self: &Self, target: &mut T) { /* ... */ }
     ```
 
-- **TryFrom**
-  - ```rust
-    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
-    ```
-
-- **TryInto**
-  - ```rust
-    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
-    ```
-
-- **Unpin**
-- **UnsafeUnpin**
-- **UnwindSafe**
-- **WithSubscriber**
-#### Struct `ServerIdentity`
-
-A catalog that answers every caller as the server: any analyzer `Catalog` as a
-[`CallerCatalog`] (a factory of a mode without delegation, a test).
-
-```rust
-pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
-```
-
-##### Fields
-
-| Index | Type | Documentation |
-|-------|------|---------------|
-| 0 | `std::sync::Arc<dyn Catalog>` |  |
-
-##### Implementations
-
-###### Trait Implementations
-
-- **Any**
-  - ```rust
-    fn type_id(self: &Self) -> TypeId { /* ... */ }
-    ```
-
-- **Borrow**
-  - ```rust
-    fn borrow(self: &Self) -> &T { /* ... */ }
-    ```
-
-- **BorrowMut**
-  - ```rust
-    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
-    ```
-
-- **CallerCatalog**
-  - ```rust
-    fn epoch(self: &Self) -> u64 { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
-    ```
-
-- **CallerSoftDelete**
-  - ```rust
-    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
-    ```
-
-- **CallerViews**
-  - ```rust
-    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
-    ```
-
-- **CastableFrom**
-- **Debug**
-  - ```rust
-    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
-    ```
-
-- **ErasedDestructor**
-- **Freeze**
-- **From**
-  - ```rust
-    fn from(t: T) -> T { /* ... */ }
-    ```
-    Returns the argument unchanged.
-
-- **Instrument**
-- **Into**
-  - ```rust
-    fn into(self: Self) -> U { /* ... */ }
-    ```
-    Calls `U::from(self)`.
-
-- **Read**
-- **RefUnwindSafe**
-- **Same**
-- **Send**
-- **Sync**
 - **TryFrom**
   - ```rust
     fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
@@ -3830,18 +3724,34 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The metric views, when the catalog keeps them. The default keeps none.
 
 - ```rust
+  fn as_sql_views(self: &Self) -> Option<&dyn CallerSqlViews> { /* ... */ }
+  ```
+  The views half, when the catalog stores views. The default stores none.
+
+- ```rust
+  fn writes_views(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+  [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
 
 - ```rust
-  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn base_table(self: &Self, id: &TableIdent) -> Option<TableIdent> { /* ... */ }
+  ```
+  As `Catalog::base_table`.
+
+- ```rust
+  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_table`] with what a scan of the table opens. The default resolves the name
   only: a scan of the table is refused.
 
 - ```rust
-  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
   one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
@@ -3919,6 +3829,18 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
 
 ```rust
 pub use views::CallerViews;
+```
+
+#### Re-export `ServerIdentity`
+
+```rust
+pub use server_identity::ServerIdentity;
+```
+
+#### Re-export `CallerSqlViews`
+
+```rust
+pub use sql_views::CallerSqlViews;
 ```
 
 ## Module `egress`
@@ -16393,6 +16315,30 @@ pub use table_commands::ingest::IfTableMissing;
 
 ```rust
 pub use table_commands::ingest::IngestTarget;
+```
+
+### Re-export `PushClock`
+
+```rust
+pub use table_commands::push_group::PushClock;
+```
+
+### Re-export `PushIngest`
+
+```rust
+pub use table_commands::push_ingest::PushIngest;
+```
+
+### Re-export `PushStart`
+
+```rust
+pub use table_commands::push_ingest::PushStart;
+```
+
+### Re-export `PushTarget`
+
+```rust
+pub use table_commands::push_ingest::PushTarget;
 ```
 
 ### Re-export `SessionFunctions`

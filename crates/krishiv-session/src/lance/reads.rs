@@ -167,6 +167,14 @@ impl LanceReads {
                 ));
             }
         };
+        // Reader options another format reads (`branch`, `tag`): Lance ignores them.
+        let spec = match spec {
+            TableVersionSpec::ReaderOptions { clause, .. } => match clause {
+                Some(clause) => clause.into(),
+                None => return Ok(None),
+            },
+            spec => spec,
+        };
         match spec {
             TableVersionSpec::Version(text) => LanceRef::from_version(&text).map(Some),
             TableVersionSpec::TimestampMicros(micros) => Ok(Some(LanceRef::Timestamp(micros))),
@@ -355,6 +363,27 @@ impl LanceReads {
         fields_columns(self.open(source).await?.schema())
     }
 
+    /// The columns of the table `source` reads and each one's comment, from one open.
+    ///
+    /// # Errors
+    /// As [`Self::columns`].
+    pub(crate) async fn commented_columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Vec<(TableColumn, Option<String>)>, KrishivError> {
+        let schema = std::sync::Arc::clone(self.open(source).await?.schema());
+        let fields =
+            DataType::from_arrow(&arrow_schema::DataType::Struct(schema.fields().clone()))?;
+        let DataType::Struct(fields) = fields else {
+            return Err(internal("a Lance schema that is not a struct"));
+        };
+        let comments = fields
+            .fields()
+            .iter()
+            .map(|f| f.metadata().comment().map(str::to_owned));
+        Ok(fields_columns(&schema)?.into_iter().zip(comments).collect())
+    }
+
     /// The top-level fields of the table `source` reads (opening it), with their comments.
     ///
     /// # Errors
@@ -465,11 +494,16 @@ impl LanceReads {
         let table = self.open(source).await?;
         let older = !matches!(self.wanted(source)?.read.at, LanceRef::Latest);
         let columns = fields_columns(table.schema())?;
-        // The hidden columns the query reads follow the table's own.
+        // After the table's own columns a scan may name hidden ones, in any order (a row-level
+        // statement names all); any other extra column is a changed table.
         let hidden = table.hidden_columns();
         let own = scanned.fields().len().min(columns.len());
         let (own, rest) = scanned.fields().split_at(own);
-        let scanned = if rest.iter().all(|f| hidden.contains(&**f)) {
+        let is_hidden = |f: &arrow_schema::Field| {
+            let mut all = hidden.iter();
+            all.any(|h| h.name() == f.name() && h.data_type() == f.data_type())
+        };
+        let scanned = if rest.iter().all(|f| is_hidden(f)) {
             Arc::new(arrow_schema::Schema::new(own.to_vec()))
         } else {
             Arc::clone(scanned)

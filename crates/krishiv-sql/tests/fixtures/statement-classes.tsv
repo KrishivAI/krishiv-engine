@@ -180,7 +180,7 @@ AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
 Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
 ShowDropped	READ	SHOW TABLES DROPPED IN c.s
+ShowIndexes	READ	SHOW INDEXES FROM c.s.t
 DeltaCommand::Vacuum	WRITE	VACUUM t RETAIN 168 HOURS DRY RUN
 DeltaCommand::DescribeHistory	READ	DESCRIBE HISTORY t LIMIT 5
 DeltaCommand::DescribeDetail	READ	DESC DETAIL '/tmp/t'
-ShowIndexes	READ	SHOW INDEXES FROM c.s.t

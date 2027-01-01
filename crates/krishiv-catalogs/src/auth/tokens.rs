@@ -265,7 +265,10 @@ impl Tokens {
                     pairs.push(("client_id", id));
                 }
                 pairs.push(("client_secret", client_secret.expose_secret()));
-                pairs.push(("scope", scope));
+                // Empty: the catalog defines no scope and the declaration names none.
+                if !scope.is_empty() {
+                    pairs.push(("scope", scope));
+                }
                 pairs.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 let request = Request {
                     post: true,
@@ -276,6 +279,7 @@ impl Tokens {
                     form: Some(SecretString::new(form_body(&pairs))),
                     json: None,
                     headers: Vec::new(),
+                    named_headers: Vec::new(),
                 };
                 let mut response = http.call(request, deadline)?;
                 let result = if response.status == 200 {

@@ -280,11 +280,15 @@ impl QueryCatalog {
             };
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
             // open the table, so a declared table's snapshot options are refused here too.
-            if self.is_declared_scan(name, scan.version) {
+            if self.is_declared_scan(scan) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            let travel = time_travel.is_some()
-                || super::declared::option_travel_refusal(options, String::new).is_some();
+            // A selector its catalog resolved is the pin the scan holds. A Lance table resolves the
+            // clause and the options itself (`lance/reads.rs`).
+            let resolved = matches!(time_travel, Some(TimeTravel::Resolved(_)));
+            let travel = !resolved
+                && (time_travel.is_some()
+                    || super::declared::option_travel_refusal(options, String::new).is_some());
             if travel && !self.is_lance_table(name) {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
@@ -357,6 +361,14 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// Whether `name` is a permanent Lance table, which reads its older versions.
+    fn is_lance_table(&self, name: &[String]) -> bool {
+        self.entry_of(name).is_some_and(|(_, table)| {
+            matches!(&*table, TempTable::Files { source, permanent: true, .. }
+                if crate::lance::is_lance(source))
+        })
+    }
+
     /// The `avgLen` of each analyzed column of the permanent table `key` reads (none for any
     /// other read).
     fn stored_widths(&self, key: &FilesKey) -> Vec<(String, f64)> {
@@ -369,14 +381,6 @@ impl QueryCatalog {
             .get(k)
             .cloned()
             .unwrap_or_default()
-    }
-
-    /// Whether `name` is a permanent Lance table, which reads its older versions.
-    fn is_lance_table(&self, name: &[String]) -> bool {
-        self.entry_of(name).is_some_and(|(_, table)| {
-            matches!(&*table, TempTable::Files { source, permanent: true, .. }
-                if crate::lance::is_lance(source))
-        })
     }
 
     /// How Delta errors name the table a scan of `key` reads: a permanent table by its

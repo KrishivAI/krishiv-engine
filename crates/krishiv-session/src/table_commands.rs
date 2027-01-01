@@ -54,6 +54,7 @@ use crate::store::{
     StoreColumn, TableLayout, ViewDef, managed_location,
 };
 use crate::table_commands::namespace_names::written_namespace;
+use crate::table_commands::view_query::ViewQuery;
 
 pub(crate) use provider::is_file_provider;
 
@@ -602,6 +603,12 @@ impl Session {
             !v.columns.is_empty(),
             &env.config,
         );
+        if let Some(done) = self
+            .declared_create_view(v, query, original, (ids, written), &env)
+            .await?
+        {
+            return Ok(done);
+        }
         let name = self.table_name(&v.name, &env)?;
         self.refuse_collated_namespace(&name)?;
         check_new_name(&name.namespace)?;
@@ -643,103 +650,21 @@ impl Session {
         };
         let mut env = env;
         env.analysis.conf.default_collation = collation;
-        let sql = original
-            .get(query.span.start..query.span.end)
-            .unwrap_or_default()
-            .to_owned();
-        let plan = krishiv_sql::lower_identified(
-            query,
-            self.next_source_id(),
-            self.parser_options().case_sensitive,
-            ids,
-        )
-        .map_err(|e| e.error)?;
-        let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
-        let case_sensitive = env.analysis.conf.case_sensitive;
-        let analysis = df.analyzed_in(env.clone()).await?;
-        env.catalog
-            .check_reference_options(analysis.analyzed.plan.root())?;
-        if let Some(temp) = crate::catalog::reads_temporary(
-            &self.state.catalog,
-            plan.root(),
-            env.analysis.conf.case_sensitive,
-            self.session_qualifier(),
-        ) {
-            return Err(crate::view_session_refs::refusal(
-                &name.quoted(),
-                temp.in_view(),
-                "VIEW",
-            ));
-        }
-        self.refuse_session_objects(&name.quoted(), plan.root(), &env)
+        let ViewQuery {
+            sql,
+            root,
+            columns,
+            query_columns,
+            ..
+        } = self
+            .view_query(&name.quoted(), &v.columns, query, original, ids, &env)
             .await?;
-        let query_columns: Vec<String> = analysis
-            .analyzed
-            .output
-            .iter()
-            .map(|c| c.name.clone())
-            .collect();
-        crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
-        let mut columns = crate::char_write::output_columns(&analysis.analyzed, None);
-        if !v.columns.is_empty() {
-            let mut declared = Vec::with_capacity(v.columns.len());
-            for alias in &v.columns {
-                let ColumnName::Ident(ident) = &alias.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                declared.push(ident.value.clone());
-            }
-            let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
-            let list = |names: &[String]| {
-                names
-                    .iter()
-                    .map(|n| quote(n))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            match declared.len().cmp(&columns.len()) {
-                std::cmp::Ordering::Greater => {
-                    return Err(
-                        krishiv_common::error::CreateViewColumnArityMismatchNotEnoughDataColumns {
-                            view_name: name.quoted(),
-                            view_columns: list(&declared),
-                            data_columns: list(&query_columns),
-                        }
-                        .into(),
-                    );
-                }
-                std::cmp::Ordering::Less => {
-                    return Err(
-                        krishiv_common::error::CreateViewColumnArityMismatchTooManyDataColumns {
-                            view_name: name.quoted(),
-                            view_columns: list(&declared),
-                            data_columns: list(&query_columns),
-                        }
-                        .into(),
-                    );
-                }
-                std::cmp::Ordering::Equal => {}
-            }
-            for (column, alias) in columns.iter_mut().zip(&v.columns) {
-                let ColumnName::Ident(ident) = &alias.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                ident.value.clone_into(&mut column.name);
-                // Spark's `aliasPlan`: a listed comment replaces the column's; without one the alias keeps the
-                // query column's metadata, its comment included.
-                if alias.comment.is_some() {
-                    column.comment.clone_from(&alias.comment);
-                }
-            }
-        }
-        // Spark checks the names after the aliases: a repeated one is `COLUMN_ALREADY_EXISTS`.
-        check_column_name_duplication(columns.iter().map(|c| c.name.as_str()), case_sensitive)?;
         let definer = matches!(v.security, Some(krishiv_sql::ast::SqlSecurity::Definer));
         // A definer view's functions are bound now, through the path frozen with it (review r8
         // item 1).
         let functions = definer.then(|| {
             env.sql_functions.bound_calls(
-                plan.root(),
+                &root,
                 &frozen_namespace,
                 &frozen_path,
                 self.state.profile,
@@ -815,9 +740,8 @@ impl Session {
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
-        if let Some(name) = self.declared_parts(parts, &env) {
-            self.drop_declared_view(&name, d.if_exists, &env).await?;
-            return self.empty_frame().await;
+        if let Some(done) = self.declared_drop_view(&d.name, d.if_exists, &env).await? {
+            return Ok(done);
         }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
@@ -848,7 +772,7 @@ impl Session {
                 krishiv_common::error::TempTableOrViewAlreadyExists { relation_name }.into(),
             );
         }
-        #[cfg(feature = "delta")]
+        #[cfg(any(feature = "delta", feature = "lance"))]
         {
             let written = v.using.as_ref().map(|u| {
                 u.parts
@@ -857,11 +781,21 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(".")
             });
-            if written.is_some_and(|w| crate::delta::handles(&short_provider(&w))) {
+            let provider = written.map(|w| short_provider(&w)).unwrap_or_default();
+            #[cfg(feature = "delta")]
+            if crate::delta::handles(&provider) {
                 if v.global {
                     return Err(unsupported("global temporary views of Delta tables"));
                 }
                 self.create_delta_temp_view(v, name, env, original).await?;
+                return self.empty_frame().await;
+            }
+            #[cfg(feature = "lance")]
+            if crate::lance::handles(&provider) {
+                if v.global {
+                    return Err(unsupported("global temporary views of Lance tables"));
+                }
+                self.create_lance_temp_view(v, name, env, original).await?;
                 return self.empty_frame().await;
             }
         }
@@ -1152,6 +1086,9 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
         self.refuse_declared_alter_view(a, &env).await?;
+        if let Some(done) = self.declared_alter_view(a, original, &env).await? {
+            return Ok(done);
+        }
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1247,7 +1184,7 @@ impl Session {
                     .check_reference_options(analysis.analyzed.plan.root())?;
                 if let Some(temp) = crate::catalog::reads_temporary(
                     &self.state.catalog,
-                    plan.root(),
+                    &self.with_searched_tables(plan.root(), &env.parser),
                     env.analysis.conf.case_sensitive,
                     self.session_qualifier(),
                 ) {
@@ -1372,9 +1309,7 @@ impl Session {
                 .await;
         }
         #[cfg(feature = "lance")]
-        if lance_alter::is_lance_table(&table)
-            && !matches!(a.action, AlterTableAction::RenameTo { .. })
-        {
+        if is_lance_table(&table) && !matches!(a.action, AlterTableAction::RenameTo { .. }) {
             return self
                 .alter_lance_table(a, &name, &table, original, &env)
                 .await;
@@ -1797,6 +1732,10 @@ struct InsertTarget<'a> {
     listed: &'a [String],
     by_name: bool,
     overwrite: bool,
+    /// `overwritePartitions()`: a dynamic overwrite whatever the configuration (declared tables).
+    overwrite_partitions: bool,
+    /// The condition of `REPLACE WHERE` or `overwrite(..)`: the rows it selects are replaced (declared tables).
+    replace: Option<&'a str>,
     statics: &'a [(String, String)],
     /// Checked through to the rows it would write, not written.
     dry: bool,
@@ -1842,41 +1781,6 @@ struct LayoutRequest<'a> {
         expect(dead_code, reason = "read by the Delta write path only")
     )]
     cluster_by: &'a [Vec<String>],
-}
-
-/// What [`Session::exec_write_v2`] writes: the table name as written and
-/// the builder state of [`DataFrameWriterV2`](crate::DataFrameWriterV2).
-/// Tables are managed (the writer has no `LOCATION`).
-pub(crate) struct V2WriteSpec {
-    /// The table name as written (`t`, `db.t` or `spark_catalog.db.t`).
-    pub table: String,
-    /// `using`: `None` for `spark.sql.sources.default`.
-    pub provider: Option<String>,
-    /// `option`/`options`: the table's options and its read options.
-    pub options: BTreeMap<String, OptionValue>,
-    /// `tableProperty`: the `TBLPROPERTIES`.
-    pub properties: BTreeMap<String, String>,
-    /// `partitionedBy` columns.
-    pub partitioned_by: Vec<String>,
-    /// `clusterBy` columns.
-    pub cluster_by: Vec<String>,
-    /// `bucketBy` and `sortBy` (a `saveAsTable` only).
-    pub bucket: Option<krishiv_sql::ast::BucketSpec>,
-}
-
-/// What [`Session::exec_write_v2`] does with the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V2Mode {
-    /// Create it; an existing table fails with `TABLE_OR_VIEW_ALREADY_EXISTS`.
-    Create,
-    /// Replace it (unsupported for file-source tables).
-    Replace,
-    /// Create or replace it (unsupported for file-source tables).
-    CreateOrReplace,
-    /// Append the rows to the existing table.
-    Append,
-    /// Replace the partitions the rows fall in (Delta tables only).
-    OverwritePartitions,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -1926,13 +1830,18 @@ pub(crate) mod column_mapping;
 mod connector_writes;
 mod declared_alter;
 mod declared_refs;
+mod declared_sql_views;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
 mod declared_views;
 mod declared_writes;
+pub(crate) use declared_writes::wap_branch;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
+mod v2_write;
+pub(crate) use v2_write::{V2Mode, V2WriteSpec};
 mod view_insert;
+mod view_query;
 mod write_helpers;
 mod writes;
 
@@ -1942,11 +1851,17 @@ mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
+#[cfg(feature = "lance")]
+mod lance;
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod located;
 mod metric_view;
 #[cfg(not(feature = "delta"))]
 mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "lance")]
+pub(crate) use lance::{is_lance_table, lance_write_refused};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
@@ -1984,5 +1899,7 @@ pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFram
 mod merge_checks;
 mod merge_source;
 mod pipeline;
+pub(crate) mod push_group;
+pub(crate) mod push_ingest;
 mod row_level;
 pub(crate) use row_level::rewrite_files::RewriteArgs;

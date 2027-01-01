@@ -75,11 +75,20 @@ impl MetadataColumn {
         Field::new(self.name(), data_type, nullable)
     }
 
-    /// The column's values in `batch`, as Lance read it.
+    /// Whether Lance knows it only for a table with stable row ids.
+    fn needs_stable_ids(self) -> bool {
+        matches!(self, Self::CreatedAt | Self::LastUpdatedAt)
+    }
+
+    /// The column's values in `batch`, as Lance read it. Without stable row ids Lance keeps no row
+    /// versions, and lance-spark shows 1 for every row (`DML.json`), also for one written later.
     fn values(self, batch: &arrow_array_59::RecordBatch) -> Result<ArrayRef, KrishivError> {
         let name = self.lance_name();
-        let read = batch
-            .column_by_name(name)
+        let column = batch.column_by_name(name);
+        if column.is_none() && self.needs_stable_ids() {
+            return Ok(Arc::new(Int64Array::from_value(1, batch.num_rows())));
+        }
+        let read = column
             .and_then(|c| c.as_primitive_opt::<UInt64Type>())
             .ok_or_else(|| internal(&format!("a Lance batch has no {name}")))?;
         let too_large = |_| internal(&format!("a {name} of a Lance table is over 2^63"));
@@ -100,9 +109,14 @@ impl MetadataColumn {
     }
 }
 
-/// `config`, also reading what `columns` are made from.
-pub(crate) fn reading(config: FragReadConfig, columns: &[MetadataColumn]) -> FragReadConfig {
-    let wants = |c| columns.contains(&c);
+/// `config`, also reading what `columns` are made from. Lance refuses to read the versions of a
+/// table without stable row ids (`stable`), so they are left out there.
+pub(crate) fn reading(
+    config: FragReadConfig,
+    columns: &[MetadataColumn],
+    stable: bool,
+) -> FragReadConfig {
+    let wants = |c: MetadataColumn| columns.contains(&c) && (stable || !c.needs_stable_ids());
     let address = config.with_row_address
         || wants(MetadataColumn::RowAddress)
         || wants(MetadataColumn::Fragment);

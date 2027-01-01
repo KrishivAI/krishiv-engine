@@ -66,7 +66,7 @@ impl Session {
         )
         .await?;
         let properties = options_of(&t.tblproperties, original);
-        #[cfg(feature = "delta")]
+        #[cfg(any(feature = "delta", feature = "lance"))]
         let located =
             t.location.is_some() || options.keys().any(|k| k.eq_ignore_ascii_case("path"));
         let (external, location) = new_table_location(t, &mut options, &warehouse, &name)?;
@@ -118,7 +118,7 @@ impl Session {
             && t.as_query.is_none()
         {
             let mut declared = self.declared_columns(t, original, &typed_partitions)?;
-            super::delta::keep_not_null(&mut declared, t, &typed_partitions);
+            super::located::keep_not_null(&mut declared, t, &typed_partitions);
             self.replace_delta_table_empty(table, t, &declared, &name, &partition_names, replaced)
                 .await?;
             return self.empty_frame().await;
@@ -130,8 +130,15 @@ impl Session {
             // delta-spark compares the whole declared schema, typed partition columns and
             // `NOT NULL` included, with the log's.
             let mut declared = self.declared_columns(t, original, &typed_partitions)?;
-            super::delta::keep_not_null(&mut declared, t, &typed_partitions);
+            super::located::keep_not_null(&mut declared, t, &typed_partitions);
             self.create_delta_table(table, t, &declared, &name, &partition_names, mode, located)
+                .await?;
+            return self.empty_frame().await;
+        }
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) && t.as_query.is_none() {
+            let declared = self.declared_columns(t, original, &typed_partitions)?;
+            self.create_lance_table(table, t, declared, &typed_partitions, &name, mode, located)
                 .await?;
             return self.empty_frame().await;
         }
@@ -421,7 +428,10 @@ impl Session {
                 .unwrap_or_else(|| "parquet".to_owned())
         });
         let lower = provider.to_lowercase();
-        if is_file_provider(&lower) || crate::delta::handles(&lower) {
+        if is_file_provider(&lower)
+            || crate::delta::handles(&lower)
+            || crate::lance::handles(&lower)
+        {
             Ok(lower)
         } else {
             Err(DataSourceNotFound { provider }.into())
@@ -692,6 +702,13 @@ impl Session {
         } else {
             None
         };
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) {
+            return Err(lance_write_refused(
+                quoted(&table.namespace, &table.name),
+                "CREATE TABLE AS SELECT",
+            ));
+        }
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             // A Delta table has no bucketing: refuse before anything is created.
@@ -936,6 +953,10 @@ impl Session {
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return Err(delta_write_refused(name.quoted(), "CREATE TABLE LIKE"));
+        }
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) {
+            return Err(lance_write_refused(name.quoted(), "CREATE TABLE LIKE"));
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
@@ -1320,15 +1341,19 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
@@ -1337,7 +1362,9 @@ impl Session {
                     // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
@@ -1419,8 +1446,8 @@ impl Session {
         .into())
     }
 
-    /// The table a row-level statement changes and the name it is read under: a Delta table by
-    /// path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
+    /// The table a row-level statement changes and the name it is read under: a Delta or
+    /// Lance table by path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
     /// written by `operation`. The outer error is the name's or the path's own check; the inner one
     /// is the target's refusal (`table_for_write`), which [`Self::row_level_target_checked`] orders
     /// after the subqueries' time travel check, as Spark does.
@@ -1433,22 +1460,24 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
-        // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
-        // The raw path beside its quoted form.
-        #[cfg(feature = "delta")]
+        // `delta.`/path`` or `lance.`/path``: a table by path (no catalog entry), read as its
+        // scans read it. The raw path beside its quoted form.
+        #[cfg(any(feature = "delta", feature = "lance"))]
         let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
             [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && super::delta_writes::is_delta_path(path)
+                if ((cfg!(feature = "delta") && format.eq_ignore_ascii_case("delta"))
+                    || crate::lance::handles(format))
+                    && super::files::is_absolute_path(path)
                     && self
                         .state
                         .catalog
@@ -1457,18 +1486,30 @@ impl Session {
                         .is_none() =>
             {
                 // The path as written: a table name is case-folded, a path is not.
-                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
+                let format = format.to_ascii_lowercase();
+                // SQL MERGE into a Lance table is not supported, by path as by name.
+                #[cfg(feature = "lance")]
+                if format == "lance" && operation == "MERGE INTO TABLE" {
+                    let quoted = format!("lance.`{}`", path.replace('`', "``"));
+                    return Ok(Err(crate::table_commands::lance_write_refused(
+                        quoted, operation,
+                    )));
+                }
+                Some((
+                    path.clone(),
+                    format!("{format}.`{}`", path.replace('`', "``")),
+                ))
             }
             _ => None,
         };
-        #[cfg(not(feature = "delta"))]
+        #[cfg(not(any(feature = "delta", feature = "lance")))]
         let by_path: Option<(String, String)> = None;
         let quoted = match by_path {
             Some((path, quoted)) => {
                 // The statement's own check named the target as a table; a table by path changes
-                // the files at that path, so `Modify` on it is asked first, as a Delta save to the
-                // path asks.
-                #[cfg(feature = "delta")]
+                // the files at that path, so `Modify` on it is asked first, as a save to the path
+                // asks.
+                #[cfg(any(feature = "delta", feature = "lance"))]
                 {
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
@@ -1478,7 +1519,7 @@ impl Session {
                     )
                     .await?;
                 }
-                #[cfg(not(feature = "delta"))]
+                #[cfg(not(any(feature = "delta", feature = "lance")))]
                 let _ = path;
                 quoted
             }
@@ -1496,8 +1537,8 @@ impl Session {
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1523,8 +1564,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,

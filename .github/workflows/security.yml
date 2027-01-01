@@ -55,8 +55,8 @@ jobs:
           # mysql_async's rustls connector trusts (owner-approved 2026-12-26,
           # ADR 0028) and krafka's TLS trust store (krishiv-connectors-kafka);
           # libbz2-rs-sys is bzip2-1.0.6, owner-approved for .bz2 text files).
-          # xxhash-rust is BSL-1.0 (the permissive Boost licence), reached through redis.
-          # xxhash-rust also covers Lance tables (owner-approved).
+          # xxhash-rust is BSL-1.0 (the permissive Boost licence), reached through redis and,
+          # owner-approved, Lance tables.
           # brotli-decompressor 5.x declares the legacy "BSD-3-Clause/MIT" (both
           # allowed; cargo-deny reads it as OR), which GitHub cannot parse; reached
           # through parquet's default codecs, which iceberg 0.11 turns on.
