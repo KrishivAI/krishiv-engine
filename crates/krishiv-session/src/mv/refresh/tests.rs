@@ -26,6 +26,7 @@ fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition
         primary_key: Vec::new(),
         every: None,
         incremental: incremental.to_owned(),
+        settings: std::collections::BTreeMap::default(),
     }
 }
 

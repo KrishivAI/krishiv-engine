@@ -108,8 +108,7 @@ impl Session {
                 let run = Box::pin(self.run_statement_here(statement, env, query, redacted));
                 self.with_owner_change(change, &check, run).await
             } else {
-                self.run_statement_here(statement, env, query, redacted)
-                    .await
+                Box::pin(self.run_statement_here(statement, env, query, redacted)).await
             };
             ran.map_err(|e| {
                 if self.state.profile < SparkProfile::V4_2 {

@@ -97,6 +97,7 @@ impl Session {
             )?,
             every,
             incremental: mode_text(maintenance.incremental)?.to_owned(),
+            settings: self.meaning_settings(),
         };
 
         let warehouse = self.warehouse_dir()?;

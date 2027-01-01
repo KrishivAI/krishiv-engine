@@ -43,11 +43,12 @@ use krishiv_stream::sinks::mv::{MvSinkSpec, MvWrite};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
+use tokio::sync::OwnedMutexGuard;
 
 use super::STATE_DIR;
 use super::pending::REMEMBER_US;
 use super::refresh::internal;
-use super::store::{MvState, SourceMark};
+use super::store::{MvName, MvState, SourceMark};
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
@@ -90,6 +91,7 @@ impl Maintained {
 pub(super) struct Job<'a> {
     /// The view's quoted name.
     pub(super) mv: String,
+    pub(super) name: &'a MvName,
     /// The folder of the checkpoint; made when it is not there.
     pub(super) root: &'a str,
     /// The id of the query that writes it.
@@ -100,6 +102,8 @@ pub(super) struct Job<'a> {
     pub(super) table_id: &'a str,
     /// The table version checked before the refresh, whose rows the changes apply to. `None` replaces the rows.
     pub(super) checked: Option<u64>,
+    /// Read each source in one step, whatever its size.
+    pub(super) whole: bool,
 }
 
 /// What one run on a checkpoint did.
@@ -288,9 +292,11 @@ impl Session {
         job: Job<'_>,
     ) -> Result<Ran, Stopped> {
         let reads = Arc::new(Mutex::new(None));
+        let job_name = job.name;
         let run = self.refresh_run(analysis, maintained, job, Arc::clone(&reads))?;
         let query = Arc::clone(&run.query);
-        let end = run_to_end(run).await;
+        let writing = self.runtime().mvs.writing_of(job_name).await;
+        let end = run_to_end(run, writing).await;
         query.cancel();
         let end = end?;
         // A refresh that found nothing new stands at the versions it was asked for.
@@ -301,6 +307,14 @@ impl Session {
             reads,
             finished_open: end.finished_open,
         })
+    }
+
+    /// How much of its sources a recompute reads in one step; `None` when it reads them whole.
+    fn snapshot_part(&self) -> Option<u64> {
+        let config = self.state.conf.snapshot();
+        (config.get(&IVM_SNAPSHOT_BYTES_PER_EPOCH))
+            .and_then(ConfigValue::as_size)
+            .filter(|bytes| *bytes > 0)
     }
 
     fn refresh_run(
@@ -394,9 +408,7 @@ impl Session {
                 texts
             }),
             hold: false,
-            snapshot_bytes: (config.get(&IVM_SNAPSHOT_BYTES_PER_EPOCH))
-                .and_then(ConfigValue::as_size)
-                .filter(|bytes| *bytes > 0),
+            snapshot_bytes: (!job.whole).then(|| self.snapshot_part()).flatten(),
             parallelism: u32::try_from(executor.parallelism()).unwrap_or(u32::MAX),
             settings: state.conf.explicit_entries().into_iter().collect(),
             spark_line: state.conf.profile().line().to_owned(),
@@ -498,11 +510,14 @@ impl Drop for StopOnDrop {
 }
 
 /// Runs the refresh on the executor's I/O runtime, until it ends or its statement is cancelled.
-async fn run_to_end(run: RefreshRun) -> Result<RefreshEnd, Stopped> {
+///
+/// The run holds `writing` until it ends, which can be after the caller went away.
+async fn run_to_end(run: RefreshRun, writing: OwnedMutexGuard<()>) -> Result<RefreshEnd, Stopped> {
     let cancel = Arc::new(Mutex::new(None));
     let started = Arc::clone(&cancel);
     let io = run.executor.io_handle().clone();
     let mut task = io.spawn(async move {
+        let _writing = writing;
         run_refresh(run, &Surroundings, move |handle| {
             *lock(&started) = Some(handle);
         })
