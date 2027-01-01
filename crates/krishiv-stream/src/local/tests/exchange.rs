@@ -278,3 +278,17 @@ async fn edges_that_do_not_fit_together_do_not_start() {
         assert!(error.to_string().contains(message), "{message}: {error}");
     }
 }
+
+#[test]
+fn a_continuous_run_with_an_exchange_is_refused() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let graph = two_to_three(false);
+    let error = setup
+        .query_of(Arc::new(sink), graph.tasks, graph.query, graph.executor)
+        .prepare_continuous()
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has an exchange"), "{error}");
+}

@@ -28,6 +28,7 @@ use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
+mod continuous;
 mod exchange;
 
 const WRITER: WriterId = WriterId([3; 16]);
@@ -114,6 +115,11 @@ impl Setup {
     }
 
     fn start(&self, sink: Arc<dyn StreamSink>) -> Result<LocalIo, KrishivError> {
+        self.query(sink).start()
+    }
+
+    /// The setup's query, with a task for each of its ids.
+    fn query(&self, sink: Arc<dyn StreamSink>) -> LocalQuery {
         let (query, executor) = runtime();
         let context = |query: &Arc<QueryContext>, executor: &Arc<dyn Executor>, op| {
             Arc::new(TaskContext::for_stream(
@@ -148,7 +154,7 @@ impl Setup {
             }
         });
         let tasks = tasks.collect();
-        self.start_tasks(sink, tasks, query, executor)
+        self.query_of(sink, tasks, query, executor)
     }
 
     /// Starts `tasks` over the setup's source and store.
@@ -159,6 +165,16 @@ impl Setup {
         query: Arc<QueryContext>,
         executor: Arc<dyn Executor>,
     ) -> Result<LocalIo, KrishivError> {
+        self.query_of(sink, tasks, query, executor).start()
+    }
+
+    fn query_of(
+        &self,
+        sink: Arc<dyn StreamSink>,
+        tasks: Vec<LocalTask>,
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+    ) -> LocalQuery {
         LocalQuery {
             sources: std::iter::once(&self.source)
                 .chain(&self.second)
@@ -184,7 +200,6 @@ impl Setup {
             },
             start: self.start.clone(),
         }
-        .start()
     }
 }
 
@@ -231,34 +246,43 @@ fn loop_reading<'a>(
     EpochBatchedLoop::new(
         io,
         io,
-        LoopConfig {
-            destructive_hold_back: false,
-            released: Default::default(),
-            generation: 1,
-            writer: WRITER,
-            start_slot: START_SLOT,
-            start_header: EntryHeader::start(None, None, 1),
-            sources: (sources.iter())
-                .map(|id| SourceEntry {
-                    id: *id,
-                    name: None,
-                })
-                .collect(),
-            tasks,
-            task_sources,
-            limit: ReadLimit::SourceDefault,
-            conf: BTreeMap::new(),
-            commit_every: 1,
-            close_timeout: Duration::from_secs(10),
-            aligned_tasks,
-            commit_retry: Duration::from_secs(60),
-            previous: None,
-            cancel_grace_period: Duration::from_secs(30),
-        },
+        loop_config(sources, tasks, aligned_tasks, task_sources),
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
         EpochId::FIRST,
     )
+}
+
+fn loop_config(
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+    task_sources: BTreeMap<TaskId, SourceId>,
+) -> LoopConfig {
+    LoopConfig {
+        destructive_hold_back: false,
+        released: Default::default(),
+        generation: 1,
+        writer: WRITER,
+        start_slot: START_SLOT,
+        start_header: EntryHeader::start(None, None, 1),
+        sources: (sources.iter())
+            .map(|id| SourceEntry {
+                id: *id,
+                name: None,
+            })
+            .collect(),
+        tasks,
+        task_sources,
+        limit: ReadLimit::SourceDefault,
+        conf: BTreeMap::new(),
+        commit_every: 1,
+        close_timeout: Duration::from_secs(10),
+        aligned_tasks,
+        commit_retry: Duration::from_secs(60),
+        previous: None,
+        cancel_grace_period: Duration::from_secs(30),
+    }
 }
 
 /// The log entry of the checkpoint of `epoch`: one slot per epoch after the `start` entry.
