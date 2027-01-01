@@ -45,6 +45,13 @@ A principal with no role is denied everything. The matrix has no per-table rules
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
 
+### Views over a table you may not read
+
+A permanent view is an object of its own: anyone who may see metadata sees its name, its column names and its text, also when the text
+names a table of a [declared catalog](../connectors/iceberg-rest-catalog.md) that this user may not read. Its rows stay protected: reading
+the view asks that catalog for the user who runs the query, also with `SQL SECURITY DEFINER`. Keep names and constants that should stay
+private out of view text, or use the `external` provider to decide who sees which view.
+
 ## Row filters and column masks
 
 A policy service can let a principal read a table only in part. It answers a table read with

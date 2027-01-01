@@ -435,14 +435,14 @@ class DataFrameWriter:
     """Writes a :class:`DataFrame`'s rows to files (a subset of
     ``pyspark.sql.DataFrameWriter``: ``format``/``mode``/``option``/
     ``options``/``partitionBy``/``bucketBy``/``sortBy``/``save``/
-    ``saveAsTable``/``insertInto`` and the ``parquet``/``csv``/``json``/``text``
-    shortcuts). ``bucketBy`` and ``sortBy`` are accepted but the engine has no
+    ``saveAsTable``/``insertInto`` and the ``parquet``/``orc``/``csv``/``json``/
+    ``xml``/``text`` shortcuts). ``bucketBy`` and ``sortBy`` are accepted but the engine has no
     bucketed tables: ``save`` and ``insertInto`` fail as in Spark and
-    ``saveAsTable`` with ``KRISHIV_UNSUPPORTED_FEATURE``; so does writing ``orc``.
+    ``saveAsTable`` with ``KRISHIV_UNSUPPORTED_FEATURE``.
     ``saveAsTable`` in ``overwrite`` mode drops and recreates the table (a query
     reading it fails with ``UNSUPPORTED_OVERWRITE.TABLE``) and ``insertInto`` in
-    ``overwrite`` mode is ``INSERT OVERWRITE``. Unknown formats fail the
-    same way and unknown modes with ``INVALID_SAVE_MODE``."""
+    ``overwrite`` mode is ``INSERT OVERWRITE``. Unknown formats fail with
+    ``DATA_SOURCE_NOT_FOUND`` and unknown modes with ``INVALID_SAVE_MODE``."""
 
     def __init__(self, df: DataFrame) -> None:
         self._df = df
@@ -663,8 +663,9 @@ class DataFrameWriter:
         partitionBy: str | list[str] | tuple[str, ...] | None = None,
         compression: str | None = None,
     ) -> None:
-        """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("writing the orc format")
+        """Writes the rows as ORC files. ``compression`` is ``zstd`` (the default), ``zlib``, ``snappy``,
+        ``lz4``, ``none`` or ``uncompressed``; ``lzo`` and ``brotli`` are not supported."""
+        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
 
     def jdbc(self, *args: object, **kwargs: object) -> None:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""

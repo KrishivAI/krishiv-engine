@@ -53,6 +53,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
 - `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
+- `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the spill hook of its ended drivers' rows
 - `broadcast.rs` `BroadcastTables`, a worker resource
 - `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 

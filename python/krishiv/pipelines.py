@@ -34,7 +34,7 @@ import threading
 import traceback
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -607,6 +607,14 @@ class MemberPlan:
     schema: StructType | None
     #: Not one of the datasets asked for: a run updates it because it reads one of them.
     downstream: bool
+    #: It runs a function or a data source a user wrote, directly or in a view it reads.
+    user_code: bool
+    #: An AUTO CDC flow writes it.
+    auto_cdc: bool
+    #: The actions of the checks its table properties declare. The checks are not evaluated yet.
+    check_actions: list[str]
+    #: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
+    connections: list[str]
 
 
 @dataclass(frozen=True)
@@ -669,6 +677,10 @@ class MemberRun:
     #: Not one of the datasets asked for: the run updated it because it reads one of them, or because an
     #: earlier run left it behind.
     downstream: bool
+    #: What the refresh was: ``initial``, ``incremental`` or ``full``; ``None`` when the run's record does not say.
+    refresh_kind: str | None = None
+    #: Why, when it was not a first or an ordinary refresh, for example ``full_refresh_requested``.
+    refresh_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

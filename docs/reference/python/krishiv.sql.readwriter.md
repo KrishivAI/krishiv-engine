@@ -182,14 +182,14 @@ class DataFrameWriter
 Writes a `DataFrame`'s rows to files (a subset of
 `pyspark.sql.DataFrameWriter`: `format`/`mode`/`option`/
 `options`/`partitionBy`/`bucketBy`/`sortBy`/`save`/
-`saveAsTable`/`insertInto` and the `parquet`/`csv`/`json`/`text`
-shortcuts). `bucketBy` and `sortBy` are accepted but the engine has no
+`saveAsTable`/`insertInto` and the `parquet`/`orc`/`csv`/`json`/
+`xml`/`text` shortcuts). `bucketBy` and `sortBy` are accepted but the engine has no
 bucketed tables: `save` and `insertInto` fail as in Spark and
-`saveAsTable` with `KRISHIV_UNSUPPORTED_FEATURE`; so does writing `orc`.
+`saveAsTable` with `KRISHIV_UNSUPPORTED_FEATURE`.
 `saveAsTable` in `overwrite` mode drops and recreates the table (a query
 reading it fails with `UNSUPPORTED_OVERWRITE.TABLE`) and `insertInto` in
-`overwrite` mode is `INSERT OVERWRITE`. Unknown formats fail the
-same way and unknown modes with `INVALID_SAVE_MODE`.
+`overwrite` mode is `INSERT OVERWRITE`. Unknown formats fail with
+`DATA_SOURCE_NOT_FOUND` and unknown modes with `INVALID_SAVE_MODE`.
 
 ### `bucketBy`
 
@@ -269,7 +269,8 @@ def options(self, **options: object) -> DataFrameWriter
 def orc(self, path: str, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, compression: str | None=None) -> None
 ```
 
-Not supported: the engine writes no ORC (`KRISHIV_UNSUPPORTED_FEATURE`).
+Writes the rows as ORC files. `compression` is `zstd` (the default), `zlib`, `snappy`,
+`lz4`, `none` or `uncompressed`; `lzo` and `brotli` are not supported.
 
 ### `parquet`
 
