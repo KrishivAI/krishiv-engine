@@ -18,6 +18,7 @@ use arrow_select::take::take;
 use krishiv_common::error::{
     InvalidArrayIndex, InvalidArrayIndexInElementAt, InvalidIndexOfZero, KrishivError,
 };
+use krishiv_kernels::SparkVersion;
 use krishiv_kernels::map as kh;
 
 use super::args::{Inputs, internal};
@@ -68,9 +69,12 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             } else {
                 Access::ElementAt
             };
+            // Before 4.3 Spark's `math.abs` of `Int.MinValue` overflows and the read fails
+            // whatever ANSI says.
+            let min_fails = opts.kernel.spark_version() < SparkVersion::V4_3;
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, access, ansi)
+                by_index(x, access, ansi || (min_fails && reads_int_min(x)?))
             }))
         }
         _ => Err(bad_types(listed, args)),
@@ -92,6 +96,13 @@ fn array_size(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
         }
     }
     Ok(Arc::new(Int32Array::from(out)) as ArrayRef)
+}
+
+/// Whether a row with an array has the index `Int.MinValue`.
+fn reads_int_min(x: &Inputs<'_>) -> Result<bool, KrishivError> {
+    let (c, idx) = (x.column(0)?, x.column(1)?);
+    let idx = idx.as_primitive::<Int32Type>();
+    Ok((0..x.rows()).any(|r| !c.is_null(r) && !idx.is_null(r) && idx.value(r) == i32::MIN))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

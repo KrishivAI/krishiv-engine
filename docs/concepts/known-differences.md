@@ -314,6 +314,10 @@ For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Kris
   bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
 - With ANSI off, the same cast replaces each invalid sequence with U+FFFD; Spark keeps the bytes. Functions of such a
   string (`length`, `hex`, `hash`, `md5`, `concat`, `reverse` and others) therefore give other results than Spark.
+- `element_at(array, -2147483648)` fails before Spark 4.3, as in Spark, but with
+  `INVALID_ARRAY_INDEX_IN_ELEMENT_AT` instead of Spark's unclassified Java exception.
+- On Spark 3.5, comparing an extreme `DECIMAL(38,0)` with a fraction (also through `BETWEEN`) overflows in
+  Spark: NULL, or `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Krishiv returns the result of the comparison.
 - `skewness`, `kurtosis` and the `regr_*` aggregates can differ from Spark in the last digits of a `DOUBLE`.
 
 ## Spark internal errors, reproduced by class

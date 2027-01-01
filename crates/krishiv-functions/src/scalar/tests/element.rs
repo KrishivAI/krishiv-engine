@@ -10,6 +10,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use arrow_array::{Array, ArrayRef, Int32Array};
 use arrow_schema::{DataType, Field};
+use krishiv_kernels::{KernelCtx, SparkVersion};
 
 use super::{BindArg, BindOptions, bind_scalar, bind_with, col};
 
@@ -220,4 +221,22 @@ fn subscript_reads_a_map_by_key_and_misses_are_null() {
         BindArg::from(DataType::Int32),
     ];
     assert!(bind_scalar("__subscript", &wrong, &BindOptions::new()).is_err());
+}
+
+#[test]
+fn element_at_int_min_fails_before_4_3_whatever_ansi_says() {
+    let a = lists(&[Some(ONE_TWO_THREE)]);
+    let i = idx(&[Some(i32::MIN)]);
+    let legacy = |version| {
+        BindOptions::new()
+            .with_ansi(false)
+            .with_kernel(KernelCtx::new().with_spark_version(version))
+    };
+    let err = run("element_at", &legacy(SparkVersion::V4_2), &[&a, &i]).unwrap_err();
+    assert!(
+        err.starts_with("INVALID_ARRAY_INDEX_IN_ELEMENT_AT"),
+        "{err}"
+    );
+    let out = run("element_at", &legacy(SparkVersion::V4_3), &[&a, &i]).unwrap();
+    assert_eq!(ints(&out), [None]);
 }
