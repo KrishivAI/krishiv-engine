@@ -466,12 +466,19 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         temporary_only: false,
     };
     let load = |id: &TableIdent, v, form| rt.block_on(c.load_table(id, v, form)).unwrap();
-    assert!(load(&id(&["default"]), Some(krishiv_plan::TableVersion(1)), form).is_none());
-    assert!(load(&id(&["a", "b"]), None, form).is_none());
     assert!(
         load(
             &id(&["default"]),
-            None,
+            krishiv_plan::TableRead::Pinned(krishiv_plan::TableVersion(1).into()),
+            form
+        )
+        .is_none()
+    );
+    assert!(load(&id(&["a", "b"]), krishiv_plan::TableRead::Current, form).is_none());
+    assert!(
+        load(
+            &id(&["default"]),
+            krishiv_plan::TableRead::Current,
             NameForm {
                 temporary_only: true,
                 ..form
@@ -480,7 +487,7 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         .is_none()
     );
     assert!(server.seen().is_empty(), "none of these reaches the server");
-    let meta = load(&id(&["DEFAULT"]), None, form).unwrap();
+    let meta = load(&id(&["DEFAULT"]), krishiv_plan::TableRead::Current, form).unwrap();
     assert_eq!(meta.ident.name, "marksheet");
     assert_eq!(
         server.seen()[0].target,

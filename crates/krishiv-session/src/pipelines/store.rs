@@ -16,7 +16,7 @@ use std::sync::Arc;
 use super::diff::Progress;
 use super::record::{OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
-use super::{DatasetName, RunWriter};
+use super::{DatasetName, FirstSent, RunStatus, RunWriter};
 use image::PipelineImage;
 
 pub(crate) mod image;
@@ -100,18 +100,18 @@ pub(crate) struct Retention {
 pub(crate) struct DeployNames {
     /// The id the client gave the deploy.
     pub(crate) deploy_id: Option<String>,
-    /// The request id of the writer the deploy is made for.
-    pub(crate) request_id: Option<String>,
+    /// The writer the deploy is made for.
+    pub(crate) writer: Option<RunWriter>,
 }
 
 impl DeployNames {
-    fn name(&self, deploy_id: Option<&String>, request_id: Option<&String>) -> bool {
-        let same = |ours: &Option<String>, other| ours.is_some() && ours.as_ref() == other;
-        same(&self.deploy_id, deploy_id) || same(&self.request_id, request_id)
+    fn name(&self, deploy_id: Option<&String>, writer: Option<&RunWriter>) -> bool {
+        (self.deploy_id.is_some() && self.deploy_id.as_ref() == deploy_id)
+            || (self.writer.is_some() && self.writer.as_ref() == writer)
     }
 
     fn is_empty(&self) -> bool {
-        self.deploy_id.is_none() && self.request_id.is_none()
+        self.deploy_id.is_none() && self.writer.is_none()
     }
 }
 
@@ -121,8 +121,6 @@ pub(crate) struct DeployWrite {
     /// The version the deploy was prepared against; `None` for the first one.
     pub(crate) expected: Option<u64>,
     pub(crate) deployment: Arc<PipelineDeployment>,
-    /// The writer whose start the deploy belongs to: once its request has a run, its graph is not deployed.
-    pub(crate) writer: Option<RunWriter>,
     /// The explicit name, for a first deploy of a pipeline keyed by one.
     pub(crate) name: Option<String>,
     /// The name a pipeline keyed by storage was defined with: it finds the pipeline unless another
@@ -131,6 +129,8 @@ pub(crate) struct DeployWrite {
     /// Set by the first deploy only: a location never changes.
     pub(crate) storage: Option<StorageClaim>,
     pub(crate) retention: Retention,
+    /// When the start the deploy is made for was first sent.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 /// Why a [`DeployWrite`] changed nothing.
@@ -155,7 +155,7 @@ const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 /// How many display names a pipeline can have.
 const MAX_ALIASES: usize = 100;
 
-/// How many request ids of dropped runs a pipeline keeps.
+/// How many request ids of dropped runs and dropped starts a pipeline keeps.
 const MAX_DROPPED_REQUESTS: usize = 1_000;
 
 /// The pipelines of one catalog.
@@ -218,13 +218,13 @@ impl PipelineCatalog {
         let made = pipeline
             .deployments
             .values()
-            .find(|d| names.name(d.deploy_id.as_ref(), d.request_id.as_ref()))
+            .find(|d| names.name(d.deploy_id.as_ref(), d.writer.as_ref()))
             .map(|d| d.version);
         made.or_else(|| {
             pipeline
                 .unchanged_deploys
                 .iter()
-                .find(|(sent, _)| names.name(sent.deploy_id.as_ref(), sent.request_id.as_ref()))
+                .find(|(sent, _)| names.name(sent.deploy_id.as_ref(), sent.writer.as_ref()))
                 .map(|(_, version)| *version)
         })
     }
@@ -245,17 +245,18 @@ impl PipelineCatalog {
         self.aliases.insert(alias, pipeline_id.to_owned());
     }
 
-    /// Whether an earlier send of a deploy was recorded, or `writer`'s request already has a run (also one of another
-    /// token): its graph must not be deployed again.
+    /// Whether an earlier send of a deploy was recorded, or its writer's request was used before (also with another
+    /// token) or may be forgotten since `first`: its graph must not be deployed again.
     pub(crate) fn sent_before(
         &self,
         pipeline_id: &str,
         names: &DeployNames,
-        writer: Option<&RunWriter>,
+        first: Option<&FirstSent>,
     ) -> bool {
         self.version_of_deploy(pipeline_id, names).is_some()
-            || writer
-                .is_some_and(|writer| !matches!(self.run_of_request(pipeline_id, writer), Ok(None)))
+            || names.writer.as_ref().is_some_and(|writer| {
+                !matches!(self.run_of_start(pipeline_id, writer, first), Ok(None))
+            })
     }
 
     /// Records that the deploy `names` changed nothing and returned `version`, so that sending
@@ -275,7 +276,18 @@ impl PipelineCatalog {
         let unchanged = &mut pipeline.unchanged_deploys;
         unchanged.push_back((names.clone(), version));
         if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
-            unchanged.pop_front();
+            // A start whose run still waits keeps its entry: it says which graph that run is for.
+            let runs = &pipeline.runs;
+            let waits = |writer: &RunWriter| {
+                runs.iter().any(|run| {
+                    run.status == RunStatus::Queued && run.writer.as_ref() == Some(writer)
+                })
+            };
+            let oldest = unchanged
+                .iter()
+                .position(|(names, _)| !names.writer.as_ref().is_some_and(waits));
+            let given_up = oldest.and_then(|at| unchanged.remove(at));
+            self.drop_starts(pipeline_id, given_up.and_then(|(names, _)| names.writer));
         }
     }
 
@@ -410,11 +422,11 @@ impl PipelineCatalog {
         let DeployWrite {
             expected: _,
             deployment,
-            writer: _,
             name,
             alias,
             storage,
             mut retention,
+            first_sent: _,
         } = write;
         let id = deployment.pipeline_id.clone();
         // Read here, under the lock of the write: a run may have started since the deploy was prepared.
@@ -462,6 +474,7 @@ impl PipelineCatalog {
         versions.insert(version, Arc::clone(&deployment));
         let dropped = age_out(versions, &members, &retention);
         carry(&mut pipeline.row, &dropped, &members, &retention.refreshed);
+        self.drop_starts(&id, dropped.iter().filter_map(|old| old.writer.clone()));
         if let Some(alias) = alias {
             self.offer_alias(&id, alias);
         }
@@ -481,9 +494,9 @@ impl PipelineCatalog {
         // Another send of this deploy was recorded first, or only its run was: neither needs to have moved the version.
         let names = DeployNames {
             deploy_id: deployment.deploy_id.clone(),
-            request_id: deployment.request_id.clone(),
+            writer: deployment.writer.clone(),
         };
-        if self.sent_before(id, &names, write.writer.as_ref()) {
+        if self.sent_before(id, &names, write.first_sent.as_ref()) {
             return Err(DeployRefused::Moved { version: current });
         }
         if let Some(other) = write.name.as_ref().and_then(|name| self.names.get(name))

@@ -41,8 +41,12 @@ pub(crate) struct PipelineImage {
     pub(crate) removed_at: BTreeMap<DatasetName, u64>,
     /// The names of deploys that changed nothing, with the version each returned, oldest first.
     pub(crate) unchanged_deploys: VecDeque<(DeployNames, u64)>,
-    /// The request ids of runs the history dropped, oldest first: such a request never starts a second run.
+    /// The request ids of runs the history dropped, and of starts that got no run and whose version is no longer
+    /// kept, oldest first: such a request starts nothing.
     pub(crate) dropped_requests: VecDeque<String>,
+    /// How many ids `dropped_requests` gave up, the oldest first. Never goes back: a caller that sends a start again
+    /// compares it with what it was at the first send.
+    pub(crate) forgotten_requests: u64,
 }
 
 /// What two pipelines of one catalog both claim. The text never quotes the claim.
@@ -84,6 +88,7 @@ impl PipelineImage {
             removed_at: BTreeMap::new(),
             unchanged_deploys: VecDeque::new(),
             dropped_requests: VecDeque::new(),
+            forgotten_requests: 0,
         }
     }
 

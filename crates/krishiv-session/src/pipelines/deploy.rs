@@ -37,6 +37,7 @@ use super::record::{
 };
 use super::run::{named_member, with_readers};
 use super::storage::{canonical_storage, holds_catalog, is_managed, located};
+use super::store::runs::LifecycleRefused;
 use super::store::{
     DeployNames, DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
@@ -285,11 +286,11 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         formats,
         names: DeployNames {
             deploy_id,
-            request_id: None,
+            writer: None,
         },
         expected_parent,
     };
-    prepared.names.request_id = prepared.writer().map(|writer| writer.request_id.clone());
+    prepared.names.writer = prepared.writer().cloned();
     if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
         return Err(KrishivPipelineStorageRequired {}.into());
     }
@@ -398,33 +399,51 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
 
 /// The version an earlier send of this deploy got: by the run its writer's request started, else by its names.
 ///
-/// `KRISHIV_PIPELINE_WRITER_INVALID` when that run has another token or left the history.
+/// A start found by its deploy id alone has its request recorded: later sends are found by either. Not the deploy id: it
+/// is forgotten with the version that has it.
+///
+/// `KRISHIV_PIPELINE_WRITER_INVALID` when the request was used with another token or left the history.
 /// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
 /// now would be one of that other graph.
-fn made_before(
+async fn made_before(
     session: &Session,
     prepared: &Prepared,
     id: &str,
 ) -> Result<Option<u64>, KrishivError> {
     let request = &prepared.request;
     let store = &session.state.runtime.catalog_store;
-    store.pipelines(|catalog| {
-        let deployed = catalog.version_of_deploy(id, &prepared.names);
-        let Some(writer) = prepared.writer() else {
-            return Ok(deployed);
-        };
-        let run = catalog
-            .run_of_request(id, writer)
-            .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))?;
-        if let Some(run) = run {
-            return Ok(Some(run.version));
-        }
-        let current = catalog.row(id).map(|row| row.current_version);
-        if deployed.is_some() && deployed != current {
-            return Err(concurrent(request, current));
-        }
-        Ok(deployed)
-    })
+    let Some(writer) = prepared.writer().cloned() else {
+        return Ok(store.pipelines(|catalog| catalog.version_of_deploy(id, &prepared.names)));
+    };
+    let (pipeline, names) = (id.to_owned(), prepared.names.clone());
+    let first_sent = request.first_sent.clone();
+    let found = store
+        .commit_pipelines(move |catalog| -> Result<_, LifecycleRefused> {
+            if let Some(run) = catalog.run_of_start(&pipeline, &writer, first_sent.as_ref())? {
+                return Ok(Ok(Some(run.version)));
+            }
+            let known = catalog.version_of_request(&pipeline, &writer)?;
+            let Some(version) = known.or_else(|| catalog.version_of_deploy(&pipeline, &names))
+            else {
+                return Ok(Ok(None));
+            };
+            let current = catalog.row(&pipeline).map(|row| row.current_version);
+            if current != Some(version) {
+                return Ok(Err(current));
+            }
+            if known.is_none() {
+                let start = DeployNames {
+                    deploy_id: None,
+                    writer: Some(writer),
+                };
+                catalog.record_unchanged_deploy(&pipeline, &start, version);
+            }
+            Ok(Ok(Some(version)))
+        })
+        .await?;
+    found
+        .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))?
+        .map_err(|current| concurrent(request, current))
 }
 
 /// The answer to `prepared` when another send of it was recorded while it ran. The pipeline is
@@ -444,7 +463,7 @@ async fn sent_twice(
     if let Some(writer) = &prepared.request.writer {
         writer.check_scope(&winner.id, &key_text(&prepared.request))?;
     }
-    let version = made_before(session, prepared, &winner.id)?;
+    let version = made_before(session, prepared, &winner.id).await?;
     Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
@@ -512,7 +531,7 @@ async fn attempt(
         }
     };
     if let Some(found) = &existing
-        && let Some(version) = made_before(session, prepared, &found.id)?
+        && let Some(version) = made_before(session, prepared, &found.id).await?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -640,7 +659,7 @@ async fn attempt(
         let version = existing.as_ref().map(|e| e.row.current_version);
         if let (Some(id), Some(version)) = (&existing_id, version) {
             let (pipeline, names) = (id.clone(), prepared.names.clone());
-            let writer = prepared.writer().cloned();
+            let (starts, first_sent) = (prepared.writer().is_some(), request.first_sent.clone());
             // A new display name of an unchanged pipeline is still registered.
             let alias = match request.key {
                 PipelineKey::Storage(_) => request.display_name.clone(),
@@ -650,8 +669,8 @@ async fn attempt(
                 .commit_pipelines(move |catalog| {
                     let current = catalog.row(&pipeline).map(|row| row.current_version);
                     // A start runs what is current, so its graph must still be that.
-                    let moved = writer.is_some() && current != Some(version);
-                    if moved || catalog.sent_before(&pipeline, &names, writer.as_ref()) {
+                    let moved = starts && current != Some(version);
+                    if moved || catalog.sent_before(&pipeline, &names, first_sent.as_ref()) {
                         return Err(current);
                     }
                     if let Some(alias) = alias {
@@ -679,7 +698,6 @@ async fn attempt(
     let write = DeployWrite {
         expected: existing.as_ref().map(|e| e.row.current_version),
         deployment: Arc::new(new),
-        writer: prepared.writer().cloned(),
         name: match (&existing, &request.key) {
             (None, PipelineKey::Name(name)) => Some(name.clone()),
             _ => None,
@@ -701,6 +719,7 @@ async fn attempt(
             held: BTreeSet::new(),
             refreshed,
         },
+        first_sent: request.first_sent.clone(),
     };
     match store.deploy_pipeline(write).await? {
         Ok(()) => Ok(Some(plan(
