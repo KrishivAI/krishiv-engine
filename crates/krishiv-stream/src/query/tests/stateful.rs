@@ -57,6 +57,7 @@ impl StreamStateOp for RunningSum {
                 backend,
                 layout,
                 restore,
+                ..
             } = &self.state;
             let handle = open_state(&**backend, ctx, *operator, layout, restore.as_ref()).await?;
             let key = key();

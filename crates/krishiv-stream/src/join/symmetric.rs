@@ -478,7 +478,7 @@ impl SymmetricJoin {
                 // Rows this run adds have no marker, so a later run must not take the state for a marked one.
                 if stored.matched != matched {
                     stored.matched = matched;
-                    store.put(JoinMeta::key(group, side), stored.encode());
+                    store.put(JoinMeta::key(group, self.meta.slot, side), stored.encode());
                 }
                 meta.insert(group, stored);
             }

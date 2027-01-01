@@ -43,7 +43,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
-| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode | aggregations in `append` mode, aggregations in `update` mode grouped by an event time with a watermark, joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
+| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, aggregations in `update` and `complete` mode, and joins of two streams with a time bound on both sides | aggregations in `append` mode, aggregations in `update` mode grouped by an event time with a watermark, other joins, an operator with state above a join, and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |

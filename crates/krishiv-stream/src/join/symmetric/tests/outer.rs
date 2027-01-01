@@ -324,7 +324,7 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
 
 /// Why a new task over the state of `run`'s checkpoint does not start.
 async fn refused(run: &mut Run, mut spec: SymmetricJoinSpec) -> String {
-    spec.restore = run.checkpoint().await;
+    spec.restore = RestoreFrom::for_tests(&run.checkpoint().await);
     let op = SymmetricJoin::new(spec).expect("a join");
     error(op.local_state(&context(None)).await)
 }

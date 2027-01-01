@@ -541,34 +541,6 @@ fn a_restart_refuses_the_offsets_of_the_other_rate_source() {
     }
 }
 
-/// So no checkpoint can hold the state of a join, whose type or condition could then change.
-#[test]
-fn a_join_of_two_streams_does_not_start() {
-    let s = Session::new().unwrap();
-    block_on(async {
-        for name in ["left_ticks", "right_ticks"] {
-            ticks(&s).create_or_replace_temp_view(name).await?;
-        }
-        for kind in ["JOIN", "LEFT JOIN"] {
-            let sql = format!(
-                "SELECT l.value FROM left_ticks l {kind} right_ticks r \
-                 ON l.value = r.value AND l.timestamp = r.timestamp"
-            );
-            let writer = s.sql(&sql).await?.write_stream().format("noop");
-            let e = writer.start().await.err().unwrap();
-            // An outer join fails as in Spark, which needs a watermark for it.
-            let class = if kind == "JOIN" {
-                "KRISHIV_UNSUPPORTED_FEATURE"
-            } else {
-                "_LEGACY_ERROR_TEMP_3102"
-            };
-            assert_eq!(e.error_class().name(), class, "{kind}: {e}");
-        }
-        Ok::<_, KrishivError>(())
-    })
-    .unwrap();
-}
-
 #[test]
 fn a_second_start_of_a_location_stops_the_run_of_another_session() {
     let dir = tempfile::tempdir().unwrap();

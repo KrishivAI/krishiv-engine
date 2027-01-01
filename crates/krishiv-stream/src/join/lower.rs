@@ -30,7 +30,7 @@ pub struct JoinState {
     pub backend: Arc<dyn StateBackend>,
     /// The places of the join's states ([`join_state_names`]).
     pub layout: OperatorLayout,
-    /// The snapshots to start from; empty for new state.
+    /// The checkpoint to start from; `None` for new state.
     pub restore: Option<RestoreFrom>,
 }
 

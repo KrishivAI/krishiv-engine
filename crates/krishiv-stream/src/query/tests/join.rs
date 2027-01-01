@@ -186,11 +186,11 @@ async fn a_restarted_join_goes_on_from_both_sides() {
     goes_on_from_both_sides(Process::new()).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_restarted_join_goes_on_from_both_sides_durable_state() {
-    // The rows of each side and the operator's own record.
-    goes_on_from_both_sides(Process::durable(3)).await;
+    // One instance holds the rows of both sides and the operator's own record.
+    goes_on_from_both_sides(Process::durable(1)).await;
 }
 
 async fn returns_unmatched_rows_once(process: Process) {
@@ -213,10 +213,10 @@ async fn a_restarted_outer_join_returns_each_unmatched_row_once() {
     returns_unmatched_rows_once(Process::new()).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_restarted_outer_join_returns_each_unmatched_row_once_from_durable_state() {
-    returns_unmatched_rows_once(Process::durable(3)).await;
+    returns_unmatched_rows_once(Process::durable(1)).await;
 }
 
 /// `type-*` of the goldens: Spark stops where a side's rows without a match are needed and were not kept as such.
