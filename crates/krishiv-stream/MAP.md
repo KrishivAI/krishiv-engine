@@ -47,19 +47,21 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
-- `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
-  that end at or below the eviction watermark, once) or complete mode (every session every batch), built from a
+- `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the
+  sessions that end at or below the eviction watermark, once) or complete mode (every session every batch), built from a
   `StreamSessionPlan` by `lower.rs` `session_stage`. Each row arrives with its own window `[t, t + gap)` in the session
   column; a NULL or empty window is dropped and not counted. A row is late by its **own** window, before the merge, also
   beside an open session, in both modes (Spark filters where it restores the sessions), but only in a query with a
   watermark (`watermark` in the spec: without one the view is 0 too, and would drop the sessions that end before 1970);
-  append mode without one is refused; complete mode evicts nothing.
-  Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
+  append mode without one is refused; complete mode evicts nothing. Windows that overlap or touch merge, in the order of
+  their starts, the stored one first at a tie.
   `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
-  `[group][key][start]` -> header, end, partial row; `session_expiry_index` holds `[group][end][key][start]` -> the size class of the
-  session's value, so that a barrier reserves the memory of the closing sessions before it reads them; the entry is
+  `[group][slot][key][start]` -> flag, schema id, format byte, end, partial row (the id right after the flag, where
+  `StatePlace::start_value` puts it); `session_expiry_index` holds `[group][slot][end][key][start]` -> flag and the size class of the
+  session's value (no schema id), so that a barrier reserves the memory of the closing sessions before it reads them; the entry is
   written again when the class changes. A session that grows deletes its old index entry, and its
-  old session entry when the start moved, also when they are only in the overlay. The mode and the gap are not in the
+  old session entry when the start moved, also when they are only in the overlay. Both states are in the operator's one handle: a barrier stages both and
+  commits once, so a task acks one snapshot, and an idle epoch writes nothing and acks the last one again. The mode and the gap are not in the
   state, so both may change at a restart; what append mode emitted has left the state, so complete mode does not show it
   after such a change (`restart_session_append_to_complete` is Spark's run of it). A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
   a prefetch holds only the stored sessions that a new window touches; the sessions one merge joins must fit in memory

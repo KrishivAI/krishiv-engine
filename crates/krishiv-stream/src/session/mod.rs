@@ -39,10 +39,8 @@ use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len, prefix_s
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
-use krishiv_state::key::{encode_key, group_start, key_group_of};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::key::{encode_key, key_group_of, slot_end, slot_start};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
@@ -54,6 +52,8 @@ use crate::ivm_state::{
 use crate::join::overlay::{Chunk, Overlay, Span};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 mod layout;
 mod merge;
@@ -106,8 +106,10 @@ pub struct SessionAggregateSpec {
     pub watermark: bool,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots of the checkpoint the query starts from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
+    /// The checkpoint the query starts from; `None` for a new query.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The session window operator.
@@ -119,10 +121,15 @@ pub struct SessionAggregate {
     encoder: NormKeyEncoder,
     /// The names of the sessions and of the index.
     names: [String; 2],
+    sessions: StatePlace,
+    index: StatePlace,
 }
 
 /// One task's state.
 struct Task {
+    /// Holds both states.
+    handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     groups: Range<u32>,
     sessions: Table,
     index: Table,
@@ -263,7 +270,8 @@ impl SessionAggregate {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the spec contradicts itself, has no grouping key besides the session or asks for append
-    /// mode without a watermark (the planner refuses both queries first), or has a key type without a state key;
+    /// mode without a watermark (the planner refuses both queries first), or has a key type without a state key or a
+    /// layout without one of the states;
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a collated key and for a map with unsorted keys.
     pub fn new(spec: SessionAggregateSpec) -> Result<Self> {
         let keys = &spec.aggregate.group_by;
@@ -307,35 +315,34 @@ impl SessionAggregate {
             .into());
         }
         let names = session_state_names(&encoder);
+        let [sessions, index] = &names;
+        let (sessions, index) = (spec.layout.place(sessions)?, spec.layout.place(index)?);
         Ok(Self {
             spec,
             keyed,
             encoder,
             names,
+            sessions,
+            index,
         })
     }
 
-    async fn open(&self, name: &str, ctx: &StreamTaskContext) -> Result<Table> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: name.into(),
-        };
-        Table::open(
-            self.spec.backend.as_ref(),
-            &self.spec.restore,
-            namespace,
-            ctx,
-        )
-        .await
-    }
-
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let [sessions, index] = &self.names;
+        let spec = &self.spec;
+        let handle = open_state(
+            spec.backend.as_ref(),
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(Task {
+            handle,
+            released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
-            sessions: self.open(sessions, ctx).await?,
-            index: self.open(index, ctx).await?,
+            sessions: Table::new(self.sessions),
+            index: Table::new(self.index),
             memory: ctx.exec.consumer().reservation(),
             scratch: Scratch {
                 memory: ctx.exec.consumer().reservation(),
@@ -372,7 +379,7 @@ impl SessionAggregate {
         norm.iter()
             .zip(key_groups)
             .map(|(norm, group)| {
-                let prefix = encode_key(own_group(group, groups)?, norm);
+                let prefix = encode_key(own_group(group, groups)?, self.sessions.slot, norm);
                 let longest = prefix.len() + INDEX_KEY_EXTRA;
                 check_state_key_len(longest, self.spec.operator.0, &self.names[1])?;
                 Ok(prefix)
@@ -463,7 +470,14 @@ impl SessionAggregate {
                 .collect::<Result<Vec<_>>>()?;
             let wanted = wave.len();
             let budget = budget.saturating_sub(bytes);
-            let read = load(&mut task.sessions, wave, budget, open.is_empty()).await?;
+            let read = load(
+                &task.sessions,
+                task.handle.as_ref(),
+                wave,
+                budget,
+                open.is_empty(),
+            )
+            .await?;
             let whole = read.len() == wanted;
             for scan in read {
                 bytes += scan.bytes;
@@ -588,7 +602,7 @@ impl SessionAggregate {
         let mut writes = Writes::default();
         for (row, (prefix, session)) in merged.iter().enumerate() {
             let bounds = session.bounds;
-            let mut value = value_header(bounds.end);
+            let mut value = value_header(self.sessions, bounds.end);
             encode_row(states.columns(), row, &mut value)
                 .map_err(|e| internal(format!("a session's state row has no encoding: {e}")))?;
             let mut indexed = false;
@@ -600,11 +614,16 @@ impl SessionAggregate {
                 if stored.bounds == bounds {
                     indexed = size_class(stored.value.len()) == size_class(value.len());
                 } else {
-                    writes.index.push((index_key(prefix, stored.bounds), None));
+                    writes
+                        .index
+                        .push((index_key(self.index.slot, prefix, stored.bounds), None));
                 }
             }
             if !indexed {
-                let entry = (index_key(prefix, bounds), Some(index_value(value.len())));
+                let entry = (
+                    index_key(self.index.slot, prefix, bounds),
+                    Some(index_value(value.len())),
+                );
                 writes.index.push(entry);
             }
             let key = session_key(prefix, bounds.start);
@@ -701,7 +720,7 @@ impl SessionAggregate {
             return Ok(None);
         }
         let values = (entries.iter())
-            .map(|(_, value)| state_row(value))
+            .map(|(_, value)| state_row(self.sessions, value))
             .collect::<Result<Vec<_>>>()?;
         let columns = decode_rows(schema.fields(), &values).map_err(|e| {
             let group = key_group_of(first).map_or(0, KeyGroup::get);
@@ -735,9 +754,8 @@ impl SessionAggregate {
         let mut spans = VecDeque::new();
         if self.spec.output == SessionOutput::Complete {
             for group in task.groups.clone() {
-                let from = group_start(key_group(group)?);
-                let to = after(&from)?;
-                spans.push_back((from, to));
+                let (group, slot) = (key_group(group)?, self.sessions.slot);
+                spans.push_back((slot_start(group, slot), slot_end(group, slot)));
             }
             return Ok(Emission::new(spans, true));
         }
@@ -752,11 +770,12 @@ impl SessionAggregate {
         } else {
             task.touched.iter().copied().collect()
         };
+        let slot = self.index.slot;
         for group in groups {
             let group = key_group(group)?;
             // Up to and with the sessions that end at the watermark, also when that is the largest time there is.
-            let to = after(&closed_prefix(group, closed_us))?;
-            spans.push_back((group_start(group), to));
+            let to = after(&closed_prefix(group, slot, closed_us))?;
+            spans.push_back((slot_start(group, slot), to));
         }
         Ok(Emission::new(spans, committed))
     }
@@ -791,10 +810,12 @@ impl SessionAggregate {
             });
         }
         if frame.kind == BarrierKind::Checkpoint {
-            let sessions = task.sessions.commit(frame.epoch).await?;
-            let index = task.index.commit(frame.epoch).await?;
+            let handle = task.handle.as_mut();
+            task.sessions.stage(handle);
+            task.index.stage(handle);
+            let snapshot = task.released.commit(handle, frame.epoch).await?;
             self.end_epoch(task);
-            return Ok(EmitStep::Done(Some(vec![sessions, index])));
+            return Ok(EmitStep::Done(Some(vec![snapshot])));
         }
         self.end_epoch(task);
         Ok(EmitStep::Done(None))
@@ -815,7 +836,7 @@ impl SessionAggregate {
 
     /// Emits the next sessions of the whole state.
     async fn emit_all(&self, task: &mut Task) -> Result<EmitStep> {
-        let wave = read_wave(&mut task.sessions, task.emission.as_ref()).await?;
+        let wave = read_wave(&task.sessions, task.handle.as_ref(), task.emission.as_ref()).await?;
         let mut taken = wave.entries.len().min(OUTPUT_ROWS);
         if taken == 0 {
             task.advance(wave, 0);
@@ -846,7 +867,7 @@ impl SessionAggregate {
 
     /// Emits the next sessions the watermark closed, and deletes them.
     async fn close(&self, task: &mut Task) -> Result<EmitStep> {
-        let wave = read_wave(&mut task.index, task.emission.as_ref()).await?;
+        let wave = read_wave(&task.index, task.handle.as_ref(), task.emission.as_ref()).await?;
         if wave.entries.is_empty() {
             task.advance(wave, 0);
             return Ok(EmitStep::Continue);
@@ -1028,18 +1049,19 @@ struct Closing {
 /// Runs `scans` side by side. Once what they found passes `budget`, only the first ones that are done and fit in it
 /// together are kept; `least` keeps the first scan in any case, so a result over `budget` is that of one key.
 async fn load(
-    table: &mut Table,
+    table: &Table,
+    handle: &dyn StateHandle,
     mut scans: Vec<Scan>,
     budget: usize,
     least: bool,
 ) -> Result<Vec<Scan>> {
     while scans.iter().any(|scan| scan.from.is_some()) {
         let spans = (scans.iter()).filter_map(|scan| Some((scan.from.as_ref()?, &scan.to)));
-        let chunks = self::scan(table, spans, true, LOAD_SLICE_BYTES).await?;
+        let chunks = self::scan(table, handle, spans, true, LOAD_SLICE_BYTES).await?;
         let running = scans.iter_mut().filter(|scan| scan.from.is_some());
         for (scan, chunk) in running.zip(chunks) {
             for (key, value) in chunk.entries {
-                let stored = Stored::read(key, value)?;
+                let stored = Stored::read(table.place, key, value)?;
                 if touches(&scan.windows, stored.bounds) {
                     scan.bytes += STORED_BYTES + stored.key.len() + stored.value.len();
                     scan.found.push(stored);
@@ -1061,10 +1083,10 @@ async fn load(
     Ok(scans)
 }
 
-/// Reads `spans` of `table` at once, each up to `budget` bytes. The scans start here and not in the future: a state
-/// handle is not `Sync`, so the future must not hold it.
+/// Reads `spans` of `table` at once, each up to `budget` bytes.
 fn scan<'a>(
     table: &'a Table,
+    handle: &'a dyn StateHandle,
     spans: impl Iterator<Item = (&'a Bytes, &'a Bytes)>,
     committed: bool,
     budget: usize,
@@ -1076,7 +1098,6 @@ fn scan<'a>(
                 to,
                 committed_from: if committed { from } else { to },
             };
-            let handle = table.handle.as_ref();
             table.overlay.read(handle, LAST_COMMIT, span, budget)
         })
         .collect();
@@ -1084,9 +1105,11 @@ fn scan<'a>(
 }
 
 /// Reads the first spans of `emission`, [`SCANS`] at a time, until they fill a batch: most key groups have little.
-///
-/// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
-async fn read_wave(table: &mut Table, emission: Option<&Emission>) -> Result<Wave> {
+async fn read_wave(
+    table: &Table,
+    handle: &dyn StateHandle,
+    emission: Option<&Emission>,
+) -> Result<Wave> {
     let emission =
         emission.ok_or_else(|| internal("a session aggregate emits outside a barrier"))?;
     let mut wave = Wave {
@@ -1100,7 +1123,7 @@ async fn read_wave(table: &mut Table, emission: Option<&Emission>) -> Result<Wav
     {
         let spans = emission.spans.iter().skip(wave.rest.len()).take(SCANS);
         let reads = spans.clone().map(|(from, to)| (from, to));
-        let chunks = scan(table, reads, emission.committed, STEP_BYTES / SCANS).await?;
+        let chunks = scan(table, handle, reads, emission.committed, STEP_BYTES / SCANS).await?;
         for (chunk, (_, to)) in chunks.into_iter().zip(spans) {
             let place = wave.rest.len();
             bytes += chunk.read;
@@ -1119,7 +1142,7 @@ async fn read_closed(task: &mut Task, wave: &Wave) -> Result<Option<Vec<(Bytes, 
     let mut wanted: Vec<Closing> = Vec::new();
     let mut bytes = 0;
     for (_, key, value) in wave.entries.iter().take(most.max(1)) {
-        let (key, end) = indexed_session(key)?;
+        let (key, end) = indexed_session(task.sessions.place.slot, key)?;
         let size = indexed_size(value)?;
         let more = size.saturating_add(key.len());
         if !wanted.is_empty() && more > STEP_BYTES.saturating_sub(bytes) {
@@ -1135,13 +1158,17 @@ async fn read_closed(task: &mut Task, wave: &Wave) -> Result<Option<Vec<(Bytes, 
         wanted.truncate(wanted.len() / 2);
         bytes = wanted.iter().map(|one| one.size + one.key.len()).sum();
     }
-    values(&mut task.sessions, wanted).await.map(Some)
+    values(&task.sessions, task.handle.as_ref(), wanted)
+        .await
+        .map(Some)
 }
 
 /// The keys and values of the sessions `wanted`, in their order.
-///
-/// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
-async fn values(table: &mut Table, wanted: Vec<Closing>) -> Result<Vec<(Bytes, Bytes)>> {
+async fn values(
+    table: &Table,
+    handle: &dyn StateHandle,
+    wanted: Vec<Closing>,
+) -> Result<Vec<(Bytes, Bytes)>> {
     let committed: BTreeSet<&Bytes> = (wanted.iter().map(|one| &one.key))
         .filter(|key| table.overlay.get(key).is_none())
         .collect();
@@ -1149,7 +1176,7 @@ async fn values(table: &mut Table, wanted: Vec<Closing>) -> Result<Vec<(Bytes, B
     let read = if refs.is_empty() {
         Vec::new()
     } else {
-        table.handle.multi_get(&refs, LAST_COMMIT).await?
+        handle.multi_get(&refs, LAST_COMMIT).await?
     };
     if read.len() != refs.len() {
         return Err(internal(format!(
@@ -1167,7 +1194,7 @@ async fn values(table: &mut Table, wanted: Vec<Closing>) -> Result<Vec<(Bytes, B
                 None => committed.get(key).and_then(Option::as_ref),
             };
             let value = value.ok_or_else(|| corrupt("the session index names no session"))?;
-            let stored = Stored::read(key.clone(), value.clone())?;
+            let stored = Stored::read(table.place, key.clone(), value.clone())?;
             if stored.bounds.end != *end || stored.value.len() > *size {
                 return Err(corrupt(
                     "the session index has another end or size than its session",

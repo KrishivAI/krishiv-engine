@@ -451,6 +451,7 @@ fn session_stage(
                 output,
                 watermark,
                 backend: state.backend,
+                layout: state.layout,
                 restore: state.restore,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)

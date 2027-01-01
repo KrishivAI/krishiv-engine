@@ -14,12 +14,13 @@ use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput,
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::MemoryPool;
-use krishiv_state::{MemoryBackend, StateHandle};
+use krishiv_state::{MemoryBackend, StateSnapshot};
 use krishiv_types::stream::{EpochContext, QueryId, TaskId};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
 use super::*;
+use crate::state_layout::test_layout;
 
 mod goldens;
 
@@ -83,6 +84,7 @@ fn spec_of(
     let key_types = [0, 1]
         .map(|key| DataType::from_arrow_field(input.field(key)).expect("a type"))
         .to_vec();
+    let encoder = NormKeyEncoder::new(&key_types[..1]).expect("an encoder");
     SessionAggregateSpec {
         operator: StateOperatorId(3),
         aggregate: AggregateSpec {
@@ -102,7 +104,8 @@ fn spec_of(
         output,
         watermark: true,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&session_state_names(&encoder)),
+        restore: None,
     }
 }
 
@@ -230,7 +233,7 @@ impl Run {
     /// The query started again from `snapshots`, on the same backend, with another output mode when `output` is one.
     async fn restart(self, snapshots: Vec<StateSnapshot>, output: SessionOutput) -> Self {
         let spec = SessionAggregateSpec {
-            restore: snapshots,
+            restore: RestoreFrom::for_tests(&snapshots),
             output,
             ..self.op.spec.clone()
         };
@@ -343,16 +346,17 @@ impl Run {
     /// exactly one entry for each.
     async fn sessions(&mut self) -> Vec<Stored> {
         let groups = self.task().groups.clone();
-        let sessions = contents(&mut self.task().sessions, &groups).await;
-        let index = contents(&mut self.task().index, &groups).await;
+        let (places, task) = ((self.op.sessions, self.op.index), self.task());
+        let sessions = contents(&task.sessions, task.handle.as_ref(), &groups).await;
+        let index = contents(&task.index, task.handle.as_ref(), &groups).await;
         let sessions: Vec<Stored> = (sessions.into_iter())
-            .map(|(key, value)| Stored::read(key, value).expect("a session"))
+            .map(|(key, value)| Stored::read(places.0, key, value).expect("a session"))
             .collect();
         let expected: BTreeMap<Bytes, Bytes> = (sessions.iter())
             .map(|session| {
                 let prefix = &session.key[..session.key.len() - 8];
                 (
-                    index_key(prefix, session.bounds),
+                    index_key(places.1.slot, prefix, session.bounds),
                     index_value(session.value.len()),
                 )
             })
@@ -372,12 +376,17 @@ impl Run {
 }
 
 /// What a reader of `table` sees.
-async fn contents(table: &mut Table, groups: &Range<u32>) -> BTreeMap<Bytes, Bytes> {
+async fn contents(
+    table: &Table,
+    handle: &dyn StateHandle,
+    groups: &Range<u32>,
+) -> BTreeMap<Bytes, Bytes> {
     let mut found = BTreeMap::new();
     for group in groups.clone() {
-        let from = group_start(key_group(group).expect("a group"));
-        let to = after(&from).expect("an end");
-        let mut entries = (table.handle).scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
+        let group = key_group(group).expect("a group");
+        let from = slot_start(group, table.place.slot);
+        let to = slot_end(group, table.place.slot);
+        let mut entries = handle.scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
         while let Some(entry) = entries.next().await {
             let (key, value) = entry.expect("an entry");
             found.insert(key, value);
@@ -835,7 +844,7 @@ async fn a_barrier_emits_large_sessions_a_few_at_a_time() {
         run.push(&input).await;
         let out = run.barrier(BarrierKind::Checkpoint).await;
         let spec = SessionAggregateSpec {
-            restore: out.snapshots.expect("snapshots"),
+            restore: RestoreFrom::for_tests(&out.snapshots.expect("snapshots")),
             ..run.op.spec.clone()
         };
         let mut run = Run::with(spec, Some(256 << 10), 0..KEY_GROUPS).await;
@@ -916,7 +925,7 @@ async fn two_smaller_tasks_go_on_from_the_state_of_one() {
     let mut found = Vec::new();
     for groups in [0..KEY_GROUPS / 2, KEY_GROUPS / 2..KEY_GROUPS] {
         let spec = SessionAggregateSpec {
-            restore: restore.clone(),
+            restore: RestoreFrom::for_tests(&restore),
             ..good.clone()
         };
         let mut run = Run::with(spec, None, groups).await;
@@ -1056,8 +1065,9 @@ async fn the_stored_bytes_are_format_version_1() {
     run.epoch((NEVER, 0), &[row("a", 1, 5, 7)], BarrierKind::Checkpoint)
         .await;
     let groups = 0..KEY_GROUPS;
-    let sessions = contents(&mut run.task().sessions, &groups).await;
-    let index = contents(&mut run.task().index, &groups).await;
+    let task = run.task();
+    let sessions = contents(&task.sessions, task.handle.as_ref(), &groups).await;
+    let index = contents(&task.index, task.handle.as_ref(), &groups).await;
     let key: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
     let norm = run.op.encoder.encode(&[Arc::clone(&key)], 1).expect("norm");
     let norm: Vec<u8> = norm.first().expect("a key").clone();
@@ -1068,21 +1078,24 @@ async fn the_stored_bytes_are_format_version_1() {
     let end = [0x80, 0, 0, 0, 0, 0x5b, 0x8d, 0x80];
     let (found, value) = sessions.first_key_value().expect("a session");
     assert_eq!(sessions.len(), 1);
-    assert_eq!(found[..], [&group[..], &norm, &start].concat());
-    // No TTL, version 1, the end as it is, the state row.
-    assert_eq!(value[..10], [0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80]);
+    assert_eq!(found[..], [&group[..], &[0, 6], &norm, &start].concat());
+    // No TTL, the schema id, version 1, the end as it is, the state row.
+    assert_eq!(value[..12], [0, 0, 0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80]);
     let mut state = Vec::new();
     let partial = (run.op.keyed)
         .partial(&Batch::new(rows(&[row("a", 1, 5, 7)])), &mut |_| true)
         .expect("a state row")
         .expect("no limit");
     encode_row(partial.columns(), 0, &mut state).expect("a state row");
-    assert_eq!(value[10..], state);
+    assert_eq!(value[12..], state);
     let (found, value) = index.first_key_value().expect("an index entry");
     assert_eq!(index.len(), 1);
-    assert_eq!(found[..], [&group[..], &end, &norm, &start].concat());
+    assert_eq!(
+        found[..],
+        [&group[..], &[0, 7], &end, &norm, &start].concat()
+    );
     // No TTL, the size class of the session's value.
-    assert_eq!(value[..], [0, size_class(10 + state.len())]);
+    assert_eq!(value[..], [0, size_class(12 + state.len())]);
 }
 
 #[test]
@@ -1112,7 +1125,7 @@ async fn a_damaged_index_value_is_an_error_and_reserves_nothing() {
         run.begin(NEVER, 6).await;
         run.push(&[row("a", 1, 5, 5)]).await;
         let key = run.sessions().await.remove(0).key;
-        let key = index_key(&key[..key.len() - 8], seconds(1, 6));
+        let key = index_key(run.op.index.slot, &key[..key.len() - 8], seconds(1, 6));
         let table = &mut run.task().index;
         table.overlay.put(key, Bytes::from_static(value));
         let frame = BarrierFrame {
@@ -1122,6 +1135,29 @@ async fn a_damaged_index_value_is_an_error_and_reserves_nothing() {
         let closed = run.emit(EmitTrigger::Barrier(frame)).await;
         assert!(closed.is_err(), "{value:?}");
         assert_eq!(run.task().scratch.memory.size(), 0, "{value:?}");
+    }
+}
+
+/// Both states are in one snapshot, and a checkpoint of an epoch that changed nothing names the last one again.
+#[tokio::test]
+async fn a_checkpoint_has_one_snapshot_and_an_idle_epoch_writes_none() {
+    for output in [Append, Complete] {
+        let mut run = Run::new(spec(&backend(), output)).await;
+        run.begin(NEVER, 0).await;
+        run.push(&[row("a", 1, 5, 1)]).await;
+        let first = run.barrier(BarrierKind::Checkpoint).await.snapshots;
+        let first = first.expect("snapshots");
+        assert_eq!(first.len(), 1);
+        run.begin(0, 3).await;
+        // A late row changes no state either.
+        run.push(&[row("a", -9, 5, 1)]).await;
+        let idle = run.barrier(BarrierKind::Checkpoint).await.snapshots;
+        assert_eq!(idle.as_ref(), Some(&first), "{output:?}");
+        let (_, mut run) = {
+            run.begin(3, 3).await;
+            run.checkpoint_and_restart(output).await
+        };
+        assert_eq!(run.bounds().await, [(1, 6)], "{output:?}");
     }
 }
 
@@ -1242,6 +1278,20 @@ impl StateHandle for Guarded {
     }
 }
 
+/// Any handle, to stand in for one that is moved.
+async fn unopened() -> Box<dyn StateHandle> {
+    let op = SessionAggregate::new(spec(&backend(), Append)).expect("an operator");
+    open_state(
+        op.spec.backend.as_ref(),
+        &context(None, 0..1),
+        op.spec.operator,
+        &op.spec.layout,
+        None,
+    )
+    .await
+    .expect("a state handle")
+}
+
 /// Small sessions, then large ones, all committed: the pool holds what a step reads when the state is asked for it, by
 /// the sizes in the index, and a step the pool refuses reads nothing.
 #[tokio::test]
@@ -1259,39 +1309,33 @@ async fn a_barrier_holds_the_memory_of_the_sessions_before_it_reads_them() {
         let ctx = context(limit, 0..KEY_GROUPS);
         let mut local = op.local_state(&ctx).await.expect("a task");
         let task = task_of(&mut local).expect("the task");
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: op.spec.operator,
-            name: op.names[0].as_str().into(),
-        };
-        let inner = MemoryBackend::new();
-        let inner = inner.open(&namespace, 0, 0..KEY_GROUPS, &[]).await;
         let pool = Arc::clone(ctx.exec.query().pool());
         let read = Arc::new(AtomicUsize::new(0));
-        task.sessions.handle = Box::new(Guarded {
-            inner: inner.expect("a state handle"),
+        for n in 0..small + 200 {
+            let start = i64::try_from(n).expect("a time") * 10;
+            let bounds = seconds(start, start + 5);
+            let mut value = value_header(op.sessions, bounds.end);
+            value.resize(if n < small { 30 } else { LARGE }, 0);
+            let prefix = encode_key(key_group(0).expect("a group"), op.sessions.slot, &[7]);
+            let index = index_key(op.index.slot, &prefix, bounds);
+            task.handle.put(index, index_value(value.len()));
+            let key = session_key(&prefix, bounds.start);
+            task.handle.put(key, value.into());
+        }
+        let committed = task.handle.commit_epoch(EpochId(1)).await;
+        committed.expect("a commit");
+        task.watermark.for_eviction_us = 10_000 * SECOND;
+        task.emission = Some(op.emission(task).expect("an emission"));
+        let wave = read_wave(&task.index, task.handle.as_ref(), task.emission.as_ref()).await;
+        let wave = wave.expect("index entries");
+        // From here on only the sessions are read.
+        let inner = std::mem::replace(&mut task.handle, unopened().await);
+        task.handle = Box::new(Guarded {
+            inner,
             before: pool.reserved(),
             pool,
             read: Arc::clone(&read),
         });
-        for n in 0..small + 200 {
-            let start = i64::try_from(n).expect("a time") * 10;
-            let bounds = seconds(start, start + 5);
-            let mut value = value_header(bounds.end);
-            value.resize(if n < small { 30 } else { LARGE }, 0);
-            let index = (index_key(&[0, 0, 7], bounds), index_value(value.len()));
-            task.index.handle.put(index.0, index.1);
-            let key = session_key(&[0, 0, 7], bounds.start);
-            task.sessions.handle.put(key, value.into());
-        }
-        for table in [&mut task.sessions, &mut task.index] {
-            let committed = table.handle.commit_epoch(EpochId(1)).await;
-            committed.expect("a commit");
-        }
-        task.watermark.for_eviction_us = 10_000 * SECOND;
-        task.emission = Some(op.emission(task).expect("an emission"));
-        let wave = read_wave(&mut task.index, task.emission.as_ref()).await;
-        let wave = wave.expect("index entries");
         let closed = read_closed(task, &wave).await.expect("an answer");
         let held = task.scratch.memory.size();
         let read = read.load(Ordering::SeqCst);
@@ -1304,6 +1348,8 @@ async fn a_barrier_holds_the_memory_of_the_sessions_before_it_reads_them() {
         };
         let given: usize = closed.iter().map(|(k, v)| k.len() + v.len()).sum();
         assert!(!closed.is_empty() && given == read, "{at}: {given}, {read}");
+        // The step goes on with them, so their memory is still held.
+        assert!(given <= held, "{at}: {given} of {held}");
         assert!(held <= limit.unwrap_or(STEP_BYTES), "{at}: {held}");
         assert!(closed.len() < small + 200, "{at}");
         if limit.is_none() {
@@ -1344,15 +1390,19 @@ async fn only_a_query_with_a_watermark_has_late_rows() {
 
 #[tokio::test]
 async fn a_damaged_value_is_an_error() {
-    let damaged: [&'static [u8]; 7] = [
+    let damaged: [&'static [u8]; 8] = [
         &[],
-        &[9, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
+        &[9, 0, 0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
+        // A schema the state does not have.
+        &[0, 0, 9, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
         // Another version, an end cut short, one before the start, no state row, a damaged one.
-        &[0, 2, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
-        &[0, 1, 0, 0, 0],
-        &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
-        &[0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
-        &[0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80, 0xff, 0xff, 0xff],
+        &[0, 0, 0, 2, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
+        &[0, 0, 0, 1, 0, 0, 0],
+        &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80],
+        &[
+            0, 0, 0, 1, 0, 0, 0, 0, 0, 0x5b, 0x8d, 0x80, 0xff, 0xff, 0xff,
+        ],
     ];
     for value in damaged {
         let mut run = Run::new(spec(&backend(), Append)).await;
