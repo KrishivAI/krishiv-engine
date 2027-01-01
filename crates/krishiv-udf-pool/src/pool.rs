@@ -765,18 +765,17 @@ impl Pool {
         }
     }
 
-    /// Charges what `worker` holds to the query of `memory` instead of to the process as an idle worker. The idle
-    /// charge goes back first: the process need not have room for the worker twice.
+    /// Charges what `worker` holds to the query of `memory` instead of to the process as an idle worker.
     fn account(
         &self,
         worker: &mut Worker,
         memory: Option<&Arc<dyn MemoryPool>>,
     ) -> Result<Arc<Meter>, KrishivError> {
-        worker.idle_memory = None;
+        let (pid, pidfd) = (worker.raw_pid(), worker.pidfd());
         let meter = self
             .inner
             .memory
-            .lease(worker.raw_pid(), worker.pidfd(), memory)?;
+            .lease(pid, pidfd, memory, &mut worker.idle_memory)?;
         worker.charge = meter.charge().cloned();
         Ok(meter)
     }

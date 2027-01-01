@@ -85,7 +85,9 @@ fn a_lease_follows_the_worker_and_gives_its_bytes_back() {
     let root = root(8 << 30);
     let query = root.child("q", None);
     let memory = Memory::new(false);
-    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
+    let meter = memory
+        .lease(own_pid(), fd, Some(&query), &mut None)
+        .expect("lease");
     let start = query.reserved();
     assert!(start > 0, "the bytes held before the call are charged");
 
@@ -111,7 +113,7 @@ fn a_lease_follows_the_worker_and_gives_its_bytes_back() {
 fn an_unbilled_lease_is_read_but_charged_to_nobody() {
     let (mut child, fd) = victim();
     let memory = Memory::new(false);
-    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    let meter = memory.lease(own_pid(), fd, None, &mut None).expect("lease");
     memory.read(&waker());
     meter.settle().expect("settles");
     assert!(meter.charge().is_none());
@@ -126,7 +128,9 @@ fn outgrown() -> (Child, Memory, Arc<Meter>, Vec<u8>) {
     let now = resident_bytes(own_pid(), false).expect("own");
     let query = root(8 << 30).child("q", Some(now + 64 * MIB));
     let memory = Memory::new(false);
-    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
+    let meter = memory
+        .lease(own_pid(), fd, Some(&query), &mut None)
+        .expect("lease");
     (child, memory, meter, touched(160 * MIB))
 }
 
@@ -204,7 +208,7 @@ fn idle_bytes_are_the_process_pools_until_dropped() {
         .set(std::thread::current())
         .expect("not started");
     memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
-    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    let meter = memory.lease(own_pid(), fd, None, &mut None).expect("lease");
     // Large enough that two do not fit, whatever the harness holds.
     let bytes = now + SLACK;
     meter.resident.store(bytes, Ordering::Relaxed);
@@ -224,37 +228,116 @@ fn idle_bytes_are_the_process_pools_until_dropped() {
     child.wait().expect("wait");
 }
 
-/// The query's pool is under the process's: a worker that takes more than half of it still goes from the one account
-/// to the other.
-#[test]
-fn a_worker_becomes_idle_without_room_for_it_twice() {
-    let (mut child, fd) = victim();
-    let now = resident_bytes(own_pid(), false).expect("own");
-    let root = root(now + now / 2 + SLACK);
+/// A process pool of 96 MiB without rounding, and worker accounts attached to it.
+fn tight() -> (Arc<TreePool>, Memory) {
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(96 * MIB),
+        quantum: 1,
+        spill_wait_timeout: Duration::from_millis(200),
+        abort_release_timeout: Duration::from_millis(200),
+        spill_scratch_reserve: 0,
+        resident_guard: false,
+    });
     let memory = Memory::new(false);
     memory
         .thread
         .set(std::thread::current())
         .expect("not started");
     memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
-    let query = Arc::clone(&root) as Arc<dyn MemoryPool>;
-    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
-    let bytes = meter.resident.load(Ordering::Relaxed);
-    assert_eq!(root.reserved(), bytes);
+    (root, memory)
+}
+
+/// The account of `child` as a worker of `query` that holds 64 MiB, whatever it really holds.
+fn leased(
+    memory: &Memory,
+    child: &Child,
+    fd: Arc<OwnedFd>,
+    query: &Arc<dyn MemoryPool>,
+) -> Arc<Meter> {
+    let pid = i32::try_from(child.id()).expect("pid");
+    let meter = memory
+        .lease(pid, fd, Some(query), &mut None)
+        .expect("lease");
+    let mut held = meter.charge().expect("billed").reservation();
+    held.try_grow(64 * MIB).expect("fits");
+    *lock(&meter.holding) = Holding::Covered(held);
+    meter.resident.store(64 * MIB, Ordering::Relaxed);
     memory.end(&meter);
+    meter
+}
 
-    let idle = memory
-        .idle(&meter)
-        .expect("the worker's own bytes are free");
-    assert_eq!(idle.bytes(), bytes);
-    assert_eq!(root.reserved(), bytes, "charged once");
-    drop(meter);
-    assert_eq!(root.reserved(), bytes, "and the query gave its bytes back");
+/// The query's pool is under the process's: a worker that takes more than half of it still goes from the one account
+/// to the other and back, with room for one step only.
+#[test]
+fn a_worker_changes_its_account_without_room_for_it_twice() {
+    let (mut child, fd) = victim();
+    let (root, memory) = tight();
+    let query = root.child("q", None);
+    let meter = leased(&memory, &child, fd, &query);
+    let others = ConsumerHandle::register(root.child("others", None), "sort", None);
+    let mut others = others.reservation();
+    others.try_grow(32 * MIB - STEP).expect("fits");
 
-    drop(idle);
+    let idle = memory.idle(&meter).expect("one step is free");
+    assert_eq!(idle.bytes(), 64 * MIB);
+    assert_eq!(query.reserved(), 0);
+    assert_eq!(root.reserved(), 96 * MIB - STEP, "charged once");
+
+    let charge = ConsumerHandle::register(Arc::clone(&query), "python-worker", None);
+    let mut held = charge.reservation();
+    let mut idle = Some(idle);
+    take_over(&mut held, 64 * MIB, &mut idle).expect("one step is free");
+    assert!(idle.is_none());
+    assert_eq!(query.reserved(), 64 * MIB);
+    assert_eq!(root.reserved(), 96 * MIB - STEP, "charged once");
+    assert_eq!(memory.resident(), 0, "no longer counted as idle");
+    assert!(child.try_wait().expect("wait").is_none(), "still alive");
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+}
+
+/// A query that has room for a part of the worker only: until the worker is stopped, the two accounts cover it.
+#[test]
+fn a_refused_worker_stays_charged_in_full() {
+    let (mut child, fd) = victim();
+    let (root, memory) = tight();
+    let meter = leased(&memory, &child, fd, &root.child("first", None));
+    let mut idle = Some(memory.idle(&meter).expect("fits"));
+
+    let small = root.child("small", Some(16 * MIB));
+    let charge = ConsumerHandle::register(Arc::clone(&small), "python-worker", None);
+    let mut held = charge.reservation();
+    take_over(&mut held, 64 * MIB, &mut idle).expect_err("too large for this query");
+    let left = idle.as_ref().expect("the rest is still idle").bytes();
+    assert!(held.size() > 0, "a part moved");
+    assert_eq!(held.size() + left, 64 * MIB);
+    assert_eq!(root.reserved(), 64 * MIB);
+    drop((held, idle));
     assert_eq!(root.reserved(), 0);
     child.kill().expect("kill");
     child.wait().expect("wait");
+}
+
+/// Without room for a step, a worker that would become idle is killed before its bytes go back to the query's pool.
+#[test]
+fn a_worker_without_room_to_be_idle_is_killed() {
+    let (mut child, fd) = victim();
+    let (root, memory) = tight();
+    let query = root.child("q", None);
+    let meter = leased(&memory, &child, fd, &query);
+    let others = ConsumerHandle::register(root.child("others", None), "sort", None);
+    let mut others = others.reservation();
+    others.try_grow(32 * MIB).expect("fits");
+
+    assert!(memory.idle(&meter).is_none());
+    assert_eq!(
+        query.reserved(),
+        64 * MIB,
+        "the query's until the worker is gone"
+    );
+    assert!(!child.wait().expect("wait").success(), "killed");
+    drop(meter);
+    assert_eq!(query.reserved(), 0);
 }
 
 /// A query that needs the room of an idle worker asks for it, and gets it once the worker is stopped.
@@ -276,7 +359,7 @@ fn a_query_asks_the_idle_workers_for_room() {
         .set(std::thread::current())
         .expect("not started");
     memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
-    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    let meter = memory.lease(own_pid(), fd, None, &mut None).expect("lease");
     meter.resident.store(bytes, Ordering::Relaxed);
     memory.end(&meter);
     let idle = memory.idle(&meter).expect("fits");

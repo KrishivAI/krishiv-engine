@@ -42,6 +42,10 @@ const QUIET: Duration = Duration::from_secs(5);
 /// Most processes read for one worker (`allowFork`), so a fork bomb cannot hold the thread.
 const MAX_PROCESSES: usize = 256;
 
+/// How much of a worker's charge moves between its query and the idle account at once. Both are under the process's
+/// pool, so a move needs this much free memory and no more.
+const STEP: usize = 1 << 20;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -290,18 +294,49 @@ impl Meter {
     }
 }
 
+/// Grows `held` to the `bytes` a worker holds, giving back the same bytes of `idle`, its charge until now, step by
+/// step: the worker is charged in full at every moment. Waits while the query's operators make room. After an error
+/// the two together still cover the worker.
+fn take_over(
+    held: &mut Reservation,
+    bytes: usize,
+    idle: &mut Option<IdleBytes>,
+) -> Result<(), MemoryError> {
+    while held.size() < bytes {
+        let step = STEP.min(bytes - held.size());
+        if held.try_grow(step).is_err() {
+            block_on(held.grow_without_abort(step))?;
+        }
+        if let Some(idle) = idle {
+            idle.shrink(step);
+        }
+    }
+    *idle = None;
+    Ok(())
+}
+
 /// The bytes of one idle worker, given back when it is leased or stopped.
 #[derive(Debug)]
 pub(crate) struct IdleBytes {
     bytes: usize,
     total: Arc<AtomicUsize>,
     /// `None` in a pool without [`Memory::attach`].
-    _reservation: Option<Reservation>,
+    reservation: Option<Reservation>,
 }
 
 impl IdleBytes {
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Gives back `bytes`, or all when it has fewer.
+    fn shrink(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.bytes);
+        self.bytes -= bytes;
+        self.total.fetch_sub(bytes, Ordering::Relaxed);
+        if let Some(reservation) = &mut self.reservation {
+            reservation.shrink(bytes);
+        }
     }
 }
 
@@ -391,23 +426,29 @@ impl Memory {
     }
 
     /// Opens the account of worker `pid`, leased to a call of the query with memory `pool`, with the bytes it
-    /// already holds. Waits while the query's operators make room.
+    /// already holds, which were charged to `idle` if it was an idle one ([`take_over`]). Waits while the query's
+    /// operators make room; a worker they make no room for is killed, and the rest of `idle` left to the caller.
     pub(crate) fn lease(
         &self,
         pid: i32,
         pidfd: Arc<OwnedFd>,
         pool: Option<&Arc<dyn MemoryPool>>,
+        idle: &mut Option<IdleBytes>,
     ) -> Result<Arc<Meter>, KrishivError> {
         let resident = resident_bytes(pid, self.descendants).unwrap_or(0);
         let charge =
             pool.map(|pool| ConsumerHandle::register(Arc::clone(pool), "python-worker", None));
         let holding = match &charge {
-            None => Holding::Unbilled,
+            None => {
+                *idle = None;
+                Holding::Unbilled
+            }
             Some(charge) => {
                 let mut held = charge.reservation();
-                if held.try_grow(resident).is_err() {
-                    block_on(held.grow_without_abort(resident))
-                        .map_err(|e| refusal(resident, &e))?;
+                if let Err(e) = take_over(&mut held, resident, idle) {
+                    // Before `held` gives its bytes back.
+                    kill_via(&pidfd);
+                    return Err(refusal(resident, &e));
                 }
                 Holding::Covered(held)
             }
@@ -439,28 +480,42 @@ impl Memory {
         meter.ended.store(true, Ordering::Relaxed);
     }
 
-    /// The account of the worker of `meter` as an idle one; `None` when the process has no room for it, and the
-    /// worker must be stopped. The query's bytes go back first: both pools are under the process's, which need not
-    /// have room for the worker twice. Never waits.
+    /// The account of the worker of `meter` as an idle one; `None` when the process has no room for it: the worker is
+    /// then killed. The bytes move from the query step by step, so the worker is charged in full at every moment, and
+    /// the process needs room for one [`STEP`], not for the worker twice. Never waits.
     pub(crate) fn idle(&self, meter: &Meter) -> Option<IdleBytes> {
         let bytes = meter.resident.load(Ordering::Relaxed);
-        drop(std::mem::replace(
-            &mut *lock(&meter.holding),
-            Holding::Unbilled,
-        ));
-        let reservation = match self.idle.get() {
-            None => None,
-            Some(idle) => {
+        let mut holding = lock(&meter.holding);
+        let reservation = match (self.idle.get(), &mut *holding) {
+            (None, _) => None,
+            // Its query is still making room for what the worker holds.
+            (Some(_), Holding::Growing(_) | Holding::Settling | Holding::Refused(_)) => {
+                kill_via(&meter.pidfd);
+                return None;
+            }
+            (Some(idle), holding) => {
                 let mut reservation = idle.handle.reservation();
-                reservation.try_grow(bytes).ok()?;
+                while reservation.size() < bytes {
+                    let step = STEP.min(bytes - reservation.size());
+                    if reservation.try_grow(step).is_err() {
+                        // Before `reservation` gives its bytes back.
+                        kill_via(&meter.pidfd);
+                        return None;
+                    }
+                    if let Holding::Covered(held) = holding {
+                        held.shrink(step.min(held.size()));
+                    }
+                }
                 Some(reservation)
             }
         };
+        *holding = Holding::Unbilled;
+        drop(holding);
         self.idle_total.fetch_add(bytes, Ordering::Relaxed);
         Some(IdleBytes {
             bytes,
             total: Arc::clone(&self.idle_total),
-            _reservation: reservation,
+            reservation,
         })
     }
 
