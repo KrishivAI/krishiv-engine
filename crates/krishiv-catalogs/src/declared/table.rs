@@ -278,10 +278,6 @@ impl RestCatalog {
                     epoch: Arc::clone(&self.epoch),
                 }
             });
-        let vended_write = committer.as_ref().and_then(|_| {
-            self.vended_access(caller, namespace, name, &loaded, VendedOp::ReadWrite)
-        });
-        let signer = self.signer(caller, &loaded, &relation);
         let planner = loaded.server_plan.then(|| plan::Planner {
             client: Arc::clone(&self.client),
             caller: rest_caller(caller),
