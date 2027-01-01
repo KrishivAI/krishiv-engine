@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use futures::future::BoxFuture;
 use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, Config, ConfigValue};
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
 use krishiv_common::secret::SecretString;
@@ -26,6 +25,7 @@ use krishiv_connectors_iceberg::rest_plan::{
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
+use krishiv_plan::analyzer::BoxFuture;
 use krishiv_session::catalog_registry::ScanInputs;
 
 use super::super::vended::{

@@ -104,12 +104,22 @@ impl PlanLimits {
 
 /// What one scan asks a catalog to plan, next to the snapshot.
 ///
-/// The filter holds constants of the query's text, so this has no `Debug`.
+/// The filter holds constants of the query's text, which `Debug` leaves out.
 #[derive(Clone, Default)]
 pub struct PlanRequest {
     use_snapshot_schema: bool,
     filter: Option<Value>,
     select: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for PlanRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanRequest")
+            .field("use_snapshot_schema", &self.use_snapshot_schema)
+            .field("filtered", &self.filter.is_some())
+            .field("select", &self.select)
+            .finish()
+    }
 }
 
 impl PlanRequest {

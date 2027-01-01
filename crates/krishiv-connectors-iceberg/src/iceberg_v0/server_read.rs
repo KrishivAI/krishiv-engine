@@ -26,7 +26,8 @@ use krishiv_exec::{
     BoundScan, FilterPushdown, OfferedConjunct, PushedFilter, ScanDecision, ScanPushdown,
     ScanPushdowns, Source,
 };
-use krishiv_io::{ColumnPath, FilePartition, FileRef, PushdownExpr};
+use krishiv_io::split::FilePartition;
+use krishiv_io::{ColumnPath, FileRef, PushdownExpr};
 
 use super::provider::IcebergTableProvider;
 use super::table::IcebergTable;
