@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use arrow_array::Int64Array;
 use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
@@ -21,9 +22,14 @@ use krishiv_session::{
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
 fn ticks(s: &Session) -> DataFrame {
+    ticks_of(s, "5")
+}
+
+/// [`ticks`] with `rows` rows an epoch.
+fn ticks_of(s: &Session, rows: &str) -> DataFrame {
     s.read_stream()
         .format("rate-micro-batch")
-        .option("rowsPerBatch", "5")
+        .option("rowsPerBatch", rows)
         .load()
         .unwrap()
 }
@@ -220,6 +226,202 @@ fn a_restart_from_a_checkpoint_location_goes_on_as_the_same_query() {
         assert!(ids[0] == last || ids[0] == last + 1, "{last} then {ids:?}");
         assert_eq!(ids, [ids[0], ids[0] + 1, ids[0] + 2]);
         second.stop().await
+    })
+    .unwrap();
+}
+
+/// A batch as [`valued`] tells it: its id, its column names and its sorted `value`s.
+type Valued = (u64, Vec<String>, Vec<i64>);
+
+/// A started query over `frame` with its checkpoint in `at`, telling each batch.
+async fn valued(
+    frame: DataFrame,
+    at: &str,
+) -> Result<(StreamingQuery, Receiver<Valued>), KrishivError> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let query = frame
+        .write_stream()
+        .option("checkpointLocation", at)
+        .foreach_batch(move |batch, id| {
+            let schema = block_on(batch.schema())?;
+            let names = schema.fields().iter().map(|f| f.name().clone()).collect();
+            let mut values = Vec::new();
+            for rows in block_on(batch.collect())? {
+                let column = rows.column_by_name("value").unwrap();
+                let column = column.as_any().downcast_ref::<Int64Array>().unwrap();
+                values.extend(column.values().iter().copied());
+            }
+            values.sort_unstable();
+            let _ = tell.send((id, names, values));
+            Ok(())
+        })
+        .start()
+        .await?;
+    Ok((query, told))
+}
+
+/// The next `n` batches.
+fn next<T>(told: &Receiver<T>, n: usize) -> Vec<T> {
+    (0..n)
+        .map(|_| told.recv_timeout(Duration::from_secs(60)).unwrap())
+        .collect()
+}
+
+/// Runs [`ticks`] for three batches and stops, then starts `changed` from the same checkpoint in a new session.
+/// Returns four batches of the changed query, which must be the same query and go on where the first stopped.
+async fn after_a_change(
+    changed: impl FnOnce(&Session) -> Result<DataFrame, KrishivError>,
+) -> Result<Vec<Valued>, KrishivError> {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    let s = Session::new()?;
+    let (first, told) = valued(ticks(&s), at).await?;
+    next(&told, 3);
+    first.stop().await?;
+    let last = told.try_iter().last().map_or(2, |b| b.0);
+    drop(s);
+
+    let s = Session::new()?;
+    let (second, told) = valued(changed(&s)?, at).await?;
+    assert_eq!(second.id(), first.id());
+    let got = next(&told, 4);
+    second.stop().await?;
+    // The first may be the last batch of the earlier run again, when its commit was not recorded.
+    let id = got[0].0;
+    assert!(id == last || id == last + 1, "{last} then {id}");
+    let ids: Vec<u64> = got.iter().map(|b| b.0).collect();
+    assert_eq!(ids, [id, id + 1, id + 2, id + 3]);
+    Ok(got)
+}
+
+/// The values of an epoch of [`ticks`].
+fn epoch(id: u64) -> std::ops::Range<i64> {
+    let first = i64::try_from(id).unwrap() * 5;
+    first..first + 5
+}
+
+#[test]
+fn a_restart_takes_another_rate_limit() {
+    let got = block_on(after_a_change(|s| Ok(ticks_of(s, "3")))).unwrap();
+    // No value is lost or read twice where the limit changes.
+    let values: Vec<i64> = got.iter().flat_map(|b| b.2.clone()).collect();
+    let first = epoch(got[0].0).start;
+    let count = i64::try_from(values.len()).unwrap();
+    assert_eq!(values, (first..first + count).collect::<Vec<_>>());
+    // Only a batch that was planned before the stop still has five rows.
+    for (id, _, values) in &got[1..] {
+        assert_eq!(values.len(), 3, "batch {id}");
+    }
+}
+
+#[test]
+fn a_restart_takes_another_filter() {
+    let got = block_on(after_a_change(|s| ticks(s).filter_expr("value % 2 = 0"))).unwrap();
+    for (id, _, values) in got {
+        let even: Vec<i64> = epoch(id).filter(|v| v % 2 == 0).collect();
+        assert_eq!(values, even, "batch {id}");
+    }
+}
+
+#[test]
+fn a_restart_takes_a_projection_with_another_schema() {
+    let changed = |s: &Session| ticks(s).select_expr(["CAST(value AS STRING) AS text", "value"]);
+    for (id, names, values) in block_on(after_a_change(changed)).unwrap() {
+        assert_eq!(names, ["text", "value"], "batch {id}");
+        assert_eq!(values, epoch(id).collect::<Vec<_>>(), "batch {id}");
+    }
+}
+
+#[test]
+fn a_restart_takes_another_sink() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    block_on(async {
+        let s = Session::new()?;
+        let writer = ticks(&s).write_stream().format("noop");
+        let first = writer.option("checkpointLocation", at).start().await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while first.last_progress().is_none_or(|p| p.batch_id < 2) {
+            assert!(first.is_active(), "{:?}", first.exception());
+            assert!(std::time::Instant::now() < deadline, "no third epoch");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        first.stop().await?;
+        // The stop may end the run later than the third batch.
+        let last = first.last_progress().unwrap().batch_id;
+
+        let (second, told) = valued(ticks(&s), at).await?;
+        assert_eq!(second.id(), first.id());
+        for (id, _, values) in next(&told, 3) {
+            assert!(id > last, "batch {id} was committed by the first sink");
+            assert_eq!(values, epoch(id).collect::<Vec<_>>(), "batch {id}");
+        }
+        second.stop().await
+    })
+    .unwrap();
+}
+
+/// Runs the source `from` for one batch, then starts `to` from the same checkpoint. Returns why the second query
+/// does not start or how it fails.
+async fn source_changed(from: &str, to: &str) -> KrishivError {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    let s = Session::new().unwrap();
+    // ``rate-micro-batch`` wants ``rowsPerBatch``; ``rate`` does not read it.
+    let load = |format| {
+        let reader = s.read_stream().format(format).option("rowsPerBatch", "10");
+        reader.load().unwrap()
+    };
+    let (first, told) = valued(load(from), at).await.unwrap();
+    next(&told, 1);
+    first.stop().await.unwrap();
+
+    match valued(load(to), at).await {
+        Err(e) => e,
+        Ok((second, _told)) => {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while second.is_active() {
+                assert!(std::time::Instant::now() < deadline, "{to} runs on");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            second.exception().unwrap()
+        }
+    }
+}
+
+/// Both rate sources store 16 bytes, which mean other things: neither takes the other's.
+#[test]
+fn a_restart_refuses_the_offsets_of_the_other_rate_source() {
+    for (from, to) in [("rate", "rate-micro-batch"), ("rate-micro-batch", "rate")] {
+        let e = block_on(source_changed(from, to));
+        assert!(e.to_string().contains("source type"), "{from} to {to}: {e}");
+    }
+}
+
+/// So no checkpoint can hold the state of a join, whose type or condition could then change.
+#[test]
+fn a_join_of_two_streams_does_not_start() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        for name in ["left_ticks", "right_ticks"] {
+            ticks(&s).create_or_replace_temp_view(name).await?;
+        }
+        for kind in ["JOIN", "LEFT JOIN"] {
+            let sql = format!(
+                "SELECT l.value FROM left_ticks l {kind} right_ticks r \
+                 ON l.value = r.value AND l.timestamp = r.timestamp"
+            );
+            let writer = s.sql(&sql).await?.write_stream().format("noop");
+            let e = writer.start().await.err().unwrap();
+            // An outer join fails as in Spark, which needs a watermark for it.
+            let class = if kind == "JOIN" {
+                "KRISHIV_UNSUPPORTED_FEATURE"
+            } else {
+                "_LEGACY_ERROR_TEMP_3102"
+            };
+            assert_eq!(e.error_class().name(), class, "{kind}: {e}");
+        }
+        Ok::<_, KrishivError>(())
     })
     .unwrap();
 }
@@ -431,19 +633,65 @@ fn an_error_of_the_batch_function_ends_the_query() {
     .unwrap();
 }
 
+/// The function has the session while it runs, and only then: a session dropped during a call ends, with its
+/// query, when the call returns.
 #[test]
 fn a_foreach_batch_query_does_not_keep_its_session() {
     let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let gone = std::sync::Mutex::new(gone);
+    let writer = ticks(&s).write_stream().foreach_batch(move |_, id| {
+        let _ = tell.send(id);
+        // Ends with an error once the test has dropped `go`.
+        let _ = gone.lock().unwrap().recv();
+        Ok(())
+    });
+    let query = block_on(writer.start()).unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(60)).unwrap(), 0);
+    drop(s);
+    assert!(query.is_active(), "its batch still runs");
+    drop(go);
+    let ended = block_on(query.await_termination_timeout(Duration::from_secs(60)));
+    assert!(ended.unwrap(), "the query kept its session");
+    assert!(!query.is_active());
+}
+
+/// Waits until `query` has ended by itself.
+fn ended(query: &StreamingQuery) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while query.is_active() {
+        assert!(std::time::Instant::now() < deadline, "still active");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_session_dropped_during_a_batch_ends_the_query_after_that_batch() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
     let query = block_on(
         ticks(&s)
             .write_stream()
-            .foreach_batch(|_, _| Ok(()))
+            .foreach_batch(move |_, id| {
+                let _ = tell.send(id);
+                let _ = held.lock().unwrap().recv();
+                Ok(())
+            })
             .start(),
     )
     .unwrap();
-    assert!(query.is_active());
+    assert_eq!(told.recv_timeout(Duration::from_secs(60)).unwrap(), 0);
+    // The batch holds the session, so this neither ends the query nor waits for it.
     drop(s);
-    assert!(!query.is_active());
+    assert!(query.is_active());
+    release.send(()).unwrap();
+    // The last hold goes on the query's own thread, which must not wait for itself.
+    ended(&query);
+    assert!(query.exception().is_none());
+    assert!(told.try_recv().is_err(), "another batch ran");
 }
 
 struct Rows(std::sync::mpsc::Sender<u64>);

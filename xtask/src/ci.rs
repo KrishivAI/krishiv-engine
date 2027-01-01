@@ -38,6 +38,8 @@ const EXCLUDED_PREFIXES: &[&str] = &[
     "python/krishiv/_udf/pandas_types.py",
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
+    // PySpark 4.2.1's `DataFrame.plot`, ported (NOTICE; ruff format and ty skip it too).
+    "python/krishiv/sql/plot/",
     // The reference pages written by `cargo xtask docs-sql | docs-python | docs-rust | docs-errors` and
     // the configuration page of `docs-config`; a CI job diffs them against the generators.
     "docs/reference/sql/",

@@ -218,3 +218,60 @@ fn a_statement_settled_again_is_deduplicated() {
     assert_eq!(env.latest(), before + 1);
     assert_eq!(ids(&env.read(&env.open().unwrap())), [10, 11]);
 }
+
+/// An append of the stream `orders-1` that moves its mark from `mark`'s first offset to its second.
+fn marked_sink(table: &DeltaTable, write_id: &str, mark: &str) -> DeltaWriteSink {
+    let mut request = WriteRequest::new(WriteMode::Append, "`t`", modes_schema());
+    request.write_id = Some(write_id.to_owned());
+    request.options.insert(
+        krishiv_exec::planner::INGEST_MARK_OPTION.to_owned(),
+        format!("orders-1:{mark}"),
+    );
+    sink_of(table, &request, RetryLimits::default()).unwrap()
+}
+
+/// The statement's push-ingest mark is in the one commit of its messages, which carry none, and a
+/// mark that moved refuses the commit.
+#[test]
+fn a_settled_append_moves_its_ingest_mark() {
+    let env = table(&[]);
+    let opened = env.open().unwrap();
+    let settle = |write_id: &str, mark: &str| {
+        let sink = marked_sink(&opened, write_id, mark);
+        let messages = TASKS[..2]
+            .iter()
+            .map(|values| message(&env, &opened, &sink, values))
+            .collect();
+        env.rt
+            .block_on(sink.settle(&env.engine, &opened, messages, Vec::new))
+            .map_err(Failure::into_error)
+    };
+    let held = || {
+        let table = env.open().unwrap();
+        env.rt.block_on(table.ingest_mark("orders-1")).unwrap()
+    };
+    let before = env.latest();
+    settle("w1", ":10").unwrap();
+    assert_eq!((env.latest(), held()), (before + 1, Some(10)));
+    let fenced = settle("w2", ":5").unwrap_err();
+    assert_eq!(fenced.error_class(), ErrorClass::KrishivIngestFenced);
+    assert_eq!((env.latest(), held()), (before + 1, Some(10)));
+}
+
+/// A marked append without rows makes no commit, so it must not answer as if its mark moved.
+#[test]
+fn a_marked_append_without_rows_is_refused() {
+    let env = table(&[]);
+    let opened = env.open().unwrap();
+    let sink = marked_sink(&opened, "w1", ":10");
+    let messages = vec![message(&env, &opened, &sink, &[])];
+    let before = env.latest();
+    let refused = env
+        .rt
+        .block_on(sink.settle(&env.engine, &opened, messages, Vec::new));
+    let Err(Failure::NotCommitted(e)) = refused else {
+        panic!("an empty marked append was taken for a commit");
+    };
+    assert!(e.to_string().contains("no commit to hold its mark"), "{e}");
+    assert_eq!(env.latest(), before);
+}

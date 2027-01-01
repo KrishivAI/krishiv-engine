@@ -18,6 +18,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -96,6 +97,8 @@ struct Inner {
     plan: OnceLock<String>,
     /// Whether the source and the sink were opened: an error before that is the start's own.
     started: AtomicBool,
+    /// See [`registry::Launch::session_gone`].
+    session_gone: AtomicBool,
     /// The query's row of `system.streams`.
     row: Mutex<StreamInfo>,
 }
@@ -119,6 +122,41 @@ impl WorkingFor {
 impl Drop for WorkingFor {
     fn drop(&mut self) {
         WORKING_FOR.with(|w| w.borrow_mut().pop());
+    }
+}
+
+/// The streaming runs the calling thread works for. A server that runs a query's own code on
+/// another thread (a `foreachBatch` function's calls back into its session) captures this on the
+/// query's thread and enters it there, so that waiting for the query is still refused.
+#[derive(Clone, Debug, Default)]
+pub struct OwnThread(Vec<String>);
+
+impl OwnThread {
+    /// The runs of the calling thread.
+    #[must_use]
+    pub fn current() -> Self {
+        Self(WORKING_FOR.with(|w| w.borrow().clone()))
+    }
+
+    /// Marks the calling thread as working for these runs until the guard is dropped.
+    #[must_use]
+    pub fn enter(&self) -> OwnThreadGuard {
+        OwnThreadGuard {
+            _runs: self.0.iter().map(|run| WorkingFor::enter(run)).collect(),
+            _this_thread: PhantomData,
+        }
+    }
+}
+
+/// The mark of [`OwnThread::enter`]; it stays on its thread.
+pub struct OwnThreadGuard {
+    _runs: Vec<WorkingFor>,
+    _this_thread: PhantomData<*const ()>,
+}
+
+impl std::fmt::Debug for OwnThreadGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnThreadGuard")
     }
 }
 
