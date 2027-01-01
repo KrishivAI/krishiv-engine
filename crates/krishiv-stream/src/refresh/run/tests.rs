@@ -452,8 +452,8 @@ async fn only_the_last_two_checkpoints_are_kept() {
 #[cfg(feature = "slatedb")]
 fn instances(dir: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
     let mut level = vec![dir.to_path_buf()];
-    // state / operator / state name / key groups / instance
-    for _ in 0..5 {
+    // state / operator / key groups / instance
+    for _ in 0..4 {
         level = (level.iter())
             .flat_map(|dir| std::fs::read_dir(dir).unwrap())
             .map(|entry| entry.unwrap().path())

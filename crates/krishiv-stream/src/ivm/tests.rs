@@ -87,6 +87,7 @@ fn operator_of(node: &PhysNode) -> OperatorId {
             plan.operator_id
         }
         PhysNode::StreamDistinct(plan) => plan.operator_id,
+        PhysNode::StreamAsOfJoin(plan) => plan.operator_id,
         _ => OperatorId(0),
     }
 }

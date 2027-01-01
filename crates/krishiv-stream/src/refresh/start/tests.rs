@@ -240,8 +240,8 @@ async fn state_with_other_key_formats_is_refused() {
                 .map(|(name, schemas)| (renamed(&name), schemas))
                 .collect();
         }
-        let next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
-        let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
+        let error = assigned(&state, joined(), Some(&checkpoint)).await;
+        let error = error.unwrap_err();
         assert!(state_does_not_fit(&error), "{other}: {error}");
     }
 }

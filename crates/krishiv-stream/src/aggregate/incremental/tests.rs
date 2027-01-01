@@ -1074,10 +1074,21 @@ proptest! {
 #[tokio::test]
 async fn damaged_state_is_refused() {
     let class = krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt;
-    let global = || spec(&Arc::default(), false, vec![sum()]);
-    let collated = || StreamIncAggregateSpec {
-        key_types: vec![parse_data_type("string collate utf8_lcase").expect("a type")],
-        ..spec(&Arc::default(), true, vec![sum()])
+    // Only the states these two have: `spec` adds those of the distinct rows.
+    let plain = |key_types: Vec<DataType>| {
+        let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types, None);
+        StreamIncAggregateSpec {
+            layout: test_layout(&names.expect("the names")),
+            ..spec(&Arc::default(), !key_types.is_empty(), vec![sum()])
+        }
+    };
+    let global = || plain(Vec::new());
+    let collated = || {
+        let key_types = vec![parse_data_type("string collate utf8_lcase").expect("a type")];
+        StreamIncAggregateSpec {
+            key_types: key_types.clone(),
+            ..plain(key_types)
+        }
     };
     let distinct = || distinct_spec(&Arc::default(), true);
     let cases: [(usize, &dyn Fn() -> StreamIncAggregateSpec); 3] =

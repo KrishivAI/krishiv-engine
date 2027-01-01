@@ -203,7 +203,7 @@ pub(crate) async fn refuses_damage(
             );
             if class == ErrorClass::KrishivIvmStateCorrupt {
                 let error = error.to_string();
-                let name = error.split('`').find(|part| part.contains(".k"));
+                let name = error.split_whitespace().find(|word| word.contains(".k"));
                 names.insert(name.expect("the error names a state").to_owned());
             }
         }
