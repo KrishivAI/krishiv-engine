@@ -64,8 +64,8 @@ impl ServerReads for PlannedReads {
     ) -> BoxFuture<'static, Result<Arc<dyn ScanPushdown>, KrishivError>> {
         let (table, inputs) = (Arc::clone(&self.table), self.inputs.clone());
         Box::pin(async move {
-            // The registration ends here: the scan holds the I/O and the paths itself, and one kept per
-            // execution would grow with every run of the query.
+            // The registration ends here: one kept per execution would grow with every run of the query. The
+            // scan's I/O keeps the paths, and with them the store of the plan's credentials, until its sources end.
             let (provider, _registration) = table.open_files(&inputs, false, Some(request)).await?;
             provider.scan()
         })

@@ -1365,7 +1365,7 @@ impl RestTable {
 
     /// The provider over the table's files: those of the catalog's answer to `request`, or those of the manifests.
     /// With the storage registration it was opened through: manifests are read through it later, so a caller that
-    /// reads them keeps it; a scan the catalog planned reads none and needs it no longer.
+    /// reads them keeps it. A scan the catalog planned reads none, and its I/O keeps the paths by itself.
     fn open_files<'a>(
         &'a self,
         inputs: &'a ScanInputs,
