@@ -125,7 +125,7 @@ pub(in crate::pipelines) fn image(id: &str, versions: u64) -> PipelineImage {
             untag_pending: BTreeSet::from([own.clone()]),
         },
         name: Some(format!("name-{id}")),
-        alias: Some(format!("alias-{id}")),
+        aliases: BTreeSet::from([format!("alias-{id}"), format!("other-{id}")]),
         adopted_marker: Some("m".to_owned()),
         members: BTreeSet::from([own.clone()]),
         deployments: (1..=versions)

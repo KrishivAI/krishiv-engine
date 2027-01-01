@@ -152,6 +152,9 @@ pub(crate) enum DeployRefused {
 /// How many deploy ids of unchanged deploys a pipeline keeps.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
+/// How many display names a pipeline can have.
+const MAX_ALIASES: usize = 100;
+
 /// How many request ids of dropped runs a pipeline keeps.
 const MAX_DROPPED_REQUESTS: usize = 1_000;
 
@@ -226,18 +229,19 @@ impl PipelineCatalog {
         })
     }
 
-    /// Registers `alias` for a pipeline that has no name, unless another pipeline holds it.
+    /// Registers `alias` for a pipeline that has no name, unless another pipeline holds it or this one has
+    /// [`MAX_ALIASES`] already. An old one is never dropped for a new one: it may be in use.
     pub(crate) fn offer_alias(&mut self, pipeline_id: &str, alias: String) {
         let Some(pipeline) = self.pipelines.get_mut(pipeline_id) else {
             return;
         };
-        if pipeline.name.is_some() || self.aliases.contains_key(&alias) {
+        if pipeline.name.is_some()
+            || pipeline.aliases.len() >= MAX_ALIASES
+            || self.aliases.contains_key(&alias)
+        {
             return;
         }
-        // Every one finds the pipeline; the first in order is the one it is shown under.
-        if pipeline.alias.as_ref().is_none_or(|shown| alias < *shown) {
-            Arc::make_mut(pipeline).alias = Some(alias.clone());
-        }
+        Arc::make_mut(pipeline).aliases.insert(alias.clone());
         self.aliases.insert(alias, pipeline_id.to_owned());
     }
 
@@ -319,9 +323,12 @@ impl PipelineCatalog {
             .flat_map(|pipeline| pipeline.deployments.keys().copied())
     }
 
-    /// The display name of a storage-keyed pipeline.
+    /// The display name a storage-keyed pipeline is shown under.
     pub(crate) fn alias_of(&self, pipeline_id: &str) -> Option<&str> {
-        self.pipeline(pipeline_id)?.alias.as_deref()
+        self.pipeline(pipeline_id)?
+            .aliases
+            .first()
+            .map(String::as_str)
     }
 
     /// The pipeline of an explicit name, else of a display name.

@@ -45,7 +45,7 @@ fn pipeline() -> PipelineRecord {
         state: PipelineState::Paused,
         awaiting_owner: Some(ann()),
         name: None,
-        alias: Some("nightly".to_owned()),
+        aliases: BTreeSet::from(["nightly".to_owned(), "orders".to_owned()]),
         storage: Some(StorageEntry {
             uri: "s3://bucket/p".to_owned(),
             adopted_marker: Some("m-1".to_owned()),
