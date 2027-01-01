@@ -13,7 +13,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStreamKeysEmpty, KrishivUnsupportedFeature,
+};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
@@ -214,6 +216,12 @@ where
                     definition: Some(definition),
                     ..input.then(stage, schema)
                 }
+            }
+            (PhysNode::StreamDedup(dedup), _) if dedup.keys.is_empty() => {
+                let mut input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let fails = NoKeys(Arc::clone(input.schema()));
+                input.stages.push(StagePlan::Stateless(Arc::new(fails)));
+                input
             }
             (PhysNode::StreamDedup(dedup), _) => {
                 let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
@@ -701,6 +709,40 @@ impl Operator for Select {
         Ok(OperatorOutput::NeedMoreInput(Some(
             input.project(&self.columns)?,
         )))
+    }
+}
+
+/// The stage of a deduplication by no columns (`dropDuplicates([])`). As in Spark the query starts, and
+/// its first batch with rows fails.
+struct NoKeys(SchemaRef);
+
+impl Operator for NoKeys {
+    fn name(&self) -> &'static str {
+        "StreamDedup"
+    }
+
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.0)
+    }
+
+    fn keeps_partitioning(&self) -> bool {
+        true
+    }
+
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
+    fn local_state(&self, _ctx: &TaskContext) -> krishiv_exec::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn execute(
+        &self,
+        _input: &Batch,
+        _local: &mut LocalState,
+    ) -> krishiv_exec::Result<OperatorOutput> {
+        Err(KrishivStreamKeysEmpty {}.into())
     }
 }
 

@@ -162,6 +162,8 @@ fn shaped(shape: &str, s: &DataFrame) -> Result<Option<DataFrame>, KrishivError>
             (s.with_watermark("t", "0 seconds")?).drop_duplicates_within_watermark(["k"])
         }
         "ww_window_wm" => windowed()?.drop_duplicates_within_watermark(["k"]),
+        "dd_empty_list" => s.drop_duplicates_by_nothing(false),
+        "ww_empty_list_wm" => wm()?.drop_duplicates_by_nothing(true),
         "dd_then_dd" => wm()?.drop_duplicates(["k", "t"]).drop_duplicates(["t"]),
         _ => return Ok(None),
     }))
@@ -372,6 +374,30 @@ fn a_query_restarted_before_every_step_emits_what_spark_emitted() {
             Ok(())
         })
         .unwrap_or_else(|e: KrishivError| panic!("{id}: {e}"));
+    }
+}
+
+/// `dropDuplicates([])` and `dropDuplicatesWithinWatermark([])`: the query starts, and ends in its first batch.
+#[test]
+fn a_deduplication_by_an_empty_list_fails_as_spark_fails() {
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    for id in ["dd_empty_list-basic", "ww_empty_list_wm-basic"] {
+        let run = (golden["runs"].as_array().unwrap().iter())
+            .find(|run| run["id"] == id)
+            .unwrap();
+        let replay = Run::new(run);
+        replay.steps.add(run["steps"][0][0].as_array().unwrap());
+        let error = block_on(async {
+            let query = replay.start(Trigger::default(), None).await.unwrap();
+            query.await_termination().await.unwrap_err()
+        });
+        let seen = &run["observed"];
+        assert_eq!(error.error_class().name(), seen["condition"], "{id}");
+        assert_eq!(error.sql_state().unwrap(), seen["sqlstate"], "{id}");
+        let message = seen["parameters"]["message"].as_str().unwrap();
+        let ends = format!("terminated with exception: {message}");
+        assert!(error.message().ends_with(&ends), "{id}: {error}");
+        assert_eq!(replay.take(), [], "{id}");
     }
 }
 

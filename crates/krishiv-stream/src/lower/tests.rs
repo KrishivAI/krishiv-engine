@@ -516,3 +516,26 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
     assert_eq!(states.iter().sum::<usize>(), 3);
 }
+
+/// `dropDuplicates([])`: a stage without state that lets the query start and fails its first batch.
+#[test]
+fn a_deduplication_without_keys_fails_its_first_batch() {
+    let dedup = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        input: Box::new(leaf()),
+        keys: Vec::new(),
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let query = lowered(dedup, abc(), vec![0]).unwrap();
+    assert!(query.stateful().is_empty());
+    let Some(StagePlan::Stateless(stage)) = query.stages.last() else {
+        panic!("the stage keeps no state");
+    };
+    let run = task_run();
+    let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(7), "StreamDedup");
+    let mut local = stage.local_state(&ctx).unwrap();
+    let rows = RecordBatch::new_empty(Arc::clone(query.schema()));
+    let error = stage.execute(&Batch::new(rows), &mut local).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_STREAM_KEYS_EMPTY");
+}
