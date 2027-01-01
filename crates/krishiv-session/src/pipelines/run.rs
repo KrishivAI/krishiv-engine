@@ -745,7 +745,7 @@ impl Snapshot {
         let storage = row.storage.clone();
         let adopted_marker = storage
             .as_deref()
-            .and_then(|uri| catalog.storage_mapping(uri)?.adopted_marker.clone());
+            .and_then(|uri| catalog.storage_mapping(uri)?.adopted_marker);
         Some(Self {
             out_of_step: catalog.out_of_step(id),
             deployment,

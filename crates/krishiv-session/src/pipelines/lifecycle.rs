@@ -203,7 +203,7 @@ pub(super) async fn resolve(session: &Session, key: &PipelineKey) -> Result<Targ
             (PipelineKey::Storage(_), uri) => uri
                 .as_ref()
                 .and_then(|uri| catalog.storage_mapping(uri))
-                .map(|mapping| mapping.pipeline_id.clone()),
+                .map(|mapping| mapping.pipeline_id),
         }?;
         let owned = catalog.row(&id)?.owner == caller;
         Some((id, owned))
