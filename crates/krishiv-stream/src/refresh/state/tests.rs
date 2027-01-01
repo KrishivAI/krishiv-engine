@@ -203,14 +203,14 @@ fn a_recursion_is_known_by_its_inputs_and_its_term() {
     assert_ne!(hashes(swapped).lineage, first.lineage);
 }
 
-fn tables() -> [Arc<MemoryChanges>; 3] {
+fn tables() -> [Arc<MemoryChanges>; 4] {
     let table = || {
         Arc::new(MemoryChanges::new(&[
             &[(1, 1), (2, 2), (3, 1)],
             &[(2, -1), (4, 1)],
         ]))
     };
-    [table(), table(), table()]
+    [table(), table(), table(), table()]
 }
 
 fn operators(root: PhysNode) -> Vec<(OperatorId, OperatorDescriptor)> {
@@ -427,7 +427,7 @@ fn the_hashes_are_pinned() {
     });
     let want = [
         (10_804_949_211_233_783_043, 12_599_718_703_245_143_102),
-        (13_158_232_705_862_511_735, 4_206_940_472_838_741_416),
+        (13_537_536_673_365_073_203, 4_206_940_472_838_741_416),
         (10_254_689_549_609_642_575, 12_757_221_160_821_422_069),
         (5_884_130_966_091_477, 5_184_016_033_435_051_350),
         (7_091_963_505_446_419_147, 5_184_016_033_435_051_350),

@@ -345,7 +345,9 @@ fn a_view_of_an_older_version_is_evaluated_under_the_settings_of_the_session() {
     let get = |key| other.conf().get(key);
     assert_eq!(get(evaluation[0]).as_deref(), Some("true"));
     assert_eq!(get("krishiv.sql.binaryOutputStyle").as_deref(), Some("HEX"));
-    assert_eq!(get("spark.sql.caseSensitive").as_deref(), Some("false"));
+    // The others are those of the record, in which this one was not set.
+    assert_eq!(old.get("spark.sql.caseSensitive"), None);
+    assert_eq!(get("spark.sql.caseSensitive"), None);
 }
 
 /// Spark 3.5 casts without errors, which no setting of the session says.
