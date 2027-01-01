@@ -26,13 +26,13 @@ use crate::plan_check::OperatorHashes;
 /// What a stage's rows are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Definition {
-    /// Which rows: the source and every filter and stateful operator since.
-    rows: u128,
+    /// Which rows: the source and every filter, generator and stateful operator since.
+    rows: Column,
     /// What each column holds.
     columns: Vec<Column>,
 }
 
-/// What a column holds, as two hashes that differ only below tumbling windows.
+/// What a column holds, or which rows there are, as two hashes that differ only below tumbling windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Column {
     /// Without the size and start of tumbling windows: what Spark's state outlives.
@@ -54,6 +54,14 @@ impl Column {
             exact: hash(self.exact),
         }
     }
+
+    /// What `hash` makes of this and `other`.
+    fn with(self, other: Self, hash: impl Fn(u128, u128) -> u128) -> Self {
+        Self {
+            hash: hash(self.hash, other.hash),
+            exact: hash(self.exact, other.exact),
+        }
+    }
 }
 
 /// The columns an expression reads, by id.
@@ -73,7 +81,7 @@ impl Definition {
             })
             .collect::<Result<_, KrishivError>>()?;
         Ok(Self {
-            rows: DefinitionHasher::new("source").number(id).finish(),
+            rows: Column::of(DefinitionHasher::new("source").number(id).finish()),
             columns,
         })
     }
@@ -97,10 +105,12 @@ impl Definition {
                     layout, predicate, ..
                 } => {
                     let kept = expr_hash(predicate, &below.by_id(layout)?)?;
-                    below.rows = DefinitionHasher::new("filter")
-                        .hash(below.rows)
-                        .hash(kept.hash)
-                        .finish();
+                    below.rows = below.rows.with(kept, |rows, kept| {
+                        DefinitionHasher::new("filter")
+                            .hash(rows)
+                            .hash(kept)
+                            .finish()
+                    });
                 }
                 PhysNode::Project { layout, items, .. } => {
                     let by_id = below.by_id(layout)?;
@@ -140,12 +150,14 @@ impl Definition {
         let made = generated_columns(kind, arg)
             .ok_or_else(|| internal("a generator over an argument that is no such column"))?;
         let read = expr_hash(arg, &self.by_id(layout)?)?;
-        let rows = DefinitionHasher::new("generate")
-            .hash(self.rows)
-            .bytes(generator_name(kind))
-            .number(u64::from(outer))
-            .hash(read.hash)
-            .finish();
+        let rows = self.rows.with(read, |rows, read| {
+            DefinitionHasher::new("generate")
+                .hash(rows)
+                .bytes(generator_name(kind))
+                .number(u64::from(outer))
+                .hash(read)
+                .finish()
+        });
         let skip = generator_arg(arg);
         let carried = (layout.iter().zip(&self.columns)).filter(|(id, _)| Some(**id) != skip);
         let made = (0..made as u64).map(|at| {
@@ -162,8 +174,8 @@ impl Definition {
     }
 
     /// The hashes of the aggregate `plan` over these rows, and its own rows: the keys, then the
-    /// aggregates. The session's settings are in neither hash. The sizes of the tumbling windows the keys and the
-    /// calls read are in the detail alone.
+    /// aggregates. The session's settings are in neither hash. The sizes of the tumbling windows the keys, the
+    /// calls and the filters below read are in the detail alone.
     pub(crate) fn aggregate(
         &self,
         plan: &AggregatePlan,
@@ -172,7 +184,7 @@ impl Definition {
             .map(|&at| self.column(at))
             .collect::<Result<Vec<_>, _>>()?;
         let mut lineage = DefinitionHasher::new("aggregate")
-            .hash(self.rows)
+            .hash(self.rows.hash)
             .number(keys.len() as u64);
         for key in &keys {
             lineage = lineage.hash(key.hash);
@@ -208,7 +220,7 @@ impl Definition {
         for call in &calls {
             detail = detail.hash(call.exact);
         }
-        detail = window_sizes(detail, &keys);
+        detail = window_sizes(detail, keys.iter().copied().chain([self.rows]));
         let hashes = OperatorHashes {
             lineage: low(lineage),
             detail: low(detail.finish()),
@@ -224,7 +236,7 @@ impl Definition {
         // The sizes are told once, by this operator: one above it has its own.
         let told = keys.iter().map(|key| Column::of(key.hash));
         let columns = told.chain(results).collect();
-        let rows = lineage;
+        let rows = Column::of(lineage);
         Ok((hashes, Self { rows, columns }))
     }
 
@@ -235,31 +247,37 @@ impl Definition {
         plan: &StreamDedupPlan,
     ) -> Result<(OperatorHashes, Self), KrishivError> {
         let mut lineage = DefinitionHasher::new("dedup")
-            .hash(self.rows)
+            .hash(self.rows.hash)
             .number(plan.keys.len() as u64);
-        let mut keys = Vec::with_capacity(plan.keys.len());
+        let mut exact = Vec::with_capacity(plan.keys.len() + 2);
         for key in &plan.keys {
             // 0 for the whole column, else one more than its field.
             let field = key.field.map_or(0, |at| at as u64 + 1);
             let column = self.column(key.column)?;
             lineage = lineage.hash(column.hash).number(field);
-            keys.push(column);
+            exact.push(column);
         }
-        let rows = lineage.finish();
+        exact.push(self.rows);
+        let lineage = lineage.finish();
         let mut detail = DefinitionHasher::new("dedup-time").number(match plan.kind {
             StreamDedupKind::Keys => 0,
             StreamDedupKind::WithinWatermark { .. } => 1,
         });
         if let Some(time) = &plan.time {
-            detail = detail.hash(self.column(time.column)?.hash);
+            let time = self.column(time.column)?;
+            detail = detail.hash(time.hash);
+            exact.push(time);
         }
-        detail = window_sizes(detail, &keys);
+        detail = window_sizes(detail, exact);
         let hashes = OperatorHashes {
-            lineage: low(rows),
+            lineage: low(lineage),
             detail: low(detail.finish()),
         };
-        let columns = self.columns.clone();
-        Ok((hashes, Self { rows, columns }))
+        let above = Self {
+            rows: Column::of(lineage),
+            columns: self.columns.clone(),
+        };
+        Ok((hashes, above))
     }
 
     fn column(&self, at: usize) -> Result<Column, KrishivError> {
@@ -360,12 +378,16 @@ fn expr_hash(e: &Expr, columns: &Columns) -> Result<Column, KrishivError> {
     Ok(Column { hash, exact })
 }
 
-/// `detail` with the sizes of the tumbling windows among the grouping `keys`; the same without any.
-fn window_sizes(detail: DefinitionHasher, keys: &[Column]) -> DefinitionHasher {
-    (keys.iter().enumerate())
-        .filter(|(_, key)| key.hash != key.exact)
-        .fold(detail, |detail, (at, key)| {
-            detail.number(at as u64).hash(key.exact)
+/// `detail` with the sizes of the tumbling windows that `read`, all an operator reads by place, depends on; the same
+/// without any.
+fn window_sizes(
+    detail: DefinitionHasher,
+    read: impl IntoIterator<Item = Column>,
+) -> DefinitionHasher {
+    (read.into_iter().enumerate())
+        .filter(|(_, read)| read.hash != read.exact)
+        .fold(detail, |detail, (at, read)| {
+            detail.number(at as u64).hash(read.exact)
         })
 }
 

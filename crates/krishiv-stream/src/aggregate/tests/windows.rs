@@ -382,14 +382,83 @@ fn an_event_time_decides_the_mode_and_the_state() {
     });
     assert_eq!(untimed.0, NoDataEpoch::Never);
     assert_ne!(untimed.1, name, "its keys have another layout");
+    let types = [DataType::Timestamp, DataType::Timestamp];
     let second = aggregate_state_name(
-        &NormKeyEncoder::new(&[DataType::Timestamp, DataType::Timestamp]).expect("an encoder"),
+        &NormKeyEncoder::new(&types).expect("an encoder"),
+        &types,
         Some(StreamAggregateTime {
             key: 1,
             ..TIMESTAMP
         }),
     );
     assert_ne!(second, name, "another key comes first");
+}
+
+/// A watermark may be on a user's struct with its `end` anywhere, and the schema check of a restart does not look at the
+/// names of a key's fields: the state's name says which field the time in the key came from.
+#[test]
+fn the_state_name_says_where_the_end_of_the_window_is() {
+    let name = |fields: &[&str]| {
+        let fields = (fields.iter()).map(|name| Field::new(*name, timestamp(), true));
+        let window = ArrowType::Struct(fields.collect());
+        let count = vec![AggregateExpr::count_star("c")];
+        let backend = Arc::new(MemoryBackend::new());
+        let spec = spec_of(&backend, timed_schema("w", window), &[0], count, Update);
+        let spec = StreamAggregateSpec {
+            time: Some(WINDOW),
+            ..spec
+        };
+        StreamAggregate::new(spec)
+            .expect("an operator")
+            .state_name()
+    };
+    assert_eq!(name(&["start", "end"]), "wagg0.k1");
+    assert_eq!(name(&["end", "start"]), "wagg0e0.k1");
+    assert_eq!(name(&["a", "b", "end"]), "wagg0e2.k1");
+}
+
+/// The parts of a split are copies: nothing is copied before the pool gave their memory.
+#[tokio::test]
+async fn late_rows_are_split_off_only_once_there_is_memory_for_it() {
+    let input: Vec<_> = (0..1_000)
+        .map(|i| (Some(i % 2 * 10 + 1), format!("k{i}")))
+        .collect();
+    let batch = Batch::new(by_time_rows(&input));
+    let bytes = copied_bytes(&batch);
+    assert!(bytes > 8_000);
+    let spec = by_time(&Arc::new(MemoryBackend::new()), Append);
+    let limit = 1 << 20;
+    let mut run = Run::with(spec, Some(limit), 0..KEY_GROUPS).await;
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    // Another holder leaves less than the split needs.
+    run.task()
+        .scratch
+        .memory
+        .try_grow(limit - bytes / 2)
+        .expect("most of the pool");
+    let step = (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("an answer");
+    assert_eq!(step, PrefetchStep::More);
+    let task = run.task();
+    assert!(task.split.is_none() && task.cursor.is_none());
+    assert_eq!(task.pinned.size(), 0);
+    assert_eq!(task.unsplit_bytes, bytes);
+    assert!(matches!(
+        run.op.fold(&batch, run.local.downcast_mut().expect("the task")),
+        Ok(OperatorOutput::NeedMemory { bytes: asked }) if asked == bytes
+    ));
+    assert!(run.task().split.is_none());
+
+    // With the memory `process` takes no row, and the batch then goes on as any other.
+    run.task().scratch.release();
+    let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    assert_eq!(run.task().pinned.size(), bytes, "held for the split");
+    assert!(run.op.take_late(&mut run.local).is_empty());
+    let output = (run.try_push_within(&batch, 1 << 20).await).expect("a processed batch");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    assert_eq!(run.task().pinned.size(), 0);
+    assert_eq!(late_groups(&mut run, 2).await, (500, 500));
+    assert_eq!(run.entries().await, 500);
 }
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,

@@ -38,8 +38,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   watermark closes groups (0.4 S4): a row at or before the late watermark is dropped and reported, a group at or before
   the eviction watermark is removed. Append emits exactly the removed groups; update emits the touched ones and then
   removes; complete neither drops nor removes. Such state has its own name (`wagg<n>`, the time being
-  grouping key `n`; untimed `agg`) and the time in the key before the other keys, so eviction reads and deletes a key
+  grouping key `n`, with `e<m>` when a user's struct has its `end` at field `m` instead of 1; untimed `agg`) and the time in the key before the other keys, so eviction reads and deletes a key
   range; one row per window, no panes. A restart with another name is refused (`plan_check.rs`).
+  The late rows of a batch are split off once, and only after the pool gave the memory of the copies; `process` asks for
+  it and takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
@@ -192,8 +194,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
-  code. The size and start of a tumbling window are in the `detail` of the operator keyed by it, not in the
-  `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
+  code. The size and start of a tumbling window are in the `detail` of the first operator that reads it (a key, a call, an
+  event time or a filter below), not in the `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
@@ -246,7 +248,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
   Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
-- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
+- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `late_split_within` (asks for memory before it copies), `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
   stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
