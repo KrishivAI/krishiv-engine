@@ -1,0 +1,43 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [i_item_id#191 ASC NULLS FIRST, i_item_desc#194 ASC NULLS FIRST, s_store_id#162 ASC NULLS FIRST, s_store_name#166 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [i_item_id#191 ASC NULLS FIRST, i_item_desc#194 ASC NULLS FIRST, s_store_id#162 ASC NULLS FIRST, s_store_name#166 ASC NULLS FIRST]
+      +- Project [i_item_id#191, i_item_desc#194, s_store_id#162, s_store_name#166, sum(ss_net_profit#22)#4611686018427388086 AS store_sales_profit#212, sum(sr_net_loss#42)#4611686018427388087 AS store_returns_loss#213, sum(cs_net_profit#76)#4611686018427388088 AS catalog_sales_profit#214]
+         +- HashAggregate keys=[i_item_id#191, i_item_desc#194, s_store_id#162, s_store_name#166], functions=[sum(ss_net_profit#22), sum(sr_net_loss#42), sum(cs_net_profit#76)]
+            +- Exchange hashpartitioning(i_item_id#191, i_item_desc#194, s_store_id#162, s_store_name#166)
+               +- PartialHashAggregate keys=[i_item_id#191, i_item_desc#194, s_store_id#162, s_store_name#166], functions=[sum(ss_net_profit#22), sum(sr_net_loss#42), sum(cs_net_profit#76)]
+                  +- Project [s_store_id#162, s_store_name#166, sr_net_loss#42, ss_net_profit#22, i_item_id#191, i_item_desc#194, cs_net_profit#76]
+                     +- HashJoin Inner, [s_store_sk#161] = [ss_store_sk#7], RuntimeFilter #10: s_store_sk#161 -> spark_catalog.default.store.s_store_sk
+                        :- Scan spark_catalog.default.store [s_store_sk#161, s_store_id#162, s_store_name#166], PushedFilters: [isnotnull(s_store_sk#161)]
+                        +- BroadcastExchange
+                           +- Project [sr_net_loss#42, ss_store_sk#7, ss_net_profit#22, i_item_id#191, i_item_desc#194, cs_net_profit#76]
+                              +- HashJoin Inner, [d_date_sk#105] = [sr_returned_date_sk#23], RuntimeFilter #9: d_date_sk#105 -> spark_catalog.default.date_dim.d_date_sk
+                                 :- Project [d_date_sk#105]
+                                 :  +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_year#83, d_moy#85], PushedFilters: [((((d_moy#85 >= 4) and (d_moy#85 <= 10)) and (d_year#83 == 2001)) and isnotnull(d_date_sk#77))] (ids +28)
+                                 +- BroadcastExchange
+                                    +- Project [sr_returned_date_sk#23, sr_net_loss#42, ss_store_sk#7, ss_net_profit#22, i_item_id#191, i_item_desc#194, cs_net_profit#76]
+                                       +- HashJoin Inner, [sr_customer_sk#26, sr_item_sk#25, sr_ticket_number#32] = [ss_customer_sk#3, ss_item_sk#2, ss_ticket_number#9], RuntimeFilter #6: sr_customer_sk#26 -> spark_catalog.default.store_returns.sr_customer_sk (bloom), RuntimeFilter #7: sr_item_sk#25 -> spark_catalog.default.store_returns.sr_item_sk (bloom), RuntimeFilter #8: sr_ticket_number#32 -> spark_catalog.default.store_returns.sr_ticket_number (bloom)
+                                          :- Scan spark_catalog.default.store_returns [sr_returned_date_sk#23, sr_item_sk#25, sr_customer_sk#26, sr_ticket_number#32, sr_net_loss#42], PushedFilters: [(((isnotnull(sr_item_sk#25) and isnotnull(sr_customer_sk#26)) and isnotnull(sr_ticket_number#32)) and isnotnull(sr_returned_date_sk#23))]
+                                          +- BroadcastExchange
+                                             +- Project [ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_net_profit#22, i_item_id#191, i_item_desc#194, cs_net_profit#76]
+                                                +- HashJoin Inner, [d_date_sk#77] = [ss_sold_date_sk#0], RuntimeFilter #5: d_date_sk#77 -> spark_catalog.default.date_dim.d_date_sk
+                                                   :- Project [d_date_sk#77]
+                                                   :  +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_year#83, d_moy#85], PushedFilters: [(((d_moy#85 == 4) and (d_year#83 == 2001)) and isnotnull(d_date_sk#77))]
+                                                   +- BroadcastExchange
+                                                      +- Project [ss_sold_date_sk#0, ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_net_profit#22, i_item_id#191, i_item_desc#194, cs_net_profit#76]
+                                                         +- HashJoin Inner, [ss_item_sk#2, ss_customer_sk#3] = [cs_item_sk#58, cs_bill_customer_sk#46], RuntimeFilter #3: ss_item_sk#2 -> spark_catalog.default.store_sales.ss_item_sk (bloom), RuntimeFilter #4: ss_customer_sk#3 -> spark_catalog.default.store_sales.ss_customer_sk (bloom)
+                                                            :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_net_profit#22], PushedFilters: [((((isnotnull(ss_item_sk#2) and isnotnull(ss_customer_sk#3)) and isnotnull(ss_ticket_number#9)) and isnotnull(ss_sold_date_sk#0)) and isnotnull(ss_store_sk#7))]
+                                                            +- BroadcastExchange
+                                                               +- Project [i_item_id#191, i_item_desc#194, cs_bill_customer_sk#46, cs_item_sk#58, cs_net_profit#76]
+                                                                  +- HashJoin Inner, [i_item_sk#190] = [cs_item_sk#58], RuntimeFilter #2: i_item_sk#190 -> spark_catalog.default.item.i_item_sk
+                                                                     :- Scan spark_catalog.default.item [i_item_sk#190, i_item_id#191, i_item_desc#194], PushedFilters: [isnotnull(i_item_sk#190)]
+                                                                     +- BroadcastExchange
+                                                                        +- Project [cs_bill_customer_sk#46, cs_item_sk#58, cs_net_profit#76]
+                                                                           +- HashJoin Inner, [cs_sold_date_sk#43] = [d_date_sk#133], RuntimeFilter #1: cs_sold_date_sk#43 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+                                                                              :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#43, cs_bill_customer_sk#46, cs_item_sk#58, cs_net_profit#76], PushedFilters: [((isnotnull(cs_bill_customer_sk#46) and isnotnull(cs_item_sk#58)) and isnotnull(cs_sold_date_sk#43))]
+                                                                              +- BroadcastExchange
+                                                                                 +- Project [d_date_sk#133]
+                                                                                    +- Scan spark_catalog.default.date_dim [d_date_sk#77, d_year#83, d_moy#85], PushedFilters: [((((d_moy#85 >= 4) and (d_moy#85 <= 10)) and (d_year#83 == 2001)) and isnotnull(d_date_sk#77))] (ids +56)

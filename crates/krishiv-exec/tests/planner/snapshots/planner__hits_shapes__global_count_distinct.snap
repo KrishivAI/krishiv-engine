@@ -1,0 +1,15 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Project [count(ClientIP#20) FILTER (WHERE (gid#22 == 1))#4611686018427387904 AS count(DISTINCT ClientIP)#18, count(Title#21) FILTER (WHERE (gid#22 == 2))#4611686018427387905 AS count(DISTINCT Title)#19]
++- HashAggregate keys=[], functions=[count(ClientIP#20) FILTER (WHERE (gid#22 == 1)), count(Title#21) FILTER (WHERE (gid#22 == 2))]
+   +- Exchange SinglePartition
+      +- PartialHashAggregate keys=[], functions=[count(ClientIP#20) FILTER (WHERE (gid#22 == 1)), count(Title#21) FILTER (WHERE (gid#22 == 2))]
+         +- Project [ClientIP#20, Title#21, (gid#22 == 1), (gid#22 == 2)]
+            +- Project [ClientIP#20, Title#21, gid#22]
+               +- HashAggregate keys=[ClientIP#20, Title#21, gid#22], functions=[]
+                  +- Exchange hashpartitioning(ClientIP#20, Title#21, gid#22)
+                     +- PartialHashAggregate keys=[ClientIP#20, Title#21, gid#22], functions=[]
+                        +- Expand 2 projections [gid, ClientIP, Title]
+                           +- Scan spark_catalog.default.hits [ClientIP#6, Title#9]

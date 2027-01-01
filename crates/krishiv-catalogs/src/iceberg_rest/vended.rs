@@ -296,7 +296,7 @@ pub(crate) fn credential(
                 })
                 .transpose()
         }
-        ObjectScheme::Http | ObjectScheme::HuggingFace => Ok(None),
+        ObjectScheme::Http | ObjectScheme::HuggingFace | ObjectScheme::Hdfs => Ok(None),
     }
 }
 

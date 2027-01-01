@@ -187,6 +187,9 @@ rows = to_rrd(df, "run.rrd", time="log_time", entity="robot", by="topic")
 A struct of `x`, `y`, `z` is logged as a point, `position` and `orientation` as a transform, `format` and `data` as an
 image, `latitude` and `longitude` as a geographic point, numbers as scalars and strings as text. Nulls are not logged.
 
+Keep `TMPDIR` and the output folder writable only by people you trust: another user with write access to either can
+read, replace or leave behind the recording while it is being exported.
+
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.

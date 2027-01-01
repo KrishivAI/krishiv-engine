@@ -18,6 +18,7 @@ import re
 import shutil
 import tempfile
 import time
+from urllib.parse import quote
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FORMAT_VERSION = 1
@@ -30,7 +31,11 @@ CARETS = re.compile(r'(File "[^"\n]+", line <n>[^\n]*\n[^\n]*)\n[ ~^]*\^[ ~^]*(?
 
 def scrub(value, work: str):
     if isinstance(value, str):
-        value = UUID.sub("<uuid>", value.replace(work, "<dir>"))
+        # A path in a URI is percent-encoded: Python's `as_uri`, Java's, which keeps more characters, and
+        # one with only its spaces encoded.
+        for form in (quote(work), quote(work, safe="/:@&=+$,;!'()*~"), work.replace(" ", "%20"), work):
+            value = value.replace(form, "<dir>")
+        value = UUID.sub("<uuid>", value)
         return CARETS.sub(r"\1", FRAME.sub(r'File "\1", line <n>', value))
     if isinstance(value, dict):
         return {k: scrub(v, work) for k, v in sorted(value.items())}
