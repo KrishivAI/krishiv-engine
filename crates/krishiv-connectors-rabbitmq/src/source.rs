@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep};
 
 use crate::broker::Broker;
 use crate::connect::pause;
-use crate::offset::{Position, Seen, unit};
+use crate::offset::{NO_MESSAGE, Position, Seen, unit};
 use crate::options::{
     FORMAT, Start, Starting, StreamOptions, Streams, client_error, internal, invalid,
 };
@@ -248,8 +248,8 @@ impl Shared {
         // The stream has caught up, or the loss is accepted: a later lag gets its own time. Kept until here, because
         // an earlier call may have been given up while it waited.
         lock(&self.behind).remove(split);
-        match time {
-            Some(time) => lock(&self.seen).insert(split.to_owned(), (end, time)),
+        match sighting(end, time) {
+            Some(seen) => lock(&self.seen).insert(split.to_owned(), seen),
             None => lock(&self.seen).remove(split),
         };
         Ok(end)
@@ -269,6 +269,11 @@ impl Shared {
         )
         .await
         .map_err(|e| client_error("look at a message of a stream", &e))?;
+        if time == NO_MESSAGE {
+            // Retention only moves the start of a stream forward. One that begins earlier is another one, or a replica
+            // that has dropped less, which gets time like one that does not have the message.
+            return Ok((stats.first >= end).then_some(Recorded::Same));
+        }
         // A chunk that begins after `last`, or a stream that begins after it with no message left: the broker has
         // removed the chunk.
         Ok(match chunk {
@@ -277,6 +282,14 @@ impl Shared {
             Some(_) => Some(Recorded::Other),
             None => (stats.first > last).then_some(Recorded::Removed),
         })
+    }
+}
+
+/// What to keep of a stream that ends at `end`, whose last message is from `time`.
+fn sighting(end: u64, time: Option<i64>) -> Option<Seen> {
+    match time {
+        Some(time) => Some((end, time)),
+        None => (end > 0).then_some((end, NO_MESSAGE)),
     }
 }
 
@@ -398,7 +411,7 @@ impl RabbitmqStreamSource {
             }
         };
         // At offset 0 a stream that was created again is read whole.
-        let seen = time.filter(|_| position.0 > 0).map(|time| (end, time));
+        let seen = sighting(end, time).filter(|_| position.0 > 0);
         Ok(position.encode_seen(seen))
     }
 

@@ -736,7 +736,49 @@ async fn a_start_of_a_stream_with_only_chunks_of_the_broker_does_not_wait() {
         .expect("the start is found")
         .unwrap();
     let (position, seen) = Position::decode_seen(&start[&SplitId::new("orders")]).unwrap();
-    assert_eq!((position, seen), (Position(1), None));
+    assert_eq!((position, seen), (Position(1), Some((1, -1))));
+    // The stream is created again and gets past the position before the next look.
+    fake.delete("orders");
+    add(&fake, "orders", 3, &["a", "b"]);
+    let error = latest
+        .latest_offset(&start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+}
+
+#[tokio::test]
+async fn a_replay_up_to_chunks_of_the_broker_does_not_take_another_stream() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    let first = source(&fake, &[ORDERS]);
+    let checkpoint = cut(&first, &at(0)).await;
+    for time in 2..5 {
+        fake.track("orders", time);
+    }
+    fake.trim("orders", 3);
+    let end = cut(&first, &checkpoint).await;
+    assert_eq!(of(&end, "orders"), 4);
+    let restarted = source(&fake, &[ORDERS]);
+    let split = SplitId::new("orders");
+    let units = restarted
+        .read_units(
+            split.clone(),
+            checkpoint[&split].clone(),
+            Some(end[&split].clone()),
+        )
+        .await
+        .unwrap();
+    let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
+    // Another stream has messages at these offsets, and has dropped what was before them.
+    fake.delete("orders");
+    add(&fake, "orders", 9, &["x", "y"]);
+    add(&fake, "orders", 9, &["c", "d"]);
+    add(&fake, "orders", 9, &["e"]);
+    fake.trim("orders", 1);
+    let mut reader = restarted.reader(unit).await.unwrap();
+    let error = reader.next().await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
 }
 
 #[tokio::test]

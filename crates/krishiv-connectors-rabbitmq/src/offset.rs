@@ -15,7 +15,13 @@ const VERSION: u16 = 1;
 
 /// The last chunk a query saw of a stream: the offset where it ends and when it was written. With it a restarted
 /// query tells a stream that was created again from the one it read.
+///
+/// With the time [`NO_MESSAGE`] the stream had no message left and began at that offset, which it can never go back
+/// from.
 pub(crate) type Seen = (u64, i64);
+
+/// The time of a [`Seen`] of a stream that only had chunks of the broker.
+pub(crate) const NO_MESSAGE: i64 = -1;
 
 /// The offset of the next message to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
