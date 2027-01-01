@@ -61,6 +61,8 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
+#[cfg(feature = "streaming")]
+pub use crate::stream_table_source::{StreamRead, StreamScanRunner};
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 
@@ -360,6 +362,23 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// The table as the source of a streaming query, read with `inputs`: the source loads the
+    /// table again from its catalog, as the same caller, whenever it looks for new data. The
+    /// default is `None`, which refuses the query.
+    ///
+    /// # Errors
+    /// As [`open`](Self::open), and a malformed or unsupported option.
+    #[cfg(feature = "streaming")]
+    fn open_stream_source(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+        read: StreamRead,
+    ) -> BoxFuture<'static, Result<Option<crate::stream_sources::BuiltStreamSource>, KrishivError>>
+    {
+        let _ = (inputs, read);
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -1028,6 +1047,22 @@ impl DeclaredLoads {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, table);
+    }
+
+    /// The table a stream over `name` reads, when a declared catalog loaded it in this query. A
+    /// stream pins no version, so the entry of the current version is taken before another.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn loaded_as(&self, name: &[String]) -> Option<Arc<dyn DeclaredTable>> {
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut named = loaded.iter().filter(|(key, _)| key.name == name);
+        let first = named.next()?;
+        let current = |key: &DeclaredKey| key.canonical == Canonical::Current;
+        let found = if current(first.0) {
+            first
+        } else {
+            named.find(|(key, _)| current(key)).unwrap_or(first)
+        };
+        Some(Arc::clone(found.1))
     }
 
     /// The table a scan of `key` reads, when a declared catalog loaded it in this query.

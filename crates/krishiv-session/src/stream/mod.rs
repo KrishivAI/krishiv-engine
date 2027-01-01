@@ -12,6 +12,7 @@ mod registry;
 mod rights;
 mod run;
 mod start;
+mod table_source;
 #[cfg(test)]
 mod tests;
 

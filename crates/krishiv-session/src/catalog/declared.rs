@@ -131,6 +131,43 @@ impl QueryCatalog {
         loads.put_opened(key.clone(), provider);
         Ok(())
     }
+
+    /// The declared table this query loaded as `name`, opened as the source of a streaming query;
+    /// `None` for a table no declared catalog loaded, or one that cannot be streamed. `options`
+    /// are the reader's, as written.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for an option that chooses a snapshot, a range or a ref;
+    /// Spark's refusal of `versionAsOf` and `timestampAsOf`; the failures of opening the table.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn open_stream_source(
+        &self,
+        name: &[String],
+        options: &std::collections::BTreeMap<String, OptionValue>,
+        read: crate::catalog_registry::StreamRead,
+    ) -> Result<Option<crate::stream_sources::BuiltStreamSource>, KrishivError> {
+        let loads = self.system.catalogs.loads();
+        let (Some(table), Some(query)) = (loads.loaded_as(name), loads.inputs()) else {
+            return Ok(None);
+        };
+        refuse_snapshot_options(name, options)?;
+        if let Some(refused) = option_travel_refusal(options, || relation_id(name)) {
+            return Err(refused);
+        }
+        let reference = options.keys().find(|key| {
+            TableVersionSpec::REFERENCE_OPTIONS
+                .iter()
+                .any(|option| key.eq_ignore_ascii_case(option))
+        });
+        if let Some(key) = reference {
+            return Err(unsupported(&format!(
+                "the Iceberg read option {key} on a stream of {}",
+                relation_id(name)
+            )));
+        }
+        let opened = table.open_stream_source(query.scan_inputs(name)?, read);
+        run_on(&self.scans.runtime, opened).await
+    }
 }
 
 /// Iceberg's read options that choose an incremental range of snapshots, or an internal task set that chooses the

@@ -220,8 +220,8 @@ impl DataStreamWriter {
     }
 
     /// Checks the query as Spark does, then starts it on a thread of its own. The sources and sinks that run are
-    /// `rate`, `rate-micro-batch` and `socket` into `memory`, `console`, `noop`, [`Self::foreach`] and
-    /// [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
+    /// `rate`, `rate-micro-batch`, `socket` and the tables of a declared Iceberg REST catalog into `memory`,
+    /// `console`, `noop`, [`Self::foreach`] and [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
     /// refused by its name.
     ///
     /// ```

@@ -333,9 +333,20 @@ impl DataStreamReader {
         let PlanNode::Scan(scan) = &at.node else {
             return Err(not_a_stream(name));
         };
-        let ReadSource::Table { name: parts, .. } = &scan.source else {
+        let ReadSource::Table {
+            name: parts,
+            time_travel,
+            ..
+        } = &scan.source
+        else {
             return Err(not_a_stream(name));
         };
+        // A stream reads the table's current state: dropping the clause would read other rows.
+        if time_travel.is_some() {
+            return Err(super::unsupported(format!(
+                "reading a stream of a branch, a tag or a version of a table, `{name}`"
+            )));
+        }
         let output = (0u32..)
             .zip(&scan.output)
             .map(|(id, c)| BoundColumn {

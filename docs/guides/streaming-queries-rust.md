@@ -52,7 +52,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md); a table of a declared `iceberg-rest` catalog ([below](#read-an-iceberg-table)) | every other source and table; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch` | files, `to_table`, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
@@ -60,6 +60,36 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part.
+
+## Read an Iceberg table
+
+`read_stream().table(name)` follows a table of a declared `iceberg-rest` catalog. The query first reads the rows the
+table has, then the rows of each snapshot that is added:
+
+```rust
+// Not compiled as a doc test: it needs the `streaming` feature and a catalog.
+let orders = session
+    .read_stream()
+    .option("streaming-max-files-per-micro-batch", "100")
+    .table("lake.sales.orders")
+    .await?;
+```
+
+| Option | Meaning |
+|---|---|
+| `stream-from-timestamp` | read only snapshots from this time on, in milliseconds since 1970 |
+| `streaming-max-files-per-micro-batch` | most data files in one batch |
+| `streaming-max-rows-per-micro-batch` | rows in one batch; files are not split, so a batch can hold more |
+| `streaming-skip-delete-snapshots` | `true` passes over snapshots that only delete rows |
+| `streaming-skip-overwrite-snapshots` | `true` passes over snapshots that replace files |
+
+- A snapshot that deletes or overwrites rows ends the query, unless its skip option is set. A skipped overwrite also
+  leaves out the new rows it wrote.
+- A change of the table's schema ends the query. Start it again to read with the new schema.
+- A stream reads the table's main branch. Branches, tags, `versionAsOf` and the other options that pick one version are
+  refused.
+- A table on which the user has a row filter or a column mask is refused.
+- Each batch asks the catalog for the table again, so credentials the catalog hands out are renewed while the query runs.
 
 ## Your own code as the sink
 

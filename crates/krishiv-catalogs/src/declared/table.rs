@@ -146,6 +146,8 @@ struct Loaded {
 
 mod create;
 mod ddl;
+#[cfg(feature = "streaming")]
+mod stream_source;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);
@@ -284,6 +286,11 @@ impl RestCatalog {
             branch,
             committer: committer.map(Arc::new),
             registrations: Mutex::new(Vec::new()),
+            #[cfg(feature = "streaming")]
+            stream: stream_source::StreamReload {
+                catalog: self.clone(),
+                caller: caller.clone(),
+            },
         };
         Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
     }
@@ -1123,6 +1130,9 @@ struct RestTable {
     committer: Option<Arc<RestCommitter>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
+    /// What a streaming query loads the table again with.
+    #[cfg(feature = "streaming")]
+    stream: stream_source::StreamReload,
 }
 
 impl std::fmt::Debug for RestTable {
@@ -1203,6 +1213,18 @@ impl DeclaredTable for RestTable {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open_with(inputs, true)
+    }
+
+    #[cfg(feature = "streaming")]
+    fn open_stream_source(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+        read: krishiv_session::catalog_registry::StreamRead,
+    ) -> BoxFuture<
+        'static,
+        Result<Option<krishiv_session::stream_sources::BuiltStreamSource>, KrishivError>,
+    > {
+        Box::pin(async move { stream_source::open(self, inputs, read).await.map(Some) })
     }
 }
 

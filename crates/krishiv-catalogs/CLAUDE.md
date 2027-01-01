@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
+- `src/declared/table/stream_source.rs` (feature `streaming`) a REST catalog's table as the source of a streaming query
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool

@@ -538,6 +538,8 @@ mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod stream_read_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

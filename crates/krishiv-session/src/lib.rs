@@ -160,6 +160,8 @@ pub mod stream;
 #[cfg(feature = "streaming")]
 pub mod stream_sources;
 #[cfg(feature = "streaming")]
+mod stream_table_source;
+#[cfg(feature = "streaming")]
 mod streaming;
 mod streams;
 mod system;
