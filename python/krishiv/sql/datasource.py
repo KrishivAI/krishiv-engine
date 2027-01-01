@@ -619,6 +619,13 @@ def _thaw(frozen: tuple[bytes, list[Any]]) -> Any:
     return _Thawed(io.BytesIO(data), shared).load()
 
 
+def _alive(ref: weakref.ref[SparkSession]) -> SparkSession:
+    session = ref()
+    if session is None:
+        raise PySparkRuntimeError(errorClass="NO_ACTIVE_SESSION", messageParameters={})
+    return session
+
+
 class _PlannedRead:
     """The partitions of one planned scan. The engine calls ``open(i)`` once for each partition it reads, several at
     the same time, and pulls the batches one by one. Every partition is read by its own copy of the reader."""
@@ -636,10 +643,12 @@ class _PlannedRead:
         self._reader = reader
         self._partitions = partitions
         self._schema = schema
-        self._session = session
+        # The engine keeps this object in the native catalog, which the session owns.
+        self._session = weakref.ref(session)
 
     def open(self, index: int) -> Iterator[Any]:
         """The batches of partition ``index``."""
+        session = _alive(self._session)
         reader, source = _thaw(self._reader)
         output = reader.read(_thaw(self._partitions[index]))
         if not isinstance(output, Iterator):
@@ -649,7 +658,7 @@ class _PlannedRead:
                 name=source.name(),
                 supported_types="iterator",
             )
-        return _batches_of(self._pa, output, self._schema, self._session, source)
+        return _batches_of(self._pa, output, self._schema, session, source)
 
 
 def _plan_and_read(
@@ -769,21 +778,16 @@ def load(session: SparkSession, entry: _Registered, options: dict[str, str], use
     # The callback lives in the native catalog, which the session owns: hold the session weakly.
     ref = weakref.ref(session)
 
-    def owner_of() -> SparkSession:
-        owner = ref()
-        if owner is None:
-            raise PySparkRuntimeError(errorClass="NO_ACTIVE_SESSION", messageParameters={})
-        return owner
-
     def read() -> Any:
-        return _plan_and_read(owner_of(), source, schema, entry.name)[1]()
+        return _plan_and_read(_alive(ref), source, schema, entry.name)[1]()
 
-    def plan(specs: list[tuple[Any, ...]]) -> tuple[list[bool], Any]:
-        owner = owner_of()
+    def plan(specs: list[tuple[Any, ...]]) -> tuple[list[bool], Any | None]:
+        owner = _alive(ref)
         enabled = _pushdown_enabled(owner)
         if not enabled:
             # Nothing is offered (Spark raises DATA_SOURCE_PUSHDOWN_DISABLED at the action, not at explain()).
-            return [False] * len(specs), read
+            # None: the read without filters, whose partitions stay those of the load.
+            return [False] * len(specs), None
         return _plan_and_read(owner, source, schema, entry.name, [_filter_of(spec) for spec in specs], enabled)
 
     native = session._native.register_python_source(entry.name, empty, read, plan)

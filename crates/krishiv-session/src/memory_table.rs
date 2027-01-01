@@ -4,6 +4,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use std::any::Any;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -90,6 +91,12 @@ pub trait SourcePlanner: Send + Sync {
     /// # Errors
     /// Whatever the source's planning raises.
     fn plan(&self, filters: &[SourceFilter]) -> Result<PlannedRead, KrishivError>;
+
+    /// The same planner with its user code run by `host`, as [`PartitionedSource::for_host`].
+    fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn SourcePlanner>> {
+        let _ = host;
+        None
+    }
 }
 
 /// A table whose rows come from a callback, asked afresh for every scan of a query (not
@@ -117,7 +124,7 @@ pub(crate) struct SourceTable {
 }
 
 /// Where a partitioned source keeps its plan; `None` until the first scan.
-type PlanSlot = Arc<std::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>>;
+type PlanSlot = Arc<tokio::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>>;
 
 /// A scan's bytes in the session's pool, released when the scan and every scan derived from it
 /// are gone.
@@ -145,23 +152,68 @@ impl SourceTable {
     /// `union_self` and `state` of `python-datasource-partitions`, `explain_count_show` without a
     /// filter of `python-datasource-pushdown`). A failed plan is not kept.
     ///
-    /// The source's own code runs under the lock: a second scan waits for the first plan, also when
-    /// the first query is cancelled, and a `partitions()` that scans its own table never returns.
+    /// The source's own code runs under the lock: a second scan waits for the first plan. A cancelled
+    /// query stops its plan when the source can ([`PartitionedSource::plan_async`]) and the next scan
+    /// plans again; otherwise the call runs to its end, holding the lock, and its plan is kept. A
+    /// `partitions()` that scans its own table never returns.
+    async fn planned(self) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
+        let SourceRead::Partitions(source) = self.source else {
+            return Err(internal("a source read whole has no partitions".to_owned()));
+        };
+        let mut slot = self.planned.lock_owned().await;
+        if let Some(planned) = slot.as_ref() {
+            return Ok(Arc::clone(planned));
+        }
+        // Asked only under the lock: the call can start before the future is polled.
+        if let Some(planning) = source.plan_async() {
+            let planned = planning.await?;
+            *slot = Some(Arc::clone(&planned));
+            return Ok(planned);
+        }
+        crate::python_source_call(move || {
+            let planned = source.plan()?;
+            *slot = Some(Arc::clone(&planned));
+            Ok(planned)
+        })
+        .await
+    }
+
+    /// [`Self::planned`] on the calling thread, which it blocks: for a scan whose execution did not await
+    /// it first ([`TableProvider::prepare`]).
     fn plan(
         &self,
         source: &dyn PartitionedSource,
     ) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
-        // The slot is written only after a plan succeeded, so a panic in one leaves it empty and usable.
-        let mut slot = self
-            .planned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = futures::executor::block_on(self.planned.lock());
         if let Some(planned) = slot.as_ref() {
             return Ok(Arc::clone(planned));
         }
         let planned = source.plan()?;
         *slot = Some(Arc::clone(&planned));
         Ok(planned)
+    }
+
+    /// This table with its source run by `host`; `None` when the source does not take it. Partitions
+    /// already listed are kept, unless a scan is listing them now.
+    fn for_host(&self, host: &dyn Any) -> Option<Self> {
+        let SourceRead::Partitions(source) = &self.source else {
+            return None;
+        };
+        let source = source.for_host(host)?;
+        let planned = self
+            .planned
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.as_ref()?.for_host(host));
+        Some(Self {
+            source: SourceRead::Partitions(source),
+            planner: self
+                .planner
+                .as_ref()
+                .map(|p| p.for_host(host).unwrap_or_else(|| Arc::clone(p))),
+            planned: Arc::new(tokio::sync::Mutex::new(planned)),
+            ..self.clone()
+        })
     }
 
     /// The schema of the table's columns, as the engine carries them.
@@ -224,6 +276,18 @@ impl TableProvider for SourceTable {
             read: std::sync::Mutex::new(None),
         }))
     }
+
+    fn prepare(&self) -> Option<futures::future::BoxFuture<'static, krishiv_exec::Result<()>>> {
+        if !matches!(self.source, SourceRead::Partitions(_)) {
+            return None;
+        }
+        let planned = self.clone().planned();
+        Some(Box::pin(async move { planned.await.map(|_| ()) }))
+    }
+
+    fn rebound(&self, host: &dyn Any) -> Option<Arc<dyn TableProvider>> {
+        Some(Arc::new(self.for_host(host)?))
+    }
 }
 
 /// A scan of a [`SourceTable`] that reads the source when its data is first needed. The planner
@@ -273,10 +337,8 @@ impl BoundScan for BoundSource {
     ) -> futures::future::BoxFuture<'static, krishiv_exec::Result<Arc<dyn ScanPushdown>>> {
         let table = self.table.clone();
         Box::pin(async move {
-            if let SourceRead::Partitions(source) = &table.source {
-                let (source, planning) = (Arc::clone(source), table.clone());
-                let planned =
-                    crate::python_source_call(move || planning.plan(source.as_ref())).await?;
+            if matches!(table.source, SourceRead::Partitions(_)) {
+                let planned = table.clone().planned().await?;
                 return Ok(
                     Arc::new(partitioned_source::scan(table, planned)) as Arc<dyn ScanPushdown>
                 );
@@ -339,9 +401,12 @@ impl ScanPushdown for LazySourceScan {
             for ((i, _), taken) in offered.iter().zip(planned.pushed) {
                 pushed[*i] = taken;
             }
-            table.source = planned.read;
-            // Another read than the one without filters, so its partitions are its own.
-            table.planned = PlanSlot::default();
+            // Another read than the one without filters has partitions of its own. A planner that was
+            // offered filters it does not take answers with the table's read, which keeps its plan.
+            if !planned.read.is(&table.source) {
+                table.source = planned.read;
+                table.planned = PlanSlot::default();
+            }
         }
         Ok(ScanDecision {
             pushed,

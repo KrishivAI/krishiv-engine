@@ -183,6 +183,8 @@ impl SessionManager {
             // The clone's workers get the copied `pyfiles/` and `archives/` (its own paths).
             entry.python().sync_artifacts(entry.artifacts());
         }
+        // Its copied views read their Python data sources on its own workers, with those files.
+        entry.python().adopt_sources(entry.session());
         {
             let mut inner = self.lock();
             Self::check_clone_locked(&mut inner, &key, &self.limits)

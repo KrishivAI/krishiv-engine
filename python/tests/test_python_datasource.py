@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import gc
 import json
+import weakref
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -294,6 +296,44 @@ def test_partitions_are_planned_once_per_load(spark: SparkSession) -> None:
     assert (calls["n"], calls["partitions"], calls["reads"]) == (1, 1, 2)
     assert spark.read.format("Growing").load().count() == 2  # a new load sees a source that grew
     assert (calls["n"], calls["partitions"], calls["reads"]) == (2, 2, 4)
+
+
+def test_a_filter_reads_the_partitions_of_the_load_while_pushdown_is_off(spark: SparkSession) -> None:
+    planned: list[int] = []
+
+    class Counted(DataSource):
+        def schema(self) -> str:
+            return "k INT"
+
+        def reader(self, schema: Any) -> DataSourceReader:
+            class R(DataSourceReader):
+                def partitions(self) -> list[InputPartition]:
+                    planned.append(1)
+                    return [InputPartition(k) for k in range(len(planned))]
+
+                def read(self, partition: InputPartition) -> Any:
+                    yield (partition.value,)
+
+            return R()
+
+    spark.dataSource.register(Counted)
+    df = spark.read.format("Counted").load()
+    assert df.count() == 1
+    assert df.filter("k >= 0").count() == 1
+    assert df.filter("k < 5").count() == 1
+    assert len(planned) == 1
+
+
+def test_a_read_view_over_a_source_does_not_keep_the_session() -> None:
+    session = SparkSession.builder.create()
+    session.dataSource.register(Fixed)
+    session.read.format(Fixed.name()).load().createOrReplaceTempView("kept")
+    assert session.sql("SELECT * FROM kept").count() > 0
+    ref = weakref.ref(session)
+    session.stop()
+    del session
+    gc.collect()
+    assert ref() is None
 
 
 def test_reregistering_a_name_replaces_the_class(spark: SparkSession) -> None:

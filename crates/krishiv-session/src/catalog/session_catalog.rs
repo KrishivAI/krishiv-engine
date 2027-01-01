@@ -97,6 +97,35 @@ impl SessionCatalog {
         }
     }
 
+    /// Hands each temporary table over a source that runs user code, and each view's pin of one, to
+    /// `host` ([`TableProvider::rebound`](krishiv_exec::TableProvider::rebound)). The global
+    /// temporary views are shared with other sessions and keep theirs.
+    pub(crate) fn rebind_sources(&self, host: &dyn std::any::Any) {
+        // Dropped after the lock: an old table may release what it holds elsewhere.
+        let mut replaced = Vec::new();
+        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        for (_, entry) in tables.values_mut() {
+            if let TempTable::Provider {
+                columns,
+                table,
+                user_code: true,
+            } = &**entry
+                && let Some(table) = table.rebound(host)
+            {
+                let rebound = Arc::new(TempTable::Provider {
+                    columns: columns.clone(),
+                    table,
+                    user_code: true,
+                });
+                replaced.push(std::mem::replace(entry, rebound));
+            }
+        }
+        if !replaced.is_empty() {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        drop(tables);
+    }
+
     /// Adds or replaces `name`, removing the snapshot pins the old entry
     /// owned that no other live view still owns.
     pub(crate) fn put(&self, name: &str, table: TempTable, case_sensitive: bool) {

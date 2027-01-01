@@ -256,6 +256,25 @@ async fn options_and_paths_reach_the_source_as_sparks() {
     }
 }
 
+/// The class is the client's own code, so it gets the credentials the client wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credentials_written_in_options_reach_the_source() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "reg_opts", &plain("v1")).await;
+    let options = [
+        ("password", "pw-1"),
+        ("url", "https://user:pw-2@db/x?token=abc"),
+    ];
+    let rows = execute(&run.channel, read("reg_opts", None, &options, &[]), ADMIN)
+        .await
+        .expect("read");
+    let shown = json_rows(&rows).1.concat();
+    for (_, text) in options {
+        assert!(shown.contains(text), "{text} is not in {shown}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_schema_is_the_sources_or_the_users() {
     let Some(py) = python() else { return };
@@ -314,21 +333,15 @@ async fn another_session_has_its_own_sources() {
     check(&run, load("reg_opts"), case, "read_own").await;
 }
 
-/// A clone starts with its source session's registrations, on workers of its own, and what it registers
-/// afterwards stays its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clone_reads_the_sources_of_its_session() {
-    const CLONE: &str = "b7a41d08-2c5e-4f36-9d80-6e13f2c97a5b";
-    let Some(py) = python() else { return };
-    let run = start(Some(&py)).await;
-    register_ok(&run, &py, "reg_clone", &plain("v1")).await;
-    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+/// `spark.cloneSession()` of the admin's session into `new`.
+async fn clone_to(channel: &Channel, new: &str) {
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
     grpc.unary(
         with_token(
             pb::CloneSessionRequest {
                 session_id: SESSION.to_owned(),
-                new_session_id: Some(CLONE.to_owned()),
+                new_session_id: Some(new.to_owned()),
                 ..Default::default()
             },
             ADMIN,
@@ -338,6 +351,17 @@ async fn a_clone_reads_the_sources_of_its_session() {
     )
     .await
     .expect("clone");
+}
+
+/// A clone starts with its source session's registrations, on workers of its own, and what it registers
+/// afterwards stays its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_reads_the_sources_of_its_session() {
+    const CLONE: &str = "b7a41d08-2c5e-4f36-9d80-6e13f2c97a5b";
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "reg_clone", &plain("v1")).await;
+    clone_to(&run.channel, CLONE).await;
     let in_clone = |plan| execute_in(&run.channel, CLONE, plan, ADMIN);
     let read_it = || load("reg_clone");
     let rows = json_rows(&in_clone(read_it()).await.expect("read in the clone")).1;
@@ -349,6 +373,47 @@ async fn a_clone_reads_the_sources_of_its_session() {
     assert_eq!(rows, [r#"["v2","{}"]"#]);
     let own = execute(&run.channel, read_it(), ADMIN).await.expect("own");
     assert_eq!(json_rows(&own).1, [r#"["v1","{}"]"#]);
+}
+
+/// A clone's copy of a view over a source runs on the clone's workers with the clone's files: it reads on
+/// after the first session, whose files the source imports, is released. Also when that session had
+/// already listed the source's partitions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloned_view_outlives_the_session_it_was_made_in() {
+    const CLONE: &str = "c2f95b17-6a0d-4b83-8e41-07d9b3e6f25a";
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let helper = b"TAG = 'from the file'\n";
+    add_artifact(&run.channel, ADMIN, "pyfiles/helper_mod.py", helper).await;
+    let imports = format!(
+        "{}\n\
+         def rows(self, partition):\n\
+         \x20   import helper_mod\n\
+         \x20   yield (helper_mod.TAG, '')\n\
+         R.read = rows",
+        plain("x")
+    );
+    register_ok(&run, &py, "reg_files", &imports).await;
+    for view in ["fresh", "listed"] {
+        execute(&run.channel, view_over("reg_files", view), ADMIN)
+            .await
+            .expect("the view");
+    }
+    let want = [r#"["from the file"]"#];
+    let first = execute(&run.channel, sql("SELECT tag FROM listed"), ADMIN)
+        .await
+        .expect("read in the first session");
+    assert_eq!(json_rows(&first).1, want);
+
+    clone_to(&run.channel, CLONE).await;
+    release(&run.channel, ADMIN).await;
+    for view in ["fresh", "listed"] {
+        let query = sql(&format!("SELECT tag FROM {view}"));
+        let rows = execute_in(&run.channel, CLONE, query, ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{view} in the clone: {e:?}"));
+        assert_eq!(json_rows(&rows).1, want, "{view}");
+    }
 }
 
 /// A source read twice in one plan (a self union), and under `spark.sql(.., t=df)`.
@@ -509,11 +574,17 @@ async fn interrupt_a_read(read: &str) {
     let run = start(Some(&py)).await;
     let endless = format!("{}\n{read}\nR.read = endless", plain("x"));
     register_ok(&run, &py, "endless", &endless).await;
-    register_ok(&run, &py, "mine", &plain("a")).await;
+    interrupt(&run, &py, load("endless"), true).await;
+}
+
+/// Runs `plan` and interrupts it: after its first batch when it `gives_rows`, else once it has kept a worker
+/// busy for two seconds (no step but the one under test takes that long).
+async fn interrupt(run: &Running, py: &Path, plan: pb::Plan, gives_rows: bool) {
+    register_ok(run, py, "mine", &plain("a")).await;
     let request = pb::ExecutePlanRequest {
         session_id: session_of(ADMIN),
         user_context: Some(pb::UserContext::default()),
-        plan: Some(load("endless")),
+        plan: Some(plan),
         ..Default::default()
     };
     let mut grpc = tonic::client::Grpc::new(run.channel.clone());
@@ -536,7 +607,20 @@ async fn interrupt_a_read(read: &str) {
         }
         panic!("the endless read ended");
     };
-    tokio::time::timeout(limit, rows).await.expect("a batch");
+    if gives_rows {
+        tokio::time::timeout(limit, rows).await.expect("a batch");
+    } else {
+        let deadline = Instant::now() + limit;
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_secs(2) {
+            let now = run.pool.snapshot();
+            if now.live == now.idle {
+                since = Instant::now();
+            }
+            assert!(Instant::now() < deadline, "no worker stays busy: {now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     let busy = run.pool.snapshot();
     assert!(busy.live > busy.idle, "the read holds a worker: {busy:?}");
 
@@ -606,6 +690,46 @@ async fn an_interrupt_ends_a_read_that_waits_for_its_reader() {
          \x20   time.sleep(600)",
     )
     .await;
+}
+
+/// Listing the partitions is user code too: an interrupt ends it, in a read that offers no filter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_the_listing_of_partitions() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "slow", &slow_partitions("")).await;
+    interrupt(&run, &py, load("slow"), false).await;
+}
+
+/// The same while the reader is planned with the query's filters, before there is a physical plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_the_planning_of_a_filtered_read() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let takes_filters = "def push(self, filters):\n\
+                         \x20   return filters\n\
+                         R.pushFilters = push\n";
+    register_ok(&run, &py, "slow", &slow_partitions(takes_filters)).await;
+    let set = sql("SET spark.sql.python.filterPushdown.enabled = true");
+    execute(&run.channel, set, ADMIN)
+        .await
+        .expect("the setting");
+    let view = view_over("slow", "slow_view");
+    execute(&run.channel, view, ADMIN).await.expect("the view");
+    let filtered = sql("SELECT tag FROM slow_view WHERE tag = 'x'");
+    interrupt(&run, &py, filtered, false).await;
+}
+
+/// A source whose `partitions()` takes ten minutes, with `more` after its classes.
+fn slow_partitions(more: &str) -> String {
+    format!(
+        "{}\n{more}\
+         def slow(self):\n\
+         \x20   import time\n\
+         \x20   time.sleep(600)\n\
+         R.partitions = slow",
+        plain("x")
+    )
 }
 
 /// `load(format)` as the relation `plan_id` of the client.
