@@ -148,41 +148,13 @@ def _history(pyiceberg_catalog, ns):
     return t, snaps
 
 
-@pytest.mark.parametrize("clause", ["version", "timestamp"])
-def test_time_travel_is_refused_not_ignored(pyiceberg_catalog, krishiv, ns, clause):
-    """0.3 documents Iceberg time travel as refused (docs/connectors/iceberg.md); a silent latest read is wrong.
-
-    Each syntax is checked on its own, so refusing one cannot hide the other reading the latest snapshot.
-    """
-    _, snaps = _history(pyiceberg_catalog, ns)
-    if clause == "version":
-        sql = f"SELECT id FROM lake.{ns}.tt VERSION AS OF {snaps[0].snapshot_id}"
-    else:
-        ts = dt.datetime.fromtimestamp(snaps[1].timestamp_ms / 1000, dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
-        sql = f"SELECT id FROM lake.{ns}.tt TIMESTAMP AS OF '{ts}'"
-    with pytest.raises(PySparkException) as err:
-        krishiv.sql(sql).collect()
-    assert err.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=PySparkException,
-    reason="Iceberg time travel is not supported in 0.3; strict so the day it works this fails",
-)
 def test_time_travel_reads_each_snapshot(pyiceberg_catalog, krishiv, ns):
     t, snaps = _history(pyiceberg_catalog, ns)
     for snap in snaps:
         want = scan_rows(t, COLS, snapshot_id=snap.snapshot_id)
-        try:
-            got = krishiv_rows(
-                krishiv, f"SELECT id, region, day, amount FROM lake.{ns}.tt VERSION AS OF {snap.snapshot_id}"
-            )
-        except PySparkException as e:
-            # The expected failure is this one refusal only; any other error class fails the test.
-            if e.getCondition() != "UNSUPPORTED_FEATURE.TIME_TRAVEL":
-                pytest.fail(f"expected UNSUPPORTED_FEATURE.TIME_TRAVEL, got {e.getCondition()}: {e}")
-            raise
+        got = krishiv_rows(
+            krishiv, f"SELECT id, region, day, amount FROM lake.{ns}.tt VERSION AS OF {snap.snapshot_id}"
+        )
         assert got == want, f"snapshot {snap.snapshot_id}"
     second = snaps[1]
     ts = dt.datetime.fromtimestamp(second.timestamp_ms / 1000, dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")

@@ -101,7 +101,7 @@ pub use row_level::{
 };
 pub use table::{
     HeldMark, MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity,
-    TableProvider, TableProviderResolver, WriteClustering,
+    TablePartitioning, TableProvider, TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
