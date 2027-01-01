@@ -99,6 +99,7 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
         .collect()
 }
 
+#[cfg(feature = "delta")]
 impl Session {
     /// The settings that say what the text of a query means, as they are now: the parser's and name resolution's.
     pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
