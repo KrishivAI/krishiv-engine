@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
 - `manifest_avro.rs` `parse_avro`, the one manifest parser
+- `manifest_read.rs` `read_manifest`, the one read of a manifest's bytes; refuses an encrypted one
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`

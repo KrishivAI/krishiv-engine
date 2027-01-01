@@ -139,7 +139,7 @@ struct SinkGlobal {
 }
 
 /// Deletes each row's (file, position) from the task; `file_at` reads the file path of a row.
-/// `written` marks the rows of a `MERGE`, where a written row without a row id is an insert.
+/// `written` is the write column of a `MERGE`, whose rows without a row id are inserts.
 fn delete_rows<'a>(
     task: &mut super::row_delta::MorTask,
     files: &ArrayRef,
@@ -150,7 +150,6 @@ fn delete_rows<'a>(
     for row in 0..files.len() {
         match (files.is_null(row), positions.is_null(row)) {
             (false, false) => task.delete(file_at(row), positions.value(row))?,
-            // A row of a `MERGE` without a row id is an insert.
             (true, true) if written.is_some_and(|w| w.value(row)) => {}
             _ => return Err(internal("a merge-on-read row without a row id")),
         }

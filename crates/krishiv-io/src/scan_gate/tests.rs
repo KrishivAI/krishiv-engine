@@ -611,6 +611,67 @@ fn try_acquire_grants_only_what_needs_no_wait() {
     });
 }
 
+/// A held request outlasts another held stream's decode however long it takes, and `HELD_WAIT` starts
+/// only once that stream has handed its batch over.
+#[test]
+fn a_held_request_waits_out_a_long_decode_and_not_a_long_consumer() {
+    let env = Env::new();
+    env.rt.block_on(async {
+        let (_root, pool) = query_pool(Some(1 << 20));
+        let gate = ScanGate::new(&pool, usize::MAX);
+        let (a, b) = (gate.stream_id(), gate.stream_id());
+        gate.acquire_held(a, 1 << 20, None).await.unwrap();
+        let ask = gate.acquire_held(b, 512 << 10, None);
+        tokio::pin!(ask);
+        let minute = std::time::Duration::from_secs(60);
+        assert!(tokio::time::timeout(minute, ask.as_mut()).await.is_err());
+        gate.delivered(a);
+        let answer = tokio::time::timeout(minute, ask.as_mut()).await;
+        assert!(
+            matches!(
+                answer,
+                Ok(Err(krishiv_memory::MemoryError::Exhausted { .. }))
+            ),
+            "a's consumer keeps the batch: {answer:?}"
+        );
+    });
+}
+
+/// A held share nothing hands over still ends the wait; one that starts or resumes working lengthens it.
+#[test]
+fn a_held_request_follows_whether_any_held_share_is_working() {
+    let env = Env::new();
+    env.rt.block_on(async {
+        let secs = std::time::Duration::from_secs;
+        let refused = |got: Result<Result<(), krishiv_memory::MemoryError>, _>| {
+            matches!(got, Ok(Err(krishiv_memory::MemoryError::Exhausted { .. })))
+        };
+        let (_root, pool) = query_pool(Some(2 << 20));
+        let gate = ScanGate::new(&pool, usize::MAX);
+        let (a, b, c) = (gate.stream_id(), gate.stream_id(), gate.stream_id());
+        gate.acquire_held(a, 1 << 20, None).await.unwrap();
+        {
+            // Never handed over: the wait still ends.
+            let ask = gate.acquire_held(b, 2 << 20, None);
+            assert!(refused(tokio::time::timeout(secs(301), ask).await));
+        }
+        gate.delivered(a);
+        let ask = gate.acquire_held(b, 2 << 20, None);
+        tokio::pin!(ask);
+        assert!(tokio::time::timeout(secs(1), ask.as_mut()).await.is_err());
+        // Another stream starts on the room that is left while `b` waits.
+        assert!(gate.try_acquire_held(c, 512 << 10));
+        assert!(tokio::time::timeout(secs(60), ask.as_mut()).await.is_err());
+        gate.delivered(c);
+        assert!(tokio::time::timeout(secs(1), ask.as_mut()).await.is_err());
+        // `a`'s consumer asks again and its stream is still on that unit.
+        gate.working(a);
+        assert!(tokio::time::timeout(secs(60), ask.as_mut()).await.is_err());
+        gate.delivered(a);
+        assert!(refused(tokio::time::timeout(secs(60), ask.as_mut()).await));
+    });
+}
+
 /// A held request (a whole-file unit) whose only rival is a parked held
 /// share (Fable, review of a4ec26a93, P3). With the turn off it waits for
 /// that share, for `HELD_WAIT` at most; once the turn is on it passes the

@@ -174,10 +174,10 @@ fn deletes_of(snapshot: &serde_json::Value) -> (String, Vec<Option<String>>) {
     )
 }
 
-/// The snapshots of `metadata`, oldest first: the list itself is written from a hash map.
+/// The snapshots of `metadata` in commit order: the fake catalog lists them in none.
 fn in_commit_order(metadata: &serde_json::Value) -> Vec<&serde_json::Value> {
     let mut snapshots: Vec<_> = metadata["snapshots"].as_array().unwrap().iter().collect();
-    snapshots.sort_by_key(|s| s["sequence-number"].as_i64());
+    snapshots.sort_by_key(|s| s["sequence-number"].as_i64().unwrap());
     snapshots
 }
 
@@ -187,7 +187,7 @@ fn snapshots_after(
     skip: usize,
 ) -> Vec<(String, Vec<Option<String>>)> {
     in_commit_order(metadata)
-        .iter()
+        .into_iter()
         .skip(skip)
         .map(|s| deletes_of(&s["summary"]))
         .collect()
@@ -306,7 +306,7 @@ fn a_merge_after_a_delete_commits_as_in_spark() {
             for key in ["write.merge.mode", "write.delete.mode"] {
                 table.metadata["properties"][key] = mode.into();
             }
-            // Spark's table takes the source's `NULL` key.
+            // Spark's table: `id` is nullable, and the source has a NULL key to insert.
             table.metadata["schemas"][0]["fields"][0]["required"] = false.into();
             let (server, lake) = catalog(&table, &[]);
             let s = writable(&server);
@@ -392,7 +392,7 @@ fn a_merge_races_another_writer_as_in_spark() {
         assert_eq!(got, golden_rows(&race["rows"]), "{name}");
         let operation = |s: &serde_json::Value| s.as_str().unwrap().to_owned();
         let committed: Vec<String> = in_commit_order(&lake.lock().unwrap().metadata)
-            .iter()
+            .into_iter()
             .skip(seeds)
             .map(|s| operation(&s["summary"]["operation"]))
             .collect();
