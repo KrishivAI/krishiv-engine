@@ -409,6 +409,31 @@ and reads at most 2 GiB for it (`krishiv.iceberg.autoCompact.maxBytesPerRun`).
 The commit has `krishiv.auto-compact` set to `true` in its snapshot summary. `system.queries` lists the compaction as
 `automatic compaction of <table> after query <id>`.
 
+### Compact while a stream writes
+
+A streaming query that appends to an Iceberg table commits new files in every epoch. Set
+`krishiv.stream.sink.autoCompact.enabled` before you start the query, and Krishiv packs them while it runs:
+
+```sql
+SET krishiv.stream.sink.autoCompact.enabled = true;
+```
+
+It is off for a query started with `writeStream`. `krishiv.iceberg.autoCompact.enabled` is for batch writes only and
+changes nothing here; the other three settings (`minFiles`, `targetFileBytes`, `maxBytesPerRun`) count for both. All of
+them are read when the query starts.
+
+- The compaction runs in the background and the stream does not wait for it. The process runs one at a time.
+- A failed compaction never stops the stream. The query's progress counts what happened since its start, in the sink:
+  `compactions`, `compactions_lost` (another writer changed the table first), `compactions_failed` and
+  `compacted_bytes`.
+- A `DELETE`, `UPDATE` or `MERGE` from another process can fail with a conflict when a compaction replaced the files it
+  read. Run it again. In the same process the compaction gives way.
+- When the query stops, its compaction is cancelled and the files it had written are removed.
+- A query in `complete` mode is not compacted, and neither is a Delta table. The points above about other owners,
+  branches and old snapshots hold here too.
+
+`system.queries` lists such a run as `automatic compaction of <table> for streaming query <id>`.
+
 ## Make a retried write safe
 
 A job that retries a statement after a timeout can append the same rows twice. Give the logical write a key and the

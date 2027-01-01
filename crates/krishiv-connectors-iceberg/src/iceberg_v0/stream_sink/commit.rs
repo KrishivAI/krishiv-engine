@@ -28,8 +28,8 @@ use krishiv_common::error::{
     KrishivStreamStagedFileMissing,
 };
 use krishiv_exec::mv_table::{
-    GroupAction, GroupCommit, OnLostMark, SINK_FENCE, SINK_WRITER, SinkFence, SinkLineage,
-    SinkMark, mark_lost,
+    GroupAction, GroupCommit, OnLostMark, SINK_FENCE, SINK_WRITER, SinkCommitObserver,
+    SinkCommitted, SinkFence, SinkLineage, SinkMark, mark_lost,
 };
 use krishiv_stream::StreamCommitOutcome;
 use krishiv_types::stream::{QueryId, SinkId};
@@ -101,6 +101,8 @@ pub(super) struct Committer {
     pub(super) on_incompatible: OnIncompatible,
     /// The mark that an earlier group of this recovery found lost.
     pub(super) lost: Mutex<Option<u64>>,
+    /// Told about the commits that added files.
+    pub(super) observer: Option<Arc<dyn SinkCommitObserver>>,
 }
 
 /// The writer token and generation that a commit is checked with.
@@ -516,8 +518,14 @@ impl Committer {
             commit_validated(self.table.as_ref(), cx, base, &mut new, ids, validation).await?;
         let ours = after
             .snapshots()
-            .any(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id));
-        if ours {
+            .find(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id));
+        if let Some(ours) = ours {
+            if let Some(observer) = &self.observer
+                && !files.is_empty()
+            {
+                let sizes: Vec<u64> = files.iter().map(|(_, f)| f.size()).collect();
+                observer.committed(&SinkCommitted::new(&self.uuid, ours.snapshot_id(), &sizes));
+            }
             Ok(StreamCommitOutcome::Committed)
         } else if validation.replay_in(&after, &self.branch).is_some() {
             Ok(StreamCommitOutcome::NoOp)

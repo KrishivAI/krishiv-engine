@@ -15,9 +15,12 @@
 //! A table whose catalog compacts it, or turns that off, is left alone whatever the settings say
 //! (design §1, `CompactionOwner` of the connector); the log says so once per table.
 //!
-//! Not here yet: the streaming sink.
+//! A streaming query that appends to such a table counts and runs the same way, in the background
+//! ([`stream`]).
 
 mod state;
+#[cfg(feature = "streaming")]
+pub(crate) mod stream;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,12 +59,18 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// The settings of `config`; `None` when automatic compaction is off.
+    /// The settings of `config` for batch writes; `None` when automatic compaction is off.
     pub(crate) fn of(config: &Config) -> Option<Self> {
-        let value = |entry: &'static ConfigEntry| config.get(entry).or(entry.default.as_ref());
-        if value(&ICEBERG_AUTO_COMPACT_ENABLED).and_then(ConfigValue::as_bool) != Some(true) {
+        let on = value(config, &ICEBERG_AUTO_COMPACT_ENABLED).and_then(ConfigValue::as_bool);
+        if on != Some(true) {
             return None;
         }
+        Self::read(config)
+    }
+
+    /// The limits `config` sets, whether automatic compaction is on or not.
+    fn read(config: &Config) -> Option<Self> {
+        let value = |entry| value(config, entry);
         Some(Self {
             min_files: value(&ICEBERG_AUTO_COMPACT_MIN_FILES)
                 .and_then(ConfigValue::as_int)
@@ -72,12 +81,36 @@ impl Limits {
                 .and_then(ConfigValue::as_size)?,
         })
     }
+
+    /// The size below which a file is small: 75% of the target, as `rewrite_data_files` has it.
+    fn small_below(&self) -> u64 {
+        self.target_file_size / 4 * 3
+    }
 }
 
-/// The size below which a file is small, 75% of the target as `rewrite_data_files` has it; `None`
-/// when automatic compaction is off.
+/// The value of `entry` in `config`, or its default.
+fn value<'c>(config: &'c Config, entry: &'static ConfigEntry) -> Option<&'c ConfigValue> {
+    config.get(entry).or(entry.default.as_ref())
+}
+
+/// [`Limits::small_below`] for batch writes; `None` when automatic compaction is off.
 pub(crate) fn small_below(config: &Config) -> Option<u64> {
-    Limits::of(config).map(|l| l.target_file_size / 4 * 3)
+    Limits::of(config).map(|l| l.small_below())
+}
+
+/// What became of a run, for the one that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    /// It committed, and replaced files of this many bytes.
+    Compacted(u64),
+    /// Nothing was worth it, or the table is left alone.
+    Nothing,
+    /// Another writer came first: a commit conflict, or a row-level statement it gave way to.
+    Lost,
+    /// The action it ran in was cancelled.
+    Cancelled,
+    /// It failed.
+    Failed,
 }
 
 /// Counts what a write query did: the files a commit on the main branch of an Iceberg table
@@ -149,22 +182,32 @@ impl Session {
             Some(cause) => format!("automatic compaction of {quoted} after query {cause}"),
             None => format!("automatic compaction of {quoted}"),
         };
-        Box::pin(crate::session::as_script_statement(
+        let ran = Box::pin(crate::session::as_script_statement(
             &text,
             CLASS,
             self.auto_compact(quoted, limits, run),
         ))
         .await;
+        if ran == Ran::Cancelled {
+            tracing::warn!(
+                target: "krishiv::session",
+                table = quoted,
+                "the statement was cancelled during automatic compaction; its write is committed"
+            );
+        }
     }
 
     /// One run, and its end told to `run`.
-    async fn auto_compact(&self, quoted: &str, limits: Limits, run: RunGuard) {
+    async fn auto_compact(&self, quoted: &str, limits: Limits, run: RunGuard) -> Ran {
         let overtaken = AtomicBool::new(false);
         match self
             .auto_compact_groups(quoted, limits, &run, &overtaken)
             .await
         {
-            Ok(end) => run.finish(end),
+            Ok((end, bytes)) => {
+                run.finish(end);
+                bytes.map_or(Ran::Nothing, Ran::Compacted)
+            }
             // No failure of the table's: the next run takes the same partitions.
             Err(_) if overtaken.load(Ordering::Relaxed) => {
                 tracing::debug!(
@@ -172,18 +215,14 @@ impl Session {
                     table = quoted,
                     "automatic compaction gave way to a statement that changes the table"
                 );
+                Ran::Lost
             }
-            Err(_) if crate::action::current_error().is_some() => {
-                tracing::warn!(
-                    target: "krishiv::session",
-                    table = quoted,
-                    "the statement was cancelled during automatic compaction; its write is committed"
-                );
-            }
+            Err(_) if crate::action::current_error().is_some() => Ran::Cancelled,
             // The user may append to the table but not read it.
             Err(error) if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
                 left_alone(&run, quoted, "the user may not read it", false);
                 run.finish(RunEnd::Done);
+                Ran::Nothing
             }
             Err(error) => {
                 run.finish(RunEnd::Failed);
@@ -193,17 +232,23 @@ impl Session {
                     %error,
                     "automatic compaction failed; the write before it is committed"
                 );
+                if error.error_class() == ErrorClass::KrishivIcebergCommitConflict {
+                    Ran::Lost
+                } else {
+                    Ran::Failed
+                }
             }
         }
     }
 
+    /// How the run ended, and the bytes of the files it replaced when it committed.
     async fn auto_compact_groups(
         &self,
         quoted: &str,
         limits: Limits,
         run: &RunGuard,
         overtaken: &AtomicBool,
-    ) -> Result<RunEnd, KrishivError> {
+    ) -> Result<(RunEnd, Option<u64>), KrishivError> {
         let (table, columns) = self.rewrite_target(quoted, "automatic compaction").await?;
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let plan = table.plan_auto_rewrite(&AutoRewrite {
@@ -219,9 +264,10 @@ impl Session {
             } => (groups, more, batch),
             AutoRewritePlan::Skipped { reason, unexpected } => {
                 left_alone(run, quoted, reason, unexpected);
-                return Ok(RunEnd::Done);
+                return Ok((RunEnd::Done, None));
             }
         };
+        let mut replaced = None;
         if !groups.is_empty() {
             let check = || {
                 if let Some(e) = crate::action::current_error() {
@@ -235,26 +281,28 @@ impl Session {
                 }
                 Ok(())
             };
-            self.run_planned(
-                quoted,
-                &PlannedRewrite {
-                    table: Arc::clone(&table),
-                    batch,
-                    groups: &groups,
-                    columns: &columns,
-                    order: &RewriteOrder {
-                        strategy: RewriteStrategy::BinPack,
-                        sort_order_id: 0,
-                        keys: Vec::new(),
+            let outcome = self
+                .run_planned(
+                    quoted,
+                    &PlannedRewrite {
+                        table: Arc::clone(&table),
+                        batch,
+                        groups: &groups,
+                        columns: &columns,
+                        order: &RewriteOrder {
+                            strategy: RewriteStrategy::BinPack,
+                            sort_order_id: 0,
+                            keys: Vec::new(),
+                        },
+                        options: &BTreeMap::new(),
+                        one_task: true,
                     },
-                    options: &BTreeMap::new(),
-                    one_task: true,
-                },
-                check,
-            )
-            .await?;
+                    check,
+                )
+                .await?;
+            replaced = Some(u64::try_from(outcome.rewritten_bytes).unwrap_or(0));
         }
-        Ok(if more { RunEnd::More } else { RunEnd::Done })
+        Ok((if more { RunEnd::More } else { RunEnd::Done }, replaced))
     }
 }
 

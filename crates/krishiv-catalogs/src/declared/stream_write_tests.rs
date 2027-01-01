@@ -35,7 +35,7 @@ const FITTING: [&str; 2] = [
 ];
 
 /// A session with the catalog `lake` on `server`, writable or not.
-fn session(server: &Server, write: bool) -> Session {
+pub(super) fn session(server: &Server, write: bool) -> Session {
     let pairs = [
         ("krishiv.catalog.lake.type", "iceberg-rest"),
         ("krishiv.catalog.lake.uri", server.base.as_str()),
@@ -58,7 +58,7 @@ fn ticks(s: &Session) -> DataFrame {
 }
 
 /// Starts `df` into `table` from the checkpoint location `at`.
-fn start(
+pub(super) fn start(
     df: &DataFrame,
     at: &Path,
     table: &str,
@@ -72,7 +72,7 @@ fn start(
 }
 
 /// The even values, as rows of the table.
-fn evens(s: &Session) -> DataFrame {
+pub(super) fn evens(s: &Session) -> DataFrame {
     ticks(s)
         .filter_expr("value % 2 = 0")
         .unwrap()
@@ -81,7 +81,7 @@ fn evens(s: &Session) -> DataFrame {
 }
 
 /// The rows a query added, once there are `n` or more.
-fn added(s: &Session, query: Option<&StreamingQuery>, n: usize) -> Vec<(i64, String)> {
+pub(super) fn added(s: &Session, query: Option<&StreamingQuery>, n: usize) -> Vec<(i64, String)> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let mut found = rows(s, "SELECT id, name FROM lake.db.t");
@@ -101,7 +101,7 @@ fn added(s: &Session, query: Option<&StreamingQuery>, n: usize) -> Vec<(i64, Str
 }
 
 /// `found` is the first even values, each once and none left out.
-fn assert_evens(found: &[(i64, String)]) {
+pub(super) fn assert_evens(found: &[(i64, String)]) {
     let expected: Vec<(i64, String)> = (0_i64..)
         .step_by(2)
         .take(found.len())

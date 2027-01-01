@@ -547,6 +547,10 @@ fn a_query_keeps_one_progress_fewer_than_the_limit() {
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,
+                        compactions: 0,
+                        compactions_lost: 0,
+                        compactions_failed: 0,
+                        compacted_bytes: 0,
                     },
                 );
             }
@@ -581,6 +585,10 @@ fn the_newest_progress_reports_are_kept() {
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,
+                        compactions: 0,
+                        compactions_lost: 0,
+                        compactions_failed: 0,
+                        compacted_bytes: 0,
                     },
                 );
             }

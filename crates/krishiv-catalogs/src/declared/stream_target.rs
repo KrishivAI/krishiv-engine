@@ -29,6 +29,7 @@ impl StreamTarget for Target {
         options.scope = write.scope;
         options.on_lost_mark = write.on_lost_mark;
         options.skip_incompatible = write.skip_incompatible;
+        options.observer = write.observer;
         let sink = self.provider.stream_sink(options)?;
         // The target goes once the query has its sink.
         Ok(Arc::new(sink.holding(Arc::clone(&self.table) as _)))

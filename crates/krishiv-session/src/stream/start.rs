@@ -41,6 +41,7 @@ use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
 use crate::stream_sinks::StreamSinkFactory;
 use crate::stream_target::StreamWrite;
+use crate::table_commands::auto_compact::stream::CompactionPlan;
 use crate::{DataFrame, Session};
 
 /// Where a query writes. All but a connector's sink take a temporary checkpoint folder when the query names none.
@@ -96,6 +97,9 @@ pub(crate) struct Request {
     pub(crate) trigger: StreamTrigger,
     /// The checkpoint folder the user named.
     pub(crate) checkpoint: Option<String>,
+    /// Whether the query compacts its Iceberg table when `krishiv.stream.sink.autoCompact.enabled`
+    /// is unset: a pipeline's does, one of the Spark API does not.
+    pub(crate) auto_compact_by_default: bool,
 }
 
 /// Starts the query of `df`. Runs on the session's executor.
@@ -174,7 +178,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
     let (sink, delivery) = match table {
         // A replayed epoch finds its mark in the table.
-        Some(table) => (table_sink(table), Delivery::ExactlyOnce),
+        Some(table) => {
+            // A complete output replaces the table's rows each epoch: nothing small is left over.
+            let compaction = (request.mode != OutputMode::Complete)
+                .then(|| {
+                    let by_default = request.auto_compact_by_default;
+                    CompactionPlan::of(&session, by_default, &reported.compactions)
+                })
+                .flatten();
+            (table_sink(table, compaction), Delivery::ExactlyOnce)
+        }
         None => sink(&session, &request, &schema, exactly_once, restoring)?,
     };
     let guarantee = resolve(requested, &effective([may_lose], delivery))
@@ -574,16 +587,24 @@ fn sink(
 }
 
 /// The sink of an opened table, for the run that has its id and its writer token.
-fn table_sink(table: TableTarget) -> SinkFactory {
+fn table_sink(table: TableTarget, compaction: Option<CompactionPlan>) -> SinkFactory {
     let TableTarget {
-        target, options, ..
+        target,
+        options,
+        quoted,
+        ..
     } = table;
-    Box::new(move |_, run| {
+    Box::new(move |launch, run| {
+        let compaction = compaction.map(|c| c.of_query(quoted, run.query_id.to_string()));
         let mut write = StreamWrite::new(run.query_id, SinkId::default_single());
         write.token = run.token;
         write.scope = run.scope;
         write.on_lost_mark = options.on_lost_mark;
         write.skip_incompatible = options.skip_incompatible;
+        if let Some(compaction) = compaction {
+            launch.on_stop(compaction.stopper());
+            write.observer = Some(Arc::new(compaction));
+        }
         target.sink(write)
     })
 }

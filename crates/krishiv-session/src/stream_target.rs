@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_exec::mv_table::OnLostMark;
+use krishiv_exec::mv_table::{OnLostMark, SinkCommitObserver};
 pub use krishiv_stream::StreamSink;
 use krishiv_types::stream::{QueryId, SinkId};
 
@@ -26,6 +26,8 @@ pub struct StreamWrite {
     pub on_lost_mark: OnLostMark,
     /// Leaves files out that a changed table cannot take, instead of failing the query.
     pub skip_incompatible: bool,
+    /// Told about every commit of the query that added files to the table.
+    pub observer: Option<Arc<dyn SinkCommitObserver>>,
 }
 
 impl StreamWrite {
@@ -40,6 +42,7 @@ impl StreamWrite {
             scope: None,
             on_lost_mark: OnLostMark::Fail,
             skip_incompatible: false,
+            observer: None,
         }
     }
 }

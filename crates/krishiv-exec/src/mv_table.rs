@@ -28,9 +28,11 @@ pub use self::delta::{
 };
 mod fence;
 mod lost_mark;
+mod observer;
 pub use self::fence::{SINK_FENCE, SinkFence, StoredFence};
 mod writer;
 pub use self::lost_mark::{GroupAction, GroupCommit, OnLostMark, mark_lost};
+pub use self::observer::{SinkCommitObserver, SinkCommitted};
 pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).

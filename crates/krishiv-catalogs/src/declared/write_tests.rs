@@ -53,6 +53,9 @@ pub(super) struct Lake {
     root: String,
     version: u32,
     script: VecDeque<Fault>,
+    /// The same for the commits of automatic compactions, which `script` leaves alone while this
+    /// is set.
+    compaction_script: Option<VecDeque<Fault>>,
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
@@ -72,6 +75,17 @@ impl Lake {
     /// Answers the next commits with `script`.
     pub(super) fn answer_with(&mut self, script: &[Fault]) {
         self.script = script.iter().copied().collect();
+    }
+
+    /// Answers the next commits of automatic compactions with `script`, whatever else commits
+    /// between them.
+    pub(super) fn answer_compactions_with(&mut self, script: &[Fault]) {
+        self.compaction_script = Some(script.iter().copied().collect());
+    }
+
+    /// How many answers of [`Lake::answer_compactions_with`] are left.
+    pub(super) fn compaction_answers_left(&self) -> usize {
+        self.compaction_script.as_ref().map_or(0, VecDeque::len)
     }
 
     /// Whether a commit has arrived since [`Lake::overtake`].
@@ -108,7 +122,11 @@ impl Lake {
         if let Some(rival) = self.rival.take() {
             (self.metadata, self.location) = rival;
         }
-        let fault = self.script.pop_front().unwrap_or(Fault::Answer);
+        let script = match &mut self.compaction_script {
+            Some(script) if compacts(body) => script,
+            _ => &mut self.script,
+        };
+        let fault = script.pop_front().unwrap_or(Fault::Answer);
         if matches!(fault, Fault::RefusedWithClass) {
             let error = serde_json::json!({"error": {
                 "message": "the writer no longer holds the lease",
@@ -138,6 +156,16 @@ impl Lake {
     }
 }
 
+/// Whether the commit request adds the snapshot of an automatic compaction.
+fn compacts(body: &[u8]) -> bool {
+    let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+    request["updates"].as_array().is_some_and(|updates| {
+        updates
+            .iter()
+            .any(|u| u["snapshot"]["summary"]["krishiv.auto-compact"] == "true")
+    })
+}
+
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
     serve_lake(Lake {
@@ -146,6 +174,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
+        compaction_script: None,
         overtaking: None,
         rival: None,
         config: serde_json::json!({}),
@@ -162,6 +191,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         root: lake.root.clone(),
         version: lake.version + 1000,
         script: VecDeque::new(),
+        compaction_script: None,
         overtaking: None,
         rival: None,
         config: serde_json::json!({}),

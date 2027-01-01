@@ -2,6 +2,7 @@
 //! What the streaming driver asks of its surroundings, for a query of a session: the clock, the
 //! progress reports of the query's handles and the log.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use krishiv_stream::coordinator::run::EpochRows;
@@ -16,6 +17,7 @@ use krishiv_stream::coordinator::drive::{DriverEnv, OperatorNoData, Progress};
 
 use super::registry::Launch;
 use super::rights::Rights;
+use crate::table_commands::auto_compact::stream::Counters;
 
 /// The driver's surroundings for one run of a query.
 pub(super) struct Env {
@@ -32,6 +34,8 @@ pub(super) struct Reported {
     sink_counts: bool,
     /// When the last check started, reported or not; `i64::MIN` before the first.
     previous_ms: AtomicI64,
+    /// The automatic compactions of the query's table.
+    pub(super) compactions: Arc<Counters>,
 }
 
 impl Reported {
@@ -41,6 +45,7 @@ impl Reported {
             sink,
             sink_counts,
             previous_ms: AtomicI64::new(i64::MIN),
+            compactions: Arc::default(),
         }
     }
 }
@@ -53,6 +58,7 @@ impl Env {
         let written = rows
             .filter(|_| reported.sink_counts)
             .map_or(-1, |rows| i64::try_from(rows.rows_out).unwrap_or(i64::MAX));
+        let compactions = reported.compactions.now();
         self.launch.progress(
             batch_id,
             at_ms,
@@ -65,6 +71,10 @@ impl Env {
             SinkProgress {
                 description: reported.sink.clone(),
                 num_output_rows: written,
+                compactions: compactions.compacted,
+                compactions_lost: compactions.lost,
+                compactions_failed: compactions.failed,
+                compacted_bytes: compactions.bytes,
             },
         );
     }

@@ -367,7 +367,8 @@ pub static ICEBERG_AUTO_COMPACT_MIN_FILES: ConfigEntry = ConfigEntry {
     doc: "How many small files (below 75% of the target size) this process must have added to an \
           Iceberg table since its last automatic compaction before the next one starts; at least 5. \
           The count is kept in memory. After three failed compactions in a row the number doubles, up \
-          to 8 times the setting, until one succeeds.",
+          to 8 times the setting, until one succeeds. Streaming queries use it too \
+          (`krishiv.stream.sink.autoCompact.enabled`).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -381,7 +382,7 @@ pub static ICEBERG_AUTO_COMPACT_TARGET_FILE_BYTES: ConfigEntry = ConfigEntry {
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(128 * MIB)),
     doc: "The file size automatic compaction of an Iceberg table packs small files to. A smaller \
-          `write.target-file-size-bytes` of the table wins.",
+          `write.target-file-size-bytes` of the table wins. Streaming queries use it too.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -395,7 +396,7 @@ pub static ICEBERG_AUTO_COMPACT_MAX_BYTES_PER_RUN: ConfigEntry = ConfigEntry {
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(2048 * MIB)),
     doc: "The most input bytes one automatic compaction of an Iceberg table reads. What is left waits \
-          for the next one.",
+          for the next one. Streaming queries use it too.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,

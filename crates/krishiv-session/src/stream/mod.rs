@@ -365,6 +365,15 @@ pub struct SinkProgress {
     pub description: String,
     /// The rows written to it; -1 when that is not known, as in Spark.
     pub num_output_rows: i64,
+    /// Automatic compactions of the sink's tables that committed since the query started
+    /// (`krishiv.stream.sink.autoCompact.enabled`).
+    pub compactions: u64,
+    /// Automatic compactions given up because another writer changed the table.
+    pub compactions_lost: u64,
+    /// Automatic compactions that failed. The query goes on.
+    pub compactions_failed: u64,
+    /// Bytes of the files that the committed compactions replaced.
+    pub compacted_bytes: u64,
 }
 
 /// What a streaming query is doing.

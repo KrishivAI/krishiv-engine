@@ -120,7 +120,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/row_level/nested.rs` struct-field assignments of an `UPDATE` as one assignment per column
-- `src/table_commands/auto_compact.rs` (+ `auto_compact/state.rs`) automatic compaction of an Iceberg table at the end of the statement that made it due
+- `src/table_commands/auto_compact.rs` (+ `auto_compact/state.rs`) automatic compaction of an Iceberg table at the end of the statement that made it due; `auto_compact/stream.rs` (feature `streaming`) the same in the background for the table a streaming query appends to
 - `src/table_commands/write_helpers.rs` column type checks and writer helpers shared by the table writes
 - `src/table_commands/delta_evolution.rs` schema evolution of `INSERT`, DataFrame writes and `MERGE` into Delta tables
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table

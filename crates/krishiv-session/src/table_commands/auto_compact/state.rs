@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the process remembers for automatic compaction (design `0.4-ice-auto-compact.md` §3 and
 //! §4): per table, by its UUID, how many small files its own commits added since the last run and
-//! which row-level statements run on it now; and the one maintenance slot of the process.
+//! which row-level statements run on it now; and the one maintenance slot of the process, with
+//! the tables of streaming sinks that wait for it in the order they became due.
 //!
 //! It lives in memory only. A restart loses the counts, which delays a run and harms nothing.
 
@@ -40,12 +41,18 @@ struct Inner {
     changing: HashMap<Arc<str>, usize>,
     /// Whether a run holds the process's slot.
     running: bool,
+    /// Tables of streaming sinks that wait for the slot, the first due first.
+    #[cfg(feature = "streaming")]
+    waiting: VecDeque<Arc<str>>,
 }
 
 /// The process's record; one per engine runtime.
 #[derive(Debug, Default)]
 pub(crate) struct AutoCompactState {
     inner: Mutex<Inner>,
+    /// Told whenever a waiting table may have its turn.
+    #[cfg(feature = "streaming")]
+    freed: tokio::sync::Notify,
 }
 
 impl AutoCompactState {
@@ -86,14 +93,7 @@ impl AutoCompactState {
 
     /// Whether a run on `table` is due: `min_files` small files counted, more after failed runs.
     pub(crate) fn is_due(&self, table: &str, min_files: u64) -> bool {
-        let inner = self.lock();
-        let Some(counted) = inner.tables.get(table) else {
-            return false;
-        };
-        let shift = (counted.failures + 1)
-            .saturating_sub(FAILURES_BEFORE_BACKOFF)
-            .min(MAX_BACKOFF_SHIFT);
-        counted.small_files >= min_files.saturating_mul(1 << shift)
+        self.lock().is_due(table, min_files)
     }
 
     /// Lists a row-level statement on `table` until the guard is dropped.
@@ -115,20 +115,112 @@ impl AutoCompactState {
     /// count kept for the next commit to ask again, while another run or a row-level statement on
     /// the table is running.
     pub(crate) fn start(self: &Arc<Self>, table: &str) -> Option<RunGuard> {
-        let mut inner = self.lock();
-        if inner.running || inner.changing.contains_key(table) {
-            return None;
-        }
-        let counted = inner.tables.get_mut(table)?;
-        counted.small_files = 0;
-        let snapshots: Vec<i64> = counted.snapshots.iter().copied().collect();
-        inner.running = true;
-        drop(inner);
+        let snapshots = self.lock().start(table)?;
         Some(RunGuard {
             state: Arc::clone(self),
             table: Arc::from(table),
             snapshots,
         })
+    }
+
+    /// Queues `table`, due at `min_files`, for the process's slot. `None` when it waits already.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn queue(self: &Arc<Self>, table: &str, min_files: u64) -> Option<Turn> {
+        let mut inner = self.lock();
+        if inner.waiting.iter().any(|t| **t == *table) {
+            return None;
+        }
+        let table: Arc<str> = Arc::from(table);
+        inner.waiting.push_back(Arc::clone(&table));
+        drop(inner);
+        Some(Turn {
+            state: Arc::clone(self),
+            table,
+            min_files,
+        })
+    }
+
+    /// Lets the waiting tables look again. Call it without the lock.
+    fn wake(&self) {
+        #[cfg(feature = "streaming")]
+        self.freed.notify_waiters();
+    }
+}
+
+impl Inner {
+    fn is_due(&self, table: &str, min_files: u64) -> bool {
+        let Some(counted) = self.tables.get(table) else {
+            return false;
+        };
+        let shift = (counted.failures + 1)
+            .saturating_sub(FAILURES_BEFORE_BACKOFF)
+            .min(MAX_BACKOFF_SHIFT);
+        counted.small_files >= min_files.saturating_mul(1 << shift)
+    }
+
+    /// Takes the slot for `table` and starts its count anew; the commits the run may take.
+    fn start(&mut self, table: &str) -> Option<Vec<i64>> {
+        if self.running || self.changing.contains_key(table) {
+            return None;
+        }
+        let counted = self.tables.get_mut(table)?;
+        counted.small_files = 0;
+        let snapshots = counted.snapshots.iter().copied().collect();
+        self.running = true;
+        Some(snapshots)
+    }
+}
+
+/// A table's place in the queue for the slot ([`AutoCompactState::queue`]), given up when it is
+/// dropped.
+#[cfg(feature = "streaming")]
+#[derive(Debug)]
+pub(crate) struct Turn {
+    state: Arc<AutoCompactState>,
+    table: Arc<str>,
+    min_files: u64,
+}
+
+#[cfg(feature = "streaming")]
+impl Turn {
+    /// Waits for the slot: the tables take it in the order they became due, and one under a
+    /// row-level statement lets the next go first. `None` when a run meanwhile left the table no
+    /// longer due.
+    pub(crate) async fn wait(self) -> Option<RunGuard> {
+        loop {
+            // Listening before looking, so that no wake-up between the two is missed.
+            let mut freed = std::pin::pin!(self.state.freed.notified());
+            freed.as_mut().enable();
+            {
+                let mut inner = self.state.lock();
+                if !inner.is_due(&self.table, self.min_files) {
+                    return None;
+                }
+                let next = inner
+                    .waiting
+                    .iter()
+                    .find(|t| !inner.changing.contains_key(*t));
+                if next == Some(&self.table)
+                    && let Some(snapshots) = inner.start(&self.table)
+                {
+                    drop(inner);
+                    return Some(RunGuard {
+                        state: Arc::clone(&self.state),
+                        table: Arc::clone(&self.table),
+                        snapshots,
+                    });
+                }
+            }
+            freed.await;
+        }
+    }
+}
+
+#[cfg(feature = "streaming")]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.state.lock().waiting.retain(|t| *t != self.table);
+        self.state.wake();
     }
 }
 
@@ -148,6 +240,8 @@ impl Drop for ChangeGuard {
                 inner.changing.remove(&self.table);
             }
         }
+        drop(inner);
+        self.state.wake();
     }
 }
 
@@ -214,6 +308,7 @@ impl RunGuard {
 impl Drop for RunGuard {
     fn drop(&mut self) {
         self.state.lock().running = false;
+        self.state.wake();
     }
 }
 
@@ -341,5 +436,95 @@ mod tests {
         assert_eq!(s.lock().tables.len(), MAX_TABLES);
         assert!(due(&s, "t0", 0, 1));
         assert!(!due(&s, "t1", 0, 1));
+    }
+
+    /// Polls `future` once.
+    #[cfg(feature = "streaming")]
+    fn poll<T>(future: std::pin::Pin<&mut impl Future<Output = T>>) -> std::task::Poll<T> {
+        future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[cfg(feature = "streaming")]
+    #[test]
+    fn waiting_tables_take_the_slot_in_the_order_they_became_due() {
+        let s = state();
+        for table in ["batch", "a", "b", "c"] {
+            assert!(due(&s, table, 1, 5));
+        }
+        let batch = s.start("batch").unwrap();
+        let mut a = Box::pin(s.queue("a", 5).unwrap().wait());
+        assert!(s.queue("a", 5).is_none(), "it waits once");
+        let mut b = Box::pin(s.queue("b", 5).unwrap().wait());
+        let mut c = Box::pin(s.queue("c", 5).unwrap().wait());
+        for waiting in [&mut a, &mut b, &mut c] {
+            assert!(poll(waiting.as_mut()).is_pending());
+        }
+        drop(batch);
+        // Asked in the wrong order, they still run in theirs.
+        assert!(poll(c.as_mut()).is_pending());
+        assert!(poll(b.as_mut()).is_pending());
+        let std::task::Poll::Ready(Some(run)) = poll(a.as_mut()) else {
+            panic!("the first table waits");
+        };
+        assert!(poll(b.as_mut()).is_pending());
+        // Files that come while the table runs make it wait again, behind the others.
+        assert!(due(&s, "a", 2, 5));
+        let mut again = Box::pin(s.queue("a", 5).unwrap().wait());
+        run.finish(RunEnd::Done);
+        assert!(poll(again.as_mut()).is_pending());
+        // A query that stops gives its place up.
+        drop(b);
+        let std::task::Poll::Ready(Some(run)) = poll(c.as_mut()) else {
+            panic!("the third table waits");
+        };
+        run.finish(RunEnd::Done);
+        let std::task::Poll::Ready(Some(run)) = poll(again.as_mut()) else {
+            panic!("the first table waits for its second run");
+        };
+        assert_eq!(run.snapshots(), [2]);
+        drop(run);
+        assert!(s.lock().waiting.is_empty());
+    }
+
+    #[cfg(feature = "streaming")]
+    #[test]
+    fn a_waiting_table_lets_others_pass_during_a_row_level_statement() {
+        let s = state();
+        assert!(due(&s, "a", 1, 5));
+        assert!(due(&s, "b", 1, 5));
+        let delete = s.changing("a");
+        let mut a = Box::pin(s.queue("a", 5).unwrap().wait());
+        let mut b = Box::pin(s.queue("b", 5).unwrap().wait());
+        assert!(poll(a.as_mut()).is_pending());
+        assert!(matches!(poll(b.as_mut()), std::task::Poll::Ready(Some(_))));
+        drop(delete);
+        assert!(matches!(poll(a.as_mut()), std::task::Poll::Ready(Some(_))));
+    }
+
+    #[cfg(feature = "streaming")]
+    #[test]
+    fn a_table_another_run_took_waits_no_longer() {
+        let s = state();
+        assert!(due(&s, "t", 1, 5));
+        let turn = s.queue("t", 5).unwrap();
+        s.start("t").unwrap().finish(RunEnd::Done);
+        let mut turn = Box::pin(turn.wait());
+        assert!(matches!(poll(turn.as_mut()), std::task::Poll::Ready(None)));
+        assert!(s.lock().waiting.is_empty());
+    }
+
+    #[cfg(feature = "streaming")]
+    #[tokio::test]
+    async fn a_freed_slot_wakes_the_waiting_table() {
+        let s = state();
+        assert!(due(&s, "a", 1, 5));
+        assert!(due(&s, "b", 1, 5));
+        let a = s.start("a").unwrap();
+        let waiting = tokio::spawn(s.queue("b", 5).unwrap().wait());
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        drop(a);
+        let run = tokio::time::timeout(std::time::Duration::from_secs(30), waiting);
+        assert!(run.await.unwrap().unwrap().is_some());
     }
 }

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::{OnLostMark, SinkLineage, SinkMark};
+use krishiv_exec::mv_table::{OnLostMark, SinkCommitObserver, SinkLineage, SinkMark};
 use krishiv_stream::{
     Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
     StreamSink, StreamSinkWriter, StreamTaskContext,
@@ -53,6 +53,8 @@ pub struct StreamSinkOptions {
     pub on_lost_mark: OnLostMark,
     /// Leaves files out that the changed table cannot take, instead of failing the query.
     pub skip_incompatible: bool,
+    /// Told about every commit that added files.
+    pub observer: Option<Arc<dyn SinkCommitObserver>>,
 }
 
 impl StreamSinkOptions {
@@ -67,6 +69,7 @@ impl StreamSinkOptions {
             scope: None,
             on_lost_mark: OnLostMark::Fail,
             skip_incompatible: false,
+            observer: None,
         }
     }
 }
@@ -147,6 +150,7 @@ impl IcebergTable {
                     OnIncompatible::Fail
                 },
                 lost: Mutex::new(None),
+                observer: options.observer,
             },
             target: Target {
                 registered: self.registered.clone(),

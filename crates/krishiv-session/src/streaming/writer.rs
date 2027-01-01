@@ -439,6 +439,7 @@ impl DataStreamWriter {
             options: self.options,
             trigger: self.trigger,
             checkpoint,
+            auto_compact_by_default: false,
         };
         let df = self.df;
         session.on_executor(crate::stream::start(df, request)).await

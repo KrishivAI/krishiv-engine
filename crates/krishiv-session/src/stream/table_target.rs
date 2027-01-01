@@ -31,6 +31,8 @@ pub(super) struct TableTarget {
     pub(super) rows: DataFrame,
     /// What the write needs for as long as the query runs.
     pub(super) uses: Vec<SecurableUse>,
+    /// The table's name in SQL.
+    pub(super) quoted: String,
 }
 
 /// What the writer's options say about a table that changed under the query.
@@ -112,8 +114,9 @@ pub(super) async fn open(
             TableColumn::new(&*c.name, data_type, c.nullable)
         })
         .collect();
+    let quoted = table.quoted();
     let order = match_columns(
-        &table.quoted(),
+        &quoted,
         &table.meta.columns,
         &output,
         env.analysis.conf.case_sensitive,
@@ -142,6 +145,7 @@ pub(super) async fn open(
         options,
         rows,
         uses,
+        quoted,
     })
 }
 
