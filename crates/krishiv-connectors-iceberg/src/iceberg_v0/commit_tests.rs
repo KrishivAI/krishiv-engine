@@ -65,6 +65,8 @@ pub(super) enum Fault {
     Held,
     /// A 409 without applying.
     Conflict409,
+    /// Delivered twice: the first copy applied, the second answered 409.
+    AppliedThen409,
     /// A stale 400 without applying.
     Stale400,
     /// The duplicate-id 400 without applying.
@@ -226,6 +228,13 @@ impl State {
                 stale: false,
                 class: None,
             },
+            Fault::AppliedThen409 => {
+                let _ = self.land(&request);
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
+            }
             Fault::Stale400 => CommitOutcome::Conflict {
                 stale: true,
                 class: None,
@@ -325,7 +334,7 @@ impl TestCatalog {
             .push((when, Action::LandHeld));
     }
 
-    fn fail_loads(&self, n: usize) {
+    pub(super) fn fail_loads(&self, n: usize) {
         self.state.lock().unwrap().failing_loads = n;
     }
 
@@ -596,12 +605,26 @@ pub(super) fn case_with(version: u8, properties: &[(&str, &str)]) -> Case {
     case_on(version, properties, None)
 }
 
+/// [`case_with`] on a table without a snapshot, so that the write's has no parent.
+pub(super) fn case_empty(version: u8) -> Case {
+    case_built(version, &[], None, false)
+}
+
 /// [`case_with`] with the initial snapshot's statistics over `init` and the
 /// write's over `ours` (PR-54b), when given.
 pub(super) fn case_on(
     version: u8,
     properties: &[(&str, &str)],
     stats: Option<(std::ops::Range<i64>, std::ops::Range<i64>)>,
+) -> Case {
+    case_built(version, properties, stats, true)
+}
+
+fn case_built(
+    version: u8,
+    properties: &[(&str, &str)],
+    stats: Option<(std::ops::Range<i64>, std::ops::Range<i64>)>,
+    with_init: bool,
 ) -> Case {
     let env = env();
     let t = create(&env, version);
@@ -626,20 +649,22 @@ pub(super) fn case_on(
         max_jitter: AtomicBool::new(false),
     });
     let (init_stats, our_stats) = stats.unzip();
-    let init = foreign_full(
-        &env,
-        &clock,
-        &m0,
-        "init.parquet",
-        1,
-        "main",
-        None,
-        init_stats,
-    );
-    env.rt.block_on(async {
-        let request = init(m0.clone()).await;
-        cat.state.lock().unwrap().land(&request).ok().unwrap();
-    });
+    if with_init {
+        let init = foreign_full(
+            &env,
+            &clock,
+            &m0,
+            "init.parquet",
+            1,
+            "main",
+            None,
+            init_stats,
+        );
+        env.rt.block_on(async {
+            let request = init(m0.clone()).await;
+            cat.state.lock().unwrap().land(&request).ok().unwrap();
+        });
+    }
     let base = cat.metadata().0;
     let ours = file(&env, &base, "ours.parquet", 2, &[(10, "ours")]);
     let io = env.reg.file_io();

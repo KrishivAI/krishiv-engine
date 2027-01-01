@@ -44,7 +44,6 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::StreamExt;
-use krishiv_common::config::Config;
 use krishiv_common::error::{
     DuplicateAssignments, IncompatibleDataForTableCannotSafelyCast, KrishivError,
     KrishivUnsupportedFeature,
@@ -239,8 +238,8 @@ impl Session {
     /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
     /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
     /// table's own last name part; `condition` and the assignments are SQL text of the statement.
-    /// Its queries (find, rewrite) share one query start, and every read of the target the branch
-    /// settings of `conf`, the statement's first configuration.
+    /// Its queries (find, rewrite, the subqueries of its condition) share one query start and one
+    /// configuration, the statement's first when the caller fixed it ([`Session::at_one_start`]).
     pub(crate) async fn run_row_level(
         &self,
         op: RowLevelOperation,
@@ -248,16 +247,15 @@ impl Session {
         alias: &str,
         condition: Option<&str>,
         assignments: &[Assignment],
-        conf: &Config,
     ) -> Result<Option<DataFrame>, KrishivError> {
         let done = self
             .at_one_start()
-            .run_row_level_queries(op, quoted, alias, condition, assignments, conf)
+            .run_row_level_queries(op, quoted, alias, condition, assignments)
             .await?;
         Ok(done.map(|frame| self.hand_back(frame)))
     }
 
-    /// [`Self::run_row_level`] on a session whose query start is fixed.
+    /// [`Self::run_row_level`] on a session whose query start and configuration are fixed.
     async fn run_row_level_queries(
         &self,
         op: RowLevelOperation,
@@ -265,10 +263,9 @@ impl Session {
         alias: &str,
         condition: Option<&str>,
         assignments: &[Assignment],
-        conf: &Config,
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_row_level(quoted, conf);
+        let plain = self.for_row_level(quoted);
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
         // class does not change): only a table offering a row-level table runs it.
         let Ok(probe) = plain

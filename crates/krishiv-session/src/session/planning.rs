@@ -46,15 +46,41 @@ struct PlanFor {
 }
 
 impl Session {
-    /// This session with its query start fixed (now, unless it is already): the queries of one
-    /// statement read one clock, so `current_timestamp()` holds for the same rows in each.
+    /// This session with its query start and its configuration fixed (now, unless they are
+    /// already): the queries of one statement read one clock, so `current_timestamp()` holds for the
+    /// same rows in each, and a `SET` or `RESET` of another query of the session while the statement
+    /// runs changes none of them: not the branch a table is read from or written to, the time zone,
+    /// ANSI mode or the case rule.
     pub(crate) fn at_one_start(&self) -> Self {
         let mut fixed = self.clone();
         fixed.query_start = Some(self.query_start.unwrap_or_else(query_start_micros));
+        fixed.settings = Some(self.statement_settings());
         fixed
     }
 
-    /// `frame`, which a statement made [`Self::at_one_start`], on this session and its clock.
+    /// The statement's fixed configuration, else the session's as it is now.
+    pub(crate) fn statement_settings(&self) -> crate::conf::StatementSettings {
+        self.settings
+            .clone()
+            .unwrap_or_else(|| self.state.conf.statement_settings())
+    }
+
+    /// The configuration a query of this handle reads, and its version.
+    pub(crate) fn query_settings(&self) -> (Arc<krishiv_common::config::Config>, u64) {
+        let settings = self.statement_settings();
+        (settings.query, settings.version)
+    }
+
+    /// The keys that are set, with no default of the session's Spark profile.
+    pub(crate) fn set_settings(&self) -> Arc<krishiv_common::config::Config> {
+        match &self.settings {
+            Some(fixed) => Arc::clone(&fixed.set),
+            None => self.state.conf.snapshot(),
+        }
+    }
+
+    /// `frame`, which a statement made [`Self::at_one_start`], on this session, its clock and its
+    /// configuration.
     pub(crate) fn hand_back(&self, mut frame: crate::DataFrame) -> crate::DataFrame {
         frame.session = self.clone();
         frame

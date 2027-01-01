@@ -242,7 +242,7 @@ impl Session {
     /// [`register_sql`](crate::pipeline_graph::register_sql) and to the other calls that parse a
     /// pipeline's files, and a Connect server to parse `Expression.expression_string`.
     pub fn parser_options(&self) -> ParserOptions {
-        parser_options(&self.state.conf.effective(), self.state.profile)
+        parser_options(&self.query_settings().0, self.state.profile)
     }
 
     /// The directory a write of `text` goes to, as it physically is (links in
@@ -382,10 +382,7 @@ impl Session {
         mut options: impl Iterator<Item = &'a str>,
     ) -> bool {
         options.any(krishiv_io::is_server_scoped_option)
-            || self
-                .state
-                .conf
-                .store_settings_changed(&self.state.conf.snapshot())
+            || self.state.conf.store_settings_changed(&self.set_settings())
     }
 
     /// `RESET key`: the key's `SET` check ([`Self::authorize_set_key`]), then the unset.

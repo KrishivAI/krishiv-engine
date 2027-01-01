@@ -1240,17 +1240,21 @@ impl Session {
         changes: &RowChanges<'_>,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
-        let target = self
+        // One clock and one configuration from the check of the target to the commit.
+        let fixed = self.at_one_start();
+        let env = fixed.query_env();
+        let target = fixed
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(table, target, alias, operation, &env, changes, original)
-            .await
+        let done = fixed
+            .exec_row_level_change_on(table, target, alias, operation, &env, changes, original)
+            .await?;
+        Ok(self.hand_back(done))
     }
 
     /// [`Self::exec_row_level_change`] on a target `row_level_target_checked` already resolved
-    /// and checked under `env` (`MERGE INTO` falls back here after its own check). The statement
-    /// writes where the branch settings of `env` say.
+    /// and checked under `env` (`MERGE INTO` falls back here after its own check), on a session
+    /// whose query start and configuration are fixed ([`Session::at_one_start`]).
     #[expect(clippy::too_many_arguments, reason = "the statement's parts")]
     pub(crate) async fn exec_row_level_change_on(
         &self,
@@ -1304,7 +1308,7 @@ impl Session {
                 let lineage = operation == "UPDATE TABLE"
                     && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
                     && matches!(column, [column] if super::row_level::hidden_columns::is_lineage(
-                        self.row_lineage(op, &quoted, &env.config).await,
+                        self.row_lineage(op, &quoted).await,
                         column,
                         case_sensitive,
                     ));
@@ -1421,14 +1425,7 @@ impl Session {
             // The statement's hidden tables go at its end, a cancelled one's too.
             let ran = super::row_level::Swept::new(
                 Arc::clone(&self.state.catalog),
-                self.run_row_level(
-                    op,
-                    &quoted,
-                    &alias,
-                    condition.as_deref(),
-                    &assignments,
-                    &env.config,
-                ),
+                self.run_row_level(op, &quoted, &alias, condition.as_deref(), &assignments),
             )
             .await;
             if let Some(done) = ran? {

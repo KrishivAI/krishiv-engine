@@ -101,9 +101,8 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `write.update.mode` or `write.merge.mode` says so. A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: a multi-table insert, `REPLACE TABLE`, a writer's create or replace, and `UPDATE` or `MERGE INTO` a table
-whose format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or
-Parquet.
+yet available: a multi-table insert, `REPLACE TABLE`, and a writer's create or replace (refused with
+`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
 
 On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
 TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `PARTITIONED BY` column names and `IF NOT
@@ -117,6 +116,9 @@ schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
 UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
 DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
+MERGE INTO lake.sales.orders.branch_audit t USING changes s ON t.id = s.id
+  WHEN MATCHED THEN UPDATE SET name = s.name
+  WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name);
 ```
 
 <!-- no-run: needs an Iceberg catalog -->
@@ -130,13 +132,18 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   (`orders.id`).
 - On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT`, `DELETE`, `UPDATE` and `MERGE`
   to that branch, and reads that name no version follow it once it exists. `DELETE`, `UPDATE` and `MERGE` also read
-  the rows they change from the branch. The first write makes a missing branch from the head of `main`.
+  the rows they change from the branch. The first write makes a missing branch from the head of `main`. A branch in
+  the table's name or in the `branch` option wins over the setting; before Spark 4.1 both together are an error.
 - On such a table `SET spark.wap.id=w1` stages a write: its snapshot is added to the table and no branch moves, until
   `CALL lake.system.publish_changes('sales.orders', 'w1')` brings it to `main`. A write with a
   `krishiv.write.idempotencyKey` is staged once: a retry finds the staged snapshot. Two runs of one write at the same
-  time can both stage it on a table without snapshots, or on a format version 1 table. `publish_changes` then takes one
-  of the two, because both carry the same key. Iceberg's own procedure refuses an id with two snapshots. Reads do not
-  follow `spark.wap.id`: they return the current snapshot, without the staged rows. Both settings together are an error.
+  time can both stage it on a table without snapshots, or on a format version 1 table. `publish_changes` refuses an id
+  with several snapshots, as Iceberg does, and names them: expire all but one (`expire_snapshots` with `snapshot_ids`)
+  and call it again. Reads do not follow `spark.wap.id`: they return the current snapshot, without the staged rows.
+  Both settings together are an error.
+- Call `publish_changes` once per id. When `main` moved after the write was staged, the procedure adds a copy and the
+  staged snapshot stays. A second call is refused while the copy is in the table. Once the copy has expired and the
+  staged snapshot has not, it is not noticed and adds the rows again. Iceberg's own procedure has the same gap.
 - A write to a tag or a snapshot is refused with `KRISHIV_UNSUPPORTED_FEATURE`. So is
   [push ingest](push-ingest.md) into a branch or as a staged write.
 

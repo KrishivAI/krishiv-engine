@@ -118,6 +118,9 @@ pub struct Session {
     /// The statement's fixed query start ([`crate::QueryOptions::query_start`]); `None`: each
     /// plan reads the clock.
     pub(crate) query_start: Option<i64>,
+    /// The configuration the statement started with, which every query of it reads
+    /// ([`Session::at_one_start`]); `None`: each query reads the session's as it is then.
+    pub(crate) settings: Option<crate::conf::StatementSettings>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
     /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
@@ -866,10 +869,7 @@ impl Session {
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
-        match krishiv_sql::parse_multipart_identifier(
-            name,
-            &parser_options(&self.state.conf.effective(), self.state.profile),
-        ) {
+        match krishiv_sql::parse_multipart_identifier(name, &self.parser_options()) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
                 DataFrame::over_temp_views(self.clone(), read(parts.collect()))
@@ -1155,7 +1155,7 @@ impl Session {
         // Before any analysis loads a table: a fill is refused if an
         // invalidation ran after this point (it may hold the replaced rows).
         let cache_generation = self.state.cache.generation();
-        let (config, conf_version) = self.state.conf.query_snapshot();
+        let (config, conf_version) = self.query_settings();
         // Cloud stores are built from this snapshot, lazily per query:
         // plans carry only path strings, and the worker resolves the store
         // at listing from the read's option values (P2-T084).

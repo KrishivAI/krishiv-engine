@@ -105,6 +105,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/audit_records.rs` the `krishiv::audit` records
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/analysis_stage.rs` `AnalysisStage`
+- `src/access/write_target.rs` `WriteTargetPolicy`, for the analysis of an overwrite's condition
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`

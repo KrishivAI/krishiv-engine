@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use iceberg::TableUpdate;
 use iceberg::spec::Snapshot;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::{
@@ -15,9 +16,11 @@ use super::append::{BRANCH_PROP, IDEMPOTENCY_KEY_PROP, WAP_ID_PROP};
 use super::branch_write_tests::{
     append, append_to, existing, head_id, meanwhile, open, or_new, point, prop, snapshots, table,
 };
-use super::commit::{CommitContext, CommitTable};
-use super::commit_history_tests::{assert_unknown_error, expire};
-use super::commit_tests::{Fault, INIT, OURS, When, case, case_with, exists};
+use super::commit::{CommitContext, CommitOutcome, CommitTable};
+use super::commit_history_tests::{assert_sent_once_and_kept, assert_unknown_error, expire};
+use super::commit_tests::{
+    Case, Fault, Foreign, INIT, OURS, When, case, case_empty, case_with, exists,
+};
 use super::cow_tests::Dml;
 use super::maintenance::cherrypick;
 use super::provider::WriteBranch;
@@ -181,6 +184,126 @@ fn a_staged_write_that_did_not_arrive_is_sent_again_when_that_is_certain() {
     assert_unknown_error(&c, &e);
 }
 
+/// A table of `version` with a snapshot on `main`, so that the staged one has a parent, or without.
+fn case_of(version: u8, parent: bool) -> Case {
+    if parent {
+        case_with(version, &[])
+    } else {
+        case_empty(version)
+    }
+}
+
+/// The snapshot landed, its answer was lost, it was expired and the table could not be read since. The catalog
+/// would take a second copy on version 1 and without a parent, so none is sent.
+#[test]
+fn a_staged_write_is_not_sent_again_before_the_table_was_read() {
+    for version in [1, 2, 3] {
+        for parent in [true, false] {
+            let mut c = case_of(version, parent);
+            c.cat.script(&[Fault::LostResponse]);
+            c.cat.on(When::AfterRequest(1), expire(vec![OURS]));
+            c.cat.fail_loads(10);
+            let e = c.run_as(Some("w1")).unwrap_err();
+            assert_sent_once_and_kept(&c, &e);
+            assert!(e.message().contains("could not be read"), "{e}");
+        }
+    }
+    // One load that worked among those that failed is enough.
+    let mut c = case_with(2, &[]);
+    c.cat.script(&[Fault::ServerErrorBeforeApply]);
+    c.cat.fail_loads(2);
+    assert!(c.run_as(Some("w1")).unwrap().snapshot_by_id(OURS).is_some());
+    assert_eq!(c.cat.requests(), 2);
+}
+
+/// Another writer moved `main` first. Its snapshot is there and holds the only number given out since, so this
+/// write was not applied: staged again on the new head, after a 409 and after an unknown answer. Version 1 and a
+/// snapshot without a parent leave no such proof.
+#[test]
+fn a_staged_write_is_staged_again_when_every_number_since_is_another_writers() {
+    for fault in [Fault::Answer, Fault::ServerErrorBeforeApply] {
+        for version in [1, 2, 3] {
+            for parent in [true, false] {
+                let what = format!("{fault:?}, v{version}, parent {parent}");
+                let mut c = case_of(version, parent);
+                c.cat.script(&[fault]);
+                c.cat
+                    .on(When::BeforeRequest(1), c.foreign("f.parquet", 902, "main"));
+                let done = c.run_as(Some("w1"));
+                if version == 1 || !parent {
+                    assert_unknown_error(&c, &done.unwrap_err());
+                    continue;
+                }
+                let m = done.unwrap();
+                let ours = m.snapshot_by_id(OURS).unwrap();
+                assert_eq!(ours.parent_snapshot_id(), Some(902), "{what}");
+                assert_eq!(m.current_snapshot_id(), Some(902), "{what}");
+                assert_eq!(c.cat.requests(), 2, "{what}");
+            }
+        }
+    }
+}
+
+/// `write` with no parent in the snapshot it adds.
+fn without_parent(write: Foreign) -> Foreign {
+    Box::new(move |m| {
+        Box::pin(async move {
+            let (requirements, updates) = write(m).await;
+            let mut json = serde_json::to_value(updates).unwrap();
+            for update in json.as_array_mut().unwrap() {
+                if let Some(snapshot) = update.get_mut("snapshot") {
+                    snapshot
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("parent-snapshot-id");
+                }
+            }
+            (requirements, serde_json::from_value(json).unwrap())
+        })
+    })
+}
+
+/// Another writer's snapshot without a parent proves nothing: it may share its number with one that was expired.
+#[test]
+fn a_number_of_a_snapshot_without_a_parent_is_no_proof() {
+    let mut c = case_with(2, &[]);
+    c.cat.script(&[Fault::ServerErrorBeforeApply]);
+    let apart = without_parent(c.foreign("f.parquet", 902, "apart"));
+    c.cat.on(When::AfterRequest(1), apart);
+    let e = c.run_as(Some("w1")).unwrap_err();
+    let m = c.cat.metadata().0;
+    assert_eq!(m.snapshot_by_id(902).unwrap().parent_snapshot_id(), None);
+    assert_unknown_error(&c, &e);
+}
+
+/// The request was delivered twice: the first copy was applied, the second answered 409. While the snapshot is
+/// there it is found; once it was expired the write ends as unknown and keeps its files.
+#[test]
+fn a_staged_write_delivered_twice_is_never_staged_twice() {
+    for version in [1, 2, 3] {
+        for moved in [false, true] {
+            for expired in [false, true] {
+                let what = format!("v{version}, moved {moved}, expired {expired}");
+                let mut c = case_with(version, &[]);
+                c.cat.script(&[Fault::AppliedThen409]);
+                if moved {
+                    c.cat
+                        .on(When::AfterRequest(1), c.foreign("f.parquet", 902, "main"));
+                }
+                if expired {
+                    c.cat.on(When::AfterRequest(1), expire(vec![OURS]));
+                    let e = c.run_as(Some("w1")).unwrap_err();
+                    assert_unknown_error(&c, &e);
+                } else {
+                    let m = c.run_as(Some("w1")).unwrap();
+                    assert!(m.snapshot_by_id(OURS).is_some(), "{what}");
+                    assert_eq!(c.cat.requests(), 1, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// `publish_changes(wap_id)` on `catalog`'s table.
 #[expect(
     clippy::unwrap_in_result,
@@ -207,9 +330,10 @@ fn bring_to_main(
 }
 
 /// Two runs of one write stage at once. On an empty table nothing refuses the second (no head to assert, no parent
-/// whose sequence number would be too old), so both land; they are one write and reach `main` once.
+/// whose sequence number would be too old), so both land. The id is refused, as in Java, until one of them was
+/// expired; the other then reaches `main` once.
 #[test]
-fn a_write_staged_by_two_runs_at_once_reaches_main_once() {
+fn a_write_staged_by_two_runs_at_once_is_refused_until_one_is_expired() {
     let env = env();
     let catalog = Catalog::new(&create(&env, ixn_schema(), false, &[]));
     let first = open(&env, &catalog, &staged("w1")).unwrap();
@@ -220,15 +344,26 @@ fn a_write_staged_by_two_runs_at_once_reaches_main_once() {
     catalog.restore(before);
     meanwhile(&catalog, after);
     append_to(&env, &second, 0..5, Some("job"));
-    let ids: Vec<i64> = catalog
+    let mut ids: Vec<i64> = catalog
         .metadata()
         .snapshots()
         .map(|s| s.snapshot_id())
         .collect();
+    ids.sort_unstable();
     assert_eq!(ids.len(), 2);
 
+    let e = bring_to_main(&env, &catalog, "w1").unwrap_err();
+    let both = format!("WAP ID 'w1': {}, {}. Expire all but one", ids[0], ids[1]);
+    assert!(e.to_string().contains(&both), "{e}");
+    assert!(catalog.metadata().current_snapshot().is_none());
+
+    let removed = TableUpdate::RemoveSnapshots {
+        snapshot_ids: vec![ids[0]],
+    };
+    let outcome = env.rt.block_on(catalog.commit(vec![], vec![removed]));
+    assert!(matches!(outcome, CommitOutcome::Committed(_)));
     let (picked, current) = bring_to_main(&env, &catalog, "w1").unwrap();
-    assert_eq!(Some(picked), ids.iter().copied().min());
+    assert_eq!(picked, ids[1]);
     assert_eq!(head_id(&catalog, "main"), current);
     assert_eq!(read_back(&env, &catalog), expected(0..5));
 
@@ -237,7 +372,7 @@ fn a_write_staged_by_two_runs_at_once_reaches_main_once() {
     assert_eq!(read_back(&env, &catalog), expected(0..5));
 }
 
-/// Different writes under one WAP id, or writes without a key to compare, stay refused as in Java.
+/// Different writes under one WAP id are refused as in Java, with and without a key.
 #[test]
 fn a_wap_id_of_several_writes_is_refused() {
     for keys in [

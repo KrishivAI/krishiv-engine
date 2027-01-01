@@ -4,7 +4,6 @@
 //! version 3): a row that only moves keeps its row id and its sequence number, an updated row
 //! keeps its row id and gets the commit's sequence number, an inserted row gets both anew.
 
-use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::{
     RowLevelOperation, RowLevelTable, RowLineage, TableProviderResolver as _,
@@ -55,15 +54,14 @@ pub(super) fn without_lineage(
 }
 
 impl Session {
-    /// The lineage columns an `op` on the table `quoted` has under the settings `conf`, `None` when it has none or cannot be
+    /// The lineage columns an `op` on the table `quoted` has, `None` when it has none or cannot be
     /// opened (the statement then fails for its own reason).
     pub(in crate::table_commands) async fn row_lineage(
         &self,
         op: RowLevelOperation,
         quoted: &str,
-        conf: &Config,
     ) -> Option<RowLineage> {
-        let plain = self.for_row_level(quoted, conf);
+        let plain = self.for_row_level(quoted);
         let probe = plain
             .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
             .await

@@ -147,6 +147,60 @@ fn a_setting_made_during_a_statement_does_not_move_it_from_main() {
     }
 }
 
+/// A statement has one configuration, also for what it reads besides its target: a subquery of its
+/// condition and the source of a `MERGE`, each planned anew for the find and for the rewrite. The
+/// setting another thread makes would send these reads to branch `b`, whose highest id is 2, or to
+/// another time zone.
+#[test]
+fn a_setting_made_during_a_statement_does_not_change_what_it_reads() {
+    let highest = "(SELECT max(id) FROM lake.db.t)";
+    let zoned = "(SELECT id FROM lake.db.t WHERE id = if(current_timezone() = 'UTC', 3L, 2L))";
+    for (key, value, read) in [
+        ("spark.wap.branch", "b", highest),
+        ("spark.sql.session.timeZone", "Asia/Tokyo", zoned),
+    ] {
+        let source = read.replace("(SELECT max(id) ", "(SELECT max(id) AS id ");
+        for (sql, left) in [
+            (
+                format!("DELETE FROM lake.db.t WHERE id IN {read}"),
+                pairs(&[(1, "a"), (2, "b")]),
+            ),
+            (
+                format!("UPDATE lake.db.t SET name = 'z' WHERE id IN {read}"),
+                pairs(&[(1, "a"), (2, "b"), (3, "z")]),
+            ),
+            (
+                format!(
+                    "MERGE INTO lake.db.t t USING {source} s ON t.id = s.id \
+                     WHEN MATCHED THEN UPDATE SET name = 'z' \
+                     WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, 'n')"
+                ),
+                pairs(&[(1, "a"), (2, "b"), (3, "z")]),
+            ),
+        ] {
+            let mut nth = 1;
+            loop {
+                let t = Table::new(true);
+                let b = t.head("b");
+                let s = writable(&t.server);
+                s.conf().set("spark.sql.session.timeZone", "UTC").unwrap();
+                let hit = run_changing(&t, &s, &sql, nth, move |s| {
+                    s.conf().set(key, value).unwrap();
+                });
+                s.conf().unset("spark.wap.branch").unwrap();
+                let what = format!("{key}, load {nth}: {sql}");
+                assert_eq!(read_back(&s), left, "{what}");
+                assert_eq!(t.head("b"), b, "{what}");
+                if !hit {
+                    break;
+                }
+                nth += 1;
+            }
+            assert!(nth > 1, "{sql}: the table was never loaded");
+        }
+    }
+}
+
 /// An existing branch: the rows come from it, not from `main`, which alone holds `id = 3`.
 #[test]
 fn a_row_level_statement_reads_the_wap_branch() {
@@ -221,6 +275,113 @@ fn a_named_branch_and_a_wap_branch() {
         ),
         "{e}"
     );
+}
+
+/// Every kind of write to a branch the statement names goes to that branch while the session's
+/// setting names another, whether or not the statement reads that branch too.
+#[test]
+fn every_write_to_a_named_branch_leaves_the_wap_branch_alone() {
+    const B: &str = "lake.db.t.branch_b";
+    let appended = pairs(&[(1, "a"), (2, "b"), (9, "n")]);
+    let replaced = pairs(&[(9, "n")]);
+    let shifted = pairs(&[(1, "a"), (2, "b"), (11, "a"), (12, "b")]);
+    let only_shifted = pairs(&[(11, "a"), (12, "b")]);
+    let merge = "MERGE INTO lake.db.t.branch_b t USING (SELECT id + 1 AS id FROM \
+                 lake.db.t.branch_b) s ON t.id = s.id WHEN MATCHED THEN DELETE";
+    let cases = [
+        (format!("INSERT INTO {B} VALUES (9L, 'n')"), &appended),
+        (
+            format!("INSERT INTO {B} SELECT id + 10, name FROM {B}"),
+            &shifted,
+        ),
+        (format!("INSERT OVERWRITE {B} VALUES (9L, 'n')"), &replaced),
+        (
+            format!("INSERT OVERWRITE {B} SELECT id + 10, name FROM {B}"),
+            &only_shifted,
+        ),
+        (
+            format!("INSERT INTO {B} REPLACE WHERE true VALUES (9L, 'n')"),
+            &replaced,
+        ),
+        (
+            format!("INSERT INTO {B} REPLACE WHERE true SELECT id + 10, name FROM {B}"),
+            &only_shifted,
+        ),
+        (
+            format!("UPDATE {B} SET name = 'z' WHERE id IN (SELECT id FROM {B} WHERE id = 1)"),
+            &pairs(&[(1, "z"), (2, "b")]),
+        ),
+        (merge.to_owned(), &pairs(&[(1, "a")])),
+        ("append".to_owned(), &appended),
+        ("overwrite".to_owned(), &replaced),
+    ];
+    for wap in [true, false] {
+        for audit_exists in [true, false] {
+            for (write, expected) in &cases {
+                let t = Table::new(wap);
+                let s = writable(&t.server);
+                if audit_exists {
+                    run(&s, "ALTER TABLE lake.db.t CREATE BRANCH audit").unwrap();
+                }
+                let (main, audit) = (t.head("main"), t.head("audit"));
+                assert_eq!(audit.is_some(), audit_exists);
+                run(&s, "SET spark.wap.branch=audit").unwrap();
+                let case = format!("wap {wap}, audit {audit_exists}: {write}");
+                let to_branch = |overwrite: bool| {
+                    futures::executor::block_on(async {
+                        let df = s.sql("SELECT 9L AS id, 'n' AS name").await?;
+                        match overwrite {
+                            true => df.write_to_table(B).overwrite("true").await,
+                            false => df.write_to_table(B).append().await,
+                        }
+                    })
+                };
+                let done = match write.as_str() {
+                    "append" => to_branch(false),
+                    "overwrite" => to_branch(true),
+                    sql => run(&s, sql),
+                };
+                done.unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert_eq!(&&branch(&s, "b"), expected, "{case}");
+                assert_eq!(t.head("main"), main, "{case}");
+                assert_eq!(t.head("audit"), audit, "{case}");
+            }
+        }
+    }
+}
+
+/// A write that follows `spark.wap.branch` and reads its own target, which follows it too.
+#[test]
+fn a_write_to_the_wap_branch_may_read_it() {
+    let replaced = pairs(&[(9, "n")]);
+    let shifted = pairs(&[(11, "a"), (12, "b"), (13, "c")]);
+    for (sql, expected) in [
+        (
+            "INSERT INTO lake.db.t REPLACE WHERE true VALUES (9L, 'n')",
+            &replaced,
+        ),
+        (
+            "INSERT INTO lake.db.t REPLACE WHERE true SELECT id + 10, name FROM lake.db.t",
+            &shifted,
+        ),
+        (
+            "INSERT OVERWRITE lake.db.t SELECT id + 10, name FROM lake.db.t",
+            &shifted,
+        ),
+    ] {
+        for audit_exists in [true, false] {
+            let t = Table::new(true);
+            let main = t.head("main");
+            let s = writable(&t.server);
+            if audit_exists {
+                run(&s, "ALTER TABLE lake.db.t CREATE BRANCH audit").unwrap();
+            }
+            run(&s, "SET spark.wap.branch=audit").unwrap();
+            run(&s, sql).unwrap_or_else(|e| panic!("audit {audit_exists}: {sql}: {e}"));
+            assert_eq!(&branch(&s, "audit"), expected, "{audit_exists}: {sql}");
+            assert_eq!(t.head("main"), main, "{audit_exists}: {sql}");
+        }
+    }
 }
 
 #[test]

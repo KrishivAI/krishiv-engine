@@ -10,16 +10,18 @@ use krishiv_plan::analyzer::{
 };
 
 /// The policy of the analysis that binds an overwrite's condition against its own target: the read
-/// of `target` is allowed, because the statement is already authorized to `Modify` it, and the
-/// `LIMIT 0` query returns no row of it. Spark asks no `Select` for `REPLACE WHERE` or a static
-/// `PARTITION`. Everything else is `inner`'s answer. Never a session's policy.
+/// of `target` and of its columns is allowed, because the statement is already authorized to
+/// `Modify` it, and the `LIMIT 0` query returns no row of it. Spark asks no `Select` for `REPLACE
+/// WHERE` or a static `PARTITION`. Under a policy that decides columns the caller asks `inner` for
+/// the columns a written condition reads (`Session::overwrite_filter`). Everything else is
+/// `inner`'s answer. Never a session's policy.
 pub(crate) struct WriteTargetPolicy {
     inner: Arc<dyn AccessPolicy>,
     target: TableIdent,
 }
 
 impl WriteTargetPolicy {
-    /// `inner`, with the read of `target` allowed.
+    /// `inner`, with the read of `target` and its columns allowed.
     pub(crate) fn new(inner: Arc<dyn AccessPolicy>, target: TableIdent) -> Self {
         Self { inner, target }
     }
@@ -37,7 +39,10 @@ impl AccessPolicy for WriteTargetPolicy {
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
         if matches!(privilege, Privilege::Select | Privilege::Browse)
-            && matches!(securable, Securable::Table(t) if *t == self.target)
+            && matches!(
+                securable,
+                Securable::Table(t) | Securable::Column { table: t, .. } if *t == self.target
+            )
         {
             return Box::pin(std::future::ready(Ok(AccessDecision::Allow)));
         }
@@ -105,8 +110,17 @@ mod tests {
         let principal = Principal::new("ana", PrincipalKind::User);
         let allowed = |name: &str, privilege| {
             let table = Securable::Table(ident(name));
-            let decision = futures::executor::block_on(policy.check(&principal, &table, privilege));
-            matches!(decision, Ok(AccessDecision::Allow))
+            let column = Securable::Column {
+                table: ident(name),
+                column: "a".to_owned(),
+            };
+            let [table, column] = [table, column].map(|on| {
+                let decision =
+                    futures::executor::block_on(policy.check(&principal, &on, privilege));
+                matches!(decision, Ok(AccessDecision::Allow))
+            });
+            assert_eq!(table, column, "{name} {privilege:?}");
+            table
         };
         assert!(allowed("t", Privilege::Select));
         assert!(allowed("t", Privilege::Browse));

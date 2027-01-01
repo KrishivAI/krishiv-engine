@@ -241,6 +241,7 @@ impl RestCatalog {
         selector: Option<Selector>,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let named = selector.is_some();
         let Some((meta, spec)) = describe(
             &self.name,
             namespace,
@@ -256,8 +257,8 @@ impl RestCatalog {
         let relation = self.relation(namespace, name);
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
-        let branch = write_branch(&meta, read);
-        let committer = (self.writes && is_writable(&meta, read)).then(|| RestCommitter {
+        let branch = write_branch(&meta, read, named);
+        let committer = (self.writes && is_writable(&meta, read, named)).then(|| RestCommitter {
             client: Arc::clone(&self.client),
             caller: rest_caller(caller),
             namespace: namespace.to_vec(),

@@ -704,7 +704,8 @@ impl Session {
     /// INT is `7`. The inner cast is ANSI unless `spark.sql.storeAssignmentPolicy` is `LEGACY`
     /// (`castPartitionSpec`), whatever `spark.sql.ansi.enabled` says: `'abc'` is `CAST_INVALID_INPUT`, and a value a
     /// LEGACY cast makes NULL is the default partition. String and CHAR/VARCHAR columns and
-    /// `__HIVE_DEFAULT_PARTITION__` keep their text.
+    /// `__HIVE_DEFAULT_PARTITION__` keep their text; that text written as a value of a declared
+    /// catalog's table ([`declared`]) is cast as any other.
     async fn typed_partition_spec(
         &self,
         table: &CatalogTable,
@@ -737,7 +738,10 @@ impl Session {
             env.analysis.conf.ansi = ansi;
             let sql = format!(
                 "SELECT CAST(CAST('{}' AS {}) AS STRING)",
-                value.replace('\\', "\\\\").replace('\'', "\\'"),
+                static_value(value)
+                    .unwrap_or(value)
+                    .replace('\\', "\\\\")
+                    .replace('\'', "\\'"),
                 column.data_type.simple_string()
             );
             let analysis = self.analyze_variable_query_in(&sql, env).await?;

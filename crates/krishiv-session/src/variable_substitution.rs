@@ -47,7 +47,7 @@ impl crate::Session {
 
     /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
     pub(crate) fn substituted<'q>(&self, query: &'q str) -> Result<Cow<'q, str>, KrishivError> {
-        let config = self.state.conf.snapshot();
+        let config = self.set_settings();
         self.substituted_by(&config, query)
     }
 
@@ -75,7 +75,7 @@ impl crate::Session {
     pub(crate) fn snapshot_substituter(
         &self,
     ) -> impl Fn(&str) -> Result<String, KrishivError> + Send + Sync + 'static {
-        let (session, config) = (self.clone(), self.state.conf.snapshot());
+        let (session, config) = (self.clone(), self.set_settings());
         move |query| {
             session
                 .substituted_by(&config, query)
@@ -128,7 +128,7 @@ impl crate::Session {
     /// only ([`Self::new_built_ins_only_session_as_with_profile`]), which never replaces it.
     #[must_use]
     pub fn substitutes_variables(&self) -> bool {
-        self.substitutes_with(&self.state.conf.snapshot())
+        self.substitutes_with(&self.set_settings())
     }
 
     fn substitutes_with(&self, config: &krishiv_common::config::Config) -> bool {

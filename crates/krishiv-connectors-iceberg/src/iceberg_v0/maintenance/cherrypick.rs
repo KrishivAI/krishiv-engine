@@ -14,10 +14,12 @@
 //! The picked snapshot's data files stay referenced by that snapshot, so a failed copy must never
 //! delete them: they are not handed to the loop as files of this write.
 //!
-//! Divergences: two snapshots staged by two runs of one write (one WAP id and one idempotency key)
-//! are published as one, where Java refuses a WAP id that is not unique ([`publish`]). And when
-//! `main` moves during a copy so that a fast-forward became possible, a copy is still made. The rows
-//! are the same.
+//! Divergence: when `main` moves during a copy so that a fast-forward became possible, a copy is
+//! still made. The rows are the same.
+//!
+//! A limit, in Java too (`WapUtil.isWapIdPublished`, `lookupAncestorBySourceSnapshot`): the checks
+//! look at the snapshots of `main` the table still holds. A copy leaves the picked snapshot where it
+//! is, so once the copy has expired and the picked snapshot has not, a repeated call is not noticed.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -29,9 +31,7 @@ use iceberg::spec::{
 use krishiv_common::error::KrishivError;
 
 use super::refs::{RefChange, ancestors, change_refs, refused};
-use crate::iceberg_v0::append::{
-    IDEMPOTENCY_KEY_PROP, WAP_ID_PROP as WAP_ID, WriteIds, write_new_manifests,
-};
+use crate::iceberg_v0::append::{WAP_ID_PROP as WAP_ID, WriteIds, write_new_manifests};
 use crate::iceberg_v0::commit::{CommitContext, CommitTable, commit_validated};
 use crate::iceberg_v0::filter::{PartitionKey, Removals, partition_key};
 use crate::iceberg_v0::manifest_avro;
@@ -276,37 +276,38 @@ fn decimal_text(unscaled: i128, scale: usize) -> String {
     }
 }
 
-/// `publish_changes(table, wap_id)`: [`pick`] of the snapshot staged as `wap_id`. Two runs of one
-/// write can both stage their snapshot (a staged write moves no ref, so nothing refuses the second);
-/// both then carry the write's idempotency key and hold the same rows, and the lowest id is picked.
+/// `publish_changes(table, wap_id)`: [`pick`] of the snapshot staged as `wap_id`. Several are
+/// refused as in Java, also two runs of one write (one idempotency key) that both staged theirs:
+/// picking one would leave the other staged, and a later call could add the same rows again.
 ///
 /// # Errors
-/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when no snapshot has the id, or several that are not all of
-/// one write; as [`pick`].
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when no snapshot has the id, or several do (Java's text,
+/// then their ids); as [`pick`].
 pub(crate) async fn publish(
     table: &dyn CommitTable,
     cx: CommitContext<'_>,
     wap_id: &str,
 ) -> Result<(i64, i64), KrishivError> {
     let meta = table.load(true).await?;
-    let staged: Vec<i64> = meta
+    let mut staged: Vec<i64> = meta
         .snapshots()
         .map(|s| s.snapshot_id())
         .filter(|id| property(&meta, *id, WAP_ID) == Some(wap_id))
         .collect();
-    let Some(id) = staged.iter().copied().min() else {
-        return refused(format!("Cannot apply unknown WAP ID '{wap_id}'"));
+    staged.sort_unstable();
+    let id = match staged.as_slice() {
+        [] => return refused(format!("Cannot apply unknown WAP ID '{wap_id}'")),
+        [id] => *id,
+        several => {
+            let ids: Vec<String> = several.iter().map(i64::to_string).collect();
+            return refused(format!(
+                "Cannot apply non-unique WAP ID. Found multiple snapshots with WAP ID '{wap_id}': \
+                 {}. Expire all but one of them (expire_snapshots with snapshot_ids) and call the \
+                 procedure again",
+                ids.join(", ")
+            ));
+        }
     };
-    let key = property(&meta, id, IDEMPOTENCY_KEY_PROP);
-    let one_write = key.is_some()
-        && staged
-            .iter()
-            .all(|other| property(&meta, *other, IDEMPOTENCY_KEY_PROP) == key);
-    if staged.len() > 1 && !one_write {
-        return refused(format!(
-            "Cannot apply non-unique WAP ID. Found multiple snapshots with WAP ID '{wap_id}'"
-        ));
-    }
     pick(table, cx, id).await
 }
 

@@ -4,7 +4,8 @@
 use super::*;
 
 /// A static value that is the written string `__HIVE_DEFAULT_PARTITION__`, not NULL: Spark stores
-/// that string in an Iceberg string column. Only [`static_value`] should read it.
+/// that string in an Iceberg string column and casts it for a column of another type
+/// ([`Session::typed_partition_spec`]). Only [`static_value`] should read it.
 const LITERAL_DEFAULT: &str = "\0__HIVE_DEFAULT_PARTITION__";
 
 /// A static partition value as written to the table: `None` is NULL.
@@ -44,15 +45,7 @@ impl Session {
             };
             let value = match self.partition_value(e, original).await? {
                 None => krishiv_io::partition::DEFAULT_PARTITION.to_owned(),
-                Some(v)
-                    if keeps_text
-                        && v == krishiv_io::partition::DEFAULT_PARTITION
-                        && table.columns.iter().any(|c| {
-                            c.name == *column
-                                && (matches!(c.data_type, DataType::String)
-                                    || c.char_varchar.is_some())
-                        }) =>
-                {
+                Some(v) if keeps_text && v == krishiv_io::partition::DEFAULT_PARTITION => {
                     LITERAL_DEFAULT.to_owned()
                 }
                 Some(v) => v,

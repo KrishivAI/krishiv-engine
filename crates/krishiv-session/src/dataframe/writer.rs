@@ -797,8 +797,6 @@ impl DataFrameWriterV2 {
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
-        #[cfg(feature = "streaming")]
-        self.df.refuse_batch_write("writeTo").await?;
         let spec = self.spec();
         self.run_spec(spec, mode).await
     }
@@ -808,6 +806,8 @@ impl DataFrameWriterV2 {
         spec: crate::table_commands::V2WriteSpec,
         mode: crate::table_commands::V2Mode,
     ) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("writeTo").await?;
         let df = self.df;
         let session = df.session.clone();
         session

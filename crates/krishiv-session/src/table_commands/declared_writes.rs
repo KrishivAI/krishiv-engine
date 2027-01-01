@@ -22,7 +22,7 @@
 //! A table without the capability is refused with Spark's error; a WARN line on
 //! `krishiv::catalog` names the catalog's `option.write` (design `0.4-commit-protocol` §12.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -793,16 +793,26 @@ impl Session {
         let mode = match insert {
             DeclaredMode::Append => WriteMode::Append,
             DeclaredMode::Replace(condition) => WriteMode::OverwriteByFilter(
-                self.overwrite_filter(&written, &target.meta.ident, condition, &analysis.env)
-                    .await?,
+                self.overwrite_filter(
+                    &written,
+                    &target.meta.ident,
+                    (condition, true),
+                    &analysis.env,
+                )
+                .await?,
             ),
             _ if !dynamic && statics.is_empty() => WriteMode::Truncate,
             _ if !dynamic => {
                 let escaped = analysis.env.parser.escaped_string_literals;
                 let condition = static_condition(&loaded.meta.columns, statics, escaped)?;
                 WriteMode::OverwriteByFilter(
-                    self.overwrite_filter(&written, &target.meta.ident, &condition, &analysis.env)
-                        .await?,
+                    self.overwrite_filter(
+                        &written,
+                        &target.meta.ident,
+                        (&condition, false),
+                        &analysis.env,
+                    )
+                    .await?,
                 )
             }
             _ => match provider.partitioning() {
@@ -849,15 +859,20 @@ impl Session {
 
     /// `condition` (SQL text) over the columns of the table `quoted`, resolved in `env`: the
     /// write's own snapshot, so the text is read as it was written (`escapedStringLiterals`).
+    /// `reads`: the user wrote the condition, so which rows go tells what its columns hold, and a
+    /// policy that decides columns is asked for each (the values of a `PARTITION` clause say where
+    /// the new rows go and read nothing).
     async fn overwrite_filter(
         &self,
         quoted: &str,
         target: &TableIdent,
-        condition: &str,
+        (condition, reads): (&str, bool),
         env: &QueryEnv,
     ) -> Result<Arc<krishiv_plan::Expr>, KrishivError> {
         // The write is already authorized to modify `target`; binding its condition needs no
         // grant to read it.
+        let policy = Arc::clone(&env.analysis.policy);
+        let principal = Arc::clone(&env.analysis.principal);
         let mut env = env.clone();
         env.analysis.policy = Arc::new(WriteTargetPolicy::new(
             Arc::clone(&env.analysis.policy),
@@ -869,9 +884,22 @@ impl Session {
             .with_locals(Vec::new())
             .analyze_variable_query_in(&sql, env)
             .await?;
-        super::row_level::target_filter(analysis.analyzed.plan.root())
+        let root = analysis.analyzed.plan.root();
+        let filter = super::row_level::target_filter(root)
             .filter(|p| !super::row_level::has_subquery(p))
-            .ok_or_else(|| unsupported("an overwrite by this condition"))
+            .ok_or_else(|| unsupported("an overwrite by this condition"))?;
+        if reads && policy.column_level() {
+            let scan = super::row_level::logical_scan(root)
+                .ok_or_else(|| unsupported("an overwrite by this condition"))?;
+            for column in columns_read(&filter, &scan) {
+                let securable = Securable::Column {
+                    table: target.clone(),
+                    column,
+                };
+                authorize(&*policy, &principal, &securable, Privilege::Select).await?;
+            }
+        }
+        Ok(filter)
     }
 
     /// The parts of the declared table a `DataFrameWriter` call names (`insertInto`,
@@ -969,6 +997,21 @@ impl Session {
             Err(self.declared_not_found(parts))
         }
     }
+}
+
+/// The columns of `scan` that `condition` reads, by the table's own names.
+fn columns_read(condition: &krishiv_plan::Expr, scan: &Scan) -> BTreeSet<String> {
+    use krishiv_plan::{ExprNode, ResolvedExpr};
+    let mut names = BTreeSet::new();
+    let mut stack = vec![condition];
+    while let Some(e) = stack.pop() {
+        if let ExprNode::Resolved(ResolvedExpr::Column(c)) = &e.node {
+            let own = scan.output.iter().find(|o| o.id == c.id);
+            names.insert(own.unwrap_or(c).name.clone());
+        }
+        e.for_each_child(&mut |c| stack.push(c));
+    }
+    names
 }
 
 /// The quoted path of the first column or nested field that takes no nulls. A map's key never

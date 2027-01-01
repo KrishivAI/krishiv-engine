@@ -27,15 +27,12 @@ impl Session {
     /// [`Self::for_rewrite`] for the query that reads `target` (its quoted name) as the table a
     /// `DELETE`, `UPDATE` or `MERGE` changes: under `spark.wap.branch` or `spark.wap.id` it reads
     /// the state the write starts from, and the provider it opens commits where the setting says.
-    /// The settings are `conf`'s, the ones the statement started with: a `SET` or `RESET` of another
-    /// query of the session while the statement runs never moves its write to another branch.
-    pub(crate) fn for_row_level(
-        &self,
-        target: &str,
-        conf: &krishiv_common::config::Config,
-    ) -> Session {
+    /// The settings are the ones this handle has: the statement's first on a handle
+    /// [`Self::at_one_start`] made.
+    pub(crate) fn for_row_level(&self, target: &str) -> Session {
         let mut session = self.for_rewrite();
-        session.row_level_target = Some(crate::table_commands::row_level_read(target, conf));
+        let (conf, _) = self.query_settings();
+        session.row_level_target = Some(crate::table_commands::row_level_read(target, &conf));
         session
     }
 
@@ -47,6 +44,7 @@ impl Session {
             operation: self.operation.clone(),
             deadline: self.deadline,
             query_start: self.query_start,
+            settings: self.settings.clone(),
             drain_exempt: self.drain_exempt,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,

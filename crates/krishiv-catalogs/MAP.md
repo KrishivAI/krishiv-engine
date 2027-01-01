@@ -162,10 +162,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   under the base table's name, so policies, masks and pins are the base table's; the choice of version and Iceberg's messages, by Spark version, are the connector's
   (`plan/version.rs`). A selector or clause that is not the current table never gives a writable table (`is_current`), except a branch asked for by a write (`TableRead::WriteBranch`,
   `is_writable`): `write_branch` turns the pin into the connector's `WriteBranch` (`Existing` for a branch the name gives, `OrNew` for one the `branch` option or
-  `spark.wap.branch` gives), and `table.rs` opens it with `open_branch`. Tests `declared/time_travel_tests.rs`, and `declared/branch_write_tests.rs` for writes to a branch
+  `spark.wap.branch` gives; a branch in the name stays `Existing` when the setting names another, which Spark 4.1's Iceberg lets the name win over), and `table.rs` opens it with `open_branch`. Tests `declared/time_travel_tests.rs`, and `declared/branch_write_tests.rs` for writes to a branch
   (I3: row-level statements, `INSERT`, the `branch` option, `spark.wap.branch` of writes and of reads (`TableRead::SessionBranch`), the refusals, privileges asked of the base table) and
-  `declared/wap_write_tests.rs` (I1b: `DELETE`, `UPDATE`, `MERGE` under `spark.wap.branch`, staged writes under `spark.wap.id` and their retry).
-  `declared/overwrite_tests.rs`: every partial and dynamic overwrite against Spark's answers (`overwrite-spark-*.json`), six partition layouts.
+  `declared/wap_write_tests.rs` (I1b: `DELETE`, `UPDATE`, `MERGE` under `spark.wap.branch`, staged writes under `spark.wap.id` and their retry; every kind of write to a branch in the name while the setting names another).
+  `declared/overwrite_tests.rs`: every partial and dynamic overwrite against Spark's answers (`overwrite-spark-*.json`), six partition layouts; the default-partition name as a value; what an overwrite asks of a policy that decides columns.
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens
