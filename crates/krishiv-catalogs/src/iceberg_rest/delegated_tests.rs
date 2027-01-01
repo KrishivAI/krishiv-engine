@@ -303,6 +303,28 @@ fn a_refused_client_login_is_asked_once() {
     assert_eq!(exchange_forms(&server).len(), 1);
 }
 
+/// A 404 of the token endpoint is not the catalog's answer about its warehouse.
+#[test]
+fn a_missing_token_endpoint_is_not_a_missing_warehouse() {
+    let server = serve(|_| Reply::Json(404, "{}".into()));
+    let e = list(
+        &client_login(&server),
+        &user("alice", Some(subject("alice-jwt", 1, &[], HOUR))),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
+    let text = e.to_string();
+    assert!(
+        text.contains("the token endpoint answered HTTP 404"),
+        "{text}"
+    );
+    assert!(!text.contains("warehouse"), "{text}");
+    assert!(
+        config_bearers(&server).is_empty(),
+        "the catalog got a request"
+    );
+}
+
 #[test]
 fn exchanged_token_never_sent_to_other_catalog() {
     let (idp, _) = idp_and_catalog(3600);

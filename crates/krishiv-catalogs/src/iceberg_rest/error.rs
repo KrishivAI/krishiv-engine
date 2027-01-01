@@ -60,6 +60,8 @@ pub enum RestError {
         /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
         error: Option<String>,
     },
+    /// The token endpoint answered with an error status that is not an OAuth refusal; the catalog got no request.
+    TokenEndpoint(u16),
     /// The response is not what the protocol says (bad JSON, a missing field, a compressed body, an unsafe
     /// `prefix` from `/v1/config`, a listing that repeats its page token).
     Protocol(String),
@@ -94,18 +96,15 @@ pub enum RestError {
 }
 
 impl From<HttpError> for RestError {
-    /// Variant for variant, so the shared client's failures read as they always have for Iceberg REST.
+    /// Variant for variant. A bare status comes only from the token endpoint: the catalog's own statuses are read
+    /// with their `ErrorModel` where the request is made.
     fn from(e: HttpError) -> Self {
         match e {
             HttpError::Timeout => Self::Timeout,
             HttpError::Limit(HttpLimit::Bytes) => Self::Limit(RestLimit::Bytes),
             HttpError::Limit(HttpLimit::Depth) => Self::Limit(RestLimit::Depth),
             HttpError::Redirect(s) => Self::Redirect(s),
-            HttpError::Status(status) => Self::Status {
-                status,
-                kind: None,
-                message: None,
-            },
+            HttpError::Status(status) => Self::TokenEndpoint(status),
             HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
             HttpError::Protocol(d) => Self::Protocol(d),
             HttpError::TokenFile(d) => Self::TokenFile(d),
@@ -195,6 +194,7 @@ impl RestError {
                 "the token endpoint refused the client credentials: HTTP {status} {}",
                 error.as_deref().unwrap_or("(no error code)")
             ),
+            Self::TokenEndpoint(s) => format!("the token endpoint answered HTTP {s}"),
             Self::Protocol(d) => format!("protocol: {}", shortened(d)),
             Self::Transport(d) => format!("transport: {}", shortened(d)),
             Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
@@ -228,6 +228,9 @@ impl RestError {
                 .to_owned(),
             Self::TokenRefused { status, .. } => {
                 format!("the token endpoint refused the client credentials (HTTP {status})")
+            }
+            Self::TokenEndpoint(s) => {
+                format!("the token endpoint answered HTTP {s} (check `tokenEndpoint`)")
             }
             Self::Protocol(_) => "the answer is not what the Iceberg REST protocol says".to_owned(),
             Self::Transport(_) => "the connection failed or was cut".to_owned(),
