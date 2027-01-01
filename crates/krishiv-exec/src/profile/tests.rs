@@ -701,6 +701,7 @@ fn schema_matches_the_writer() {
     // The optional members are written only when not 0.
     all.memory.scan_unreserved_peak = 1;
     all.memory.scan_revoked = 1;
+    all.memory.python_worker_peak = 1;
     let mut profile = QueryProfile::new(&plan(with_facts()), all, true);
     profile.hints = vec![Hint {
         code: HintCode::Spill,
@@ -1303,13 +1304,17 @@ fn scan_unreserved_bytes_round_trip_and_print() {
     let mem = &plain["query"]["memory"];
     assert!(mem.get("scan_unreserved_peak_bytes").is_none());
     assert!(mem.get("scan_revoked_bytes").is_none());
+    assert!(mem.get("python_worker_peak_bytes").is_none());
     m.memory.scan_unreserved_peak = 3 << 10;
     m.memory.scan_revoked = 2 << 10;
+    m.memory.python_worker_peak = 1 << 10;
     let p = QueryProfile::new(&plan(matching()), m, false);
     let v = p.to_json_value();
     assert_eq!(v["query"]["memory"]["scan_unreserved_peak_bytes"], 3 << 10);
     assert_eq!(v["query"]["memory"]["scan_revoked_bytes"], 2 << 10);
+    assert_eq!(v["query"]["memory"]["python_worker_peak_bytes"], 1 << 10);
     let back = QueryProfile::from_json(&v.to_string()).expect("reads back");
+    assert_eq!(back.metrics.memory.python_worker_peak, 1 << 10);
     assert_eq!(
         (
             back.metrics.memory.scan_unreserved_peak,
@@ -1319,7 +1324,9 @@ fn scan_unreserved_bytes_round_trip_and_print() {
     );
     let text = p.to_text(TextOptions::default());
     assert!(
-        text.contains("scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB"),
+        text.contains(
+            "scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB, Python workers peak 1.0 KiB"
+        ),
         "{text}"
     );
     // Without a limit or a reservation the scans' counters still print.

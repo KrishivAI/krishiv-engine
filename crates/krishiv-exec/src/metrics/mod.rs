@@ -401,6 +401,10 @@ pub struct QueryMemory {
     /// other operators (`krishiv_io::ScanGate::revoked`); revoked bytes stay
     /// in use until their units end.
     pub scan_revoked: u64,
+    /// The most bytes the query's Python workers held at once
+    /// ([`QueryContext::python_pool`](crate::QueryContext::python_pool)):
+    /// part of `peak_reserved` (summed over workers).
+    pub python_worker_peak: u64,
 }
 
 impl QueryMemory {
@@ -417,6 +421,7 @@ impl QueryMemory {
             .scan_unreserved_peak
             .saturating_add(o.scan_unreserved_peak);
         self.scan_revoked = self.scan_revoked.saturating_add(o.scan_revoked);
+        self.python_worker_peak = self.python_worker_peak.saturating_add(o.python_worker_peak);
     }
 }
 

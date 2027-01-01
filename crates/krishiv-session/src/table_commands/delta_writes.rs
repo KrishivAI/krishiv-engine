@@ -506,8 +506,9 @@ impl Session {
             },
         };
         // delta-spark merges the schemas on every `save` into an existing table.
-        let merge =
-            super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
+        // An app session changes no schema (DP-E2): the server's default does not apply to it.
+        let merge = !self.is_app()
+            && super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
         if overwrite_schema {
             let with = match write_mode {
                 WriteMode::OverwriteByFilter(_) => Some("replaceWhere"),
@@ -799,6 +800,7 @@ impl Session {
         {
             return Ok(None);
         }
+        self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
         let qualified = self.qualify_path(path)?;
         self.authorize_qualified_root(
             &qualified,
