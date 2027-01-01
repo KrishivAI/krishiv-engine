@@ -241,7 +241,15 @@ deny = [
     # separate binary that evaluates no query; no other crate may depend on 0.2 (also in `skip` below).
     # The second: Vortex 0.93 requires jiff 0.2 for its own temporal extension types (ADR 0088 update
     # 2026-12-31); Krishiv reads and writes those through Arrow and takes no time zone result from it.
-    { crate = "jiff@0.2", wrappers = ["k8s-openapi", "kube-client", "kube-core", "krishiv-format-vortex", "lance-jsonb", "vortex-array", "vortex-error"], reason = "one jiff (V1 note D8)" },
+    { crate = "jiff@0.2", wrappers = [
+        "k8s-openapi",
+        "kube-client",
+        "kube-core",
+        "krishiv-format-vortex",
+        "lance-jsonb",
+        "vortex-array",
+        "vortex-error",
+    ], reason = "one jiff (V1 note D8)" },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
@@ -256,16 +264,18 @@ deny = [
 # krishiv-connectors-lance, krishiv-format-vortex and the bridge. Remove when both pinned releases use the workspace's Arrow major.
 skip = [
     { crate = "jiff@0.2.38", reason = "kube's and Vortex 0.93's jiff (the jiff@0.2 ban above holds it there)" },
-    { crate = "arrow-array@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59 (ADR 0029 update 2026-12-22)" },
-    { crate = "arrow-buffer@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
-    { crate = "arrow-data@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
-    { crate = "arrow-schema@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    # Arrow 59 beside the workspace's 60: Vortex 0.93 and Lance 15 are on it; krishiv-arrow-bridge
+    # moves batches between the two. Remove when the pinned Vortex and Lance use the workspace major.
+    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
     { crate = "arrow-arith@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
-    { crate = "arrow-cast@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
     { crate = "arrow-ipc@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
-    { crate = "arrow-ord@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
     { crate = "arrow-row@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
-    { crate = "arrow-select@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
     { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
     { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
 ]

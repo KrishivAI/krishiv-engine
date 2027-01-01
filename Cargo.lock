@@ -6374,7 +6374,6 @@ dependencies = [
  "icu_provider",
  "indexmap 2.14.2",
  "itertools 0.13.0",
- "jiff-core 0.1.1",
  "krafka",
  "libc",
  "libmimalloc-sys",

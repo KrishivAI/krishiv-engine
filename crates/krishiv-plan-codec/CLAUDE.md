@@ -56,6 +56,8 @@ Feature `table_write_conflict` (Optimization): a row-level write's `conflict_fil
 
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
+Feature `ingest_mark` (Semantic): an append with `INGEST_MARK_OPTION`, a push-ingest stream's offset committed with its rows (an older reader would commit the rows without it); golden `tests/golden/table_write/table_write_ingest_mark.bin`.
+
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.
 
 Feature `vector_top_k` (Optimization): a scan's nearest-neighbour request (ADR 0047). Code in `src/encode_vector_topk.rs` and `src/decode_vector_topk.rs`. Golden `tests/golden/vector_top_k/`.

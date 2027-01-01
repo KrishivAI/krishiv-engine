@@ -119,6 +119,19 @@ pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
     }
 }
 
+/// Whose code a scan of a [`TempTable::Provider`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceCode {
+    /// The engine's own: a script's result, a memory sink's rows.
+    Engine,
+    /// The program's that embeds the engine ([`crate::Session::register_batch_source`]), like a function in its
+    /// registry: reading it needs no right.
+    Embedder,
+    /// A client's (a Python data source, [`crate::Session::put_source_provider`]): each read needs the right to
+    /// run client code.
+    Client,
+}
+
 /// A temporary table or view.
 #[derive(Debug)]
 pub(crate) enum TempTable {
@@ -132,9 +145,9 @@ pub(crate) enum TempTable {
     Provider {
         columns: Vec<TableColumn>,
         table: Arc<dyn TableProvider>,
-        /// A scan runs code a user registered (a Python data source): refused in a session that
-        /// runs built-in functions only.
-        user_code: bool,
+        /// Whose code a scan runs: any but the engine's is refused in a session that runs built-in
+        /// functions only.
+        code: SourceCode,
     },
     /// A read by path, with the columns inferred when the view was created.
     Files {
@@ -648,21 +661,22 @@ impl QueryCatalog {
             .collect()
     }
 
-    /// Whether this query loaded a table whose scan runs code a user registered.
+    /// Whether this query loaded a table whose scan runs code that is not the engine's.
     pub(crate) fn loaded_user_code(&self) -> bool {
+        self.loaded_code(|code| code != SourceCode::Engine)
+    }
+
+    /// Whether this query loaded a table whose scan runs a client's code.
+    pub(crate) fn loaded_client_code(&self) -> bool {
+        self.loaded_code(|code| code == SourceCode::Client)
+    }
+
+    fn loaded_code(&self, which: impl Fn(SourceCode) -> bool) -> bool {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|t| {
-                matches!(
-                    &**t,
-                    TempTable::Provider {
-                        user_code: true,
-                        ..
-                    }
-                )
-            })
+            .any(|t| matches!(&**t, TempTable::Provider { code, .. } if which(*code)))
     }
 
     /// Whether a physical plan decided a scan against this catalog. Each

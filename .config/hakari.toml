@@ -34,7 +34,9 @@ platforms = [
 [final-excludes]
 third-party = [
     { name = "anyhow" },
+    # The second jiff that deny.toml allows named crates only (kube, Vortex 0.93).
     { name = "jiff", version = "0.2" },
+    { name = "jiff-core", version = "0.1" },
     { name = "ring" },
     { name = "pyo3" },
     { name = "pyo3-build-config" },

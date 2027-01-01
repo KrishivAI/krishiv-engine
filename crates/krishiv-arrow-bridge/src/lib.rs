@@ -12,7 +12,8 @@
 //!   (`design/P3-lakehouse.md` §5.2).
 //! - Lance 15 depends on Arrow 59. Its reads (59 to 60) and writes (60 to 59) are
 //!   table data (`design/lance.md` §2). These functions are behind the feature
-//!   `arrow-59`, which only `krishiv-connectors-lance` enables.
+//!   `arrow-59`, which only `krishiv-connectors-lance` and `krishiv-format-vortex`
+//!   enable. Vortex 0.93 (ADR 0088) is on Arrow 59 too, and its data crosses both ways.
 //!
 //! The move needs `unsafe`, so it lives here and the connectors stay
 //! `forbid(unsafe_code)`.
@@ -170,7 +171,7 @@ to_workspace!(
 to_workspace!(
     from_59, arrow_array_59, arrow_schema_59, "59 to 60",
     /// Moves an Arrow 59 schema to Arrow 60, unchanged (as [`schema_58_to_60`]).
-    /// Only `krishiv-connectors-lance` may call it.
+    /// Only `krishiv-connectors-lance` and `krishiv-format-vortex` may call it.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data

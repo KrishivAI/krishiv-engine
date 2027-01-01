@@ -78,7 +78,6 @@ icu_locale_core = { version = "2", default-features = false, features = ["alloc"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data", "utf16_iter", "utf8_iter"] }
 icu_provider = { version = "2", default-features = false, features = ["alloc", "baked"] }
 indexmap = { version = "2", features = ["serde"] }
-jiff-core = { version = "0.1", default-features = false, features = ["std", "tz-fat"] }
 krafka = { version = "0.41", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended", "local_dynamic_tls"] }
