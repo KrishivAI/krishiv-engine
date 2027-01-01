@@ -53,6 +53,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
 - `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
+- `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the spill hook of its ended drivers' rows
 - `broadcast.rs` `BroadcastTables`, a worker resource
 - `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 
@@ -102,6 +103,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/planner/merge_on_read.rs` the plan of a table that offers `TableProvider::merge_on_read`
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
+- `src/planner/ingest_mark.rs` `IngestMark` and `IngestMarks`, the push-ingest offsets a write moves with its rows
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
 - `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote

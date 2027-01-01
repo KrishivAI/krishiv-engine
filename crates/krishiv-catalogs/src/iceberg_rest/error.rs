@@ -74,6 +74,8 @@ pub enum RestError {
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (T067 §3.3). The reason is
     /// Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
+    /// The catalog's request signer did not sign a storage request.
+    Signer(Box<RestError>),
     /// A token-exchange limit was reached.
     DelegationLimit {
         /// What is counted.
@@ -162,6 +164,15 @@ pub(crate) fn quoted(part: &str) -> String {
 }
 
 impl RestError {
+    /// This failure of a signing request. A limit or a delegation failure keeps its own error.
+    #[cfg(feature = "session")]
+    pub(crate) fn of_signer(self) -> Self {
+        match self {
+            Self::Limit(_) | Self::Delegation(_) | Self::DelegationLimit { .. } => self,
+            other => Self::Signer(Box::new(other)),
+        }
+    }
+
     /// A short description for the log; never a token, never a server's free text beyond the cut.
     #[must_use]
     pub fn detail(&self) -> String {
@@ -189,6 +200,7 @@ impl RestError {
             Self::TokenFile(d) => format!("token file: {}", shortened(d)),
             Self::NoActAsUser => "act-as: the call has no end user".to_owned(),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
+            Self::Signer(e) => format!("request signer: {}", e.detail()),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
         }
     }
@@ -228,6 +240,10 @@ impl RestError {
             Self::Delegation(_) | Self::DelegationLimit { .. } => {
                 "delegated access failed".to_owned()
             }
+            Self::Signer(e) => format!(
+                "the catalog's request signer did not sign a storage request: {}",
+                e.reason()
+            ),
         }
     }
 

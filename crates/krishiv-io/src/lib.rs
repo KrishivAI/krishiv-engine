@@ -111,6 +111,8 @@ pub use krishiv_store::CLOUD_BUILDERS;
 pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
+/// The count of calls to a catalog's request signer, from `krishiv-store`.
+pub use krishiv_store::signer_calls;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.
 pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.

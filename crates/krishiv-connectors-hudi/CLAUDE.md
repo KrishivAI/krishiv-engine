@@ -26,7 +26,7 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
 - `src/fence.rs` `Fence`: asked before every write and delete of the library: lease, cancel, and both completions as one commit.
 - `src/row_level.rs`, `src/address.rs` DELETE, UPDATE and MERGE: a row's address is its record key and partition path.
 - `src/error.rs`: the library's errors as ours.
-- Tests: `crates/krishiv-session/tests/hudi_tables.rs` and `hudi_writes.rs` over `tests/fixtures/hudi-1.2.1/`; `src/commit_tests.rs`
+- Tests: `crates/krishiv-session/tests/hudi_tables.rs` and `crates/krishiv-session/tests/hudi_writes.rs` over `tests/fixtures/hudi-1.2.1/`; `src/commit_tests.rs`
   writers that stall, fail or are cancelled in a commit.
 
 ## Rules
