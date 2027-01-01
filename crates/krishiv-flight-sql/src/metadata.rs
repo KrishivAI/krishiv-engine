@@ -666,7 +666,7 @@ impl FlightSqlServer {
         // The wait for the session's statement gate counts toward the limit too (§5).
         let run = async {
             let gate = entry.shared().await;
-            let result = run_listing(entry.session(), &listing, config.max_schema_tables).await;
+            let result = run_listing(&call.session, &listing, config.max_schema_tables).await;
             drop(gate);
             result
         };

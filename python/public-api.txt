@@ -332,6 +332,21 @@ def only_with_connect(feature: str) -> PySparkRuntimeError
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## ingest.py
+IngestStream.@property def committed(self) -> int | None
+IngestStream.def __enter__(self) -> IngestStream
+IngestStream.def __exit__(self, kind: type[BaseException] | None, value: BaseException | None, trace: TracebackType | None) -> None
+IngestStream.def __init__(self, location: str, *, table: str, stream_id: str, schema: pa.Schema, catalog: str | None, database: str | None, token: str | None, resume: bool, linger: float | None, max_pending_bytes: int, retry_timeout: float, client_options: Mapping[str, Any] | None) -> None
+IngestStream.def __repr__(self) -> str
+IngestStream.def abort(self) -> None
+IngestStream.def append(self, data: pa.RecordBatch | pa.Table, offset: int) -> None
+IngestStream.def close(self) -> None
+IngestStream.def flush(self, timeout: float | None=None) -> None
+__all__
+__all__ = ['IngestException', 'IngestStream', 'open_stream']
+class IngestException(PySparkException)
+class IngestStream()
+def open_stream(location: str, *, table: str, stream_id: str, schema: pa.Schema, catalog: str | None=None, database: str | None=None, token: str | None=None, resume: bool=False, linger: float | None=None, max_pending_bytes: int=256 << 20, retry_timeout: float=300.0, client_options: Mapping[str, Any] | None=None) -> IngestStream
 ## pipelines.py
 @overload def materialized_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None]
 @overload def materialized_view(query_function: QueryFunction) -> None
@@ -339,7 +354,10 @@ def unsupported_module(feature: str) -> UnsupportedFeatureImportError
 @overload def table(query_function: QueryFunction) -> None
 @overload def temporary_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
 @overload def temporary_view(query_function: QueryFunction) -> None
+MemberPlan.auto_cdc: bool
 MemberPlan.change: str
+MemberPlan.check_actions: list[str]
+MemberPlan.connections: list[str]
 MemberPlan.decision: str | None
 MemberPlan.downstream: bool
 MemberPlan.effect: str
@@ -347,10 +365,13 @@ MemberPlan.lints: list[str]
 MemberPlan.name: str
 MemberPlan.refresh_reasons: list[str]
 MemberPlan.schema: StructType | None
+MemberPlan.user_code: bool
 MemberRun.downstream: bool
 MemberRun.error_class: str | None
 MemberRun.member: str
 MemberRun.refresh_id: str | None
+MemberRun.refresh_kind: str | None
+MemberRun.refresh_reasons: list[str]
 MemberRun.status: str
 Pipeline.@property def name(self) -> str
 Pipeline.@property def storage(self) -> str

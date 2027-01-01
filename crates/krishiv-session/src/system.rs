@@ -23,10 +23,11 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::MemoryTable;
 use krishiv_memory::MemoryPool;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 
 use crate::history::QueryHistory;
 use crate::session::Session;
@@ -46,10 +47,11 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "capabilities",
     "caches",
     "catalogs",
+    "ingest_streams",
     "materialized_view_checks",
     "materialized_views",
     "memory",
@@ -265,6 +267,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "ingest_streams" => crate::ingest_streams::layout(),
         "materialized_view_checks" => crate::mv::checks::layout(),
         "pipelines" => crate::system_pipelines::layout(),
         "pipeline_runs" => crate::system_pipelines::run_layout(),
@@ -509,6 +512,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("ingest_streams") {
+        return crate::ingest_streams::columns(sources);
     }
     if table.eq_ignore_ascii_case("pipelines") {
         return crate::system_pipelines::columns(sources);
@@ -1576,9 +1582,10 @@ impl Catalog for SystemCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             if id.namespace.is_empty()
                 && !form.qualified
@@ -1588,7 +1595,7 @@ impl Catalog for SystemCatalog {
                     temporary_only: true,
                     ..form
                 };
-                if let Some(found) = temps.load_table(id, version, only_temporary).await? {
+                if let Some(found) = temps.load_table(id, read.clone(), only_temporary).await? {
                     return Ok(Some(found));
                 }
                 // The path names no schema with tables: a bare name is a temporary relation or nothing.
@@ -1611,7 +1618,7 @@ impl Catalog for SystemCatalog {
                     namespace: vec![JOBS.to_owned()],
                     name: id.name.clone(),
                 };
-                return records.load_table(&held, version, form).await;
+                return records.load_table(&held, read, form).await;
             }
             // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
@@ -1635,6 +1642,7 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "ingest_streams",
                 "materialized_view_checks",
                 "resource_groups",
                 "partition_advice",
@@ -1648,14 +1656,19 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
+            let Some(columns) = columns(&id.name) else {
+                return Ok(None);
+            };
+            pin_without_time_travel(id, &read)?;
+            Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
                     name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),

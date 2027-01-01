@@ -32,15 +32,44 @@ const YAML: &str = "version: 0.1\nsource: src\nfilter: k > 0\ndimensions:\n  - n
                     expr: k\nmeasures:\n  - name: total\n    expr: sum(v)\n";
 const TOKEN: &str = "good-secret-1";
 const VIEWS: &str = "/internal/compute/v1/w/ws1/metric-views";
-/// The catalog's answer for a view or a source that is missing or hidden.
-const NOT_FOUND: &str =
-    r#"{"error": {"code": "not_found", "message": "The resource does not exist."}}"#;
-/// `404` bodies that are not the catalog's: an empty object, a proxy's page, another code.
-const FOREIGN_404: [&str; 3] = [
+// The error bodies below are the platform's own, `support_id` included.
+/// A load or a drop of a view that is missing or hidden.
+const NO_VIEW: &str = r#"{"error":{"message":"the view `db.v` does not exist","type":"NoSuchViewException","code":404,"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#;
+/// A create over a source that is missing or hidden.
+const NO_SOURCE: &str = r#"{"error":{"message":"the table `lake.db.src` does not exist","type":"NoSuchTableException","code":404,"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#;
+/// Any of the three in a schema that is missing or hidden.
+const NO_SCHEMA: &str = r#"{"error":{"message":"the namespace `db` does not exist","type":"NoSuchNamespaceException","code":404,"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#;
+/// `404` answers that say nothing about the view: an empty object, a proxy's page, the platform's answers
+/// for an address it does not serve and for a catalog it does not have, and a status without a type.
+const FOREIGN_404: [&str; 5] = [
     "{}",
     "<html><body>404 Not Found</body></html>",
-    r#"{"error": {"code": "no_route"}}"#,
+    r#"{"error":{"message":"not found","type":"NotFoundException","code":404,"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#,
+    r#"{"error":{"message":"the warehouse `lake` does not exist","type":"NoSuchWarehouseException","code":404,"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#,
+    r#"{"error":{"message":"the view `db.v` does not exist","code":404}}"#,
 ];
+/// A `400` for a view over the limit that `$limit` names.
+macro_rules! too_large {
+    ($limit:literal) => {
+        concat!(
+            r#"{"error":{"message":"the metric view is past the limit on its "#,
+            $limit,
+            r#"","type":"BadRequestException","code":400,"krishiv_error_class":"KRISHIV_METRIC_VIEW_TOO_LARGE","details":{"limit":""#,
+            $limit,
+            r#""},"support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#
+        )
+    };
+}
+/// A `409` for a taken name; `$details` is what follows its code.
+macro_rules! taken {
+    ($details:literal) => {
+        concat!(
+            r#"{"error":{"message":"`db.v` already exists","type":"AlreadyExistsException","code":409,"#,
+            $details,
+            r#""support_id":"0190a7f2-5c1e-7c3a-9d2b-3f1e5a6b7c8d"}}"#
+        )
+    };
+}
 
 /// A catalog whose metric view service answers every request with `answer`.
 fn service(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Server {
@@ -228,13 +257,21 @@ fn a_lost_answer_is_asked_again_with_the_same_statement() {
 #[test]
 fn a_taken_name_says_what_has_it() {
     for (body, kind) in [
-        (r#"{"existing_kind": "TABLE"}"#, Some(ExistingKind::Table)),
-        (r#"{"existing_kind": "view"}"#, Some(ExistingKind::View)),
         (
-            r#"{"existing_kind": "metric_view"}"#,
+            taken!(r#""details":{"existing_kind":"table"},"#),
+            Some(ExistingKind::Table),
+        ),
+        (
+            taken!(r#""details":{"existing_kind":"view"},"#),
+            Some(ExistingKind::View),
+        ),
+        (
+            taken!(r#""details":{"existing_kind":"metric_view"},"#),
             Some(ExistingKind::MetricView),
         ),
-        (r#"{"existing_kind": "stream"}"#, None),
+        (taken!(r#""details":{"existing_kind":"stream"},"#), None),
+        // The caller may not see what has the name.
+        (taken!(""), None),
         ("{}", None),
     ] {
         let CreateMetricViewOutcome::Exists(found) = create(&always(409, body)).unwrap() else {
@@ -246,24 +283,34 @@ fn a_taken_name_says_what_has_it() {
 
 #[test]
 fn refused_creates_name_the_reason_and_never_the_token() {
-    let error = create(&always(404, NOT_FOUND)).unwrap_err();
+    let error = create(&always(404, NO_SOURCE)).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
     assert!(error.to_string().contains("`src`"), "{error}");
     assert_no_token(&error);
+    // The view's schema is missing, so no source is blamed.
+    let error = create(&always(404, NO_SCHEMA)).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::SchemaNotFound);
+    assert!(error.to_string().contains("`db`"), "{error}");
+    assert!(!error.to_string().contains("`src`"), "{error}");
     for body in FOREIGN_404 {
         let error = create(&always(404, body)).unwrap_err();
-        assert_ne!(error.error_class(), ErrorClass::TableOrViewNotFound);
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivCatalogFailure,
+            "{body}"
+        );
         assert_no_token(&error);
     }
 
-    let error = create(&always(
-        400,
-        r#"{"error": {"type": "KRISHIV_METRIC_VIEW_TOO_LARGE", "limit": 1}}"#,
-    ))
-    .unwrap_err();
+    let error = create(&always(400, too_large!("dimensions and measures"))).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivMetricViewTooLarge);
+    assert!(error.to_string().contains("at most 500"), "{error}");
     assert_eq!(error.sql_state(), Some("54000"));
     assert_no_token(&error);
+
+    // The class also covers the sizes of a view's parts, which are not its number of columns.
+    let error = create(&always(400, too_large!("yaml"))).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivCatalogFailure);
 
     // An answer that repeats the credential is not passed on.
     for status in [400, 403, 412, 500] {
@@ -349,9 +396,17 @@ fn load_tells_a_missing_view_from_a_hidden_definition() {
                 .load_metric_view(&user("ann"), &ident(&["db"], "v")),
         )
     };
-    assert!(load(&always(404, NOT_FOUND)).unwrap().is_none());
+    for body in [NO_VIEW, NO_SCHEMA] {
+        assert!(load(&always(404, body)).unwrap().is_none(), "{body}");
+    }
     for body in FOREIGN_404 {
-        assert_no_token(&load(&always(404, body)).unwrap_err());
+        let error = load(&always(404, body)).unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivCatalogFailure,
+            "{body}"
+        );
+        assert_no_token(&error);
     }
     assert!(load(&always(403, "{}")).unwrap().unwrap().content.is_none());
     // A schema of another width than the YAML is the catalog's fault.
@@ -374,7 +429,8 @@ fn drop_says_whether_there_was_a_view() {
     for (status, body, dropped) in [
         (204, "{}", true),
         (200, "{}", true),
-        (404, NOT_FOUND, false),
+        (404, NO_VIEW, false),
+        (404, NO_SCHEMA, false),
     ] {
         let server = always(status, body);
         let catalog = catalog(&server);
@@ -389,6 +445,11 @@ fn drop_says_whether_there_was_a_view() {
         let views = catalog.as_views().unwrap();
         let error = block_on(views.drop_metric_view(&user("ann"), &ident(&["db"], "v"), "stmt-2"))
             .unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivCatalogFailure,
+            "{body}"
+        );
         assert_no_token(&error);
     }
 }
