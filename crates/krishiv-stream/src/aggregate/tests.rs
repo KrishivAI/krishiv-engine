@@ -335,6 +335,15 @@ async fn an_aggregate_without_keys_has_one_row_before_any_input() {
             run.epoch(&input, BarrierKind::Checkpoint).await,
             [json!({"c": 2, "s": 4})]
         );
+        // Epochs without rows give the row again, from the committed state and from the overlay.
+        for kind in [
+            BarrierKind::EpochOnly,
+            BarrierKind::EpochOnly,
+            BarrierKind::Checkpoint,
+            BarrierKind::Checkpoint,
+        ] {
+            assert_eq!(run.epoch(&[], kind).await, [json!({"c": 2, "s": 4})]);
+        }
         // The task that does not own the row's key group has none.
         let owner = EMPTY_KEY_GROUP;
         let others = if owner == 0 { 1..KEY_GROUPS } else { 0..owner };
@@ -509,8 +518,9 @@ fn check_against_the_reference(
                 model.insert(None, (0, None));
                 touched.insert(None);
             }
-            // Spark's partial aggregate without keys makes a row of any batch, one without rows too.
-            if !keyed && !batches.is_empty() {
+            // Without keys, Spark's update mode gives the row in every epoch, one without rows too (`global_update` in
+            // `tests/fixtures/spark-4.2.0/stream-aggregation`).
+            if !keyed && (output == Update || !batches.is_empty()) {
                 touched.insert(None);
             }
             for batch in batches {
