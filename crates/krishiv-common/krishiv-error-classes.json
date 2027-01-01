@@ -907,6 +907,12 @@
     ],
     "sqlState" : "58030"
   },
+  "KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT" : {
+    "message" : [
+      "The checkpoint log at <path> was not read within <limit>."
+    ],
+    "sqlState" : "HY008"
+  },
   "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
     "message" : [
       "The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again."
@@ -1068,6 +1074,11 @@
       "SCOPE_NOT_USABLE" : {
         "message" : [
           "the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has."
+        ]
+      },
+      "TOKEN_TOO_LARGE" : {
+        "message" : [
+          "its token <token> is above <max>, the highest one."
         ]
       }
     },

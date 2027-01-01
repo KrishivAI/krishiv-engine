@@ -30,7 +30,7 @@ pub struct RootState {
     /// could not be listed.
     pub newest_slot: Option<u64>,
     /// The highest writer token in the log; none when no writer with a token wrote to it, and when the newest entry
-    /// could not be read.
+    /// could not be read or holds a token above `i64::MAX`.
     pub max_token: Option<u64>,
     /// Whether the log is sealed, so that no start follows; none when that could not be read.
     pub sealed: Option<bool>,
@@ -105,32 +105,14 @@ pub(super) async fn roots(
 /// One head per flow, in the order of `flows`.
 #[cfg(feature = "streaming")]
 async fn heads(session: &Session, flows: &[(String, FlowRun)]) -> Result<Vec<Head>, KrishivError> {
-    use futures::StreamExt as _;
-
-    /// Reads from different stores that wait at the same time.
-    const AT_ONCE: usize = 8;
-
     let env = session.query_env();
-    let logs: Vec<_> = flows
-        .iter()
-        .map(|(_, flow)| log::open(session, &flow.checkpoint_root, &env))
-        .collect();
-    let read = async move {
-        futures::stream::iter(logs)
-            .map(|log| async {
-                match log {
-                    Ok(log) => log::head(&log).await,
-                    Err(e) => Head::from(e),
-                }
-            })
-            .buffered(AT_ONCE)
-            .collect()
-            .await
-    };
+    let mut logs = Vec::with_capacity(flows.len());
+    for (_, flow) in flows {
+        let root = &flow.checkpoint_root;
+        logs.push((root.clone(), log::open(session, root, &env).await));
+    }
     let io = session.state.runtime.executor().io_handle();
-    io.spawn(read).await.map_err(|e| {
-        crate::partitions::internal(format!("reading the checkpoint logs did not end: {e}"))
-    })
+    log::heads(io, logs, log::Limits::default()).await
 }
 
 /// A build without streaming cannot read a checkpoint log; the catalog's part is still told.
@@ -147,9 +129,15 @@ async fn heads(_session: &Session, flows: &[(String, FlowRun)]) -> Result<Vec<He
 #[cfg(feature = "streaming")]
 mod log {
     use std::collections::BTreeMap;
-    use std::path::Path;
+    use std::time::{Duration, Instant};
 
-    use krishiv_common::error::KrishivError;
+    use futures::StreamExt as _;
+    use futures::future::{Either, select};
+    use krishiv_common::error::{
+        KrishivError, KrishivPipelineCheckpointTimeout, KrishivPipelineWriterInvalidTokenTooLarge,
+    };
+    use krishiv_exec::TokioClock;
+    use krishiv_memory::Clock as _;
     use krishiv_sql::StatementClass;
     use krishiv_stream::checkpoint_root::CheckpointRoot;
     use krishiv_stream::log_entry::EntryKind;
@@ -157,15 +145,86 @@ mod log {
     use krishiv_stream::{CheckpointLog, WriterId};
 
     use super::Head;
-    use crate::access::{physical, unresolved};
+    use crate::access::{authorize_checked, physical, still_physical};
+    use crate::pipelines::writer::MAX_TOKEN;
     use crate::session::QueryEnv;
     use crate::{Privilege, Session};
 
+    /// Reads from different stores that wait at the same time.
+    const AT_ONCE: usize = 8;
+
+    /// How long the logs may take.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct Limits {
+        /// One log.
+        pub(super) each: Duration,
+        /// All of them, below the 30 s the admin API gives a request: the rows that were read are still told.
+        pub(super) all: Duration,
+    }
+
+    impl Default for Limits {
+        fn default() -> Self {
+            Self {
+                each: Duration::from_secs(10),
+                all: Duration::from_secs(25),
+            }
+        }
+    }
+
+    /// The head of each log, in order. Dropping the future stops the reads.
+    pub(super) async fn heads(
+        io: &tokio::runtime::Handle,
+        logs: Vec<(String, Result<CheckpointLog, KrishivError>)>,
+        limits: Limits,
+    ) -> Result<Vec<Head>, KrishivError> {
+        let end = TokioClock.now() + limits.all;
+        let read = async move {
+            futures::stream::iter(logs)
+                .map(|(root, log)| async move {
+                    match log {
+                        Ok(log) => head_by(&log, root, end, limits.each).await,
+                        Err(e) => Head::from(e),
+                    }
+                })
+                .buffered(AT_ONCE)
+                .collect()
+                .await
+        };
+        // The set aborts its task when it is dropped.
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn_on(read, io);
+        match task.join_next().await {
+            Some(Ok(heads)) => Ok(heads),
+            Some(Err(e)) => Err(crate::partitions::internal(format!(
+                "reading the checkpoint logs did not end: {e}"
+            ))),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The head of the log at `root`, or an error once it took longer than `each` or `end` has come.
+    async fn head_by(log: &CheckpointLog, root: String, end: Instant, each: Duration) -> Head {
+        let started = TokioClock.now();
+        let until = end.min(started + each);
+        let late = match TokioClock.sleep_until(until) {
+            Ok(late) => late,
+            Err(e) => return KrishivError::from(e).into(),
+        };
+        match select(Box::pin(head(log)), late).await {
+            Either::Left((head, _)) => head,
+            Either::Right(_) => KrishivError::from(KrishivPipelineCheckpointTimeout {
+                path: root,
+                limit: format!("{:?}", until.saturating_duration_since(started)),
+            })
+            .into(),
+        }
+    }
+
     /// The checkpoint log at `root`, for reading.
     ///
-    /// The caller may see the pipeline, and `root` is what its own run recorded, so the policy is not asked again;
-    /// the folders this server may use still hold, with the links of the path resolved.
-    pub(super) fn open(
+    /// The caller may see the pipeline, which says nothing of the place: the policy is asked whether it may read
+    /// there, with the links of the path resolved.
+    pub(super) async fn open(
         session: &Session,
         root: &str,
         env: &QueryEnv,
@@ -173,13 +232,8 @@ mod log {
         let (privilege, class) = (Privilege::Select, StatementClass::Read);
         let at = session.locate_write_text(root, &BTreeMap::new(), env)?;
         let checked = physical(session, at, privilege, class)?;
-        let allowed = &session.state.runtime.local_roots;
-        if let Some(local) = checked.at.display.strip_prefix("file:")
-            && !allowed.is_empty()
-            && !allowed.iter().any(|r| Path::new(local).starts_with(r))
-        {
-            return Err(unresolved(session, class, &checked.shown, privilege));
-        }
+        authorize_checked(session, &checked, &[privilege], class).await?;
+        still_physical(session, &checked, privilege, class)?;
         let store = session.state.io.object_store(&checked.at.store)?;
         let root = CheckpointRoot::new(store, checked.at.path);
         // The writer's id is only in what a log writes, and nothing is written here.
@@ -197,6 +251,17 @@ mod log {
             Ok(_) => view.head_entry().map_err(KrishivError::from),
             Err(e) => Err(e),
         };
+        let read = read.and_then(|entry| {
+            let token = entry.as_ref().and_then(|(_, e)| e.header.max_token);
+            match token.filter(|token| *token > MAX_TOKEN) {
+                Some(token) => Err(KrishivPipelineWriterInvalidTokenTooLarge {
+                    token: token.to_string(),
+                    max: MAX_TOKEN.to_string(),
+                }
+                .into()),
+                None => Ok(entry),
+            }
+        });
         match read {
             Ok(entry) => Head {
                 newest_slot,

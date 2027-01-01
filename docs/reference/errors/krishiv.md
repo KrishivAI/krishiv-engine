@@ -1196,6 +1196,14 @@ SQLSTATE `58030`.
 The store of the pipeline catalog does not answer as it should: <reason>. Try again; if it goes on, check the location in krishiv.pipeline.catalogLocation and the server's log.
 ~~~
 
+## KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The checkpoint log at <path> was not read within <limit>.
+~~~
+
 ## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
 
 SQLSTATE `40001`.
@@ -1410,6 +1418,14 @@ SQLSTATE `42501`.
 
 ~~~text
 The run was not started, because of the writer it names: the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: its token <token> is above <max>, the highest one.
 ~~~
 
 ## KRISHIV_POSTGRES_CDC_FAILED
