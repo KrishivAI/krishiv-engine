@@ -70,7 +70,7 @@ In each case the usual fix is to keep less: map state, an aggregate or a sketch 
 ## Scrape the server
 
 Turn the endpoint on with `krishiv.metrics.enabled`. With authentication configured, Prometheus sends the token of a
-principal that has the viewer role; see [securing a single-node server](single-node-server-security.md).
+principal that has the viewer role; see [securing a single-node server](../deploy/single-node-server-security.md).
 
 ## Embed one stream's page
 

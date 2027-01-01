@@ -22,7 +22,7 @@ The console of a server has read-only pages for the work that keeps running:
 They are pages of `krishiv server` only. With authentication configured you need the operator or the administrator
 role; a viewer is refused. The streams are those of every principal. The materialized views are the ones you own, or
 all of them if you hold `MANAGE` on the cluster. Nothing on the pages starts, stops or refreshes anything.
-[Deploy](deploy.md#the-web-console) says how to open the console.
+[Deploy](../deploy/index.md#the-web-console) says how to open the console.
 
 ## Streams
 
