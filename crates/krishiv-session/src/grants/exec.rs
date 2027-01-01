@@ -211,7 +211,12 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                if catalog.load_table(t, None, form).await.ok()?.is_some() {
+                if catalog
+                    .load_table(t, krishiv_plan::TableRead::Current, form)
+                    .await
+                    .ok()?
+                    .is_some()
+                {
                     return Some(true);
                 }
                 // A metric view of a declared catalog is not one of its tables.
@@ -295,7 +300,10 @@ impl Session {
                             qualified: true,
                             temporary_only: false,
                         };
-                        c.load_table(&t, None, form).await.ok().flatten()
+                        c.load_table(&t, krishiv_plan::TableRead::Current, form)
+                            .await
+                            .ok()
+                            .flatten()
                     }
                     None => None,
                 };

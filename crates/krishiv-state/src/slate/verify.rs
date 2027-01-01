@@ -6,6 +6,8 @@
 //!   [`VerifyError::Store`] (never fall back from it); any other failure is damage of the snapshot.
 //! - The instance's latest manifest names the snapshot's checkpoint, and the checkpoint its manifest version. That
 //!   version lists the files, those of the instances it was cloned from included.
+//! - A file that is gone does not end the check: [`VerifyError::Missing`] says that nothing else is wrong, because a
+//!   caller may rebuild lost state, and must not rebuild over damage.
 //! - `Structure` checks that each file exists and that its footer and index pass their checksums and match the
 //!   manifest. `Full` reads each file once, whole, and checks every block against that copy.
 //!
@@ -56,11 +58,19 @@ impl SlateDbBackend {
     ) -> Result<(), VerifyError> {
         let handle = readable(snapshot)?;
         let files = self.snapshot_files(&handle).await?;
-        stream::iter(files)
+        let missing = stream::iter(files)
             .map(|file| async move { self.check_file(&file, depth).await })
             .buffer_unordered(FILE_CONCURRENCY)
-            .try_collect::<()>()
-            .await
+            .map(|checked| match checked {
+                Ok(()) => Ok(None),
+                Err(missing @ VerifyError::Missing { .. }) => Ok(Some(missing)),
+                Err(e) => Err(e),
+            })
+            .try_fold(None, |first: Option<VerifyError>, missing| async move {
+                Ok(first.or(missing))
+            })
+            .await?;
+        missing.map_or(Ok(()), Err)
     }
 
     /// The files `snapshot` reads, those of the instances it was cloned from included: each one's name under the

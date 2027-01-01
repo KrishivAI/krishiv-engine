@@ -50,7 +50,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
-- `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
+- `StateHandle::close` waits until the handle's background work has stopped; a drop, also of a close that was cancelled,
+  closes without waiting, and `settled` waits for it.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
   path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
@@ -84,7 +85,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   backend's own root is empty for both and a directory can be moved; any other
   store must come from the store registry for a remote scheme). `slate/local_store.rs`: in a directory a refused access
   fails at once; SlateDB repeats every other failed operation without end. `slate/verify.rs` (+ `slate/verify/`): the read-only
-  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
+  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage; `Missing` only when every
+  other file is good).
   `slate/simulation.rs` (feature `test-slatedb`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
 - Test features (tests, benches and krishiv-sim only), one per backend: `test-store` is `StateStore::for_tests` over any
