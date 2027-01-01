@@ -267,9 +267,20 @@ async fn a_damaged_manifest_is_passed_over() {
     falls_back_over(1).await;
 }
 
+/// Only the newest manifest may be unreadable: the one before it says how far state was removed.
 #[tokio::test]
-async fn several_damaged_manifests_are_passed_over() {
-    falls_back_over(3).await;
+async fn two_damaged_newest_manifests_are_refused() {
+    let query = Query::new();
+    let calls = Arc::new(Calls::default());
+    ran(&query, &calls, 5).await;
+    damage_newest(&query, 2).await;
+    let before = calls.seen().len();
+    query.source.add(rows(&[6])).unwrap();
+    let error = previous(&query, &calls).await.unwrap_err();
+    let cause = std::error::Error::source(&error).unwrap().to_string();
+    let why = "more than the newest checkpoint cannot be read";
+    assert!(cause.contains(why), "{error}: {cause}");
+    assert_eq!(calls.seen().len(), before);
 }
 
 /// Without a new checkpoint every later start would fall back and run the epochs again.
@@ -309,7 +320,7 @@ async fn a_crash_around_the_first_new_checkpoint_loses_nothing() {
         let query = over(&store);
         let calls = Arc::new(Calls::default());
         ran(&query, &calls, 4).await;
-        let (kept, b_max) = damage_newest(&query, 2).await;
+        let (kept, b_max) = damage_newest(&query, 1).await;
         query.source.add(rows(&[5])).unwrap();
         let first_new = b_max + 1;
         *store.crash.lock().unwrap() = Some(if after {
@@ -522,7 +533,6 @@ async fn a_sum_over(process: Process, damaged: usize) {
 #[tokio::test]
 async fn a_sum_falls_back_with_its_state() {
     a_sum_over(Process::new(), 1).await;
-    a_sum_over(Process::new(), 2).await;
 }
 
 #[tokio::test]
@@ -549,7 +559,7 @@ async fn a_stateful_query_whose_epochs_could_differ_is_refused_by_name() {
     }
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use std::collections::BTreeSet;
 
@@ -568,7 +578,6 @@ mod durable {
     #[tokio::test]
     async fn a_durable_sum_falls_back_with_its_state() {
         a_sum_over(Process::durable(1), 1).await;
-        a_sum_over(Process::durable(1), 2).await;
     }
 
     /// The state files only the newest checkpoint names are gone, or cut short.
@@ -599,6 +608,79 @@ mod durable {
             }
             a_sum_goes_on(&process, &query, &calls, b_max).await;
         }
+    }
+
+    /// Four runs that keep two checkpoints, then the state of the newest `damaged` ones is deleted.
+    /// Every manifest stays readable. Returns the epochs of the four.
+    async fn four_runs_keeping_two(
+        process: &Process,
+        store: &Faulty,
+        query: &Query,
+        calls: &Arc<Calls>,
+        damaged: usize,
+    ) -> Vec<u64> {
+        let mut old = Vec::new();
+        for value in [1, 10, 100, 0] {
+            old.push(tables(store).await);
+            query.source.add(rows(&[value])).unwrap();
+            process.run(query, calls, 1).await.unwrap();
+        }
+        let now = tables(store).await;
+        let new: Vec<_> = now.difference(&old[4 - damaged]).cloned().collect();
+        assert!(!new.is_empty(), "the last runs wrote no table");
+        for path in &new {
+            store.delete(path).await.unwrap();
+        }
+        let epochs: Vec<u64> = manifests(query).await.iter().map(|(_, e)| *e).collect();
+        let limit = newest_manifest(query).await.kept_from.unwrap().0;
+        let [.., below, at, _newest] = epochs[..] else {
+            panic!("the checkpoint below the limit is still there: {epochs:?}");
+        };
+        assert!(below < limit && at == limit, "{epochs:?}, limit {limit}");
+        epochs
+    }
+
+    /// The oldest checkpoint a start may use is the one the release limit names.
+    #[tokio::test]
+    async fn a_sum_falls_back_to_the_release_limit() {
+        let store = Arc::new(Faulty::default());
+        let process = Process {
+            retain: Some(2),
+            ..Process::durable_over(Arc::clone(&store) as _, 1)
+        };
+        let (query, calls) = (Query::new(), Arc::new(Calls::default()));
+        let epochs = four_runs_keeping_two(&process, &store, &query, &calls, 1).await;
+        a_sum_goes_on(&process, &query, &calls, *epochs.last().unwrap()).await;
+    }
+
+    /// The checkpoint just below it is still in the log, but its state may be gone.
+    #[tokio::test]
+    async fn a_sum_does_not_fall_back_below_the_release_limit() {
+        let store = Arc::new(Faulty::default());
+        let process = Process {
+            retain: Some(2),
+            ..Process::durable_over(Arc::clone(&store) as _, 1)
+        };
+        let (query, calls) = (Query::new(), Arc::new(Calls::default()));
+        let epochs = four_runs_keeping_two(&process, &store, &query, &calls, 2).await;
+        let before = calls.seen().len();
+        query.source.add(rows(&[1000])).unwrap();
+        let error = process.run(&query, &calls, 1).await.unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "CANNOT_LOAD_STATE_STORE.UNCATEGORIZED"
+        );
+        let [.., below, at, _newest] = epochs[..] else {
+            unreachable!("checked by the helper");
+        };
+        let cause = std::error::Error::source(&error).unwrap().to_string();
+        let why = format!(
+            "cannot fall back to checkpoint {below}: state from before checkpoint {at} may be \
+             removed already"
+        );
+        assert!(cause.contains(&why), "{error}: {cause}");
+        assert_eq!(calls.seen().len(), before);
+        assert_eq!(process.budget.reserved(), 0);
     }
 
     #[tokio::test]

@@ -22,9 +22,11 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
-use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
+use crate::coordinator::log_position::LogPosition;
+use crate::coordinator::retention::{Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, FallBack, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
@@ -104,6 +106,18 @@ pub trait RunState: StartChecks {
 
     /// Takes back the claim of a run that ended, for the next start.
     fn give_back(&self, _claim: Option<StateClaim>) {}
+
+    /// What removes the durable state that older generations left, for the run of `generation`
+    /// over the checkpoint `store`, whose loop moves `position`; `None` when the query has no durable
+    /// state.
+    fn sweeper(
+        &self,
+        _store: Arc<dyn CheckpointStore>,
+        _generation: u32,
+        _position: LogPosition,
+    ) -> Option<Sweeper> {
+        None
+    }
 }
 
 impl RunState for Stateless {}
@@ -119,6 +133,15 @@ impl RunState for StateStart {
 
     fn give_back(&self, claim: Option<StateClaim>) {
         StateStart::give_back(self, claim);
+    }
+
+    fn sweeper(
+        &self,
+        store: Arc<dyn CheckpointStore>,
+        generation: u32,
+        position: LogPosition,
+    ) -> Option<Sweeper> {
+        StateStart::sweeper(self, store, generation, position)
     }
 }
 
@@ -216,10 +239,20 @@ pub async fn run_query<C: RunState + Sync>(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
+            let position = LogPosition::new(started.start_slot);
+            let sweeper = checks.sweeper(
+                Arc::new(run.root.clone()),
+                started.generation,
+                position.clone(),
+            );
+            let warn = |message: &str| env.warn(message);
+            let sweep = RunSweep::new(sweeper, &*run.clock, &warn);
             let generation = Generation {
                 metadata,
                 started: &started,
                 assignment: &assignment,
+                sweep: &sweep,
+                position,
             };
             let result = run_generation(&run, &log, generation, profile, env, on_started).await;
             checks.give_back(claim);
@@ -252,6 +285,9 @@ struct Generation<'a> {
     metadata: CheckpointMetadata,
     started: &'a Started,
     assignment: &'a StateAssignment,
+    sweep: &'a RunSweep<'a>,
+    /// Where its checkpoints stand: the loop moves it, the sweep reads it.
+    position: LogPosition,
 }
 
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
@@ -267,6 +303,8 @@ async fn run_generation(
         metadata,
         started,
         assignment,
+        sweep,
+        position,
     } = generation;
     let restored = started.restored.as_ref();
     if let Some(fall_back) = &started.fall_back {
@@ -377,6 +415,7 @@ async fn run_generation(
         executor: Arc::clone(&run.executor),
         clock: Arc::clone(&run.clock),
         store: Arc::new(run.root.clone()),
+        backend: assignment.backend.clone(),
         manifest: ManifestFacts {
             query_id: metadata.query_id,
             generation: started.generation,
@@ -390,6 +429,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features.clone(),
         },
@@ -398,7 +440,7 @@ async fn run_generation(
     .start()?;
     on_started(io.canceller());
 
-    let result = async {
+    let epochs = async {
         let cadence = Cadence::from_conf(
             &settings,
             cadence::Profile::EpochBatched {
@@ -445,7 +487,16 @@ async fn run_generation(
         )
         .with_profile(profile.kind())
         .with_no_data_epochs(no_data_epochs)
-        .with_retention(retention(log, &settings, started.fall_back.as_ref()).await?)
+        .with_log_position(position)
+        .with_retention(
+            retention(
+                log,
+                &settings,
+                started.start_slot,
+                started.fall_back.as_ref(),
+            )
+            .await?,
+        )
         .resume(Resume {
             b_max: started.fall_back.as_ref().map(|f| EpochId(f.b_max)),
             ..stored.resume(&io, restored, &started.replay).await?
@@ -456,11 +507,15 @@ async fn run_generation(
         // cannot overlap with the call (S0 §2.7).
         epochs.wait_straggler().await;
         result
-    }
-    .await;
+    };
+    let result = sweep.beside(Box::pin(epochs)).await;
     // On every way out: a task inside the user's `foreach` writer would write next to a new start,
     // and one with state would still hold it when the claim on the state goes back.
     io.stop_tasks().await;
+    // A stopped query does not wait for a sweep.
+    if matches!(result, Ok(DriveEnd::Terminated)) {
+        sweep.last().await;
+    }
     result
 }
 
@@ -479,6 +534,7 @@ pub(crate) fn stored_operators(
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: operator.descriptor.clone(),
+                places: operator.layout.states.clone(),
                 ttl: None,
             },
         );
@@ -782,39 +838,17 @@ pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint. Those that `fall_back` passed over
-/// are not usable, also when only their state is damaged.
-pub(crate) async fn retention(
+/// The retention of the run whose start entry is in slot `start` of `log`. The checkpoints that
+/// `fall_back` passed over are not usable, also when only their state is damaged.
+async fn retention(
     log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
+    start: u64,
     fall_back: Option<&FallBack>,
 ) -> Result<Retention, KrishivError> {
-    let skipped: BTreeSet<u64> = (fall_back.into_iter())
-        .flat_map(|f| &f.skipped)
-        .map(|s| s.slot)
-        .collect();
-    let mut view = log.view().await?;
-    log.extend(&mut view).await?;
-    while log.read_next(&mut view).await? {}
-    let found: Vec<_> = view
-        .candidates()
-        .filter_map(|candidate| {
-            let epoch = candidate.header.and_then(|h| h.epoch)?;
-            let state = match candidate.manifest {
-                Ok(_) if !skipped.contains(&candidate.slot) => ManifestState::Usable,
-                _ => ManifestState::Unreadable,
-            };
-            let slot = candidate.slot;
-            Some((
-                Checkpoint {
-                    epoch: EpochId(epoch),
-                    slot,
-                },
-                state,
-            ))
-        })
-        .collect();
-    Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+    let skipped = (fall_back.into_iter()).flat_map(|f| f.skipped.iter().map(|s| s.slot));
+    let found = Retention::read(log, min_epochs_to_retain(settings)?, start).await?;
+    Ok(found.passed_over(skipped))
 }
 
 /// Refuses a restart on a source that holds other data than the checkpoint's; with

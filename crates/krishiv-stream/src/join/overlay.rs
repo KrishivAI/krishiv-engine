@@ -18,8 +18,22 @@ use krishiv_types::stream::EpochId;
 
 /// What one entry costs beyond its key and value: two `Bytes` and its share of a tree node.
 const ENTRY_OVERHEAD: usize = 96;
+/// What a state handle may buffer before an operator has it write the buffer out.
+const BUFFERED_BYTES: usize = 1 << 20;
 
-/// Uncommitted writes of one namespace: a put (`Some`) or a delete (`None`) by key.
+/// Has `state` write its buffered writes out once they pass 1 MiB. A handle cannot refuse a write, so whoever hands it
+/// many calls this after each of them; the writes stay invisible until the commit.
+///
+/// # Errors
+/// What [`StateHandle::flush`] returns.
+pub async fn flush_when_full(state: &mut dyn StateHandle) -> Result<()> {
+    if state.buffered_bytes() >= BUFFERED_BYTES {
+        state.flush().await?;
+    }
+    Ok(())
+}
+
+/// Uncommitted writes of one state: a put (`Some`) or a delete (`None`) by key.
 #[derive(Debug, Default)]
 pub struct Overlay {
     points: BTreeMap<Bytes, Option<Bytes>>,
@@ -127,15 +141,22 @@ impl Overlay {
         covered
     }
 
-    /// Hands every write to `state`, for the caller to commit, and is empty afterwards.
-    pub fn drain_into(&mut self, state: &mut dyn StateHandle) {
+    /// Hands every write to `state`, for the caller to commit, and is empty afterwards. `state` writes its buffer out
+    /// on the way, so the writes are not all in memory a second time.
+    ///
+    /// # Errors
+    /// What [`StateHandle::flush`] returns. The writes are gone then: the attempt must end, and the next one starts
+    /// from the last checkpoint.
+    pub async fn drain_into(&mut self, state: &mut dyn StateHandle) -> Result<()> {
+        self.held = 0;
         for (key, value) in std::mem::take(&mut self.points) {
             match value {
                 Some(value) => state.put(key, value),
                 None => state.delete(key),
             }
+            flush_when_full(state).await?;
         }
-        self.held = 0;
+        Ok(())
     }
 
     /// The live entries of `at_span`: those committed at `at` with this overlay's writes on top.
@@ -149,6 +170,29 @@ impl Overlay {
         at: EpochId,
         at_span: Span<'a>,
         budget: usize,
+    ) -> BoxFuture<'a, Result<Chunk>> {
+        self.read_until(state, at, at_span, budget, false)
+    }
+
+    /// As [`read`](Self::read), but stops before the row that would pass `budget` with its marker, even when that is the
+    /// first entry: several such reads at once stay within the sum of their budgets.
+    pub fn read_within<'a>(
+        &'a self,
+        state: &'a dyn StateHandle,
+        at: EpochId,
+        at_span: Span<'a>,
+        budget: usize,
+    ) -> BoxFuture<'a, Result<Chunk>> {
+        self.read_until(state, at, at_span, budget, true)
+    }
+
+    fn read_until<'a>(
+        &'a self,
+        state: &'a dyn StateHandle,
+        at: EpochId,
+        at_span: Span<'a>,
+        budget: usize,
+        within: bool,
     ) -> BoxFuture<'a, Result<Chunk>> {
         let Span {
             from,
@@ -182,7 +226,18 @@ impl Overlay {
                 } else {
                     stored.as_ref().map(|(key, _)| key)
                 };
-                if chunk.read >= budget.max(1)
+                let full = if within {
+                    let mine = own.peek().filter(|_| own_first);
+                    let mine = mine.map_or(0, |(k, v)| k.len() + v.as_ref().map_or(0, Bytes::len));
+                    // Read as well when a write of this overlay hides it.
+                    let theirs = stored.as_ref().filter(|(key, _)| Some(key) == next);
+                    let theirs = theirs.map_or(0, |(k, v)| k.len() + v.len());
+                    let marker = next.map_or(0, |key| key.len() + 1);
+                    chunk.read + mine + theirs + marker > budget
+                } else {
+                    chunk.read >= budget.max(1)
+                };
+                if full
                     && let Some(next) = next
                     && !row.as_ref().is_some_and(|row| next.starts_with(row))
                 {

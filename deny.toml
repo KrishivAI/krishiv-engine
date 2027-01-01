@@ -138,7 +138,40 @@ deny = [
     { crate = "actix-rt", reason = "axum/tokio only (ADR 0028)" },
     # SlateDB (ADR 0019; this exception: ADR 0028 update 2026-12-17) reads its own `Settings` with figment;
     # Krishiv never calls it (krishiv-state builds `Settings` from Krishiv config keys).
-    { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
+    { crate = "figment", wrappers = [
+        "slatedb",
+    ], reason = "typed config registry is our own (ADR 0028)" },
+    { crate = "sarathi", wrappers = [
+        "krishiv-assistant",
+    ], reason = "the agent harness: only krishiv-assistant and the language bindings may use it" },
+    { crate = "sarathi-core", wrappers = [
+        "sarathi",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-tools", wrappers = [
+        "sarathi",
+        "sarathi-core",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-context", wrappers = [
+        "sarathi",
+        "sarathi-core",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-log", wrappers = [
+        "sarathi",
+        "sarathi-core",
+        "sarathi-context",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-provider", wrappers = [
+        "sarathi",
+        "sarathi-core",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-protocol", wrappers = [
+        "sarathi",
+        "sarathi-core",
+        "sarathi-tools",
+        "sarathi-context",
+        "sarathi-log",
+        "sarathi-provider",
+    ], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },
@@ -152,7 +185,17 @@ deny = [
     # build time and its dependencies are not linked into any Krishiv binary), and `iceberg`
     # (iceberg-rust's own error type wraps anyhow; ADR 0028 update 2026-10-17, verified
     # with the skip-tree; Krishiv code never names anyhow and maps iceberg errors to its own).
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg"], reason = "libraries use thiserror (ADR 0028)" },
+    # `wasmtime-environ` and `wasmprinter` (both pulled in by wasmtime, whose error type can wrap
+    # anyhow): only `krishiv-ext-wasm`, which is behind a feature no artifact turns on, and which
+    # maps wasmtime errors to its own (ADR 0022 update 2026-12-22; owner decision 2026-12-25:
+    # the exception is for wasmtime's crates only).
+    { crate = "anyhow", wrappers = [
+        "codspeed",
+        "prost-derive",
+        "iceberg",
+        "wasmtime-environ",
+        "wasmprinter",
+    ], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
@@ -192,7 +235,16 @@ deny = [
     { crate = "jiff", deny-multiple-versions = true },
     # The one exception: k8s-openapi 0.29 and kube 5.3 need jiff 0.2. Only krishiv-cluster-operator links them, a
     # separate binary that evaluates no query; no other crate may depend on 0.2 (also in `skip` below).
-    { crate = "jiff@0.2", wrappers = ["k8s-openapi", "kube-client", "kube-core"], reason = "one jiff (V1 note D8)" },
+    # The second: Vortex 0.93 requires jiff 0.2 for its own temporal extension types (ADR 0088 update
+    # 2026-12-31); Krishiv reads and writes those through Arrow and takes no time zone result from it.
+    { crate = "jiff@0.2", wrappers = [
+        "k8s-openapi",
+        "kube-client",
+        "kube-core",
+        "krishiv-format-vortex",
+        "vortex-array",
+        "vortex-error",
+    ], reason = "one jiff (V1 note D8)" },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
@@ -202,7 +254,16 @@ deny = [
 # the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
 # covers the duplicate versions.
 skip = [
-    { crate = "jiff@0.2.38", reason = "kube's jiff in krishiv-cluster-operator only (the jiff@0.2 ban above holds it there)" },
+    { crate = "jiff@0.2.38", reason = "kube's and Vortex 0.93's jiff (the jiff@0.2 ban above holds it there)" },
+    # Arrow 59 beside the workspace's 60: Vortex 0.93 is on it; krishiv-arrow-bridge
+    # moves batches between the two. Remove when the pinned Vortex uses the workspace major.
+    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
 ]
 #
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
@@ -227,4 +288,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
-allow-git = ["https://github.com/KrishivAI/arrow-rs"]
+# Sarathi (owner: sarathi-b1): remove once Sarathi 0.1 is on crates.io.
+allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/sarathi"]

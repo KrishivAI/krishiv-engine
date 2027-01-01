@@ -2,10 +2,12 @@
 //! A loopback S3 stand-in for tests (vended credentials, design P3-T067 §4.1): path-style objects in memory behind
 //! real HTTP/1.1 over TCP, a thread per connection, `Connection: close` on every answer. It takes `PUT` (with
 //! `If-None-Match: *`), `GET` (whole or one `Range`), ListObjectsV2 (`GET ?list-type=2`: `prefix`, `delimiter`,
-//! `start-after`, one page), `HEAD`, `DELETE` and DeleteObjects (`POST ?delete`); anything else is a 501 the test sees.
+//! `start-after`, one page), `HEAD`, `DELETE`, DeleteObjects (`POST ?delete`) and multipart uploads (create, part,
+//! complete with `If-None-Match: *`, abort); anything else is a 501 the test sees.
 //! It checks no signature: it records the SigV4 access key id (`Credential=<id>/`) of every request, so a test can
 //! say which credential each request was signed with. `deny` makes a key id get 403 `AccessDenied`, `expire` 403
-//! `ExpiredToken` (what S3 answers for a revoked or expired session credential; the store retries it once).
+//! `ExpiredToken` (what S3 answers for a revoked or expired session credential; the store retries it once), `fail_next`
+//! one 503.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,6 +24,8 @@ pub struct S3Seen {
     pub object: String,
     /// The SigV4 access key id, or `None` for an unsigned request.
     pub key_id: Option<String>,
+    /// The query as sent, empty without one.
+    pub query: String,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +34,12 @@ struct State {
     seen: Vec<S3Seen>,
     denied: BTreeSet<String>,
     expired: BTreeSet<String>,
+    /// The parts of every open multipart upload, by upload id and part number.
+    uploads: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
+    /// Uploads created so far.
+    created: u32,
+    /// The method whose next request gets a 503.
+    failing: Option<String>,
 }
 
 /// A running stand-in ([`serve_s3`]); it serves until the process ends. Clones share it.
@@ -60,6 +70,11 @@ impl S3Server {
     /// Requests signed with `key_id` get 403 `ExpiredToken` from now on (all but HEAD, see `handle`).
     pub fn expire(&self, key_id: &str) {
         self.state.lock().unwrap().expired.insert(key_id.to_owned());
+    }
+
+    /// The next `method` request gets 503 and changes nothing.
+    pub fn fail_next(&self, method: &str) {
+        self.state.lock().unwrap().failing = Some(method.to_owned());
     }
 
     /// The access key ids the requests since the last [`Self::clear_seen`] were signed with.
@@ -198,13 +213,21 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
         .unwrap_or_default()
         .trim_start_matches('/')
         .to_owned();
+    let query = r.target.split_once('?').map_or("", |(_, q)| q).to_owned();
     let key_id = r.key_id();
     let mut st = state.lock().unwrap();
     st.seen.push(S3Seen {
         method: r.method.clone(),
         object: object.clone(),
         key_id: key_id.clone(),
+        query: query.clone(),
     });
+    if st.failing.as_ref() == Some(&r.method) {
+        st.failing = None;
+        drop(st);
+        answer(&mut stream, "503 Service Unavailable", &[], b"");
+        return;
+    }
     // A HEAD answer has no body, so it cannot name `ExpiredToken`: real S3 answers a bare 403 there, which the
     // store retries once with a fresh credential (`RefreshingStore`).
     if key_id.as_ref().is_some_and(|k| st.expired.contains(k)) {
@@ -232,6 +255,11 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
         drop(st);
         let headers = [("Content-Type".to_owned(), "application/xml".to_owned())];
         answer(&mut stream, "200 OK", &headers, body.as_bytes());
+        return;
+    }
+    if let Some((status, headers, body)) = multipart(&mut st, &r, &object, &query) {
+        drop(st);
+        answer(&mut stream, status, &headers, body.as_bytes());
         return;
     }
     match r.method.as_str() {
@@ -304,6 +332,97 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
             answer(&mut stream, "501 Not Implemented", &[], b"");
         }
     }
+}
+
+/// A status line, headers and body.
+type Answer = (&'static str, Vec<(String, String)>, String);
+
+/// The answer to a request of a multipart upload, `None` for any other request.
+fn multipart(st: &mut State, r: &Request, object: &str, query: &str) -> Option<Answer> {
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+    };
+    let xml = || vec![("Content-Type".to_owned(), "application/xml".to_owned())];
+    if r.method == "POST" && query.split('&').any(|p| p == "uploads" || p == "uploads=") {
+        st.created += 1;
+        let id = format!("upload-{}", st.created);
+        st.uploads.insert(id.clone(), BTreeMap::new());
+        let body = format!(
+            "<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>"
+        );
+        return Some(("200 OK", xml(), body));
+    }
+    let id = param("uploadId")?;
+    if !st.uploads.contains_key(id) {
+        let body = "<Error><Code>NoSuchUpload</Code><Message>no</Message></Error>";
+        return Some(("404 Not Found", xml(), body.to_owned()));
+    }
+    match r.method.as_str() {
+        "PUT" => {
+            let number = param("partNumber")?.parse().ok()?;
+            let headers = object_headers(&r.body);
+            st.uploads.get_mut(id)?.insert(number, r.body.clone());
+            Some(("200 OK", headers, String::new()))
+        }
+        "POST" => {
+            if r.header("if-none-match") == Some("*") && st.objects.contains_key(object) {
+                return Some(("412 Precondition Failed", Vec::new(), String::new()));
+            }
+            let bytes = match completed(&st.uploads[id], &r.body) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    let body = format!("<Error><Code>{code}</Code><Message>no</Message></Error>");
+                    return Some(("400 Bad Request", xml(), body));
+                }
+            };
+            st.uploads.remove(id);
+            let etag = format!("{:x}", fingerprint(&bytes));
+            st.objects.insert(object.to_owned(), bytes);
+            let body = format!(
+                "<CompleteMultipartUploadResult><ETag>{etag}</ETag></CompleteMultipartUploadResult>"
+            );
+            Some(("200 OK", xml(), body))
+        }
+        "DELETE" => {
+            st.uploads.remove(id);
+            Some(("204 No Content", Vec::new(), String::new()))
+        }
+        _ => None,
+    }
+}
+
+/// CompleteMultipartUpload: the bytes of the parts `request` lists, or S3's error code. The list is in ascending
+/// order, and each part in it was uploaded and has the ETag of its upload.
+fn completed(parts: &BTreeMap<u32, Vec<u8>>, request: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let request = String::from_utf8_lossy(request);
+    let mut bytes = Vec::new();
+    let mut last = 0;
+    for part in request.split("<Part>").skip(1) {
+        let field = |name: &str| {
+            let (_, rest) = part.split_once(&format!("<{name}>"))?;
+            Some(rest.split_once(&format!("</{name}>"))?.0)
+        };
+        let number = field("PartNumber").and_then(|n| n.trim().parse::<u32>().ok());
+        let (Some(number), Some(etag)) = (number, field("ETag")) else {
+            return Err("MalformedXML");
+        };
+        if number <= last {
+            return Err("InvalidPartOrder");
+        }
+        last = number;
+        let etag = etag.replace("&quot;", "\"");
+        let part = parts.get(&number).ok_or("InvalidPart")?;
+        if etag.trim().trim_matches('"') != format!("{:x}", fingerprint(part)) {
+            return Err("InvalidPart");
+        }
+        bytes.extend_from_slice(part);
+    }
+    if last == 0 {
+        return Err("MalformedXML");
+    }
+    Ok(bytes)
 }
 
 /// DeleteObjects: removes every `<Key>` of `request` from `bucket` and lists each as deleted. Keys with XML
@@ -444,6 +563,25 @@ pub fn write_s3_table(
         ))
     })
     .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn completion_takes_only_the_parts_it_lists() {
+    let parts = BTreeMap::from([(1, b"a".to_vec()), (2, b"b".to_vec()), (3, b"c".to_vec())]);
+    let complete = |listed: &[(u32, &[u8])]| {
+        let part = |(n, bytes): &(u32, &[u8])| {
+            let etag = format!("&quot;{:x}&quot;", fingerprint(bytes));
+            format!("<Part><ETag>{etag}</ETag><PartNumber>{n}</PartNumber></Part>")
+        };
+        let listed: String = listed.iter().map(part).collect();
+        completed(&parts, listed.as_bytes())
+    };
+    assert_eq!(complete(&[(1, b"a"), (3, b"c")]), Ok(b"ac".to_vec()));
+    assert_eq!(complete(&[(2, b"b"), (1, b"a")]), Err("InvalidPartOrder"));
+    assert_eq!(complete(&[(1, b"b")]), Err("InvalidPart"));
+    assert_eq!(complete(&[(4, b"d")]), Err("InvalidPart"));
+    assert_eq!(complete(&[]), Err("MalformedXML"));
 }
 
 #[cfg(test)]

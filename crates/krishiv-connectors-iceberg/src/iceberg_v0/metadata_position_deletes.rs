@@ -14,10 +14,8 @@ use iceberg::spec::{
     Type,
 };
 use krishiv_common::error::KrishivError;
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    ByteRange, ColumnPath, FieldMapping, FileFormat as _, FormatOptions, IoContext, ScanOptions,
-    ScanRequest, ScanStream,
+    ByteRange, ColumnPath, FieldMapping, IoContext, ScanOptions, ScanRequest, ScanStream,
 };
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 
@@ -25,6 +23,7 @@ use super::deletes::{DELETE_FILE_CONCURRENCY, read_dv};
 use super::lazy::{Locate, locate_in};
 use super::metadata_files::{Entry, Layout};
 use super::metadata_tables::{Value, optional, record_batch, required, schema, unsupported};
+use super::read_format;
 use super::table::IcebergTable;
 use crate::plan::deletes::invalid;
 use crate::plan::{ContentFile, ContentKind, FileFormatKind};
@@ -171,7 +170,7 @@ async fn file_rows(
         }
         return Ok((rows, charge));
     }
-    let mut stream = open_parquet(io, locate, mem, f).await?;
+    let mut stream = open_positions(io, locate, mem, f).await?;
     while let Some(batch) = stream.next_batch().await? {
         let broken = |what: &str| {
             invalid(format!(
@@ -211,24 +210,19 @@ fn row_bytes(f: &ContentFile, path: usize) -> usize {
     ROW_BYTES.saturating_add(f.path.len()).saturating_add(path)
 }
 
-/// Opens the two position columns of the Parquet delete file `f`. A file that
+/// Opens the two position columns of the delete file `f`. A file that
 /// also stores the deleted rows is refused: its `row` would read as null.
-async fn open_parquet(
+async fn open_positions(
     io: &IoContext,
     locate: &Locate,
     mem: &Arc<ConsumerHandle>,
     f: &ContentFile,
 ) -> Result<ScanStream, KrishivError> {
-    if f.format != FileFormatKind::Parquet {
-        return Err(unsupported(format!(
-            "reading Iceberg {:?} position delete files ({})",
-            f.format, f.path
-        )));
-    }
+    let format = read_format::format_of(f, "position delete files")?;
     let mut file = locate(&f.path)?;
     file.size = f.size;
-    let options = FormatOptions::defaults(ParquetFormat.options());
-    let stored = ParquetFormat
+    let options = read_format::read_options();
+    let stored = format
         .infer_schema(io, std::slice::from_ref(&file), &options)
         .await
         .map_err(|e| e.into_error(&file.display_path()))?;
@@ -252,7 +246,7 @@ async fn open_parquet(
     let range = ByteRange::whole(file.size);
     ScanStream::open(
         io,
-        &ParquetFormat,
+        format.as_ref(),
         file,
         range,
         &request,
