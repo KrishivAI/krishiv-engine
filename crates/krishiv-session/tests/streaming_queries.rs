@@ -347,11 +347,13 @@ fn a_restart_takes_another_sink() {
             std::thread::sleep(Duration::from_millis(5));
         }
         first.stop().await?;
+        // The stop may end the run later than the third batch.
+        let last = first.last_progress().unwrap().batch_id;
 
         let (second, told) = valued(ticks(&s), at).await?;
         assert_eq!(second.id(), first.id());
         for (id, _, values) in next(&told, 3) {
-            assert!(id >= 2, "batch {id} was committed by the first sink");
+            assert!(id > last, "batch {id} was committed by the first sink");
             assert_eq!(values, epoch(id).collect::<Vec<_>>(), "batch {id}");
         }
         second.stop().await
