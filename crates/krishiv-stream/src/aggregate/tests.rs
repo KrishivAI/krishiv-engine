@@ -20,6 +20,7 @@ use super::*;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
+mod ttl;
 
 /// A row: its key and value.
 type Row<'a> = (Option<&'a str>, Option<i32>);
@@ -69,6 +70,8 @@ fn spec_of(
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&[name]),
         restore: None,
+        event_time: None,
+        ttl: TtlStart::default(),
     }
 }
 

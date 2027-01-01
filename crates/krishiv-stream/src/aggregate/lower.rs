@@ -12,6 +12,7 @@ use krishiv_types::DataType;
 
 use super::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, internal};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
+use crate::ttl::TtlStart;
 
 /// How a query evaluates its aggregate functions: what the plan node does not carry.
 #[derive(Debug, Clone, Default)]
@@ -89,6 +90,8 @@ pub fn aggregate_spec(
         backend,
         layout,
         restore,
+        event_time: None,
+        ttl: TtlStart::default(),
     })
 }
 

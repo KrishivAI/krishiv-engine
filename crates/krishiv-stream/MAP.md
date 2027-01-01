@@ -26,14 +26,18 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
   restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
-  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`. With a state TTL (`ttl/buffered.rs`) an untimed
+  key is forgotten after the TTL and its next row passes again; dropped duplicates do not extend it (`dedup/tests/ttl.rs`).
 - `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
   or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row
   (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
   task that owns the empty key's group, before any input too. `aggregate/tests.rs`: against a reference model, restores,
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
   `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
-  `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+  `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`. With a state TTL (update mode only) a group not
+  written for the TTL is dropped and its next row starts a fresh one; a group is never dropped inside an epoch, so the
+  output does not depend on how rows are batched. The one group of an aggregate without keys never expires
+  (`aggregate/tests/ttl.rs`).
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
@@ -157,6 +161,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
+  `ttl/buffered.rs` (+ `ttl/buffered/tests.rs`): the same for the SQL operators, whose writes wait in an `Overlay`:
+  `BufferedTtl` keeps the expiry index and the notes of a TTL that was turned off in the operator's own slot, under the
+  first user-key bytes `0x02` and `0x03`, which its entry keys must not start with. Entries expire by the epoch's
+  recorded times only, and are removed at checkpoint barriers. Without a TTL the stored bytes do not change.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints` and the append-only merge of new columns, `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart. `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log (not for `cloudFiles`), the `AvailableNow` listing included.
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
