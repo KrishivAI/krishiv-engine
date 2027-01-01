@@ -291,6 +291,22 @@ impl crate::LogicalPlan {
         })
         .is_break()
     }
+
+    /// Calls `f` with the source of every read in this plan, subqueries included, each distinct
+    /// read once. In an analyzed plan the views are inlined, so their reads are among them.
+    pub fn for_each_source(&self, f: &mut dyn FnMut(&ReadSource)) {
+        let _ = visit_distinct(Node::Plan(self), |n| {
+            if let Node::Plan(p) = n {
+                match &p.node {
+                    crate::PlanNode::Read(source) => f(source),
+                    crate::PlanNode::Scan(scan) => f(&scan.source),
+                    crate::PlanNode::StreamScan(scan) => f(&scan.source),
+                    _ => {}
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

@@ -46,9 +46,10 @@
 //!   option (zstd writes level 3, parquet-mr's default). Neither are
 //!   `write.parquet.dict-size-bytes`, `page-row-limit` nor the bloom-filter
 //!   properties.
-//! - **Format:** `write.format.default` ([`WriteFormat`]): Parquet, or Avro
+//! - **Format:** `write.format.default` ([`WriteFormat`]): Parquet; Avro
 //!   with the codecs and header schema of Java's `Avro.WriteBuilder`, whose
-//!   files record their row count alone; ORC is refused.
+//!   files record their row count alone; or ORC with the codecs and column
+//!   attributes of Java's `ORC.WriteBuilder`.
 //! - **Names and locations:** [`file_name`], Java's `OutputFileFactory`
 //!   (`"%05d-%d-%s-%05d%s"` over partition id, task attempt id, operation id
 //!   and `fileCount.incrementAndGet()` from 0, so the first file is 1), placed
