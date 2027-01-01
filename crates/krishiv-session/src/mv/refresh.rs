@@ -271,7 +271,9 @@ impl Session {
         let location = self.check_refresh(&entry).await?;
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let (df, analysis) = self.view_query(&entry.definition.query).await?;
+        let (df, analysis) = self
+            .view_query(&entry.definition.query, Some(&quoted(&entry.name)))
+            .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
         self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
@@ -477,12 +479,13 @@ impl Session {
     }
 
     /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
-    /// for a principal that may read everything it shows and write what it reads.
+    /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
     pub(super) async fn view_query(
         &self,
         query: &str,
+        view: Option<&str>,
     ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
-        let df = self.mv_frame(query).await?.refreshing();
+        let df = self.mv_frame(query, view).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
@@ -490,13 +493,18 @@ impl Session {
         Ok((df, analysis))
     }
 
-    /// The view's query as a frame of this session.
-    async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
+    /// The view's query as a frame of this session. With the quoted name of the recorded `view`, a query that now
+    /// reads something only this session knows is refused.
+    async fn mv_frame(&self, query: &str, view: Option<&str>) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
         let statement = krishiv_sql::parse_statement(query, &self.parser_options())
             .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        if !matches!(statement, Statement::Query(_)) {
+        let Statement::Query(parsed) = statement else {
             return Err(unsupported("a materialized view that is not a query"));
+        };
+        if let Some(view) = view {
+            let env = self.query_env();
+            Box::pin(self.refuse_session_reads(view, &parsed, &env)).await?;
         }
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
@@ -514,7 +522,7 @@ impl Session {
 
 /// `path` with the links of its existing part resolved: a view's directory is made by its first
 /// refresh, so it may not exist yet.
-fn resolved(path: &Path) -> std::path::PathBuf {
+pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }

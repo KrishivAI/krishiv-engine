@@ -58,6 +58,16 @@ pub struct PartitionRead {
     cancel: Option<CancelOnDrop>,
 }
 
+impl PartitionRead {
+    /// A handle that kills the read's worker when dropped, for a caller that waits for a batch on a
+    /// thread that cannot drop the read meanwhile. `None` once the stream ended.
+    #[must_use]
+    pub fn canceller(&self) -> Option<impl Send + use<>> {
+        let cancel = self.cancel.as_ref()?;
+        Some(CancelOnDrop(Arc::clone(&cancel.0)))
+    }
+}
+
 impl std::fmt::Debug for PartitionRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PartitionRead")
