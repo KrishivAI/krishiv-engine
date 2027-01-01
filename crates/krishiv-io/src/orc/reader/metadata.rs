@@ -296,6 +296,17 @@ pub(crate) fn read_metadata<R: ChunkReader>(reader: &mut R) -> Result<FileMetada
     FileMetadata::from_proto(&postscript, &footer, &Metadata::default())
 }
 
+/// The footer of the whole file `bytes`, as written.
+#[cfg(test)]
+pub(crate) fn footer_of(bytes: &Bytes) -> Footer {
+    let end = bytes.len() - 1;
+    let start = end - usize::from(bytes[end]);
+    let ps = PostScript::decode(&bytes[start..end]).unwrap();
+    let length = usize::try_from(ps.footer_length.unwrap()).unwrap();
+    let compression = Compression::from_proto(ps.compression(), ps.compression_block_size);
+    deserialize_footer(bytes.slice(start - length..start), compression).unwrap()
+}
+
 /// A length from the file as `usize` (it fits: it was checked against the file length).
 fn to_usize(length: u64) -> Result<usize> {
     usize::try_from(length).map_err(|_| {

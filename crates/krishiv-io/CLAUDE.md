@@ -74,7 +74,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_files.rs` `IcebergFiles`: the Parquet, Avro and ORC files of one Iceberg table as one `FileFormat`
 - `src/avro/iceberg_write.rs` `iceberg_avro_encoder`: an Avro file as Java's Iceberg writes it
 - `src/avro/iceberg.rs` field ids, maps with any key, uuids and zoneless timestamps of Avro files Iceberg wrote
-- `src/orc/` ORC read, forked from orc-rust 0.9.0; `write/` the ORC writer
+- `src/orc/` ORC read, forked from orc-rust 0.9.0; `write/` the ORC writer (`iceberg.rs` `iceberg_orc_encoder`: an ORC file as Java's Iceberg writes it)
 - `src/excel/` the Excel reader and `.xlsx` writer, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/mcap/` MCAP read and write of message rows, a Krishiv extension
 - `src/csv/mod.rs` CSV format (`header.rs`: columns by header name, unknown columns); `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line

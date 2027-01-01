@@ -696,6 +696,31 @@ async fn deleted_records_are_data_loss_when_read() {
     assert!(lenient.may_lose());
 }
 
+/// A restart with another `subscribe`: a topic that joined is read from its start, one that left is data loss.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_other_topics_reads_new_ones_and_refuses_to_drop_one() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    broker.create_topic("u", 1);
+    fill(&broker, "u", 0, 3).await;
+    let stored = BTreeMap::from([(split("t-0"), offset(0))]);
+
+    let more = source(&broker, &[("subscribe", "t,u")]);
+    assert_eq!(
+        more.splits().await.expect("splits"),
+        vec![split("t-0"), split("u-0")]
+    );
+    let start = more.initial_offset(split("u-0"), false).await.expect("o");
+    assert_eq!(decode(&start), 0);
+
+    let other = source(&broker, &[("subscribe", "u")]);
+    let e = other
+        .latest_offset(&stored, &ReadLimit::All)
+        .await
+        .expect_err("data loss");
+    assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn added_partitions_start_from_earliest() {
     let broker = FakeBroker::start().await.expect("broker");

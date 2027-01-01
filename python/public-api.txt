@@ -377,7 +377,10 @@ def torch_dataset(plan: LoaderPlan, *, rank: int | None=None, ranks: int | None=
 @overload def table(query_function: QueryFunction) -> None
 @overload def temporary_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
 @overload def temporary_view(query_function: QueryFunction) -> None
+MemberPlan.auto_cdc: bool
 MemberPlan.change: str
+MemberPlan.check_actions: list[str]
+MemberPlan.connections: list[str]
 MemberPlan.decision: str | None
 MemberPlan.downstream: bool
 MemberPlan.effect: str
@@ -385,10 +388,13 @@ MemberPlan.lints: list[str]
 MemberPlan.name: str
 MemberPlan.refresh_reasons: list[str]
 MemberPlan.schema: StructType | None
+MemberPlan.user_code: bool
 MemberRun.downstream: bool
 MemberRun.error_class: str | None
 MemberRun.member: str
 MemberRun.refresh_id: str | None
+MemberRun.refresh_kind: str | None
+MemberRun.refresh_reasons: list[str]
 MemberRun.status: str
 Pipeline.@property def name(self) -> str
 Pipeline.@property def storage(self) -> str
