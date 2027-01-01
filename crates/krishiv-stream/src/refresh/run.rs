@@ -30,7 +30,7 @@ use super::io::{RefreshIo, SinkState, is_part};
 use super::lower::{
     ChangeBinding, LoweredRefresh, RefreshState, SourceRange, lower_refresh, unsupported,
 };
-use super::start::{lower_assigned, source_names, state_plan};
+use super::start::{damaged_checkpoint, lower_assigned, source_names, state_plan};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -40,7 +40,7 @@ use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::delta_scan::Position;
-use crate::generation::EndReason;
+use crate::generation::{EndReason, FallBack};
 use crate::ivm_state::internal;
 use crate::local::{LocalCancel, LocalInput, LocalQuery, ManifestFacts};
 use crate::lower::TaskRun;
@@ -371,8 +371,9 @@ async fn run_generation(
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<Option<RefreshEnd>> {
-    if started.fall_back.is_some() {
-        return Err(unsupported("falling back past a damaged checkpoint"));
+    // The epochs since the older checkpoint may already be in the table, under numbers a run from it would use again.
+    if let Some(FallBack { skipped, .. }) = &started.fall_back {
+        return Err(damaged_checkpoint(skipped));
     }
     if !started.removed_sources.is_empty() || started.sources.len() != run.sources.len() {
         return Err(unsupported(

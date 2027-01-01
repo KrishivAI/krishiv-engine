@@ -138,9 +138,10 @@ impl Session {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
-            let late = late_retraction(&self.state.conf.snapshot())?;
+            let config = self.state.conf.snapshot();
+            let late = late_retraction(&config)?;
             let again = (!stopped.cancelled)
-                .then(|| recompute_after(&stopped.error, late))
+                .then(|| recompute_after(&stopped.error, late, &config))
                 .flatten();
             let Some(reason) = again else {
                 // The state holds the changes that failed, and every later refresh would meet them first, even
@@ -151,7 +152,7 @@ impl Session {
                 }
                 return Err(stopped.error);
             };
-            tracing::info!(target: "krishiv::mv", view = %name, error = %stopped.error,
+            tracing::warn!(target: "krishiv::mv", view = %name, error = %stopped.error,
                 "the saved state of a materialized view cannot be used: it is recomputed");
             *reasons = RefreshReasons::new([reason]);
         }

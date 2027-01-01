@@ -398,6 +398,30 @@ async fn a_global_aggregate_always_has_one_row() {
     assert_eq!(run.sink, empty);
 }
 
+/// The same with `DISTINCT` calls, whose own state has nothing to say about the row before any input.
+#[tokio::test]
+async fn a_global_aggregate_of_distinct_values_always_has_one_row() {
+    let backend = Arc::new(MemoryBackend::default());
+    let all = || distinct_spec(&backend, false);
+    let (zero, two) = (Some("0"), Some("2"));
+    let empty = sink(&[&[None, None, zero, zero, zero, None, None, zero, None]]);
+    let mut run = Run::new(all()).await;
+    let snapshots = run.checkpoint(&[]).await;
+    assert_eq!(run.sink, empty, "before any input");
+    let mut run = run.restart(all(), snapshots).await;
+    assert_eq!(run.step(&[]).await, 0, "a restored task has sent its row");
+    run.step(&[&[(A, Some(12), 1), (B, Some(12), 1), (B, Some(2), 1)]])
+        .await;
+    let (sum, avg) = (Some("26"), Some("4.33333"));
+    let (halves, half) = (Some("13.0"), Some("4.333333333333333"));
+    let three = Some("3");
+    let row = [sum, avg, three, three, two, halves, half, two, Some("14")];
+    assert_eq!(run.sink, sink(&[&row]));
+    run.step(&[&[(A, Some(12), -1), (B, Some(12), -1), (B, Some(2), -1)]])
+        .await;
+    assert_eq!(run.sink, empty, "after the last row left");
+}
+
 /// A `sum` whose rows pass the `bigint` range one way while the total is in it: an order of the rows would fail in
 /// Spark's ANSI mode, so the group is counted.
 #[tokio::test]
@@ -509,6 +533,37 @@ async fn equal_keys_that_are_not_identical_are_one_group() {
         sink(&[&[upper, Some("2")]]),
         "until no row has it"
     );
+}
+
+/// A value under two spellings of one key is one `DISTINCT` value of one group until its last row leaves.
+#[tokio::test]
+async fn a_distinct_value_is_counted_once_over_the_spellings_of_its_key() {
+    let backend = Arc::new(MemoryBackend::default());
+    let key = parse_data_type("string collate utf8_lcase").expect("a type");
+    // As a plan has it: the collation is in the input's field too, where the distinct values read it.
+    let mut fields: Vec<Field> = schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    fields[0] = key.to_arrow_field("k", true);
+    let input = Arc::new(Schema::new(fields));
+    let collated = || {
+        let mut spec = counted(&backend);
+        spec.aggregate.input = Arc::clone(&input);
+        spec.key_types = vec![key.clone()];
+        spec
+    };
+    let (upper, one, two) = (Some("A"), Some("1"), Some("2"));
+    let mut run = Run::new(collated()).await;
+    run.step(&[&[(A, Some(5), 1)]]).await;
+    let snapshots = run.checkpoint(&[&[(upper, Some(5), 1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, one, two]]));
+    let mut run = run.restart(collated(), snapshots).await;
+    run.step(&[&[(A, Some(5), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[upper, one, one]]));
+    run.step(&[&[(upper, Some(5), -1)]]).await;
+    assert_eq!(run.sink, Sink::new());
 }
 
 #[tokio::test]

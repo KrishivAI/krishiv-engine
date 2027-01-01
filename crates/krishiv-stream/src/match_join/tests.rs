@@ -611,13 +611,13 @@ proptest! {
 async fn damaged_state_is_refused() {
     let class = krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt;
     crate::ivm_state::damage::refuses_damage(3, class, async |backend| {
-        let mut spec = spec(&Arc::default(), JoinType::LeftOuter, KEY);
+        let mut spec = spec(&Arc::default(), JoinType::LeftOuter, KEY_AND_LESS);
         spec.join.backend = backend;
         let mut run = Run::new(spec).await;
-        let rows: &[Change] = &[(A, ONE, 1)];
+        let [left, right]: [&[Change]; 2] = [&[(A, ONE, 1)], &[(A, TWO, 1)]];
         let kind = BarrierKind::Checkpoint;
-        run.epoch(&[(0, rows), (1, rows)], kind).await?;
-        run.epoch(&[(0, rows), (1, rows)], kind).await.map(drop)
+        run.epoch(&[(0, left), (1, right)], kind).await?;
+        run.epoch(&[(0, left), (1, right)], kind).await.map(drop)
     })
     .await;
 }

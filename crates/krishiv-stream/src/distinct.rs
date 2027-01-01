@@ -399,8 +399,17 @@ impl StreamDistinct {
             return Ok(Evaluated::Done(None));
         }
         let values: Vec<&[u8]> = output.iter().map(|row| row.row.as_slice()).collect();
-        let columns =
-            decode_rows(self.output.fields(), &values).map_err(|e| task.rows.corrupt(&[], e))?;
+        let fields = self.output.fields();
+        let columns = decode_rows(fields, &values).map_err(|e| {
+            // A row that leaves is the stored representative; the others are of the Δ or of `distinct`.
+            let unreadable = keys.iter().zip(&before).find(|(_, rep)| {
+                (rep.as_ref()).is_some_and(|rep| decode_rows(fields, &[rep.as_slice()]).is_err())
+            });
+            match unreadable {
+                Some(((norm_key, &group), _)) => task.reps.corrupt(&encode_key(group, norm_key), e),
+                None => task.rows.corrupt(&[], e),
+            }
+        })?;
         let data = RecordBatch::try_new(Arc::clone(&self.output), columns)
             .map_err(|e| internal(format!("a stream distinct could not build its output: {e}")))?;
         let weights = Int64Array::from_iter_values(output.iter().map(|row| row.weight));

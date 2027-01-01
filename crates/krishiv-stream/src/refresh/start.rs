@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    ErrorClass, KrishivError, StreamingStatefulOperatorNotMatchInStateMetadata,
+    CannotLoadStateStoreUncategorized, ErrorClass, KrishivError,
+    StreamingStatefulOperatorNotMatchInStateMetadata,
 };
 use krishiv_common::names::quote_parts;
 use krishiv_exec::Result;
@@ -23,6 +24,7 @@ use super::constant::{Constant, leaves};
 use super::lower::{ChangeBinding, LoweredRefresh, RefreshState, lower_refresh};
 use super::state::{table_name, with_state_ids};
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::generation::SkippedManifest;
 use crate::ivm_state::internal;
 use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor};
 use crate::recovery::{AssignedState, FallBackFacts, SourceFacts, StateAssignment, StatePlan};
@@ -179,6 +181,22 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
          operator for the rows before them",
         of.descriptor.kind.spark_name()
     )))
+}
+
+/// The refusal of a start that had to pass damaged checkpoints.
+pub(super) fn damaged_checkpoint(skipped: &[SkippedManifest]) -> KrishivError {
+    let why: Vec<&str> = skipped.iter().map(|s| s.reason.as_str()).collect();
+    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(format!(
+        "the newest checkpoint of the view is damaged, and a refresh does not go on from an older one: {}",
+        why.join("; ")
+    )))
+}
+
+/// Whether `error` says that the saved state cannot be read: a file of it is damaged. A full refresh, which starts with
+/// none, can still be done.
+#[must_use]
+pub fn state_is_damaged(error: &KrishivError) -> bool {
+    error.error_class() == ErrorClass::CannotLoadStateStoreUncategorized
 }
 
 /// Whether `error` says that the checkpoint's state is not that of the plan: a full refresh, which starts with none,

@@ -38,7 +38,7 @@ use krishiv_stream::recovery::{
 use krishiv_stream::refresh::lost::has_checkpoint_of;
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
-use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
+use krishiv_stream::refresh::start::{source_names, state_does_not_fit, state_is_damaged};
 use krishiv_stream::sinks::mv::{MvSinkSpec, MvWrite};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
@@ -194,8 +194,13 @@ pub(super) fn late_retraction(config: &Config) -> Result<LateRetraction, Krishiv
 }
 
 /// Why a refresh that failed with `error` can still succeed as a recompute with new state, if it can.
-pub(super) fn recompute_after(error: &KrishivError, late: LateRetraction) -> Option<RefreshReason> {
-    if state_does_not_fit(error) {
+/// Damaged state is not read again: with `krishiv.stream.recovery.onCorruptCheckpoint` = `fail` the refresh fails.
+pub(super) fn recompute_after(
+    error: &KrishivError,
+    late: LateRetraction,
+    config: &Config,
+) -> Option<RefreshReason> {
+    if state_does_not_fit(error) || (state_is_damaged(error) && !fails_on_damage(config)) {
         return Some(RefreshReason::MissingOperatorState);
     }
     match error.error_class() {
@@ -574,9 +579,15 @@ impl DriverEnv for Surroundings {
     }
 }
 
+/// Whether a refresh fails on damaged state instead of recomputing the view.
+fn fails_on_damage(config: &Config) -> bool {
+    (config.get(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT)).and_then(ConfigValue::as_str)
+        == Some("fail")
+}
+
 /// How the checkpoint of a view is opened, from the settings a streaming query uses. Unset, `onCorruptCheckpoint` is
-/// `previous` for a view: its changes are read again from the sources' versions, and the table leaves out the commits
-/// it has.
+/// `previous` for a view. No refresh runs from the older checkpoint: [`recompute_after`] turns its refusal into a
+/// recompute with new state.
 fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
     let text = |entry: &ConfigEntry, value: &str| {
         config.get(entry).and_then(ConfigValue::as_str) == Some(value)
@@ -586,7 +597,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0)
     };
-    let previous = !text(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, "fail");
+    let previous = !fails_on_damage(config);
     StartConfig {
         on_corrupt_checkpoint: if previous {
             OnCorruptCheckpoint::Previous

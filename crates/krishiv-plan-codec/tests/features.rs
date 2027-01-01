@@ -3555,7 +3555,7 @@ fn as_of_joins_of_change_streams_survive_the_codec_or_are_refused() {
                 j.operator_id = 0;
             }
         }),
-        "a stream operator with id 0 (the serving-index slot)",
+        "a stream operator with id 0",
     );
 }
 
@@ -3610,10 +3610,7 @@ fn recursions_over_change_streams_survive_the_codec_or_are_refused() {
         |l| l.limits = None,
         "a stream delta loop's limits is missing",
     );
-    changed(
-        |l| l.operator_id = 0,
-        "a stream operator with id 0 (the serving-index slot)",
-    );
+    changed(|l| l.operator_id = 0, "a stream operator with id 0");
 }
 
 /// A match join of every join type that keeps match counts survives the codec under `ivm_match_join_v1`; the encoder

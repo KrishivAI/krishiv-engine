@@ -380,8 +380,29 @@ fn damage(file: &std::path::Path) {
     std::fs::write(file, bytes).unwrap();
 }
 
-/// Damages the newest checkpoint of `v`; an older one is there too.
+/// Damages the body of the newest checkpoint of `v`, an entry of its log; an older one is there too.
 fn damage_newest_checkpoint(w: &World) {
+    let log = std::path::Path::new(&root(&w.state()).location).join("log");
+    let mut checkpoints: Vec<_> = std::fs::read_dir(&log)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .filter(|file| {
+            let bytes = std::fs::read(file).unwrap();
+            let header = bytes.split(|b| *b == b'\n').next().unwrap();
+            String::from_utf8_lossy(header).contains("\"checkpoint\"")
+        })
+        .collect();
+    checkpoints.sort_unstable();
+    assert!(checkpoints.len() > 1, "{checkpoints:?}");
+    let newest = checkpoints.pop().unwrap();
+    let mut bytes = std::fs::read(&newest).unwrap();
+    let at = bytes.len() - 2;
+    bytes[at] ^= 1;
+    std::fs::write(newest, bytes).unwrap();
+}
+
+/// Damages the newest epoch record of `v`.
+fn damage_newest_record(w: &World) {
     let epochs = std::path::Path::new(&root(&w.state()).location).join("epochs");
     let mut numbers: Vec<u64> = std::fs::read_dir(&epochs)
         .unwrap()
@@ -393,26 +414,60 @@ fn damage_newest_checkpoint(w: &World) {
     damage(&epochs.join(format!("{newest}.json")));
 }
 
-/// The refresh goes on from the checkpoint before, reads the lost changes again and applies none of them twice.
+/// The lost epochs are in the table already, so no refresh runs them again from the checkpoint before: it recomputes.
 #[test]
-fn a_damaged_newest_checkpoint_costs_one_checkpoint() {
+fn a_damaged_newest_checkpoint_recomputes_the_view() {
     let w = World::new();
+    w.ok(NO_COST_RULE);
     w.create("INCREMENTAL AUTO", GROUPED);
     let first = root(&w.state()).query_id.clone();
-    for change in [
-        "INSERT INTO s VALUES (2, 21)",
-        "INSERT INTO s VALUES (2, 22), (3, 30)",
-        "DELETE FROM s WHERE k = 2",
-    ] {
+    for change in ["INSERT INTO s VALUES (2, 21)", "DELETE FROM s WHERE k = 2"] {
         w.ok(change);
         assert_eq!(w.refresh(GROUPED), [""; 0], "{change}");
     }
     damage_newest_checkpoint(&w);
     w.ok("INSERT INTO s VALUES (1, 12), (2, 23)");
-    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    assert_ne!(root(&w.state()).query_id, first);
     w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), [""; 0], "the new state goes on");
+}
+
+/// An `ALWAYS` view is never recomputed on its own: it says why and keeps its rows until a full refresh.
+#[test]
+fn a_damaged_checkpoint_fails_an_always_view_until_a_full_refresh() {
+    let w = World::new();
+    w.create("INCREMENTAL ALWAYS", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
-    assert_eq!(root(&w.state()).query_id, first);
+    let held = texts(&w.ok("SELECT * FROM v ORDER BY ALL"));
+    damage_newest_checkpoint(&w);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    for _ in 0..2 {
+        let error = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+        assert!(
+            error.to_string().contains("missing_operator_state"),
+            "{error}"
+        );
+        assert_eq!(texts(&w.ok("SELECT * FROM v ORDER BY ALL")), held);
+    }
+    w.ok("REFRESH MATERIALIZED VIEW v FULL");
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// The newest epoch record says which source ids are in use, so no refresh goes on without it.
+#[test]
+fn a_damaged_epoch_record_recomputes_the_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    damage_newest_record(&w);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
 }
 
 /// With `fail` the damage is reported and the view keeps its rows; the refresh after it starts new state.

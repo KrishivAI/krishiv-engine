@@ -231,9 +231,8 @@ async fn state_with_other_key_formats_is_refused() {
         for snapshot in kept.values_mut().flatten() {
             snapshot.namespace.name = renamed(&snapshot.namespace.name).into();
         }
-        let error = assigned(&state, joined(), Some(&checkpoint))
-            .await
-            .unwrap_err();
+        let next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
+        let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
         assert!(state_does_not_fit(&error), "{other}: {error}");
     }
 }

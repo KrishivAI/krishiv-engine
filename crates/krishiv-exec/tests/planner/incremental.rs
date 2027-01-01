@@ -36,7 +36,7 @@ fn planned(env: &Env, sql: &str) -> PhysicalPlan {
     plan(env, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
 
-/// `node` and the nodes below it that keep state or read a source, top down, left to right.
+/// `node` and the nodes below it that keep state or read a source, top down, left to right. Constant rows do neither.
 fn operators<'a>(node: &'a PhysNode, out: &mut Vec<&'a PhysNode>) {
     match node {
         PhysNode::Project { input, .. }
@@ -45,6 +45,7 @@ fn operators<'a>(node: &'a PhysNode, out: &mut Vec<&'a PhysNode>) {
         | PhysNode::Expand { input, .. } => operators(input, out),
         PhysNode::Union { inputs } => inputs.iter().for_each(|i| operators(i, out)),
         PhysNode::StreamDeltaScan(_) => out.push(node),
+        PhysNode::OneRow | PhysNode::Range(_) => {}
         PhysNode::StreamIncAggregate(p) | PhysNode::StreamRecomputeGroups(p) => {
             out.push(node);
             operators(&p.input, out);
@@ -418,14 +419,14 @@ fn a_limit_keeps_the_first_rows_or_numbers_them_all() {
 }
 
 /// A cross join, a join on an inequality and a comparison with a scalar subquery: one delta join of two inputs
-/// without a key, with the whole condition left to it.
+/// without a key. An `ON` condition is left to it whole; a comparison in `WHERE` stays a filter above it.
 #[test]
 fn a_join_without_an_equality_has_no_key() {
     let env = env();
     for (sql, conjuncts) in [
         ("SELECT x.b, y.s FROM t x CROSS JOIN t y", 0),
         ("SELECT x.b, y.s FROM t x JOIN t y ON x.b < y.b", 1),
-        ("SELECT b FROM t WHERE b > (SELECT avg(b) FROM t)", 1),
+        ("SELECT b FROM t WHERE b > (SELECT avg(b) FROM t)", 0),
     ] {
         let plan = planned(&env, sql);
         let mut nodes = Vec::new();
