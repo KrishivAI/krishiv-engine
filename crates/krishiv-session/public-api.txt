@@ -781,7 +781,7 @@ pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer:
 pub fn krishiv_session::auth::RolePolicy::new(core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Role, krishiv_plan::analyzer::catalog::PolicyVersion) -> Self
 pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> core::option::Option<krishiv_session::auth::Role>
 pub fn krishiv_session::auth::RolePolicy::role(&self) -> core::option::Option<krishiv_session::auth::Role>
-pub fn krishiv_session::auth::RolePolicy::with_operator_scopes(self, alloc::sync::Arc<alloc::collections::btree::set::BTreeSet<alloc::string::String>>) -> Self
+pub fn krishiv_session::auth::RolePolicy::with_operator_scopes(self, alloc::sync::Arc<alloc::collections::btree::set::BTreeSet<alloc::string::String>>) -> krishiv_session::auth::ScopedRolePolicy
 impl core::clone::Clone for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::clone(&self) -> krishiv_session::auth::RolePolicy
 impl core::cmp::Eq for krishiv_session::auth::RolePolicy
@@ -789,10 +789,26 @@ impl core::cmp::PartialEq for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::eq(&self, &krishiv_session::auth::RolePolicy) -> bool
 impl core::fmt::Debug for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::auth::RolePolicy
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RolePolicy
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::auth::RolePolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
+pub struct krishiv_session::auth::ScopedRolePolicy
+impl krishiv_session::auth::ScopedRolePolicy
+pub fn krishiv_session::auth::ScopedRolePolicy::allows(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> bool
+pub fn krishiv_session::auth::ScopedRolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> core::option::Option<krishiv_session::auth::Role>
+impl core::clone::Clone for krishiv_session::auth::ScopedRolePolicy
+pub fn krishiv_session::auth::ScopedRolePolicy::clone(&self) -> krishiv_session::auth::ScopedRolePolicy
+impl core::cmp::Eq for krishiv_session::auth::ScopedRolePolicy
+impl core::cmp::PartialEq for krishiv_session::auth::ScopedRolePolicy
+pub fn krishiv_session::auth::ScopedRolePolicy::eq(&self, &krishiv_session::auth::ScopedRolePolicy) -> bool
+impl core::fmt::Debug for krishiv_session::auth::ScopedRolePolicy
+pub fn krishiv_session::auth::ScopedRolePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::auth::ScopedRolePolicy
+impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::auth::ScopedRolePolicy
+pub fn krishiv_session::auth::ScopedRolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::auth::ScopedRolePolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::auth::ServerAuth
 impl krishiv_session::auth::ServerAuth
 pub fn krishiv_session::auth::ServerAuth::authenticate_at(&self, &krishiv_session::auth::Credentials<'_>, std::time::Instant) -> core::result::Result<krishiv_session::auth::Authenticated, krishiv_session::auth::AuthFailure>
