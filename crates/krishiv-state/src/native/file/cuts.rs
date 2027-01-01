@@ -17,13 +17,15 @@ use krishiv_types::stream::EpochId;
 
 use super::FormatError;
 use super::wire::{Input, check_crc, put_bytes, put_crc, put_len, put_varint};
-use crate::key::StateSlot;
+use crate::key::{MAX_KEY_BYTES, StateSlot};
 use crate::native::types::{Cut, CutStamp, Stamp};
 
 const WHAT: &str = "a piece of the cut block";
 const PIECE_BYTES: usize = 16 << 10;
 const OF_FILE: u8 = 0;
 const FIXED: u8 = 1;
+/// What a cut is charged besides its two bounds: its other fields, its share of a checksum and of an index entry.
+const CHARGED: usize = 32 + 4 + 24;
 
 /// A finished piece with what its cuts may cover.
 #[derive(Debug)]
@@ -40,6 +42,7 @@ pub(super) struct CutsBuilder {
     done: Vec<Piece>,
     cuts: u32,
     bytes: usize,
+    charged: u64,
 }
 
 impl CutsBuilder {
@@ -51,6 +54,11 @@ impl CutsBuilder {
     /// The bytes of the finished pieces.
     pub(super) const fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// What the cuts so far take at most in any cut block and its index.
+    pub(super) const fn charged(&self) -> u64 {
+        self.charged
     }
 
     pub(super) fn add(&mut self, cut: &Cut) {
@@ -82,6 +90,8 @@ impl CutsBuilder {
         };
         out.extend_from_slice(&part.to_le_bytes());
         self.cuts += 1;
+        let bounds = cut.from.len() + cut.to.as_ref().map_or(0, Bytes::len);
+        self.charged += (bounds + CHARGED) as u64;
         if out.len() >= PIECE_BYTES {
             self.end_piece();
         }
@@ -117,6 +127,9 @@ pub(super) fn decode(stored: &[u8]) -> Result<Vec<Cut>, FormatError> {
             None => None,
             Some(len) => Some(Bytes::copy_from_slice(input.take(len)?)),
         };
+        if from.len().max(to.as_ref().map_or(0, Bytes::len)) > MAX_KEY_BYTES {
+            return Err(input.damaged("a bound of a cut is longer than a key can be"));
+        }
         let at = match input.u8()? {
             OF_FILE => CutStamp::OfFile { part: input.u32()? },
             FIXED => CutStamp::Fixed(Stamp {
@@ -177,6 +190,26 @@ mod tests {
         }
         assert_eq!(back, cuts);
         assert!(CutsBuilder::default().finish().is_empty());
+    }
+
+    #[test]
+    fn a_bound_longer_than_a_key_is_damage() {
+        let long = |from: usize, to: Option<usize>| {
+            let mut builder = CutsBuilder::default();
+            builder.add(&Cut {
+                from: vec![b'k'; from].into(),
+                to: to.map(|to| vec![b'l'; to].into()),
+                ..cut(1)
+            });
+            let charged = builder.charged();
+            let stored = builder.finish().remove(0).stored;
+            assert!(stored.len() as u64 <= charged);
+            decode(&stored)
+        };
+        assert!(long(MAX_KEY_BYTES, Some(MAX_KEY_BYTES)).is_ok());
+        for (from, to) in [(MAX_KEY_BYTES + 1, None), (0, Some(MAX_KEY_BYTES + 1))] {
+            assert!(matches!(long(from, to), Err(FormatError::Damaged { .. })));
+        }
     }
 
     #[test]

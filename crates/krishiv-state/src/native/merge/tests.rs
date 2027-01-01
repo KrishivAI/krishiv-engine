@@ -9,14 +9,18 @@ use futures::stream::TryStreamExt;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
 
-use super::super::budget::Budget;
+use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
 use super::super::data::Data;
+use super::super::file::reader::{DataFile, read};
 use super::super::testing::MemFiles;
 use super::super::types::{CutStamp, DataFiles, Fragment, LAST_PART};
+use super::pick::{APPLIED_LATE, CUT_ROOM, HURRY, PLACES, PRESSED, STUCK, cut_size};
 use super::*;
 use crate::key::encode_key;
 use crate::snapshot::KeyGroup;
+
+mod limits;
 
 struct Store {
     files: Arc<MemFiles>,
@@ -58,22 +62,29 @@ fn version(mut files: Vec<Arc<FileEntry>>, cuts: Vec<Cut>) -> Version {
 impl Store {
     fn new() -> Self {
         let files = Arc::new(MemFiles::default());
-        let pool = TreePool::new(&MemoryConfig {
-            limit: Some(1 << 30),
-            ..MemoryConfig::default()
-        });
         let next = AtomicU32::new(0);
         Self {
-            data: Data::new(
-                Arc::<MemFiles>::clone(&files),
-                Budget::new(Arc::new(Cache::new(pool, 8 << 20))).unwrap(),
-                OutputLimits::default(),
-            ),
+            data: Self::data(&files, 1 << 30),
             files,
             names: Arc::new(move || {
                 Arc::from(format!("d/{}", next.fetch_add(1, Ordering::Relaxed)))
             }),
         }
+    }
+
+    /// The store over `files` in a pool of `limit` bytes.
+    fn data(files: &Arc<MemFiles>, limit: usize) -> Data {
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        Data::new(
+            Arc::<MemFiles>::clone(files),
+            Budget::new(Arc::new(Cache::new(pool, 8 << 20))).unwrap(),
+            OutputLimits::default(),
+        )
     }
 
     fn names(&self) -> NextName {
@@ -111,6 +122,39 @@ impl Store {
         let kept = old.files.iter().filter(|f| !gone.contains(&f.name));
         let files = kept.cloned().chain(merged.into_iter().map(Arc::new));
         version(files.collect(), old.cuts.to_vec())
+    }
+
+    /// Merges until nothing is left to do, and checks the promises about the end.
+    fn settle(&self, mut version: Version) -> Version {
+        let mut jobs = 0;
+        while let Some(job) = self.data.pick(&version, &HashSet::new()) {
+            version = self.run(&version, job);
+            jobs += 1;
+            assert!(jobs < 500, "it goes on for ever");
+        }
+        assert!(!self.data.behind(&version));
+        let mut levels: BTreeMap<u8, usize> = BTreeMap::new();
+        for file in version.files.iter().filter(|f| f.rows > 0) {
+            *levels.entry(file.level).or_default() += 1;
+        }
+        for (level, files) in levels {
+            let most = if level == 0 { PRESSED } else { STUCK };
+            assert!(files <= most, "{files} files in level {level}");
+        }
+        version
+    }
+
+    /// The cuts in the files of `version`.
+    fn cuts(&self, version: &Version) -> Vec<Cut> {
+        let mut cuts = Vec::new();
+        for entry in &version.files {
+            let file = block_on(DataFile::open(&*self.files, entry)).unwrap();
+            for at in file.cuts_at(|_, _| true) {
+                let stored = block_on(read(&*self.files, &entry.name, at)).unwrap();
+                cuts.extend(file.cuts(entry, &stored).unwrap());
+            }
+        }
+        cuts
     }
 
     fn get(&self, version: &Version, user: &str) -> Option<Bytes> {
@@ -339,9 +383,16 @@ fn files_of_one_stamp_are_one_run_at_their_highest_level() {
     let mut files = vec![low, high];
     files.extend((2..9).map(|e| store.file(at(e, 0), &[("a", Some("2"))], vec![])));
     // Seven runs at level 0 and one at level 1: neither level has eight.
-    assert!(pick(&version(files.clone(), vec![]), &HashSet::new()).is_none());
+    assert!(
+        pick(
+            &version(files.clone(), vec![]),
+            &HashSet::new(),
+            &Arc::default()
+        )
+        .is_none()
+    );
     files.push(store.file(at(9, 0), &[("a", Some("3"))], vec![]));
-    let job = pick(&version(files, vec![]), &HashSet::new()).unwrap();
+    let job = pick(&version(files, vec![]), &HashSet::new(), &Arc::default()).unwrap();
     assert_eq!((job.inputs.len(), job.older.len()), (8, 1));
 }
 
@@ -420,13 +471,8 @@ fn picking_ends_with_few_runs_whatever_the_order_rule_forbids() {
     });
     let mut version = version(files.collect(), vec![]);
     let before = store.scan(&version);
-    let mut jobs = 0;
-    while let Some(job) = store.data.pick(&version, &HashSet::new()) {
-        version = store.run(&version, job);
-        jobs += 1;
-        assert!(jobs < 200, "it goes on for ever");
-    }
-    assert!(version.files.len() < 3 * RUNS, "{}", version.files.len());
+    version = store.settle(version);
+    assert!(version.files.len() < 3 * PLACES, "{}", version.files.len());
     assert_eq!(store.scan(&version), before);
 }
 
@@ -437,8 +483,640 @@ fn a_busy_file_is_not_picked() {
         .map(|e| store.file(at(e, LAST_PART), &[("k", Some("v"))], vec![]))
         .collect();
     let version = version(files, vec![]);
-    let first = pick(&version, &HashSet::new()).unwrap();
+    let first = pick(&version, &HashSet::new(), &Arc::default()).unwrap();
     let busy: HashSet<_> = first.inputs.iter().map(|f| Arc::clone(&f.name)).collect();
-    let second = pick(&version, &busy).unwrap();
+    let second = pick(&version, &busy, &Arc::default()).unwrap();
     assert!(second.inputs.iter().all(|f| !busy.contains(&f.name)));
+}
+
+/// `file` as if its cuts took `bytes`.
+fn charged(file: &Arc<FileEntry>, bytes: u64) -> Arc<FileEntry> {
+    Arc::new(FileEntry {
+        cut_bytes: bytes,
+        ..FileEntry::clone(file)
+    })
+}
+
+fn users(from: u32, to: u32) -> impl Iterator<Item = Bytes> {
+    (from..to).map(|n| Bytes::from(format!("{n:06}")))
+}
+
+/// A file with a cut of each single key `from..to` in key group 0.
+fn cuts_of(store: &Store, stamp: Stamp, from: u32, to: u32) -> Arc<FileEntry> {
+    let part = stamp.part;
+    let cuts = users(from, to)
+        .zip(users(from + 1, to + 1))
+        .map(|(from, to)| Cut {
+            groups: 0..1,
+            from,
+            to: Some(to),
+            ..cut("", None, CutStamp::OfFile { part })
+        });
+    store.write(stamp, vec![], cuts.collect())
+}
+
+#[test]
+fn cut_files_have_jobs_of_their_own_and_keep_the_age_of_each_cut() {
+    let store = Store::new();
+    let rows = users(0, 4_000).map(|u| (key(0, std::str::from_utf8(&u).unwrap()), Some(u)));
+    let rows: Vec<_> = rows.collect();
+    let mut files = vec![store.write(at(1, 0), rows.clone(), vec![])];
+    for n in 0..8 {
+        files.push(cuts_of(
+            &store,
+            at(2 + 2 * u64::from(n), 0),
+            n * 400,
+            n * 400 + 390,
+        ));
+    }
+    // Newer than some cuts, older than others.
+    files.push(store.write(at(9, 0), rows[..2_000].to_vec(), vec![]));
+    let all = version(files, vec![]);
+    let before = store.scan(&all);
+    assert_eq!(before.len(), 4_000 - 4 * 390);
+
+    let job = pick(&all, &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.older.len()), (8, 2));
+    assert!(job.inputs.iter().all(|f| f.rows == 0));
+    let joined = store.run(&all, job);
+    assert_eq!(joined.files.len(), 3);
+    let file = joined.files.iter().find(|f| f.rows == 0).unwrap();
+    assert_eq!(
+        (file.cuts, file.level, &file.valid),
+        (8 * 390, 0, &Valid::All)
+    );
+    assert_eq!(file.at, at(16, 0));
+    assert_eq!(store.scan(&joined), before);
+    let ages = store
+        .cuts(&joined)
+        .iter()
+        .map(stamp)
+        .collect::<HashSet<_>>();
+    assert_eq!(ages.len(), 8);
+    assert!(pick(&joined, &HashSet::new(), &Arc::default()).is_none());
+}
+
+/// A job with a cut file that is newer than all its rows skips a file between the two.
+#[test]
+fn cuts_newer_than_the_rows_of_a_job_still_reach_the_files_between() {
+    let store = Store::new();
+    let of_file = CutStamp::OfFile { part: 2 };
+    let old = store.file(at(1, 0), &[("a", Some("old"))], vec![]);
+    let between = store.file(at(1, 1), &[("b", Some("cut"))], vec![]);
+    let cuts = store.write(at(1, 2), vec![], vec![cut("b", Some("c"), of_file)]);
+    // Once with a limited output, which cannot hold the cuts, and once with one that can.
+    for old in [limited(&old, &[(0, 1)]), old] {
+        let all = version([&old, &between, &cuts].map(Arc::clone).to_vec(), vec![]);
+        let merged = store.merge(&all, &[&old, &cuts]);
+        assert_eq!(store.get(&merged, "b"), None);
+        assert_eq!(store.scan(&merged).len(), 1);
+        let file = merged.files.iter().find(|f| f.cuts > 0).unwrap();
+        assert_eq!((file.rows, file.at), (0, at(1, 2)));
+        assert!(store.cuts(&merged).iter().all(|c| stamp(c) == at(1, 2)));
+
+        // The cuts are found again by all that compares stamps of files.
+        let newer = store.write(at(1, 3), vec![], vec![cut("x", None, of_file)]);
+        let files = [merged.files.clone(), vec![Arc::clone(&newer)]].concat();
+        let joined = store.merge(&version(files, vec![]), &[file, &newer]);
+        assert_eq!(store.get(&joined, "b"), None);
+        let settled = store.settle(joined);
+        assert_eq!(store.get(&settled, "b"), None);
+        assert!(store.get(&settled, "a").is_some());
+    }
+}
+
+#[test]
+fn a_join_leaves_out_what_no_file_needs_and_what_a_wider_cut_covers() {
+    let store = Store::new();
+    let old = store.file(
+        at(1, 0),
+        &[("000100", Some("1")), ("000300", Some("1"))],
+        vec![],
+    );
+    let of_file = CutStamp::OfFile { part: 0 };
+    let wide = store.write(
+        at(3, 0),
+        vec![],
+        vec![cut("000099", Some("000200"), of_file)],
+    );
+    // Under the wide one; needed; behind the last row.
+    let narrow = cuts_of(&store, at(2, 0), 100, 110);
+    let needed = cuts_of(&store, at(4, 0), 300, 301);
+    let useless = cuts_of(&store, at(5, 0), 500, 900);
+    // The part that does not count has cuts too.
+    let other = store.write(at(6, 0), vec![], vec![cut("", None, of_file)]);
+    let other = limited(&other, &[(5, 6)]);
+    let inputs = [&wide, &narrow, &needed, &useless, &other];
+    let files = [vec![Arc::clone(&old)], inputs.map(Arc::clone).to_vec()].concat();
+    let all = version(files, vec![]);
+    let joined = store.merge(&all, &inputs);
+    let cuts = store.cuts(&joined);
+    assert_eq!(
+        cuts.iter().map(stamp).collect::<Vec<_>>(),
+        [at(3, 0), at(4, 0)]
+    );
+    assert!(store.scan(&joined).is_empty());
+
+    // One of the manifest covers all.
+    let whole = cut("", None, CutStamp::Fixed(at(7, 0)));
+    let all = version(all.files, vec![whole]);
+    let joined = store.merge(&all, &inputs);
+    assert_eq!(joined.files.len(), 1);
+}
+
+#[test]
+fn cuts_of_neighbouring_key_groups_become_one() {
+    let store = Store::new();
+    let old = store.write(
+        at(1, 0),
+        (0..8).map(|g| (key(g, "k"), Some(Bytes::new()))).collect(),
+        vec![],
+    );
+    let one = |groups| Cut {
+        groups,
+        ..cut("a", Some("x"), CutStamp::OfFile { part: 0 })
+    };
+    let parts = [0..2, 2..3, 3..6, 7..8].map(|g| store.write(at(2, 0), vec![], vec![one(g)]));
+    let all = version([vec![old], parts.to_vec()].concat(), vec![]);
+    let joined = store.merge(&all, &parts.each_ref());
+    let groups: Vec<_> = store.cuts(&joined).into_iter().map(|c| c.groups).collect();
+    assert_eq!(groups, [0..6, 7..8]);
+}
+
+#[test]
+fn cut_files_without_use_go_unread() {
+    let store = Store::new();
+    let cuts = cuts_of(&store, at(3, 0), 0, 9);
+    let needing = store.file(at(2, 0), &[("a", Some("1"))], vec![]);
+    let newer = store.file(at(4, 0), &[("a", Some("1"))], vec![]);
+    let applied = Arc::new(FileEntry {
+        cuts_applied: EpochId(3),
+        ..FileEntry::clone(&needing)
+    });
+    let none = HashSet::new();
+    let needed = version(vec![Arc::clone(&cuts), needing, Arc::clone(&newer)], vec![]);
+    assert!(pick(&needed, &none, &Arc::default()).is_none());
+    let all = version(vec![Arc::clone(&cuts), applied, newer], vec![]);
+    assert!(
+        pick(
+            &all,
+            &HashSet::from([Arc::clone(&cuts.name)]),
+            &Arc::default()
+        )
+        .is_none()
+    );
+    let job = pick(&all, &none, &Arc::default()).unwrap();
+    assert_eq!(job.inputs, [cuts]);
+    let without = store.run(&all, job);
+    assert!(without.files.iter().all(|f| f.rows > 0));
+    assert!(store.files.reads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn small_cut_files_are_joined_as_far_as_they_fit() {
+    let store = Store::new();
+    let old = store.file(at(1, 0), &[("000000", Some("1"))], vec![]);
+    let small = cuts_of(&store, at(2, 0), 0, 1);
+    let with = |sizes: &[u64]| {
+        let cut_files = sizes.iter().zip(2..).map(|(bytes, epoch)| {
+            let mut file = FileEntry::clone(&charged(&small, *bytes));
+            (file.at, file.name) = (at(epoch, 0), Arc::from(format!("c/{epoch}")));
+            Arc::new(file)
+        });
+        version(
+            std::iter::once(Arc::clone(&old)).chain(cut_files).collect(),
+            vec![],
+        )
+    };
+    let sizes = |version: &Version| {
+        let job = pick(version, &HashSet::new(), &Arc::default())?;
+        let mut sizes: Vec<_> = job.inputs.iter().map(|f| f.cut_bytes).collect();
+        sizes.sort_unstable();
+        Some(sizes)
+    };
+    assert_eq!(sizes(&with(&[1; 7])), None);
+    assert_eq!(
+        sizes(&with(&[1, 2, 3, 4, 5, 6, 7, 8, 9])).unwrap(),
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    // 70 just under the limit for small ones: two at a time, although no level has a job.
+    let just = CUT_ROOM / 2 - 1;
+    let many = with(&[just; 70]);
+    assert!(behind(&many, &Arc::default()));
+    assert_eq!(sizes(&many).unwrap().len(), 2);
+    // At the limit they are not small.
+    let few = with(&[CUT_ROOM / 2; 7]);
+    assert!(!behind(&few, &Arc::default()));
+
+    // Every separate range of key groups that counts may take a cut of its own.
+    let parts: Vec<_> = (0..20).map(|n| (2 * n, 2 * n + 1)).collect();
+    let split = limited(&charged(&small, 1_000), &parts);
+    assert_eq!(cut_size(&split), 20_000);
+}
+
+#[test]
+fn many_cuts_are_applied_to_one_place_after_the_other() {
+    let store = Store::new();
+    let rows = |n: u64| {
+        [
+            ("000000", Some("1")),
+            ("b", Some(if n == 1 { "x" } else { "y" })),
+        ]
+    };
+    let mut files: Vec<_> = (1..=3)
+        .map(|n| store.file(at(n, 0), &rows(n), vec![]))
+        .collect();
+    files[1] = Arc::new(FileEntry {
+        level: 3,
+        ..FileEntry::clone(&files[1])
+    });
+    let full = (0..5).map(|n| {
+        let file = cuts_of(&store, at(10 + u64::from(n), 0), n, n + 1);
+        charged(&file, CUT_ROOM)
+    });
+    files.extend(full);
+    let mut all = version(files, vec![]);
+    let before = store.scan(&all);
+    assert!(!behind(&all, &Arc::default()));
+    for (n, level) in [(1, 0), (2, 3), (3, 0)] {
+        let job = pick(&all, &HashSet::new(), &Arc::default()).unwrap();
+        assert_eq!(
+            (job.inputs.len(), job.inputs[0].at, job.level),
+            (1, at(n, 0), level)
+        );
+        all = store.run(&all, job);
+        let file = all.files.iter().find(|f| f.at == at(n, 0)).unwrap();
+        assert_eq!(
+            (file.rows, file.level, file.cuts_applied),
+            (1, level, all.epoch)
+        );
+    }
+    // Now nobody needs them.
+    let job = pick(&all, &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!(job.inputs.len(), 5);
+    all = store.run(&all, job);
+    assert_eq!(all.files.len(), 3);
+    assert_eq!(store.scan(&all), before);
+    let late = APPLIED_LATE * 64 / 16 + 1;
+    let late = (0..late).map(|n| charged(&cuts_of(&store, at(20 + n, 0), 0, 1), CUT_ROOM + 9_999));
+    let all = version(all.files.iter().cloned().chain(late).collect(), vec![]);
+    assert!(
+        !behind(&all, &Arc::default()),
+        "those of this version are applied"
+    );
+    let mut all = all;
+    for file in &mut all.files {
+        *file = Arc::new(FileEntry {
+            cuts_applied: EpochId(0),
+            ..FileEntry::clone(file)
+        });
+    }
+    assert!(behind(&all, &Arc::default()));
+    assert_eq!(
+        pick(&all, &HashSet::new(), &Arc::default()).unwrap().inputs[0].at,
+        at(1, 0)
+    );
+}
+
+#[test]
+fn tied_runs_are_told_apart_by_what_counts() {
+    let store = Store::new();
+    let place = |epoch, groups: &[(u32, u32)], level| {
+        let file = store.write(
+            at(epoch, 0),
+            (0..8).map(|g| (key(g, "k"), Some(Bytes::new()))).collect(),
+            vec![],
+        );
+        let mut file = FileEntry::clone(&limited(&file, groups));
+        file.level = level;
+        Arc::new(file)
+    };
+    // The first two share group 1 through the third: one run, of level 2. The fourth is another run.
+    let mut files = vec![
+        place(1, &[(0, 1), (4, 5)], 0),
+        place(1, &[(1, 2)], 0),
+        place(1, &[(0, 2)], 2),
+        place(1, &[(2, 4)], 0),
+    ];
+    let fourth = Arc::clone(&files[3]);
+    files.extend((2..9).map(|e| place(e, &[(2, 3)], 0)));
+    let job = pick(&version(files, vec![]), &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!(job.inputs.len(), 8);
+    assert!(job.inputs.contains(&fourth));
+    assert_eq!(job.inputs.iter().filter(|f| f.at == at(1, 0)).count(), 1);
+}
+
+#[test]
+fn an_output_with_rows_ties_with_no_run_that_has_its_key_groups() {
+    let store = Store::new();
+    let of = |epoch, group, groups: &[(u32, u32)]| {
+        let row = (key(group, "k"), Some(Bytes::new()));
+        limited(&store.write(at(epoch, 0), vec![row], vec![]), groups)
+    };
+    // No key is in two files, but the old one claims group 1, which belongs to the other run of the last epoch.
+    let old = of(1, 0, &[(0, 2)]);
+    let one = of(2, 0, &[(0, 1)]);
+    let two = of(2, 1, &[(1, 2)]);
+    let files = vec![Arc::clone(&old), Arc::clone(&one), Arc::clone(&two)];
+    let all = version(files, vec![]);
+    assert!(job(&all, vec![Arc::clone(&old), Arc::clone(&one)], 1).is_none());
+    assert!(job(&all, vec![old, one, two], 1).is_some());
+}
+
+#[test]
+fn more_than_the_limit_of_files_always_has_a_job() {
+    let store = Store::new();
+    // The files of each two neighbours share a key with a file of another level in between, so none may be joined.
+    let blocked = |count: u64, level: u8| {
+        let mut files = Vec::new();
+        for n in 0..count {
+            let file = |at, level, user: &str| {
+                let file = store.file(at, &[(user, Some("v"))], vec![]);
+                Arc::new(FileEntry {
+                    level,
+                    ..FileEntry::clone(&file)
+                })
+            };
+            files.push(file(at(2 * n + 1, 0), level, "k"));
+            files.push(file(
+                at(2 * n + 2, 0),
+                level + 1 + u8::try_from(n % 2).unwrap(),
+                "k",
+            ));
+        }
+        version(files, vec![])
+    };
+    let many = blocked(PRESSED as u64 + 1, 0);
+    assert!(behind(&many, &Arc::default()));
+    let job = pick(&many, &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.level), (1, 1));
+    let hurry = blocked(HURRY as u64 + 1, 0);
+    assert!(!behind(&hurry, &Arc::default()));
+
+    let stuck = blocked(STUCK as u64 + 1, 1);
+    let before = store.scan(&stuck);
+    let job = pick(&stuck, &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.level), (PLACES, 3));
+    let busy = job.inputs.iter().map(|f| Arc::clone(&f.name)).collect();
+    assert!(pick(&stuck, &busy, &Arc::default()).is_none_or(|other| other.level != 3));
+    let settled = store.settle(stuck);
+    assert_eq!(store.scan(&settled), before);
+    store.settle(many);
+    store.settle(hurry);
+}
+
+#[test]
+fn a_merge_that_gets_no_memory_for_its_cuts_still_applies_them() {
+    let mut store = Store::new();
+    let rows = |users: std::ops::Range<u32>, value: &'static str| {
+        users.map(move |n| {
+            (
+                key(0, &format!("{n:06}")),
+                Some(Bytes::from_static(value.as_bytes())),
+            )
+        })
+    };
+    let oldest = store.write(at(1, 0), rows(0..40_000, "1").collect(), vec![]);
+    // Every second key is cut by a file outside, and some by the cuts of the input itself.
+    let own = users(0, 2_000).map(|from| Cut {
+        groups: 0..1,
+        to: Some(Bytes::from([&from[..], b"x"].concat())),
+        from,
+        ..cut("", None, CutStamp::OfFile { part: 0 })
+    });
+    let input = store.write(at(2, 0), rows(1_000..40_000, "2").collect(), own.collect());
+    let every_second = (0..20_000).map(|n| Cut {
+        groups: 0..1,
+        from: Bytes::from(format!("{:06}", 2 * n)),
+        to: Some(Bytes::from(format!("{:06}", 2 * n + 1))),
+        ..cut("", None, CutStamp::OfFile { part: 0 })
+    });
+    let outside = store.write(at(3, 0), vec![], every_second.collect());
+    let all = version(vec![oldest, Arc::clone(&input), outside], vec![]);
+    let before = store.scan(&all);
+    assert_eq!(before.len(), 19_500);
+
+    // Its level stays, so its inputs cannot move up instead.
+    let job = job(&all, vec![Arc::clone(&input)], 0).unwrap();
+    let roomy = std::mem::replace(&mut store.data, Store::data(&store.files, RESERVED));
+    let merged = store.run(&all, job);
+    store.data = roomy;
+    let with_rows: Vec<_> = (merged.files.iter())
+        .filter(|f| f.rows > 0 && f.at == at(2, 0))
+        .collect();
+    assert_eq!(with_rows.iter().map(|f| f.rows).sum::<u64>(), 19_500);
+    assert!(
+        with_rows
+            .iter()
+            .all(|f| f.cuts == 0 && f.cuts_applied == all.epoch)
+    );
+    // The older file still needs those of the input.
+    let cuts = store.cuts(&merged);
+    assert_eq!(cuts.iter().filter(|c| stamp(c) == at(2, 0)).count(), 2_000);
+    assert_eq!(store.scan(&merged), before);
+}
+
+fn slot_key(slot: u16, user: &str) -> Bytes {
+    encode_key(KeyGroup::new(0).unwrap(), StateSlot(slot), user.as_bytes())
+}
+
+/// Rows of key group 0: slot, user key and value.
+fn slot_rows(rows: &[(u16, &str, &'static str)]) -> Vec<(Bytes, Option<Bytes>)> {
+    let row = |(slot, user, value): &(u16, &str, &'static str)| {
+        (
+            slot_key(*slot, user),
+            Some(Bytes::from_static(value.as_bytes())),
+        )
+    };
+    rows.iter().map(row).collect()
+}
+
+fn read_slots(store: &Store, version: &Version, keys: &[(u16, &str)]) -> Vec<Option<Bytes>> {
+    let keys: Vec<Bytes> = keys
+        .iter()
+        .map(|(slot, user)| slot_key(*slot, user))
+        .collect();
+    let keys: Vec<&[u8]> = keys.iter().map(|k| &k[..]).collect();
+    block_on(store.data.get(version, &keys)).unwrap()
+}
+
+/// Two cuts that show that slot 0 has windows. They hide no key from "b" on.
+fn closed_windows() -> Vec<Cut> {
+    vec![
+        cut("", Some("a"), CutStamp::Fixed(at(90, LAST_PART))),
+        cut("", Some("b"), CutStamp::Fixed(at(91, LAST_PART))),
+    ]
+}
+
+#[test]
+fn a_slot_has_windows_once_a_later_cut_from_the_same_key_reaches_further() {
+    let learn = |cuts: Vec<Cut>| {
+        let slots = Windowed::default().learn(&version(vec![], cuts));
+        slots.iter().map(|slot| slot.0).collect::<Vec<_>>()
+    };
+    let fixed = |epoch| CutStamp::Fixed(at(epoch, LAST_PART));
+    assert_eq!(learn(closed_windows()), [0]);
+    assert!(learn(closed_windows().split_off(1)).is_empty());
+    assert!(
+        learn(vec![
+            cut("", Some("a"), fixed(1)),
+            cut("a", Some("b"), fixed(2))
+        ])
+        .is_empty()
+    );
+    assert!(
+        learn(vec![
+            cut("", Some("a"), fixed(1)),
+            cut("", Some("b"), fixed(1))
+        ])
+        .is_empty()
+    );
+    assert!(
+        learn(vec![
+            cut("", Some("b"), fixed(1)),
+            cut("", Some("a"), fixed(2))
+        ])
+        .is_empty()
+    );
+    assert!(learn(vec![cut("", Some("a"), fixed(1)), cut("", None, fixed(2))]).is_empty());
+
+    // The older cut may be gone by the time of the newer one, and what is known stays.
+    let mut windowed = Windowed::default();
+    let [first, second] = <[Cut; 2]>::try_from(closed_windows()).unwrap();
+    assert!(windowed.learn(&version(vec![], vec![first])).is_empty());
+    assert_eq!(windowed.learn(&version(vec![], vec![second])).len(), 1);
+    assert_eq!(windowed.learn(&version(vec![], vec![])).len(), 1);
+}
+
+#[test]
+fn a_slot_that_becomes_windowed_between_two_merges_gets_files_of_its_own() {
+    let store = Store::new();
+    let write = |epoch, value| {
+        let rows = slot_rows(&[(0, "w", value), (1, "s", value)]);
+        store.write(at(epoch, 0), rows, vec![])
+    };
+    let (one, two) = (write(1, "1"), write(2, "2"));
+    let merged = store.merge(
+        &version(vec![Arc::clone(&one), Arc::clone(&two)], vec![]),
+        &[&one, &two],
+    );
+    assert_eq!(merged.files.len(), 1, "nothing is known yet");
+
+    let known = version(merged.files, closed_windows());
+    let job = store.data.pick(&known, &HashSet::new()).unwrap();
+    assert_eq!((job.inputs.len(), job.level), (1, 1));
+    let split = store.run(&known, job);
+    let [a, b] = &split.files[..] else {
+        panic!("{} files", split.files.len())
+    };
+    assert_eq!((a.at, b.at, a.level, b.level), (at(2, 0), at(2, 0), 1, 1));
+    assert!(!valid_meet(&a.valid, &b.valid));
+    let keys = [(0, "w"), (1, "s")];
+    let two = Some(Bytes::from_static(b"2"));
+    assert_eq!(read_slots(&store, &split, &keys), [two.clone(), two]);
+    assert!(store.data.pick(&split, &HashSet::new()).is_none());
+
+    // New rows are kept apart from the start, and the cuts from both.
+    let part = Fragment {
+        rows: slot_rows(&[(0, "w", "3"), (1, "s", "3")]),
+        cuts: vec![cut("", Some("c"), CutStamp::OfFile { part: 0 })],
+    };
+    let written = block_on(store.data.write(at(92, 0), part, store.names())).unwrap();
+    let shape: Vec<_> = written.iter().map(|f| (f.rows, f.cuts)).collect();
+    assert_eq!(shape, [(0, 1), (1, 0), (1, 0)]);
+    let all = split
+        .files
+        .iter()
+        .cloned()
+        .chain(written.into_iter().map(Arc::new));
+    let all = version(all.collect(), closed_windows());
+    let three = Some(Bytes::from_static(b"3"));
+    assert_eq!(read_slots(&store, &all, &keys), [three.clone(), three]);
+
+    // A cut of all windows drops their files, and only theirs.
+    let closed = [cut("", None, CutStamp::Fixed(at(95, LAST_PART)))];
+    let hidden = |f: &&Arc<FileEntry>| super::super::version::hidden(f, &closed);
+    assert_eq!(all.files.iter().filter(hidden).count(), 2);
+}
+
+#[test]
+fn cuts_of_slots_without_rows_outlive_a_split_and_a_merge_with_a_limited_file() {
+    let store = Store::new();
+    let old = [(0, "w", "1"), (1, "s", "1"), (2, "t", "1"), (2, "u", "1")];
+    let old = store.write(at(1, 0), slot_rows(&old), vec![]);
+    let of_slot = |slot, to| Cut {
+        slot: StateSlot(slot),
+        ..cut("", to, CutStamp::OfFile { part: 0 })
+    };
+    let cuts = vec![of_slot(0, None), of_slot(2, Some("u"))];
+    let mixed = store.write(at(5, 0), slot_rows(&[(0, "x", "5"), (1, "x", "5")]), cuts);
+    let newer = store.write(at(6, 0), slot_rows(&[(1, "y", "6")]), vec![]);
+    let newer = limited_to(&newer, 1);
+    let keys = [
+        (0, "w"),
+        (0, "x"),
+        (1, "s"),
+        (1, "x"),
+        (1, "y"),
+        (2, "t"),
+        (2, "u"),
+    ];
+    let value = |v: &'static str| Some(Bytes::from_static(v.as_bytes()));
+    let expected = [
+        None,
+        value("5"),
+        value("1"),
+        value("5"),
+        value("6"),
+        None,
+        value("1"),
+    ];
+
+    for windows in [vec![], closed_windows()] {
+        // Slot 0 is known by the cuts of the version, which hide nothing.
+        let files = vec![Arc::clone(&old), Arc::clone(&mixed), Arc::clone(&newer)];
+        let all = version(files, windows);
+        store.data.behind(&all);
+        assert_eq!(read_slots(&store, &all, &keys), expected);
+        let alone = store.run(&all, job(&all, vec![Arc::clone(&mixed)], 0).unwrap());
+        assert_eq!(read_slots(&store, &alone, &keys), expected);
+        let both = store.merge(&all, &[&mixed, &newer]);
+        assert_eq!(read_slots(&store, &both, &keys), expected);
+        let last: Vec<_> = both.files.iter().collect();
+        let last = store.merge(&both, &last[..last.len()]);
+        assert_eq!(read_slots(&store, &last, &keys), expected);
+    }
+}
+
+fn limited_to(file: &Arc<FileEntry>, slot: u16) -> Arc<FileEntry> {
+    Arc::new(FileEntry {
+        valid: Valid::Slots(whole([StateSlot(slot)])),
+        ..FileEntry::clone(file)
+    })
+}
+
+#[test]
+fn files_of_windows_wait_and_are_then_joined_with_each_other() {
+    let store = Store::new();
+    let mut files = Vec::new();
+    for epoch in 1..=70 {
+        files.push(store.write(at(epoch, 0), slot_rows(&[(0, "w", "1")]), vec![]));
+    }
+    let known = |epoch| {
+        let mut cuts = closed_windows();
+        for (cut, epoch) in cuts.iter_mut().zip([1, 2]) {
+            cut.at = CutStamp::Fixed(at(epoch, LAST_PART));
+        }
+        Version {
+            epoch: EpochId(epoch),
+            ..version(files.clone(), cuts)
+        }
+    };
+    assert!(behind(&known(70), &Arc::default()));
+    // Six of them are old enough by now.
+    assert!(!store.data.behind(&known(70)));
+    assert!(store.data.pick(&known(70), &HashSet::new()).is_none());
+    let job = store.data.pick(&known(72), &HashSet::new()).unwrap();
+    let ages: Vec<_> = job.inputs.iter().map(|f| f.at.epoch.0).collect();
+    assert_eq!(ages, [8, 7, 6, 5, 4, 3, 2, 1]);
 }
