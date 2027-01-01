@@ -150,9 +150,30 @@ def consumer(spark: Any, topic: str, sink: str, **trigger: Any) -> Any:
     return (out.trigger(**trigger) if trigger else out).start(f"{sink}/out")
 
 
+class Case:
+    """Whether the run still waits for its case. A thread that ``bounded`` left behind must not act on the server
+    afterwards, when the bench lock may be another run's."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._given_up = False
+
+    @contextlib.contextmanager
+    def waited_for(self):
+        """Holds off ``give_up`` until the body ends; raises when it has been called."""
+        with self._lock:
+            if self._given_up:
+                raise RuntimeError("the case was given up")
+            yield
+
+    def give_up(self) -> None:
+        with self._lock:
+            self._given_up = True
+
+
 def aggregates(rows: Any) -> list:
     sql = "count(*)", "count(DISTINCT id)", "sum(id)", "sum(amount)", "count(DISTINCT name)"
-    return [int(v) for v in rows.selectExpr(*sql).collect()[0]]
+    return io_data.normalise(rows.selectExpr(*sql).collect()[0])
 
 
 def summary(spark: Any, sink: str) -> list:
@@ -315,14 +336,15 @@ def written_after(spark: Any, sink: str, since: float) -> float | None:
     return None if first is None else first / 1e6
 
 
-def kill_and_restart(driver: SparkDriver) -> tuple[float, float]:
+def kill_and_restart(driver: SparkDriver, case: Case | None = None) -> tuple[float, float]:
     """Kills the engine's container and starts it again with a new session. Returns when the kill began and ended."""
     name = driver.engine.container
     check_owns(name, driver.engine.remote)
-    began = time.time()  # the clock of the files' modification times
-    subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True)
-    killed = time.time()
-    subprocess.run(["docker", "start", name], check=True, capture_output=True)
+    with (case or Case()).waited_for():
+        began = time.time()  # the clock of the files' modification times
+        subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True, timeout=120)
+        killed = time.time()
+        subprocess.run(["docker", "start", name], check=True, capture_output=True, timeout=120)
     old, driver.engine.spark = driver.engine.spark, None
 
     def up() -> bool:
@@ -345,16 +367,18 @@ def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: floa
     topic, sink = f"bench-{tag}", f"{SINK}/{tag}"
     make_topic(topic)
     queries: list[Any] = []
+    case = Case()
     try:
         # a server that stops answering must not hold the run, and the bench lock, at whatever call it happens
         if op == "drain":
             return bounded(lambda: drain_case(driver, rows, topic, sink, queries), CASE_LIMIT, "the case did not end")
         return bounded(
-            lambda: stream_case(driver, op, rate, seconds, topic, sink, queries),
+            lambda: stream_case(driver, op, rate, seconds, topic, sink, queries, case),
             CASE_LIMIT + 2 * seconds,
             "the case did not end",
         )
     finally:
+        case.give_up()  # before the cleanup, and before the bench lock is let go
         for query in queries:
             with contextlib.suppress(Exception):  # stopped already, or gone with the server
                 stop(query)
@@ -381,7 +405,7 @@ def drain_case(driver: SparkDriver, rows: int, topic: str, sink: str, queries: l
 
 
 def stream_case(
-    driver: SparkDriver, op: str, rate: int, seconds: float, topic: str, sink: str, queries: list
+    driver: SparkDriver, op: str, rate: int, seconds: float, topic: str, sink: str, queries: list, case: Case
 ) -> dict[str, Any]:
     def start() -> None:
         spark = driver.engine.spark
@@ -393,8 +417,8 @@ def stream_case(
     began = time.monotonic()
     spans: list[tuple[float, float]] = []  # when each window began and ended
 
-    def window() -> tuple[int, int]:
-        """The rows the producer and the consumer moved in ``seconds``."""
+    def window() -> tuple[int, int, int]:
+        """The rows the producer and the consumer moved in a window of ``seconds``, and the least each had to."""
         first, start = produced(queries[0], rate), time.time()
         time.sleep(seconds)
         sent, end = produced(queries[0], rate) - first, time.time()
@@ -402,7 +426,9 @@ def stream_case(
         check_running(queries)
         # Counted after the window, by the times of the files: what is written during a count is in neither number.
         early = committed(driver.engine.spark, sink, start)
-        return sent, committed(driver.engine.spark, sink, end) - early
+        # Half of the window as it was: a progress request that stalled made it longer.
+        least = math.ceil(max(seconds, int(end - start), 1) / 2) * rate
+        return sent, committed(driver.engine.spark, sink, end) - early, least
 
     wait_for(lambda: has_output(driver.engine.spark, sink), 120, "no output")
     moved = [window()]
@@ -410,7 +436,7 @@ def stream_case(
     if op == "recovery":
         acked = produced(queries[0], rate)
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
-        began_kill, killed = kill_and_restart(driver)
+        began_kill, killed = kill_and_restart(driver, case)
         queries.clear()
         start()
         resumed = [query.id for query in queries] == ids
@@ -424,8 +450,7 @@ def stream_case(
         wait_for(recovered, 600, "no new output")
         moved.append(window())
     # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
-    least = max(1, math.ceil(seconds / 2)) * rate
-    moving = min(min(pair) for pair in moved) >= least
+    moving = all(min(sent, got) >= least for sent, got, least in moved)
     stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
     if op == "delay" and moving:  # the running query writes the rows of the window: the drain's delays are not its
@@ -434,6 +459,8 @@ def stream_case(
     stop(queries[1])
     check_failed(queries)
     spark = driver.engine.spark
+    if op == "delay" and moving:  # before the drain, which may write rows of the window the stream did not
+        extra |= delays(spark, sink, *spans[0])
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     finish(queries[-1])
     taken = time.monotonic() - began
@@ -448,8 +475,6 @@ def stream_case(
     ok = ok and moving
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
-    if op == "delay":
-        extra |= delays(spark, sink, *spans[0])
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
     return sample | extra | {"status": "ok" if ok else "wrong", "answer": answer, "want": want}
 

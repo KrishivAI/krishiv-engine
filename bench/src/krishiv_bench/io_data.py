@@ -97,8 +97,9 @@ def summary_exprs(fmt: str) -> tuple[str, ...]:
 
 
 def normalise(row) -> list:
-    """An engine's summary row as plain ints and strings (DuckDB returns ``HUGEINT`` sums as Python ints)."""
-    return [v if v is None or isinstance(v, str) else int(v) for v in row]
+    """An engine's summary row as plain ints and strings (DuckDB returns ``HUGEINT`` sums as Python ints). A number
+    with a fraction stays one, as a float: cut off, a wrong answer would pass as the integer below it."""
+    return [v if v is None or isinstance(v, str) else int(v) if int(v) == v else float(v) for v in row]
 
 
 def make_table(rows: int, seed: int = 42) -> pa.Table:

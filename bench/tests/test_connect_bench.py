@@ -189,7 +189,7 @@ def servers(monkeypatch):
     monkeypatch.setattr(connect_bench, "drop_topic", lambda t: statements.append(f"drop {t}"))
     monkeypatch.setattr(connect_bench, "remove", lambda c, path: statements.append(f"remove {path}"))
 
-    def restart(driver):
+    def restart(driver, case=None):
         driver.engine.spark.killed = True
         return time.time(), time.time()
 
@@ -608,3 +608,51 @@ def test_catching_up_counts_only_the_rows_of_the_completed_batches():
     spark = FakeSpark()
     connect_bench.committed(spark, "/x", 2.0, 30)
     assert spark.selected[-1] == "at <= 2000000 AND id < 30"
+
+
+def test_a_case_that_was_given_up_does_not_kill_the_server(monkeypatch):
+    calls = []
+    monkeypatch.setattr(connect_bench, "check_owns", lambda *_: None)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_: calls.append(cmd))
+    case = connect_bench.Case()
+    case.give_up()
+    target = driver()
+    target.engine.remote = None
+    with pytest.raises(RuntimeError, match="given up"):
+        connect_bench.kill_and_restart(target, case)
+    assert calls == []
+
+
+def test_a_progress_request_that_stalls_asks_more_of_the_longer_window(servers, monkeypatch):
+    clock, read = [1000.0], iter((1, 3, 3))  # enough rows for the 2 s that were asked for
+
+    def produced(query, rate):
+        offset = next(read)
+        clock[0] += 100 if offset == 3 else 0
+        return offset * rate
+
+    monkeypatch.setattr(connect_bench, "produced", produced)
+    monkeypatch.setattr(connect_bench.time, "time", lambda: clock[0])
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    fake = driver(spark=FakeSpark(rows=30))
+    assert connect_bench.kafka_case(fake, "delay", 30, 10, 2.0, "s")["status"] == "wrong"
+
+
+def test_the_delays_are_taken_before_the_drain(servers, monkeypatch):
+    order = []
+    consumer = connect_bench.consumer
+
+    def consume(spark, topic, sink, **trigger):
+        order.append("drain" if trigger else "stream")
+        return consumer(spark, topic, sink, **trigger)
+
+    monkeypatch.setattr(connect_bench, "consumer", consume)
+    monkeypatch.setattr(connect_bench, "delays", lambda *_: order.append("delays") or {})
+    monkeypatch.setattr(connect_bench, "has_output", lambda *_: True)
+    counts = iter((0, 100))
+    monkeypatch.setattr(connect_bench, "committed", lambda *a: 100 if len(a) > 3 else next(counts))
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    sent = iter((1, 3, 3))
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(sent) * rate)
+    connect_bench.kafka_case(driver(spark=FakeSpark(rows=30)), "delay", 30, 10, 2.0, "s")
+    assert order == ["stream", "delays", "drain"]

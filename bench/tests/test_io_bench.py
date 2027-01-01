@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import contextlib
 import datetime
+import decimal
 import os
 import subprocess
 import sys
@@ -997,3 +998,7 @@ def test_a_compaction_that_skips_files_is_not_timed():
     spark = SimpleNamespace(sql=lambda text: SimpleNamespace(collect=lambda: [{"metrics": metrics}]))
     with pytest.raises(RuntimeError, match="skipped 1 files"):
         io_tables.run_step(spark, "delta", "compaction", "src", "/t")
+
+
+def test_a_sum_with_a_fraction_is_not_cut_to_the_integer_below():
+    assert io_data.normalise((decimal.Decimal("1.4"), decimal.Decimal("2.0"), 3.0, None, "a")) == [1.4, 2, 3, None, "a"]
