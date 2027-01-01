@@ -728,6 +728,7 @@ impl DeclaredTable for SqlTable {
                 spec: self.spec.clone(),
                 branch: None,
                 committer: None,
+                planned: None,
             };
             let (provider, registration) = open_iceberg(
                 table,
