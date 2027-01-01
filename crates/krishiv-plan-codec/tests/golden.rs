@@ -226,8 +226,8 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // nested type too, so its plans file there; and `table_delete_where`,
         // whose plan is always a table write, so its plans file under
         // `table_write`, as do those of `connector_write` (or, with a secret,
-        // under `task_secret`); `stream_window_v1`, whose window functions file
-        // its plans under `window`; and `mode_built_values`, whose value is a
+        // under `task_secret`) and `ingest_mark`; `stream_window_v1`, whose window
+        // functions file its plans under `window`; and `mode_built_values`, whose value is a
         // struct or an array, so its plans file under `nested_types`.
         assert!(
             files > 0
@@ -239,6 +239,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::FileSourceSchema
                         | Feature::TableDeleteWhere
                         | Feature::ConnectorWrite
+                        | Feature::IngestMark
                         | Feature::StreamWindowV1
                         | Feature::ModeBuiltValues
                 ),

@@ -17,7 +17,7 @@ use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogTyp
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
 };
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session};
 use krishiv_store::egress::PrivateAddresses;
 
 use super::IcebergSqlFactory;
@@ -551,4 +551,33 @@ fn a_missing_directory_fails_the_call_and_the_next_call_tries_again() {
         block_on(catalog.list_namespaces(&caller, &[])).unwrap(),
         Some(Vec::new())
     );
+}
+
+#[test]
+fn push_ingest_is_refused_for_a_table_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let _file = catalog_file(dir.path(), &table.metadata_location);
+    let u = uri(dir.path());
+    let s = session(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        &[],
+    );
+    let schema = Arc::new(arrow_schema::Schema::new(vec![
+        arrow_schema::Field::new("id", arrow_schema::DataType::Int64, true),
+        arrow_schema::Field::new("name", arrow_schema::DataType::Utf8, true),
+    ]));
+    let target = PushTarget {
+        catalog: Some("lake".to_owned()),
+        schema: Some("db".to_owned()),
+        table: "t".to_owned(),
+        stream: "a".to_owned(),
+    };
+    // The catalog only reads: its tables have no way to commit.
+    let e = block_on(s.open_push(target, schema, PushStart::New)).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_INGEST_UNSUPPORTED_TABLE", "{e}");
 }

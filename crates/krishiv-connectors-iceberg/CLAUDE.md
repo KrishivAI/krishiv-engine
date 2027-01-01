@@ -44,6 +44,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
+- push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `write.rs` `DataFileWriter`, one task's data files for an append
