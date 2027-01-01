@@ -10,8 +10,8 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::{ReadSource, StreamScan};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -33,6 +33,7 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::{legacy_continuous, real_time};
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
@@ -92,6 +93,25 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
 
+    if matches!(request.trigger, StreamTrigger::RealTime { .. }) {
+        let describe = |scan: &StreamScan| {
+            let scan = StreamSourcePlan {
+                source: scan.source.clone(),
+                output: scan.output.clone(),
+            };
+            Ok(source(&session, &scan)?.2)
+        };
+        let root = analysis.analyzed.plan.root();
+        if let Some(error) = real_time::refusal(&session, root, request.target.name(), describe)? {
+            return start_failed(&df, request.name, request.checkpoint, error).await;
+        }
+    }
+    if let StreamTrigger::Continuous { interval_ms } = request.trigger {
+        let root = analysis.analyzed.plan.root();
+        if let Some(error) = legacy_continuous::refusal(root, request.target.name(), interval_ms) {
+            return start_failed(&df, request.name, request.checkpoint, error).await;
+        }
+    }
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(
@@ -495,6 +515,25 @@ fn batches(id: SinkId, function: ForeachBatchFn) -> SinkFactory {
 fn print(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Starts a query of `df` that ends at once with `error`, which Spark finds only on the query's thread. Its checkpoint
+/// folder is authorized and gets a query id, as for a query that runs.
+pub(crate) async fn start_failed(
+    df: &DataFrame,
+    name: Option<String>,
+    checkpoint: Option<String>,
+    error: KrishivError,
+) -> Result<StreamingQuery, KrishivError> {
+    let session = &df.session;
+    let root = match &checkpoint {
+        Some(text) => {
+            let analysis = df.analysis().await?;
+            Some(session.checkpoint_root(text, &analysis.env).await?.0)
+        }
+        None => None,
+    };
+    run::fail(&session.state, name, root, error).await
 }
 
 /// Options as text. No source or sink here takes a secret, so one is refused, not shown.

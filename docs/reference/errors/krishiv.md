@@ -2092,6 +2092,14 @@ SQLSTATE `54000`.
 Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
 ~~~
 
+## KRISHIV_STREAM_TRIGGER_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+<reason>
+~~~
+
 ## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
 
 SQLSTATE `55000`.
