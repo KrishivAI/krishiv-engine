@@ -443,6 +443,36 @@ fn a_repeated_request_gets_its_run_in_every_state() {
 }
 
 #[test]
+fn the_request_of_a_dropped_run_starts_no_other() {
+    let mut catalog = deployed();
+    let run = |catalog: &mut PipelineCatalog, index: usize| {
+        let (id, request_id) = (format!("r{index}"), format!("q{index}"));
+        let queued = catalog.queue_run(written(&id, 1, &request_id), 1, |_| false);
+        catalog.start_run("p", &id, 5).unwrap().unwrap();
+        catalog.finish_run("p", &id, end(RunStatus::Succeeded));
+        queued.unwrap()
+    };
+    for index in 0..=MAX_DROPPED_REQUESTS {
+        run(&mut catalog, index);
+    }
+    let refused = catalog.queue_run(written("again", 1, "q0"), 1, |_| false);
+    assert!(
+        matches!(&refused, Err(LifecycleRefused::RequestExpired(id)) if id == "q0"),
+        "{refused:?}"
+    );
+    assert_eq!(catalog.runs["p"].len(), 1);
+
+    // Only so many are kept: the oldest is forgotten first.
+    run(&mut catalog, MAX_DROPPED_REQUESTS + 1);
+    assert_eq!(catalog.dropped_requests["p"].len(), MAX_DROPPED_REQUESTS);
+    assert!(!catalog.dropped_requests["p"].contains(&"q0".to_owned()));
+    // And it is known how many were forgotten; the run still in the history has its id there.
+    let all = MAX_DROPPED_REQUESTS as u64 + 1;
+    assert_eq!(catalog.requests_dropped("p"), (all, 1));
+    assert_eq!(catalog.requests_dropped("other"), (0, 0));
+}
+
+#[test]
 fn runs_of_different_writers_do_not_join() {
     let mut catalog = deployed();
     let mut queue = |run| catalog.queue_run(run, 100, |_| true).unwrap();

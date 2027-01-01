@@ -31,7 +31,7 @@ pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
-pub use writer::RunWriter;
+pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
@@ -715,8 +715,9 @@ impl Pipelines<'_> {
     pub(crate) async fn repeated(
         &self,
         request: &RunRequest,
+        first: Option<&FirstSent>,
     ) -> Result<Option<DeployPlan>, KrishivError> {
-        run::repeated(self.session, request).await
+        run::repeated(self.session, request, first).await
     }
 
     /// Stops a pipeline: no run starts, and one at work ends before its next member.
@@ -764,6 +765,15 @@ impl Pipelines<'_> {
     /// As [`Self::stop`].
     pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         lifecycle::status(self.session, key).await
+    }
+
+    /// Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+    /// [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
     /// The pipelines the caller owns or manages.

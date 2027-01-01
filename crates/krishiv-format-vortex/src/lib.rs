@@ -23,6 +23,8 @@
 mod contain;
 #[cfg(feature = "vortex")]
 mod declared;
+#[cfg(test)]
+mod edition_tests;
 #[cfg(feature = "vortex")]
 mod error;
 #[cfg(feature = "vortex")]
