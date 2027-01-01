@@ -12,17 +12,21 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
+};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{DataFrame, Session};
 
 use super::dml_tests::run;
-use super::read_tests::{rows, session_with};
+use super::read_tests::{rows, session_under, session_with};
 use super::write_tests::{Fault, LEASE_LOST, catalog};
 use crate::iceberg_rest::test_server::Server;
 
@@ -338,4 +342,83 @@ fn a_start_into_a_branch_is_refused_and_leaves_main_alone() {
     run(&s, "SET spark.wap.branch=b").unwrap();
     refused("lake.db.t", &[], "spark.wap.branch");
     assert_eq!(data_files(lake.path()), before);
+    assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
+
+    // Nor does a refused start stop the query that runs from its checkpoint.
+    run(&s, "RESET spark.wap.branch").unwrap();
+    let query = start(&df, checkpoint.path(), "lake.db.t", &[]).unwrap();
+    added(&s, Some(&query), 3);
+    refused("lake.db.t.branch_b", &[], "the branch b");
+    let so_far = added(&s, None, 3).len();
+    added(&s, Some(&query), so_far + 5);
+    block_on(query.stop()).unwrap();
+    assert!(query.exception().is_none());
+}
+
+/// Allows every read, and a write only to the table whose full name it holds.
+struct WriteOnly(Mutex<(u64, &'static str)>);
+
+impl WriteOnly {
+    fn allow(&self, name: &'static str) {
+        let mut held = self.0.lock().unwrap();
+        *held = (held.0 + 1, name);
+    }
+}
+
+impl AccessPolicy for WriteOnly {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(self.0.lock().unwrap().0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> futures::future::BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let denied = match securable {
+            Securable::Table(t) if privilege == Privilege::Modify => {
+                format!("{}.{}.{}", t.catalog, t.namespace.join("."), t.name)
+                    != self.0.lock().unwrap().1
+            }
+            _ => false,
+        };
+        Box::pin(async move {
+            Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "not the writable table".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })
+        })
+    }
+}
+
+/// `t.branch_main` is the table `t` to a policy, at the start and for as long as the query runs.
+#[test]
+fn a_query_into_the_main_branch_by_name_keeps_asking_for_the_table() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let policy = Arc::new(WriteOnly(Mutex::new((1, "lake.db.t"))));
+    let pairs = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let asked: Arc<dyn AccessPolicy> = Arc::<WriteOnly>::clone(&policy);
+    let s = session_under(Some(asked), DeclMode::Embedded, &pairs, &[]);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.t.branch_main", &[]).unwrap();
+    added(&s, Some(&query), 3);
+    // Every change of the grants makes the next epoch ask again.
+    policy.allow("lake.db.t");
+    let so_far = added(&s, Some(&query), 3).len();
+    added(&s, Some(&query), so_far + 5);
+    policy.allow("lake.db.t.branch_main");
+    assert_ended_by(
+        &query,
+        "lacks the MODIFY privilege on table `lake`.`db`.`t`.",
+    );
 }

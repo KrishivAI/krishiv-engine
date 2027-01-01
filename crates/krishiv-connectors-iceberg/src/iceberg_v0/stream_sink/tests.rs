@@ -489,6 +489,48 @@ fn a_rollback_past_two_expired_snapshots_is_a_lost_mark() {
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
+/// The branch is put back below the mark, and the snapshots around it expire, so that a number is
+/// free above it. A tagged snapshot made on top of the same expired one shows that this one is
+/// older than the mark.
+#[test]
+fn a_rollback_that_a_kept_sibling_shows_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    let back_to = |id: i64| {
+        let (metadata, location) = f.catalog.state();
+        f.catalog.restore((put_back(metadata, id), location));
+    };
+    append_as_another(&f, 0, (0, 10));
+    let parent = head();
+    append_as_another(&f, 1, (10, 20));
+    let kept = head();
+    back_to(parent);
+    append_as_another(&f, 2, (20, 30));
+    let below = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (30, 40));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    append_as_another(&f, 3, (40, 50));
+    let above = head();
+    back_to(parent);
+    append_as_another(&f, 4, (50, 60));
+    let sibling = head();
+    let (metadata, location) = f.catalog.state();
+    let expired = [parent, below, above].into_iter().fold(metadata, without);
+    assert!(expired.snapshot_by_id(marked).is_some());
+    assert!(expired.snapshot_by_id(kept).is_some());
+    let next = f.prepare(&sink, 1, 1, (60, 70));
+    f.catalog.restore((expired.clone(), location.clone()));
+    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    assert_eq!(head(), sibling, "nothing is committed");
+
+    // Without it, the free number may be the expired one's, and the mark below it: no proof.
+    f.catalog.restore((without(expired, kept), location));
+    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+}
+
 /// The mark is lost when a recovered group is decided, and the history that comes back under the
 /// request holds the group: nothing was lost, so `skip` leaves out nothing of the next group.
 #[test]

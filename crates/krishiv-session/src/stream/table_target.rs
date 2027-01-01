@@ -110,6 +110,7 @@ pub(super) async fn open(
     let analysis = df.analysis().await?;
     crate::access::refuse_guarded_write(session, &analysis.analyzed)?;
     let (table, target) = session.declared_stream_target(&parts, &env).await?;
+    let uses = session.resolved_stream_uses(uses, &table, &env);
     let output: Vec<TableColumn> = analysis
         .analyzed
         .output

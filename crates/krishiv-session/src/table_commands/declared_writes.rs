@@ -735,6 +735,46 @@ impl Session {
         Ok(uses)
     }
 
+    /// `uses`, as [`Self::authorize_stream_insert`] gave them for the written name, for the table
+    /// that name resolved to. A name that may select a branch (`t.branch_main`) was authorized on
+    /// the table `t` if that is what it is, so `t` is what the running query asks for again.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn resolved_stream_uses(
+        &self,
+        uses: Vec<krishiv_plan::analyzer::SecurableUse>,
+        target: &DeclaredTarget,
+        env: &QueryEnv,
+    ) -> Vec<krishiv_plan::analyzer::SecurableUse> {
+        let found = &target.meta.ident;
+        let mut resolved: Vec<krishiv_plan::analyzer::SecurableUse> = Vec::new();
+        for of in uses {
+            let base = match &of.securable {
+                // The base has a shorter namespace than a table with the selector's name.
+                Securable::Table(ident) if found.namespace.len() < ident.namespace.len() => env
+                    .catalog
+                    .declared_catalog(&ident.catalog)
+                    .and_then(|catalog| catalog.base_table(ident)),
+                _ => None,
+            };
+            let names = match base {
+                // As written, and as the catalog names it: the start asked for both.
+                Some(base) => vec![Securable::Table(base), Securable::Table(found.clone())],
+                None => vec![of.securable.clone()],
+            };
+            for securable in names {
+                let asked = krishiv_plan::analyzer::SecurableUse {
+                    securable,
+                    privilege: of.privilege,
+                    columns: of.columns.clone(),
+                };
+                if !resolved.contains(&asked) {
+                    resolved.push(asked);
+                }
+            }
+        }
+        resolved
+    }
+
     /// The declared table `parts` opened as the target of a streaming query that appends to it.
     /// The caller has authorized the write.
     ///
@@ -750,7 +790,17 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(DeclaredTarget, Arc<dyn crate::stream_target::StreamTarget>), KrishivError> {
         let loaded = self.load_declared_target(parts, env).await?;
-        // The sink commits to `main` only: a start the settings send to a branch never writes there.
+        // The sink commits to `main` only. Refused here, before the start touches its checkpoint or
+        // a query that runs from it.
+        if let Canonical::Branch(name) = &loaded.meta.canonical
+            && name != "main"
+        {
+            return Err(unsupported(&format!(
+                "a streaming write into the branch {name} of {}",
+                loaded.quoted()
+            )));
+        }
+        // Nor does a start the settings send to a branch write there.
         let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
         if settings != TableRead::Current {
             let audited = self.load_declared_as(parts, &settings, env).await?;
