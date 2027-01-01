@@ -239,6 +239,55 @@ async fn a_stored_row_of_an_unknown_shape_fails_the_batch() {
     assert_eq!(tables.state().await, before);
 }
 
+/// An open row without the sequence its values are from has no place in time. Spark 4.3.0 passes over it, and the key
+/// then has two open rows.
+#[tokio::test]
+async fn a_stored_open_row_without_a_sequence_fails_the_batch() {
+    let tables = Tables::history(None).await;
+    let insert = format!(
+        "INSERT INTO {} SELECT 1, 'a', 1, 1, 1, CAST(NULL AS INT), \
+         named_struct('__RECORD_START_AT', CAST(NULL AS INT))",
+        quote_parts(&tables.flow.target)
+    );
+    tables.run(&insert).await;
+    let before = tables.state().await;
+    let batch = changes(&["(1, 'b', 1, 10, 'U')".to_owned()]);
+    let error = tables.apply(7, &batch).await.unwrap_err().to_string();
+    assert!(error.contains("USER_RAISED_EXCEPTION"), "{error}");
+    let shape = "__RECORD_START_AT=null, __START_AT=1, __END_AT=null.";
+    assert!(error.contains(shape), "{error}");
+    assert_eq!(tables.state().await, before);
+
+    // The batch of another key does not read it.
+    let other = changes(&["(2, 'b', 1, 10, 'U')".to_owned()]);
+    tables.apply(8, &other).await.unwrap();
+}
+
+/// A target declared with the interval columns in another letter case: they are no tracked columns, so a change of the
+/// sequence alone does not start a version.
+#[tokio::test]
+async fn interval_columns_in_another_letter_case_are_not_tracked() {
+    let target = TARGET
+        .replace("__START_AT", "__start_at")
+        .replace("__END_AT", "__End_At");
+    let spec = AutoCdcSpec {
+        columns: Some(CdcColumns::Except(vec!["op".to_owned(), "seq".to_owned()])),
+        ..spec(None)
+    };
+    let target = target.replace("seq:int,", "");
+    let tables = Tables::new(spec, &target, &auxiliary(&target)).await;
+    for (batch, seq) in [1, 2, 3].into_iter().enumerate() {
+        let rows = changes(&[format!("(1, 'a', 1, {seq}, 'U')")]);
+        tables.apply(batch as u64, &rows).await.unwrap();
+    }
+    let (rows, _) = tables.state().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("\"__start_at\":1,\"__End_At\":null"),
+        "{rows:?}"
+    );
+}
+
 /// A batch column the tables do not have fails the batch, it is not left out.
 #[tokio::test]
 async fn a_new_column_fails_the_batch() {

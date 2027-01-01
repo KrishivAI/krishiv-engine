@@ -77,7 +77,9 @@ CASES = [
     history("late rows, one column tracked", LATE, track=("v",)),
     history("a run that a late row splits", ALICE, track=("v",)),
     history("a run that a late row splits, a column left out", ALICE, track_except=("w",)),
-    history("no column tracked", ALICE + one("(1, 'x', 9, 30, 'D')", "(1, 'y', 9, 40, 'U')"), track_except=("v", "w")),
+    history(
+        "no column tracked", ALICE + one("(1, 'x', 9, 30, 'D')", "(1, 'y', 9, 40, 'U')"), track_except=("v", "w", "seq")
+    ),
     history("no change but the sequence", one(*(f"(1, 'a', 1, {seq}, 'U')" for seq in (10, 30, 20, 5)))),
     history(
         "nulls in the tracked columns",

@@ -205,6 +205,8 @@ TRACK HISTORY ON * EXCEPT (last_seen);
   wins, whatever their order. Give every change of a key its own sequence.
 - `SEQUENCE BY struct(a, b)` works. Spark 4.3.0 fails on it for type 2.
 - After a column is added to the target by hand, or `TRACK HISTORY ON` changes, run a full refresh.
+- Do not change the rows of the two tables by hand. A current version without its metadata fails the next batch that has its
+  key; Spark passes over it and can leave two current versions.
 
 ## Manage a pipeline
 

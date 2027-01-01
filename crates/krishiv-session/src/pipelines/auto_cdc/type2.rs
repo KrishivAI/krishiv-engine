@@ -26,6 +26,8 @@
 //!   whose JSON text is greater.
 //! - Spark fails on a sequence that is a struct (`DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION`). It is applied here.
 //! - A stored row of an unknown shape fails the batch with `USER_RAISED_EXCEPTION`, in Spark with `INTERNAL_ERROR`.
+//! - A stored open row without a record sequence fails a batch with its key. Spark passes over it, and the key can
+//!   then have two open rows.
 
 use krishiv_common::error::KrishivError;
 use krishiv_types::DataType;
@@ -253,10 +255,11 @@ impl CdcFlow {
         let new = shape.selected.iter().filter(|name| !self.names(&all, name));
         let new: Vec<String> = new.cloned().collect();
         all.extend(new);
-        let framework = [START_AT, END_AT, METADATA];
+        let framework = [START_AT, END_AT, METADATA].map(str::to_owned);
         let users: Vec<String> = all
             .iter()
-            .filter(|name| !framework.contains(&name.as_str()))
+            // A declared target can spell them in another letter case.
+            .filter(|name| !self.names(&framework, name))
             .cloned()
             .collect();
         // Over all columns of the target, so a column the batch does not have is compared too.
@@ -272,9 +275,12 @@ impl CdcFlow {
 
         let cutoff = cutoff(&changes, &old_auxiliary, &old_target, &shape.keys);
         let affected = |rows: &DataFrame| {
-            let from = Interval::of(Some(STORED))
-                .effective()
-                .gt_eq(column(&[SOURCE, CUTOFF]));
+            let position = Interval::of(Some(STORED)).effective();
+            // A row without a position is read too, so that `well_formed` refuses it.
+            let from = position
+                .clone()
+                .gt_eq(column(&[SOURCE, CUTOFF]))
+                .or(position.is_null());
             rows.alias(STORED).join(
                 &cutoff.alias(SOURCE),
                 same_keys(&shape.keys, STORED, SOURCE).and(from),

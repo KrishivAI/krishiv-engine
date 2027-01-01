@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use arrow_schema::DataType as ArrowType;
 use serde::Deserialize;
 
 use super::*;
@@ -66,7 +67,7 @@ impl Case {
             only.or_else(|| except.clone().map(CdcColumns::Except))
         };
         AutoCdcSpec {
-            source: "changes".to_owned(),
+            source: "STREAM changes".to_owned(),
             keys: self.keys.clone(),
             sequence_by: CdcExpr::Sql(self.sequence_by.clone()),
             delete_when: self.delete_when.clone().map(CdcExpr::Sql),
@@ -156,8 +157,10 @@ impl Tables {
 
     /// The rows of `table` as JSON texts, sorted.
     async fn rows(&self, table: &[String]) -> Vec<String> {
+        // The options of Spark's recorded rows: timestamps to the microsecond.
         let query = format!(
-            "SELECT to_json(struct(*), map('ignoreNullFields', 'false')) FROM {}",
+            "SELECT to_json(struct(*), map('ignoreNullFields', 'false', \
+             'timestampNTZFormat', \"yyyy-MM-dd'T'HH:mm:ss.SSSSSS\")) FROM {}",
             quote_parts(table)
         );
         let found = self.session.sql(&query).await.unwrap();
@@ -165,7 +168,8 @@ impl Tables {
         let mut rows: Vec<String> = found
             .iter()
             .flat_map(|batch| {
-                let texts = batch.column(0).as_string::<i32>().iter();
+                let texts = arrow_cast::cast(batch.column(0), &ArrowType::Utf8).unwrap();
+                let texts = texts.as_string::<i32>().iter();
                 texts.map(|t| t.unwrap().to_owned()).collect::<Vec<_>>()
             })
             .collect();
@@ -271,7 +275,7 @@ const AUXILIARY: &str = "struct<id:int,__spark_autocdc_metadata:\
 
 fn plain_spec() -> AutoCdcSpec {
     AutoCdcSpec {
-        source: "changes".to_owned(),
+        source: "STREAM changes".to_owned(),
         keys: vec!["id".to_owned()],
         sequence_by: CdcExpr::Sql("seq".to_owned()),
         delete_when: Some(CdcExpr::Sql("op = 'D'".to_owned())),

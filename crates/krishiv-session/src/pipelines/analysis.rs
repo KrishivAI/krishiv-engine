@@ -599,7 +599,7 @@ async fn analyse(
         schema: StructType::new(analyzed.output.iter().map(|c| {
             // The engine writes these columns; Spark adds them as nullable.
             let cdc = definition.cdc.as_ref();
-            let of_engine = cdc.is_some_and(|spec| engine_column(spec.scd_type, &c.name));
+            let of_engine = cdc.is_some_and(|spec| engine_column(spec, &c.name));
             let nullable = c.nullable || of_engine;
             StructField::new(c.name.clone(), c.data_type.clone(), nullable)
         })),
@@ -654,15 +654,16 @@ fn or_nullable(field: &StructField, nullable: bool) -> StructField {
     .with_metadata(field.metadata().clone())
 }
 
-/// Whether an Auto CDC flow of type `scd_type` adds the column `name` to the user's columns of its target.
-fn engine_column(scd_type: ScdType, name: &str) -> bool {
-    name == METADATA || (scd_type == ScdType::Type2 && [START_AT, END_AT].contains(&name))
+/// Whether the Auto CDC flow `cdc` adds the column `name` to the user's columns of its target.
+fn engine_column(cdc: &AutoCdcSpec, name: &str) -> bool {
+    let is = |column: &str| same_name(column, name, cdc.case_sensitive);
+    is(METADATA) || (cdc.scd_type == ScdType::Type2 && (is(START_AT) || is(END_AT)))
 }
 
 /// Whether an Auto CDC flow into `member` adds the column `name` to it.
 fn is_engine_column(member: &MemberSpec, name: &str) -> bool {
     member_definitions(member)
-        .any(|(d, _)| matches!(d, Definition::AutoCdc(cdc) if engine_column(cdc.scd_type, name)))
+        .any(|(d, _)| matches!(d, Definition::AutoCdc(cdc) if engine_column(cdc, name)))
 }
 
 /// The schema of `member`: the declared one, which every flow must fit, else the columns of its

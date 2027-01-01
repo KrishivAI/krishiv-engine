@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use arrow_array::cast::AsArray as _;
+use arrow_schema::DataType as ArrowType;
 
 use krishiv_common::names::quote_parts;
 use krishiv_types::stream::SourceId;
@@ -32,7 +33,7 @@ fn delete(k: i64, s: i64) -> i64 {
 
 fn cdc(scd_type: ScdType) -> Arc<CdcFlow> {
     let spec = AutoCdcSpec {
-        source: "changes".to_owned(),
+        source: "STREAM changes".to_owned(),
         keys: vec!["k".to_owned()],
         sequence_by: CdcExpr::Sql("s".to_owned()),
         delete_when: Some(CdcExpr::Sql("op = 1".to_owned())),
@@ -119,7 +120,8 @@ impl Flows {
             let mut rows: Vec<String> = sql(&server, &query)
                 .iter()
                 .flat_map(|batch| {
-                    let texts = batch.column(0).as_string::<i32>().iter();
+                    let texts = arrow_cast::cast(batch.column(0), &ArrowType::Utf8).unwrap();
+                    let texts = texts.as_string::<i32>().iter();
                     texts.map(|t| t.unwrap().to_owned()).collect::<Vec<_>>()
                 })
                 .collect();
@@ -185,14 +187,20 @@ fn first() -> Vec<i64> {
     vec![upsert(1, 1, 1), upsert(2, 1, 1)]
 }
 
-/// An update, a delete and a new key, so that both tables change.
+/// An update, a delete and a new key, so that the target changes, and a delete of a key without a
+/// row, which both types keep in the auxiliary table.
 fn second() -> Vec<i64> {
-    vec![upsert(1, 2, 2), delete(2, 2), upsert(3, 2, 2)]
+    vec![upsert(1, 2, 2), delete(2, 2), upsert(3, 2, 2), delete(4, 2)]
 }
 
 /// Changes of the same keys, for the epoch after.
 fn third() -> Vec<i64> {
-    vec![delete(1, 3), upsert(2, 3, 3), upsert(3, 3, 3)]
+    vec![
+        delete(1, 3),
+        upsert(2, 3, 3),
+        upsert(3, 3, 3),
+        upsert(4, 3, 3),
+    ]
 }
 
 /// The tables after the epochs `first`, `second` and, if given, `third`, never stopped.

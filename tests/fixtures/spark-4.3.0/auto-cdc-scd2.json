@@ -378,7 +378,8 @@
    "track_columns": null,
    "track_except_columns": [
     "v",
-    "w"
+    "w",
+    "seq"
    ],
    "batch_ids": [
     0,
@@ -394,58 +395,66 @@
    "steps": [
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":15,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}"
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10},\"__spark_autocdc_deleted_by_batch_id\":null}"
+     ]
     },
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":15,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":20,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}",
-      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":20,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
+      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15},\"__spark_autocdc_deleted_by_batch_id\":null}"
+     ]
     },
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":20,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}",
-      "{\"id\":1,\"v\":\"Bob\",\"w\":5,\"seq\":12,\"__START_AT\":12,\"__END_AT\":15,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":12}}",
-      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":20,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
+      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Bob\",\"w\":5,\"seq\":12,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":12},\"__spark_autocdc_deleted_by_batch_id\":null}"
+     ]
     },
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":20,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}",
-      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":20,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
+      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":15,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10},\"__spark_autocdc_deleted_by_batch_id\":3}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Bob\",\"w\":5,\"seq\":12,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":12},\"__spark_autocdc_deleted_by_batch_id\":3}"
+     ]
     },
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":20,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}",
-      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":20,\"__END_AT\":30,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
+      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":15,\"__END_AT\":30,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15},\"__spark_autocdc_deleted_by_batch_id\":null}"
+     ]
     },
     {
      "target": [
-      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":10,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":10,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
-      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":20,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15}}",
-      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":20,\"__END_AT\":30,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":2,\"seq\":10,\"__START_AT\":5,\"__END_AT\":12,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":10}}",
+      "{\"id\":1,\"v\":\"Charlie\",\"w\":4,\"seq\":20,\"__START_AT\":15,\"__END_AT\":30,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":20}}",
       "{\"id\":1,\"v\":\"y\",\"w\":9,\"seq\":40,\"__START_AT\":40,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":40}}"
      ],
-     "auxiliary": []
+     "auxiliary": [
+      "{\"id\":1,\"v\":\"Alice\",\"w\":1,\"seq\":5,\"__START_AT\":5,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":5},\"__spark_autocdc_deleted_by_batch_id\":null}",
+      "{\"id\":1,\"v\":\"Alice\",\"w\":3,\"seq\":15,\"__START_AT\":15,\"__END_AT\":null,\"__spark_autocdc_metadata\":{\"__RECORD_START_AT\":15},\"__spark_autocdc_deleted_by_batch_id\":null}"
+     ]
     }
    ]
   },
