@@ -95,6 +95,7 @@ fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn St
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: SlateDbOptions::MIN_UNFLUSHED_BYTES,
+        ..SlateDbOptions::default()
     };
     let objects = StateStore::for_tests(Arc::new(place.objects.clone()));
     let backend = SlateDbBackend::new(objects, place.root.clone(), &options);

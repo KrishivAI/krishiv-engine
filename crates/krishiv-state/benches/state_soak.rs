@@ -909,7 +909,7 @@ fn backends(
                 ),
                 Backend::Native => {
                     let files = Arc::new(PlainFiles::new(store, root));
-                    let pool: Arc<dyn MemoryPool> = pool.clone();
+                    let pool: Arc<dyn MemoryPool> = Arc::<TreePool>::clone(pool);
                     let native = NativeBackend::new(files, pool, native).map_err(text)?;
                     natives.push(Arc::new(native));
                     Arc::clone(&natives[natives.len() - 1]) as _

@@ -125,6 +125,7 @@ fn slatedb(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: SlateDbOptions::MIN_UNFLUSHED_BYTES,
+        ..SlateDbOptions::default()
     };
     let next = AtomicU64::new(0);
     let high = u128::from(generation) << 64;

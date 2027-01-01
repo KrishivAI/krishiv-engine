@@ -70,6 +70,7 @@ fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn St
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: SlateDbOptions::MIN_UNFLUSHED_BYTES,
+        ..SlateDbOptions::default()
     };
     // As krishiv-stream's recovery/state.rs builds the store of an anchored location.
     let sync = place.disk.as_ref().map(|d| d.sync());
