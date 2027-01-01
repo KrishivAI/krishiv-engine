@@ -814,6 +814,8 @@ impl TableProvider for IcebergTableProvider {
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
+    /// Push ingest only on `main`: its marks belong to the whole table, and the
+    /// sink refuses them on another branch.
     fn capabilities(&self) -> TableCapabilities {
         let mut caps = TableCapabilities::default();
         let writes = self.write.is_some();

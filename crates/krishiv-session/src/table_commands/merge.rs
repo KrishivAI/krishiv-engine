@@ -78,7 +78,8 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::{
-    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident, logical_scan,
+    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, hidden_columns, ident,
+    logical_scan,
 };
 use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
@@ -424,19 +425,7 @@ impl Session {
                 char_varchar: declared.clone(),
             })
             .collect();
-        let mut with_row_id = columns.clone();
-        with_row_id.push(TableColumn {
-            name: ROW_FILE_COLUMN.to_owned(),
-            data_type: DataType::Binary,
-            nullable: false,
-            char_varchar: None,
-        });
-        with_row_id.push(TableColumn {
-            name: ROW_POSITION_COLUMN.to_owned(),
-            data_type: DataType::Long,
-            nullable: false,
-            char_varchar: None,
-        });
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table);
         // The source is a query of the statement: inside a script it reads the script's locals
         // (only the target probe above runs without them).
         let source = match &m.source {
@@ -502,6 +491,7 @@ impl Session {
             source_alias: &m.source_alias,
             target_alias: &m.target_alias,
             columns: &columns,
+            target_columns: &with_row_id,
             evolved: &evolved,
             source_columns: &source_columns,
             table: &table,
@@ -728,32 +718,40 @@ impl Session {
                 JoinType::LeftOuter
             };
             let rows = touched.join(&s, on, how);
+            // The rows an `UPDATE` or `INSERT` clause writes; the rest are moved as they are.
+            let changed = first_of(
+                resolved
+                    .iter()
+                    .zip(&guards)
+                    .map(|(c, g)| (g.clone(), lit(!c.delete)))
+                    .collect(),
+                lit(false),
+            );
+            // Merge-on-read writes no row that only matches, so it repeats none.
+            let mut extra = hidden_columns::carried(
+                caps.row_lineage,
+                &m.target_alias,
+                Some(changed.clone()),
+                found.multiple > 0 && !merge_on_read,
+            )?;
             if merge_on_read {
                 let fires = first_of(
                     guards.iter().map(|g| (g.clone(), lit(true))).collect(),
                     lit(false),
                 );
-                let written = first_of(
-                    resolved
-                        .iter()
-                        .zip(&guards)
-                        .map(|(c, g)| (g.clone(), lit(!c.delete)))
-                        .collect(),
-                    lit(false),
-                );
-                let row_id = vec![
+                extra.extend([
                     expr(&qualified(&m.target_alias, ROW_FILE_COLUMN))?.alias(ROW_FILE_COLUMN),
                     expr(&qualified(&m.target_alias, ROW_POSITION_COLUMN))?
                         .alias(ROW_POSITION_COLUMN),
-                    written.alias(ROW_WRITE_COLUMN),
-                ];
+                    changed.alias(ROW_WRITE_COLUMN),
+                ]);
                 let project = merge_project(
                     &rows.filter(fires),
                     &resolved,
                     &guards,
                     (&columns, &evolved),
                     Some(&m.target_alias),
-                    row_id,
+                    extra,
                 )?;
                 (name, project)
             } else {
@@ -773,7 +771,7 @@ impl Session {
                         &guards,
                         (&columns, &evolved),
                         Some(&m.target_alias),
-                        Vec::new(),
+                        extra,
                     )?,
                 )
             }

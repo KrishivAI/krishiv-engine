@@ -167,7 +167,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Planning memory: decoded manifest entries are not charged to a query reservation while a plan runs
 - Manifest probe memory: a probe holds its cloned entries and the encoded bytes, and the search keeps the reaching probe's bytes (`rolling.rs`)
 - Row lineage: a lineage scan reading a lineage column refuses `_metadata` columns
-- Row-level DML: the session's planner does not select the lineage columns, so DML on a v3 table through SQL is refused until it carries them (`table_commands/row_level.rs`)
+- Row-level DML: on a v3 table the session's planner carries the lineage columns `RowLevelCapabilities::row_lineage` names; a rewrite without them is refused
 - Merge-on-read memory: `MorTask` charges the `iceberg-mor` consumer 8 bytes per deleted position, the absorbed positions, and each delete file before it is built; an estimate, as `delete_write.rs` builds each file whole in memory
 - Row-level DML through merge-on-read: the statement reports a hit count of 0
 - Format upgrade v2 → v3 during a write: a merge-on-read statement loads the table before its first attempt and refuses it; an append or copy-on-write commit still checks only on a rebase
