@@ -231,3 +231,55 @@ async fn a_snapshot_that_is_gone_or_damaged_is_an_error() {
     let lost = first_error(&last).await;
     assert!(matches!(lost, VerifyError::Missing { .. }), "{lost:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_of_a_newer_build_is_refused_and_not_called_damage() {
+    for (name, be) in backends() {
+        let mut h = open(&*be, 1, 0..16, &[]).await;
+        h.put(k(1, B, "a"), Bytes::from_static(b"1"));
+        let s = commit(&mut *h, 1).await;
+        let version = s.format_version + 1;
+        let (ns, groups) = (s.namespace.clone(), s.groups.clone());
+        let newer = StateSnapshot::new(ns, groups, s.epoch, &s.backend, version, &s.handle);
+        match be.rows(&newer, 0..16, B).next().await {
+            Some(Err(VerifyError::Store(e))) => {
+                assert!(e.to_string().contains(&version.to_string()), "{name}: {e}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_is_not_disturbed_by_the_writer() {
+    let store = Arc::new(InMemory::new());
+    let writer = slate(&store);
+    let mut h = open(&writer, 1, 0..16, &[]).await;
+    let row = |n: u32| {
+        (
+            k(n % 16, B, &format!("{n:05}")),
+            Bytes::from(vec![b'v'; 200]),
+        )
+    };
+    for (key, value) in (0..5_000).map(row) {
+        h.put(key, value);
+    }
+    let s = commit(&mut *h, 1).await;
+    let reader = slate(&store);
+    let mut rows = reader.rows(&s, 0..16, B);
+    let mut found = 0;
+    // Each epoch deletes rows the read has yet to reach, and adds a file for the writer to merge.
+    for epoch in 2..14 {
+        for (key, _) in (0..5_000).filter(|n| n % 13 == epoch % 13).map(row) {
+            h.delete(key);
+        }
+        commit(&mut *h, u64::from(epoch)).await;
+        for _ in 0..100 {
+            let row = rows.next().await;
+            assert!(matches!(row, Some(Ok(_))), "epoch {epoch}: {row:?}");
+            found += 1;
+        }
+    }
+    let rest: Vec<_> = (rows.try_collect().await).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(found + rest.len(), 5_000);
+}
