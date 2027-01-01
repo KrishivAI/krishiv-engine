@@ -30,7 +30,6 @@ pub struct PipelineStart {
     deploy: DeployRequest,
     /// `None` for a dry run.
     run: Option<RunRequest>,
-    first_sent: Option<FirstSent>,
 }
 
 impl PipelineStart {
@@ -100,7 +99,6 @@ impl PipelineStart {
         Ok(Self {
             deploy,
             run: (!dry).then_some(run),
-            first_sent: None,
         })
     }
 
@@ -147,7 +145,10 @@ impl PipelineStart {
     /// so late that the catalog may have forgotten its request id is refused as `REQUEST_EXPIRED`.
     #[must_use]
     pub fn sent_again(mut self, first: &FirstSent) -> Self {
-        self.first_sent = Some(first.clone());
+        if let Some(run) = &mut self.run {
+            self.deploy.first_sent = Some(first.clone());
+            run.first_sent = Some(first.clone());
+        }
         self
     }
 
@@ -182,7 +183,7 @@ impl PipelineStart {
     ) -> Result<(DeployPlan, Option<PipelineRun>, Option<KrishivError>), KrishivError> {
         let pipelines = session.pipelines();
         let repeated = match &self.run {
-            Some(run) => pipelines.repeated(run, self.first_sent.as_ref()).await?,
+            Some(run) => pipelines.repeated(run).await?,
             None => None,
         };
         let plan = match repeated {

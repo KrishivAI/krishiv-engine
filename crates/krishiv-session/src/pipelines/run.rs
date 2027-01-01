@@ -42,9 +42,8 @@ use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::work::RunWork;
 use super::{
-    DatasetName, DeployPlan, DeployRequest, FirstSent, FlowSpec, MemberSpec, PipelineGraph,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker,
-    refresh,
+    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
 };
 use crate::Session;
 
@@ -75,7 +74,7 @@ impl RunLocks {
         &self.instance
     }
 
-    fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(pipeline.to_owned()).or_default())
     }
@@ -351,12 +350,11 @@ fn ended(status: RunStatus) -> RunEnd {
 /// The deployment of the run that `request`'s writer started before, and `None` for a new request, one without a
 /// writer, or a pipeline the caller cannot see: the deploy that follows makes that pipeline or refuses the caller.
 ///
-/// `first`: when the caller's start was first sent. The same request sent again so late that the catalog may have
-/// forgotten it is refused as `REQUEST_EXPIRED`.
+/// A start sent again so late that the catalog may have forgotten its request is refused as `REQUEST_EXPIRED`
+/// ([`RunRequest::first_sent`]), here and at each later step that would deploy or queue it.
 pub(super) async fn repeated(
     session: &Session,
     request: &RunRequest,
-    first: Option<&FirstSent>,
 ) -> Result<Option<DeployPlan>, KrishivError> {
     let Some(writer) = &request.writer else {
         return Ok(None);
@@ -365,7 +363,7 @@ pub(super) async fn repeated(
     let target = match lifecycle::resolve(session, &request.key).await {
         Ok(target) => target,
         Err(error) if error.error_class() == ErrorClass::KrishivPipelineNotFound => {
-            if let Some(first) = first {
+            if let Some(first) = &request.first_sent {
                 first.at(0);
             }
             return Ok(None);
@@ -376,12 +374,7 @@ pub(super) async fn repeated(
     let store = &session.state.runtime.catalog_store;
     let version = store
         .pipelines(|catalog| {
-            let run = catalog.run_of_request(&target.id, writer)?;
-            let (dropped, forgotten) = catalog.requests_dropped(&target.id);
-            if run.is_none() && first.is_some_and(|first| forgotten > first.at(dropped)) {
-                let request = writer.request_id.clone();
-                return Err(LifecycleRefused::RequestExpired(request));
-            }
+            let run = catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?;
             Ok(run.map(|run| run.version))
         })
         .map_err(|why| lifecycle::refusal(why, &target.shown))?;
@@ -407,7 +400,8 @@ fn find(
     let runtime = &session.state.runtime;
     runtime.catalog_store.change_pipelines(|catalog| {
         if let Some(writer) = &request.writer
-            && let Some(run) = catalog.run_of_request(&target.id, writer)?
+            && let Some(run) =
+                catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?
         {
             let (id, open) = (run.run_id.clone(), run.is_open());
             if open {
@@ -466,6 +460,10 @@ async fn queue(
     let keep = history_retention(session, deployment);
     store
         .change_pipelines(|catalog| {
+            // Since the request was looked up, its run can have come, ended and been forgotten.
+            if let Some(writer) = &request.writer {
+                catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?;
+            }
             let mut waiters = locks.waiters();
             let id = catalog.queue_run(record, keep, |id| {
                 waiters.contains_key(id) || locks.work.is_open(id)

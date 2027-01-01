@@ -7,7 +7,7 @@ use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
 use super::super::super::run_record::EntryWrite;
 use super::super::super::run_record::tests::finished;
-use super::super::{DeployWrite, Retention};
+use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
 fn bob() -> OwnerIdentity {
@@ -42,6 +42,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
                 keep: 1,
                 ..Retention::default()
             },
+            first_sent: None,
         })
         .unwrap();
 }
@@ -508,4 +509,99 @@ fn a_flow_replaces_what_its_run_said_of_it_before() {
     let run = catalog.run("p", "r1").unwrap();
     assert_eq!(run.flows[1].start_slot, Some(4));
     assert!(!catalog.record_flow("p", "unknown", flow("a", None)));
+}
+
+#[test]
+fn a_queued_run_keeps_the_graph_its_request_deployed() {
+    let mut catalog = deployed();
+    let start = written("r1", 1, "q1");
+    let names = |writer| DeployNames {
+        deploy_id: None,
+        writer,
+    };
+    catalog.record_unchanged_deploy("p", &names(start.writer.clone()), 1);
+    catalog.queue_run(start, 100, |_| false).unwrap();
+    catalog
+        .queue_run(written("r2", 1, "q2"), 100, |_| false)
+        .unwrap();
+    // As many later deploys as the catalog remembers: the one of the waiting run stays.
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let later = written("none", 1, &format!("later{index}")).writer;
+        catalog.record_unchanged_deploy("p", &names(later), 1);
+    }
+    assert_eq!(
+        catalog.unchanged_deploys["p"].len(),
+        MAX_UNCHANGED_DEPLOY_IDS + 1
+    );
+    deploy(&mut catalog, 2);
+    assert_eq!(
+        catalog.start_run("p", "r1", 5),
+        Err(LifecycleRefused::Redeployed(2))
+    );
+    assert_eq!(status(&catalog, "r1"), RunStatus::Cancelled);
+    assert_eq!(catalog.start_run("p", "r1", 6), Ok(None));
+    // A start that deployed no graph runs the current one.
+    assert_eq!(catalog.start_run("p", "r2", 7).unwrap().unwrap().version, 2);
+}
+
+/// The unchanged deploys named `names`, each with a deploy id and the writer of a request of that name.
+fn unchanged(catalog: &mut PipelineCatalog, names: impl Iterator<Item = String>) {
+    for name in names {
+        let names = DeployNames {
+            deploy_id: Some(format!("d-{name}")),
+            writer: written("none", 1, &name).writer,
+        };
+        catalog.record_unchanged_deploy("p", &names, 1);
+    }
+}
+
+fn knows_deploy(catalog: &PipelineCatalog, name: &str) -> bool {
+    let names = DeployNames {
+        deploy_id: Some(format!("d-{name}")),
+        writer: None,
+    };
+    catalog.version_of_deploy("p", &names).is_some()
+}
+
+#[test]
+fn a_waiting_start_takes_no_place_of_a_newer_deploy_id() {
+    let mut catalog = deployed();
+    unchanged(
+        &mut catalog,
+        ["waits", "next"].map(str::to_owned).into_iter(),
+    );
+    catalog
+        .queue_run(written("r1", 1, "waits"), 100, |_| false)
+        .unwrap();
+    let later = |from, to| (from..to).map(|index| format!("later{index}"));
+    unchanged(&mut catalog, later(0, MAX_UNCHANGED_DEPLOY_IDS - 1));
+    assert!(knows_deploy(&catalog, "next"), "one of the newest");
+    unchanged(
+        &mut catalog,
+        later(MAX_UNCHANGED_DEPLOY_IDS, MAX_UNCHANGED_DEPLOY_IDS + 1),
+    );
+    assert!(!knows_deploy(&catalog, "next"));
+    assert!(knows_deploy(&catalog, "waits"));
+
+    // Once its run started, its entry goes like any other.
+    catalog.start_run("p", "r1", 5).unwrap().unwrap();
+    unchanged(&mut catalog, ["last".to_owned()].into_iter());
+    assert!(!knows_deploy(&catalog, "waits"));
+    assert_eq!(
+        catalog.unchanged_deploys["p"].len(),
+        MAX_UNCHANGED_DEPLOY_IDS
+    );
+}
+
+#[test]
+fn a_new_start_is_queued_when_every_remembered_one_waits() {
+    let mut catalog = deployed();
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let name = format!("q{index}");
+        unchanged(&mut catalog, [name.clone()].into_iter());
+        let run = written(&format!("r{index}"), 1, &name);
+        let queued = catalog.queue_run(run, 10, |_| false);
+        assert_eq!(queued, Ok(format!("r{index}")));
+    }
+    assert!(knows_deploy(&catalog, "q0"));
 }

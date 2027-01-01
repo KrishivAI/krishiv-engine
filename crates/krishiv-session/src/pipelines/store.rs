@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::diff::Progress;
 use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
-use super::{DatasetName, RunWriter};
+use super::{DatasetName, FirstSent, RunStatus, RunWriter};
 
 pub(crate) mod runs;
 
@@ -124,6 +124,8 @@ pub(crate) struct DeployWrite {
     /// Set by the first deploy only: a location never changes.
     pub(crate) storage: Option<StorageClaim>,
     pub(crate) retention: Retention,
+    /// When the start the deploy is made for was first sent.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 /// Why a [`DeployWrite`] changed nothing.
@@ -142,7 +144,7 @@ pub(crate) enum DeployRefused {
     },
 }
 
-/// How many deploy ids of unchanged deploys a pipeline keeps.
+/// How many unchanged deploys a pipeline remembers, the newest. Older ones whose run is still queued come on top.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
 /// How many request ids of dropped runs and dropped starts a pipeline keeps.
@@ -232,13 +234,17 @@ impl PipelineCatalog {
     }
 
     /// Whether an earlier send of a deploy was recorded, or its writer's request was used before (also with another
-    /// token): its graph must not be deployed again.
-    pub(crate) fn sent_before(&self, pipeline_id: &str, names: &DeployNames) -> bool {
+    /// token) or may be forgotten since `first`: its graph must not be deployed again.
+    pub(crate) fn sent_before(
+        &self,
+        pipeline_id: &str,
+        names: &DeployNames,
+        first: Option<&FirstSent>,
+    ) -> bool {
         self.version_of_deploy(pipeline_id, names).is_some()
-            || names
-                .writer
-                .as_ref()
-                .is_some_and(|writer| !matches!(self.run_of_request(pipeline_id, writer), Ok(None)))
+            || names.writer.as_ref().is_some_and(|writer| {
+                !matches!(self.run_of_start(pipeline_id, writer, first), Ok(None))
+            })
     }
 
     /// Records that the deploy `names` changed nothing and returned `version`, so that sending
@@ -257,10 +263,29 @@ impl PipelineCatalog {
             .entry(pipeline_id.to_owned())
             .or_default();
         unchanged.push_back((names.clone(), version));
-        if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
-            let given_up = unchanged.pop_front().and_then(|(names, _)| names.writer);
-            self.drop_starts(pipeline_id, given_up);
+        let over = unchanged.len().saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        if over == 0 {
+            return;
         }
+        // The newest stay. An older one stays only while the run of its start waits: it says which graph that run is for.
+        let runs = self.runs.get(pipeline_id).map_or(&[][..], Vec::as_slice);
+        let waiting: BTreeSet<&str> = runs
+            .iter()
+            .filter(|run| run.status == RunStatus::Queued)
+            .filter_map(|run| Some(run.writer.as_ref()?.request_id.as_str()))
+            .collect();
+        let mut given_up = Vec::new();
+        let mut at = 0;
+        unchanged.retain(|(names, _)| {
+            let writer = names.writer.as_ref();
+            let stays = at >= over || writer.is_some_and(|by| waiting.contains(&*by.request_id));
+            at += 1;
+            if !stays {
+                given_up.extend(writer.cloned());
+            }
+            stays
+        });
+        self.drop_starts(pipeline_id, given_up);
     }
 
     /// The recorded runs of a pipeline, oldest first.
@@ -399,6 +424,7 @@ impl PipelineCatalog {
             alias,
             storage,
             mut retention,
+            first_sent: _,
         } = write;
         let id = deployment.pipeline_id.clone();
         // Read here, under the lock of the write: a run may have started since the deploy was prepared.
@@ -512,7 +538,7 @@ impl PipelineCatalog {
             deploy_id: deployment.deploy_id.clone(),
             writer: deployment.writer.clone(),
         };
-        if self.sent_before(id, &names) {
+        if self.sent_before(id, &names, write.first_sent.as_ref()) {
             return Err(DeployRefused::Moved { version: current });
         }
         if let Some(other) = write.name.as_ref().and_then(|name| self.names.get(name))
