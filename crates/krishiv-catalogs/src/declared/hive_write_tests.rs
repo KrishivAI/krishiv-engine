@@ -5,7 +5,7 @@
 //! the rows read back by SQL; a foreign commit rebased over; a lost answer to the alter found by the probe; the
 //! catalog's cached answer dropped once a commit landed.
 
-#![expect(clippy::unwrap_used, reason = "test helpers")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,14 +23,31 @@ use super::HiveFactory;
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps};
 use crate::hive::fake_metastore::{AlterFault, FakeMetastore, State, iceberg_table};
+use crate::hive::value::TValue;
+use thrift::protocol::TType;
 
 fn fake(table: &WrittenTable, state: State) -> FakeMetastore {
     let mut state = state;
-    state.tables.insert(
-        ("db".to_owned(), "t".to_owned()),
-        iceberg_table("db", "t", &table.metadata_location, &table.location),
-    );
+    let mut held = iceberg_table("db", "t", &table.metadata_location, &table.location);
+    // Iceberg writes the table's columns into the storage descriptor.
+    set_columns(&mut held, &[("id", "bigint"), ("name", "string")]);
+    state.tables.insert(("db".to_owned(), "t".to_owned()), held);
     FakeMetastore::start(state)
+}
+
+/// Sets the column list of `table`'s storage descriptor (field 7.1).
+fn set_columns(table: &mut TValue, columns: &[(&str, &str)]) {
+    let TValue::Struct(fields) = table else {
+        panic!("a table is a struct");
+    };
+    let Some((_, TValue::Struct(sd))) = fields.iter_mut().find(|(id, _)| *id == 7) else {
+        panic!("a table has a storage descriptor");
+    };
+    let columns = columns
+        .iter()
+        .map(|(n, t)| TValue::Struct(vec![(1, TValue::string(n)), (2, TValue::string(t))]))
+        .collect();
+    sd[0] = (1, TValue::List(TType::Struct, columns));
 }
 
 /// The declared catalog `hms` over `fake`, writing, its answers kept an hour.
@@ -69,7 +86,7 @@ fn open(catalog: &Arc<dyn CallerCatalog>, io: &LocalIo) -> Arc<dyn TableProvider
     let loaded = block_on(catalog.load_declared_with(
         &CatalogCaller::server("hms"),
         &ident(),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
         Some(inputs.clone()),
     ))
@@ -145,6 +162,120 @@ fn an_append_commits_through_the_hive_metastore() {
         read_back(&fake),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")])
     );
+}
+
+/// Changes the metadata file the metastore names.
+fn edit_metadata(table: &WrittenTable, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = table.metadata_location.strip_prefix("file://").unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    edit(&mut json);
+    std::fs::write(path, serde_json::to_vec(&json).unwrap()).unwrap();
+}
+
+/// Sets the table property `key`.
+fn set_property(table: &WrittenTable, key: &str, value: &str) {
+    edit_metadata(table, |json| json["properties"][key] = value.into());
+}
+
+/// `db.t` loaded for `read` and opened: the refusal, or the provider. With `preload` the load reads
+/// the metadata itself; without it only the open does.
+fn open_for(
+    catalog: &Arc<dyn CallerCatalog>,
+    io: &LocalIo,
+    read: krishiv_plan::TableRead,
+    preload: bool,
+) -> Result<Arc<dyn TableProvider>, krishiv_common::error::KrishivError> {
+    let config = Arc::new(Config::new());
+    let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
+    let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
+    let loaded = block_on(catalog.load_declared_with(
+        &CatalogCaller::server("hms"),
+        &ident(),
+        read,
+        FORM,
+        preload.then(|| inputs.clone()),
+    ))?
+    .unwrap();
+    block_on(loaded.table.unwrap().open(inputs))
+}
+
+/// A write of a session whose `spark.wap.branch` is `audit`.
+fn wap_write() -> krishiv_plan::TableRead {
+    krishiv_plan::WriteBranchRequest {
+        wap_branch: Some("audit".to_owned()),
+        ..Default::default()
+    }
+    .into_read()
+}
+
+/// These catalogs commit to the table itself, so a write `spark.wap.branch` sends to a branch is refused, never
+/// published on `main`; a table that does not enable WAP ignores the setting, as Iceberg does.
+#[test]
+fn a_wap_branch_is_refused_only_where_the_table_enables_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let fake = fake(&table, State::default());
+    let io = LocalIo::new(dir.path()).unwrap();
+
+    let ignored = open_for(&catalog(&fake, &[]), &io, wap_write(), true).unwrap();
+    assert!(ignored.capabilities().batch_write);
+
+    set_property(&table, "write.wap.enabled", "true");
+    let before = pointer(&fake);
+    for preload in [true, false] {
+        let Err(e) = open_for(&catalog(&fake, &[]), &io, wap_write(), preload) else {
+            panic!("preload {preload}: the write was not refused");
+        };
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+            "{e}"
+        );
+        assert!(e.to_string().contains("branch `audit`"), "{e}");
+    }
+    assert_eq!(pointer(&fake), before);
+    assert_eq!(count(&fake, "alter_table_with_environment_context"), 0);
+}
+
+/// A read `spark.wap.branch` would send to a branch is refused here, never answered from `main`. A table that does
+/// not enable WAP, or holds no ref of that name, is read as usual.
+#[test]
+fn a_read_of_a_wap_branch_is_refused_only_where_the_table_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let fake = fake(&table, State::default());
+    let io = LocalIo::new(dir.path()).unwrap();
+    edit_metadata(&table, |json| {
+        let id = json["current-snapshot-id"].clone();
+        json["refs"]["audit"] = serde_json::json!({ "snapshot-id": id, "type": "branch" });
+    });
+    let read = |name: &str| krishiv_plan::TableRead::SessionBranch(name.into());
+    for (enabled, name, refused) in [
+        (false, "audit", false),
+        (true, "absent", false),
+        (true, "main", false),
+        (true, "audit", true),
+    ] {
+        if enabled {
+            set_property(&table, "write.wap.enabled", "true");
+        }
+        for preload in [true, false] {
+            let opened = open_for(&catalog(&fake, &[]), &io, read(name), preload);
+            match opened {
+                Ok(_) => assert!(!refused, "{name}, preload {preload}: not refused"),
+                Err(e) => {
+                    assert!(refused, "{name}, preload {preload}: {e}");
+                    assert_eq!(
+                        e.error_class(),
+                        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+                        "{e}"
+                    );
+                    assert!(e.to_string().contains("reading the branch"), "{e}");
+                }
+            }
+        }
+    }
 }
 
 /// Two providers opened at the same snapshot: the second append finds the pointer moved, rebases over the
@@ -304,7 +435,7 @@ fn a_real_metastore_takes_an_append() {
     let loaded = block_on(cat.load_declared_with(
         &CatalogCaller::server("hms"),
         &ident,
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
         Some(inputs.clone()),
     ))

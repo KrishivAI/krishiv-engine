@@ -32,7 +32,7 @@ use krishiv_exec::python_relation::{
 };
 use krishiv_exec::{LocalState, OperatorOutput, TaskContext};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_memory::Reservation;
+use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_plan::StatefulKind;
 use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
@@ -203,10 +203,13 @@ impl PreparedRelationUdf for BatchCall {
 
     fn open_in(
         &self,
+        pool: &Arc<dyn MemoryPool>,
         slot: Option<RelationSlot>,
-        context: &dyn Fn() -> Arc<TaskContext>,
+        context: Option<&dyn Fn() -> Arc<TaskContext>>,
     ) -> Result<Box<dyn UdfTask>> {
-        let launch = self.factory.reserve_in(slot)?;
+        let context =
+            context.ok_or_else(|| internal("a stateful Python task was opened outside a query"))?;
+        let launch = self.factory.reserve_in(slot, pool)?;
         let (ended, end) = oneshot::channel();
         let exec = context();
         Ok(Box::new(BatchTask {

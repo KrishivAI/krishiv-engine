@@ -444,14 +444,21 @@ impl PyDataFrame {
         self.derive(self.inner.distinct())
     }
 
-    /// One row per value of the columns `subset`, none empty.
+    /// One row per value of the columns `subset`; empty only for a streaming frame.
     fn drop_duplicates(&self, subset: Vec<String>) -> Self {
-        self.derive(self.inner.drop_duplicates(subset))
+        self.derive(if subset.is_empty() {
+            self.inner.drop_duplicates_by_nothing(false)
+        } else {
+            self.inner.drop_duplicates(subset)
+        })
     }
 
-    /// `dropDuplicatesWithinWatermark`; an empty `subset` compares whole rows.
-    fn drop_duplicates_within_watermark(&self, subset: Vec<String>) -> Self {
-        self.derive(self.inner.drop_duplicates_within_watermark(subset))
+    /// `dropDuplicatesWithinWatermark`; `None` compares whole rows, an empty `subset` nothing.
+    fn drop_duplicates_within_watermark(&self, subset: Option<Vec<String>>) -> Self {
+        self.derive(match subset {
+            Some(names) if names.is_empty() => self.inner.drop_duplicates_by_nothing(true),
+            names => (self.inner).drop_duplicates_within_watermark(names.unwrap_or_default()),
+        })
     }
 
     fn union(&self, other: &Self) -> Self {

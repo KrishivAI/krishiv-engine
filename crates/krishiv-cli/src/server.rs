@@ -793,7 +793,8 @@ struct ListenAddrs {
 
 #[expect(
     clippy::print_stdout,
-    reason = "CLI binary: the addresses and the token are its output"
+    clippy::print_stderr,
+    reason = "CLI binary: the addresses, the token and its warnings are its output"
 )]
 async fn run_listeners(
     runtime: Arc<EngineRuntime>,
@@ -859,6 +860,16 @@ async fn run_listeners(
             .await
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
+        // Leased workers count in their query's memory, idle ones in the server's.
+        pool.attach_memory(runtime.external_memory("python-idle"));
+        let monitor = pool.monitor();
+        runtime
+            .add_gauge("krishiv.python.workers.resident", move || {
+                monitor
+                    .snapshot()
+                    .and_then(|s| u64::try_from(s.resident).ok())
+            })
+            .map_err(|e| e.to_string())?;
         // The console's Resources page lists the workers through a view that does not keep the pool.
         let udf_workers = Some(udf_workers_of(pool.monitor()));
         tokio::spawn(report_udf_refusal(pool.monitor()));
@@ -950,10 +961,13 @@ async fn run_listeners(
     });
     let ops = Arc::new(drainer.ops(Arc::clone(&readiness), grace));
     let late_metrics = LateMetrics::default();
+    // The SQL editor's own gate, with its own 30 s cache; it is kept here to close its sessions' grants at the end.
+    let editor_gate = open_gate(config)?;
     #[cfg_attr(
         not(feature = "mcp-http"),
         expect(unused_mut, reason = "MCP adds its template")
     )]
+    // Each session kept only as a starting point, which `system.sessions` and the UI do not list.
     let mut templates = vec![template];
     #[cfg(feature = "mcp-http")]
     let mcp = mcp.map(|endpoint| {
@@ -972,6 +986,7 @@ async fn run_listeners(
         Arc::clone(&late_metrics),
         udf_workers,
         templates,
+        editor_gate.clone(),
     )?;
     #[cfg(feature = "mcp-http")]
     let app = match mcp {
@@ -1131,6 +1146,20 @@ async fn run_listeners(
         sweeper.abort();
         api.shutdown(grace).await;
     }
+    let editor_grants = async {
+        match &editor_gate {
+            Some(gate) => gate.close_grants(GRANT_CLOSE_LIMIT).await,
+            None => true,
+        }
+    };
+    let (connect_done, editor_done) =
+        tokio::join!(manager.close_grants(GRANT_CLOSE_LIMIT), editor_grants);
+    if !(connect_done && editor_done) {
+        eprintln!(
+            "krishiv server: the platform did not confirm the close of every session's grant; \
+             those end by themselves"
+        );
+    }
     signals.abort();
     if let Some(checker) = checker {
         checker.abort();
@@ -1243,6 +1272,9 @@ fn metrics_need_token(config: &Config, bound: SocketAddr) -> bool {
 
 /// Spark's default-catalog key (`krishiv.catalog.default` is a declaration key).
 const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
+
+/// How long a stopping server waits for the platform to confirm that its sessions' grants are closed.
+const GRANT_CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long admin requests in flight may take once the server stops.
 const ADMIN_DRAIN: Duration = Duration::from_secs(2);

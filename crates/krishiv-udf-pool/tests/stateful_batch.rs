@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringViewArray};
@@ -22,6 +23,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::TaskContext;
 use krishiv_exec::python_eval::UdfRuntime;
 use krishiv_exec::python_relation::{Frame, RelationCallSpec, RunnerConf, StatefulCall};
+use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::OutputMode;
 use krishiv_plan::function::PythonEvalType;
 use krishiv_plan::{StatefulKind, TimeMode};
@@ -177,6 +179,19 @@ async fn run(
     groups: &[GroupRows<'_>],
     context: Arc<TaskContext>,
 ) -> Result<Vec<String>, KrishivError> {
+    let workers = Arc::clone(context.query().python_pool());
+    run_charged(udfs, payload, mode, groups, context, &workers).await
+}
+
+/// [`run`], with the worker's memory charged to `workers`.
+async fn run_charged(
+    udfs: &SessionUdfs,
+    payload: PythonPayload,
+    mode: TimeMode,
+    groups: &[GroupRows<'_>],
+    context: Arc<TaskContext>,
+    workers: &Arc<dyn MemoryPool>,
+) -> Result<Vec<String>, KrishivError> {
     let initial = payload.eval_type == 212;
     udfs.register("p", 1, payload);
     let sides = if initial { 2 } else { 1 };
@@ -212,7 +227,7 @@ async fn run(
         }),
     };
     let prepared = udfs.prepare_relation(&spec)?;
-    let task = prepared.open_in(None, &|| Arc::clone(&context))?;
+    let task = prepared.open_in(workers, None, Some(&|| Arc::clone(&context)))?;
     let send = async {
         for (first, data) in groups {
             if initial {
@@ -371,12 +386,15 @@ async fn rows_that_do_not_fit_the_memory_fail_the_query() {
     let call = payload(&python, "pass", "None", false);
     let many: Vec<(&str, i64)> = (0..200_000).map(|n| ("a", n)).collect();
     let context = krishiv_exec::testing::limited_task_context(1 << 20).expect("context");
-    let failed = run(
+    // The worker alone takes more than the limit, so it is charged elsewhere: the rows are what does not fit.
+    let elsewhere = self::context();
+    let failed = run_charged(
         &session(&pool),
         call,
         TimeMode::None,
         &[(&[], &many)],
         context,
+        elsewhere.query().python_pool(),
     )
     .await;
     let error = failed.expect_err("1 MiB is too little");
@@ -385,4 +403,35 @@ async fn rows_that_do_not_fit_the_memory_fail_the_query() {
         ErrorClass::UnableToAcquireMemory,
         "{error}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_worker_is_charged_to_the_query_only_while_it_runs() {
+    let Some(python) = python_with_processors() else {
+        return;
+    };
+    const MIB: usize = 1 << 20;
+    let pool = pool_of(&python, 1);
+    let udfs = session(&pool);
+    let call = payload(
+        &python,
+        "import time; held = b'x' * (300 << 20); time.sleep(1.5)",
+        "None",
+        false,
+    );
+    let context = context();
+    let workers = Arc::clone(context.query().python_pool());
+    let groups: &[GroupRows<'_>] = &[(&[], &[("a", 1)])];
+    let call = run(&udfs, call, TimeMode::None, groups, context);
+    tokio::pin!(call);
+    let mut most = 0;
+    let got = loop {
+        tokio::select! {
+            got = &mut call => break got,
+            () = tokio::time::sleep(Duration::from_millis(20)) => most = most.max(workers.reserved()),
+        }
+    };
+    assert_eq!(got.expect("run").len(), 1);
+    assert!(most >= 300 * MIB, "{most}");
+    assert_eq!(workers.reserved(), 0);
 }

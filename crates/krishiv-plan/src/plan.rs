@@ -21,6 +21,8 @@ pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 pub use join::{JoinCondition, JoinKind, JoinStrategy};
 pub use stateful::{GroupStateTimeout, InitialState, StatefulKind, StatefulMap, TimeMode};
+mod pin;
+pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
 
 use keep::KeepAlive;
@@ -28,7 +30,7 @@ use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    without_generated_marker,
+    VersionClause, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes

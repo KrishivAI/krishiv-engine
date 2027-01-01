@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_types::{DataType, StructField, StructType};
 use serde_json::Value;
 
@@ -388,6 +388,23 @@ fn the_marked_columns_and_the_refusals_are_sparks() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// The goldens compare these by name; here they are the error types an API caller matches on.
+#[test]
+fn an_event_time_is_a_top_level_timestamp() {
+    let refused = |column: &str| {
+        let e = mark(stream(), column, "1 second").and_then(analyze);
+        e.unwrap_err().error_class()
+    };
+    assert_eq!(refused("s.ts"), ErrorClass::EventTimeMustBeTopLevelColumn);
+    for column in ["n", "day", "ntz", "s", "k"] {
+        assert_eq!(
+            refused(column),
+            ErrorClass::EventTimeIsNotOnTimestampType,
+            "{column}"
+        );
+    }
 }
 
 #[test]

@@ -18,6 +18,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public surface and `run_trampoline_if_requested`
 - `src/pool.rs` `Pool`, `PoolConfig`, `Launcher`, `Owner`
+- `src/memory.rs` the workers' resident memory, charged to the query that leases them; idle workers to the process pool
 - `src/worker.rs` one worker: handshake, `ensure_loaded`, `run_batch`, a relation task's messages
 - `src/worker/stateful.rs` the worker's side of a stateful streaming task
 - `src/wire.rs` control messages, memfds

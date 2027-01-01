@@ -942,7 +942,7 @@ mod silent {
     };
 
     #[derive(Debug, Default)]
-    pub struct Silent(pub Arc<AtomicUsize>);
+    pub(super) struct Silent(pub(super) Arc<AtomicUsize>);
 
     impl UdfRuntime for Silent {
         fn prepare(&self, _: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
@@ -1037,7 +1037,8 @@ async fn a_stream_with_a_function_ends_once_the_right_is_revoked() {
     policy.revoke();
     let e = query.await_termination_timeout(wait).await.unwrap_err();
     assert!(
-        e.to_string().contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+        e.to_string()
+            .contains("lacks the USAGE privilege on system `udf`"),
         "{e}"
     );
     let e = start("again").await.unwrap_err();

@@ -52,6 +52,7 @@ use arrow_array::{RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::InternalError;
+use krishiv_memory::MemoryPool;
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 
@@ -211,18 +212,22 @@ pub trait PreparedRelationUdf: Send + Sync {
     /// What the runtime raises starting it.
     fn open(&self, slot: Option<RelationSlot>) -> Result<Box<dyn UdfTask>>;
 
-    /// [`Self::open`] for a runtime whose task drives an operator of its own
-    /// (a stateful processor): `context` builds a task context of the query,
-    /// with its own memory consumer. The engine calls this one.
+    /// [`Self::open`], with the memory the runtime needs outside the engine
+    /// (a worker process) reserved in `pool`, the query's. A runtime that
+    /// keeps no such memory ignores `pool`. `context` builds a task context
+    /// of the query with its own memory consumer, for a runtime whose task
+    /// drives an operator of its own (a stateful processor); `None` if the
+    /// task runs outside a query.
     ///
     /// # Errors
-    /// What [`Self::open`] raises.
+    /// As [`Self::open`].
     fn open_in(
         &self,
+        pool: &Arc<dyn MemoryPool>,
         slot: Option<RelationSlot>,
-        context: &dyn Fn() -> Arc<TaskContext>,
+        context: Option<&dyn Fn() -> Arc<TaskContext>>,
     ) -> Result<Box<dyn UdfTask>> {
-        let _ = context;
+        let _ = (pool, context);
         self.open(slot)
     }
 

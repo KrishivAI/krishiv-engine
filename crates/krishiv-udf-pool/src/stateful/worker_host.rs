@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use arrow_array::RecordBatch;
 use futures::executor::block_on;
 use krishiv_exec::python_relation::{Frame, RelationSlot, RelationSlots};
+use krishiv_memory::MemoryPool;
 
 use super::host::{
     LaunchTask, LaunchedTask, Result, StatefulHost, TaskCall, TaskPort, breach, internal,
@@ -45,11 +46,17 @@ impl StatefulHost for WorkerHost {
                 &self.owner,
             )
         })?;
-        Ok(self.launch_in(slot))
+        // As for `foreach`: the worker of a stream is charged to no query.
+        Ok(self.launch_in(slot, None))
     }
 
-    fn reserve_in(&self, slot: Option<RelationSlot>) -> Result<LaunchTask> {
-        Ok(self.launch_in(task_slot(&self.pool, &self.owner, slot)?))
+    fn reserve_in(
+        &self,
+        slot: Option<RelationSlot>,
+        memory: &Arc<dyn MemoryPool>,
+    ) -> Result<LaunchTask> {
+        let slot = task_slot(&self.pool, &self.owner, slot)?;
+        Ok(self.launch_in(slot, Some(Arc::clone(memory))))
     }
 
     fn capacity(&self) -> Option<Arc<dyn RelationSlots>> {
@@ -58,12 +65,17 @@ impl StatefulHost for WorkerHost {
 }
 
 impl WorkerHost {
-    fn launch_in(&self, slot: TaskSlot) -> LaunchTask {
+    fn launch_in(&self, slot: TaskSlot, memory: Option<Arc<dyn MemoryPool>>) -> LaunchTask {
         let host = self.clone();
-        Box::new(move |port| host.launch(slot, port))
+        Box::new(move |port| host.launch(slot, memory, port))
     }
 
-    fn launch(self, slot: TaskSlot, mut port: TaskPort) -> Result<LaunchedTask> {
+    fn launch(
+        self,
+        slot: TaskSlot,
+        memory: Option<Arc<dyn MemoryPool>>,
+        mut port: TaskPort,
+    ) -> Result<LaunchedTask> {
         let (server, worker_end) =
             socket::pair().map_err(|e| internal(format!("cannot make a state socket: {e}")))?;
         // The worker's end is part of every task's start; without a state client nobody listens.
@@ -91,10 +103,15 @@ impl WorkerHost {
             Box::new(move || {
                 let mut port = port;
                 let max_result = pool.max_result_bytes();
-                let outcome =
-                    with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                        drive(worker, &mut port, registered.id, max_result, worker_end)
-                    });
+                let outcome = with_worker(
+                    &pool,
+                    &owner,
+                    &registered,
+                    &artifacts,
+                    &call,
+                    memory.as_ref(),
+                    |worker| drive(worker, &mut port, registered.id, max_result, worker_end),
+                );
                 drop(slot);
                 port.end(outcome);
             }),

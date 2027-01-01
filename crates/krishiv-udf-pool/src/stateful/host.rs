@@ -19,6 +19,7 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonWorkerExited, OperationCanceled,
 };
 use krishiv_exec::python_relation::{RelationSlot, RelationSlots, RunnerConf};
+use krishiv_memory::MemoryPool;
 use serde_json::Value;
 
 pub(super) type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -36,10 +37,15 @@ pub trait StatefulHost: Send + Sync {
     fn reserve(&self) -> Result<LaunchTask>;
 
     /// Room for a task of a batch query, in the `slot` of [`Self::capacity`] that the engine took for it.
+    /// A worker process of the host charges its memory to `memory`, the query's pool.
     ///
     /// # Errors
     /// There is no room.
-    fn reserve_in(&self, slot: Option<RelationSlot>) -> Result<LaunchTask>;
+    fn reserve_in(
+        &self,
+        slot: Option<RelationSlot>,
+        memory: &Arc<dyn MemoryPool>,
+    ) -> Result<LaunchTask>;
 
     /// The slots that the tasks of batch queries need; `None` when nothing bounds them.
     fn capacity(&self) -> Option<Arc<dyn RelationSlots>>;

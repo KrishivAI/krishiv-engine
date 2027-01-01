@@ -20,6 +20,7 @@ use futures::future::{BoxFuture, Either, select};
 use futures::{SinkExt, StreamExt};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::python_relation::{RelationSlot, RunnerConf};
+use krishiv_memory::MemoryPool;
 use krishiv_stream::stateful::{
     Call, CallStep, GroupStateChange, GroupStateTimeout, KeyRows, KeyedStateServer,
     ProcessorCaller, ProcessorCallerFactory, ProcessorKind, ProcessorSpec, StateKey, TimeMode,
@@ -111,9 +112,13 @@ impl ProcessorCallerFactory for CallerFactory {
 }
 
 impl CallerFactory {
-    /// Room for a task of a batch query.
-    pub(crate) fn reserve_in(&self, slot: Option<RelationSlot>) -> Result<LaunchTask> {
-        self.host.reserve_in(slot)
+    /// Room for a task of a batch query, whose worker's memory is charged to `memory`, the query's pool.
+    pub(crate) fn reserve_in(
+        &self,
+        slot: Option<RelationSlot>,
+        memory: &Arc<dyn MemoryPool>,
+    ) -> Result<LaunchTask> {
+        self.host.reserve_in(slot, memory)
     }
 
     /// A caller that starts its task with `launch`, for a `batch` query (one epoch without a watermark) or a stream.

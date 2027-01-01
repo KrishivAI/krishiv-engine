@@ -50,6 +50,7 @@ fn entry_with_roots() -> MvEntry {
         deployment_version: Some(6),
         reasons: vec!["definition_changed".to_owned()],
         overwrite: true,
+        source_reads: BTreeMap::new(),
     });
     e.state.abandoned_roots = vec![AbandonedRoot {
         query_id: "q-0".to_owned(),
@@ -150,6 +151,15 @@ fn abandoned_roots_keep_their_query_ids() {
         .map(|r| (r.query_id.as_str(), r.abandoned_us))
         .collect();
     assert_eq!(ids, [("q-0", 5), ("q-a", 9), ("q-b", 9)]);
+}
+
+/// The golden entry above has a pending root without them, as builds before the field wrote it.
+#[test]
+fn the_sources_of_a_pending_root_are_kept() {
+    let mut e = entry_with_roots();
+    let sources = e.state.source_reads.clone();
+    e.state.pending_root.as_mut().unwrap().source_reads = sources;
+    assert_eq!(MvEntry::decode(&e.encode().unwrap()).unwrap(), e);
 }
 
 #[test]

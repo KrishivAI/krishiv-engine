@@ -62,15 +62,27 @@ impl CatalogIndex {
         })
     }
 
-    /// The table whose directory is the most specific one holding `path`: its relation key and
-    /// whether it is managed. A directory that holds another table's location belongs to that
+    /// The table whose directory is the most specific one holding `path`: its relation key,
+    /// whether it is managed, and whether `path` is in the saved state of a view there, which holds rows of the
+    /// view's sources and not only what the view shows. A directory that holds another table's location belongs to that
     /// table (review re-check 2 r2-m1).
-    pub(crate) fn owner_of_dir(&self, path: &ObjectKey) -> Option<(&ObjectKey, bool)> {
+    pub(crate) fn owner_of_dir(&self, path: &ObjectKey) -> Option<(&ObjectKey, bool, bool)> {
         self.dirs
             .iter()
             .find(|(dir, _, _)| path.covered_by(dir, true))
-            .map(|(_, relation, managed)| (relation, *managed))
+            .map(|(dir, relation, managed)| (relation, *managed, in_state(dir, path)))
     }
+}
+
+/// Whether the first name of `path` below `dir` is the folder of a view's saved state, in any case: a file system may
+/// ignore the case.
+fn in_state(dir: &ObjectKey, path: &ObjectKey) -> bool {
+    let (Some(dir), Some(path)) = (dir.parts.first(), path.parts.first()) else {
+        return false;
+    };
+    path.strip_prefix(dir.trim_end_matches('/'))
+        .and_then(|rest| rest.trim_start_matches('/').split('/').next())
+        .is_some_and(|name| name.eq_ignore_ascii_case(crate::mv::STATE_DIR))
 }
 
 /// The index, rebuilt when the catalog's epoch moves, and the resolved locations it reuses.

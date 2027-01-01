@@ -74,6 +74,8 @@ mod analysis_cancel;
 mod analyze;
 #[path = "analyzer_fold_cases.rs"]
 mod analyzer_fold_cases;
+#[path = "app_sessions.rs"]
+mod app_sessions;
 #[path = "approx_top_k_goldens.rs"]
 mod approx_top_k_goldens;
 #[path = "approx_top_k_limits.rs"]
@@ -126,6 +128,8 @@ mod cast_named_functions;
 mod char_varchar_write;
 #[path = "charset_switches.rs"]
 mod charset_switches;
+#[path = "check_statement.rs"]
+mod check_statement;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "clause_forms.rs"]
@@ -218,6 +222,8 @@ mod decimal_rounding_goldens;
 mod declared_catalogs;
 #[path = "declared_metric_views.rs"]
 mod declared_metric_views;
+#[path = "declared_views.rs"]
+mod declared_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -228,6 +234,8 @@ mod derived_frame_text;
 mod deterministic_order;
 #[path = "distinct_constant_args.rs"]
 mod distinct_constant_args;
+#[path = "distinct_rewrite_output.rs"]
+mod distinct_rewrite_output;
 #[path = "distribute_by.rs"]
 mod distribute_by;
 #[path = "distribute_by_goldens.rs"]

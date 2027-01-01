@@ -6,7 +6,7 @@
 use iceberg::spec::{Snapshot, TableMetadata};
 use krishiv_exec::planner::{SkipReason, TableVersion, TableWriteOutcome};
 
-use super::append::IDEMPOTENCY_KEY_PROP;
+use super::append::carries_key;
 
 fn version(table: &TableMetadata, branch: &str, snapshot_id: Option<i64>) -> TableVersion {
     TableVersion::Iceberg {
@@ -16,29 +16,25 @@ fn version(table: &TableMetadata, branch: &str, snapshot_id: Option<i64>) -> Tab
     }
 }
 
-/// The snapshot of `table` that carries the statement's idempotency key `key` (E34): the lowest
-/// id, as the commit loop picks.
-fn keyed<'t>(table: &'t TableMetadata, key: Option<&str>) -> Option<&'t Snapshot> {
+/// The snapshot of `table` that is the statement's write of the idempotency key `key` to
+/// `branch` (E34, [`carries_key`]): the lowest id, as the commit loop picks.
+fn keyed<'t>(table: &'t TableMetadata, branch: &str, key: Option<&str>) -> Option<&'t Snapshot> {
     let key = key?;
     table
         .snapshots()
         .map(AsRef::as_ref)
-        .filter(|s| {
-            s.summary()
-                .additional_properties
-                .get(IDEMPOTENCY_KEY_PROP)
-                .is_some_and(|v| v == key)
-        })
+        .filter(|s| carries_key(s, key, branch))
         .min_by_key(|s| s.snapshot_id())
 }
 
-/// The outcome of a statement whose key `base` already holds: `None` when no snapshot has it.
+/// The outcome of a statement whose key `base` already holds for `branch`: `None` when no
+/// snapshot has it.
 pub(crate) fn deduplicated(
     base: &TableMetadata,
     branch: &str,
     key: Option<&str>,
 ) -> Option<TableWriteOutcome> {
-    keyed(base, key).map(|s| TableWriteOutcome::Deduplicated {
+    keyed(base, branch, key).map(|s| TableWriteOutcome::Deduplicated {
         version: version(base, branch, Some(s.snapshot_id())),
     })
 }

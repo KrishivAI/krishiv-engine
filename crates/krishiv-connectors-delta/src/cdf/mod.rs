@@ -14,6 +14,7 @@ pub mod table;
 pub mod weights;
 
 pub use self::bounds::{ChangeBound, ChangeRange};
+pub(crate) use self::read::missing;
 pub use self::read::{ChangeBatches, ChangeFeed};
 pub use self::subscribe::{Commit, Position, Since, SnapshotChanges, Subscription};
 pub use self::table::ChangeFeedTable;

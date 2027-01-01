@@ -21,6 +21,7 @@ use krishiv_common::error::{
 use krishiv_exec::python_relation::{
     PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots,
 };
+use krishiv_memory::MemoryPool;
 use krishiv_sql::ParserOptions;
 use krishiv_udf_pool::{
     LaunchTask, LaunchedTask, SchemaParser, StatefulHost, TaskCall, TaskPort, change_schema,
@@ -136,7 +137,11 @@ impl StatefulHost for EmbeddedHost {
         }))
     }
 
-    fn reserve_in(&self, _slot: Option<RelationSlot>) -> Result<LaunchTask> {
+    fn reserve_in(
+        &self,
+        _slot: Option<RelationSlot>,
+        _memory: &Arc<dyn MemoryPool>,
+    ) -> Result<LaunchTask> {
         self.reserve()
     }
 

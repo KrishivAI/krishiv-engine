@@ -176,16 +176,25 @@ impl ForeachFunction {
         self.pool.submit_task(
             &self.owner,
             Box::new(move || {
-                let answer = with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                    drive(
-                        worker,
-                        &registered,
-                        &conf,
-                        &batches,
-                        rpc.as_ref(),
-                        pool.max_result_bytes(),
-                    )
-                });
+                let answer = with_worker(
+                    &pool,
+                    &owner,
+                    &registered,
+                    &artifacts,
+                    &call,
+                    // The sink hands over no memory pool, so this worker is charged to none.
+                    None,
+                    |worker| {
+                        drive(
+                            worker,
+                            &registered,
+                            &conf,
+                            &batches,
+                            rpc.as_ref(),
+                            pool.max_result_bytes(),
+                        )
+                    },
+                );
                 let _ = done.send(answer);
             }),
         )?;
@@ -224,7 +233,7 @@ fn drive(
                 // The worker makes plain rows and no `VariantVal`, so a VARIANT column is refused.
                 worker.send_frame(&frame, false)?;
             }
-            TaskEvent::Result(_) => {
+            TaskEvent::Result(..) => {
                 return Err(worker.broke("rows from a foreach function"));
             }
             TaskEvent::Rpc { method, request } => {
