@@ -444,11 +444,13 @@ fn the_policy_is_asked_once_per_table_and_fails_closed() {
         ErrorClass::KrishivInsufficientPermissions
     );
     assert!(!e.to_string().contains("Canary"));
-    // Row filters and column masks are rejected until they can be applied.
+    // Row filters and column masks are applied: an empty policy reads through a barrier.
     let (ctx, _) = with_policy(Ok(AccessDecision::AllowWith(RowColumnPolicy::default())));
-    assert_eq!(
-        class(&run(QUERIES[0](), &ctx)),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+    let analyzed = run(QUERIES[0](), &ctx).unwrap();
+    assert!(
+        format!("{:?}", analyzed.plan).contains("SecurityBarrier"),
+        "{:?}",
+        analyzed.plan
     );
 }
 
@@ -551,7 +553,7 @@ fn every_scan_and_spelling_is_checked() {
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
     let mut versioned = scan(&["t"], &[("secret_column", DataType::Integer)]);
     if let PlanNode::Scan(s) = &mut versioned.node {
-        s.version = Some(crate::TableVersion(3));
+        s.version = Some(crate::TableVersion(3).into());
     }
     let crossed = valid.join(versioned, JoinKind::Cross, JoinCondition::None);
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -606,7 +608,7 @@ impl crate::analyzer::Catalog for NoUserToken {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogDelegationUnavailable {
@@ -632,7 +634,7 @@ impl crate::analyzer::Catalog for ExchangeLimit {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogLimitExceeded {
@@ -660,7 +662,7 @@ impl crate::analyzer::Catalog for Raises {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         Box::pin(std::future::ready(Err((self.0)())))
@@ -766,10 +768,57 @@ fn already_resolved_plans_are_checked_too() {
     assert_eq!(policy.calls.lock().unwrap().len(), 1);
 }
 
+/// The reads a barrier cannot guard are refused under a row or column policy (E14): a scan
+/// resolved before the policy, a name whose spellings get different answers, and the change feed.
+#[test]
+fn reads_a_barrier_cannot_guard_are_refused_under_a_policy() {
+    use krishiv_common::secret::OptionValue;
+    let refused = "KRISHIV_INSUFFICIENT_PERMISSIONS";
+    let guarded = || with_policy(Ok(AccessDecision::AllowWith(RowColumnPolicy::default()))).0;
+    let open = ctx();
+
+    let resolved = run(QUERIES[5](), &open).unwrap().plan;
+    let analyze = |ctx: &AnalysisContext| block_on(DefaultAnalyzer.analyze(&resolved, ctx));
+    assert_eq!(class(&analyze(&guarded())), refused);
+    assert!(analyze(&open).is_ok());
+
+    let mut one = ctx();
+    one.policy = Arc::new(GuardOne(
+        "table `spark_catalog`.`default`.`lineitem`".to_owned(),
+    ));
+    assert!(run(LogicalPlan::table(["lineitem"]), &one).is_ok());
+    assert_eq!(class(&run(LogicalPlan::table(["LINEITEM"]), &one)), refused);
+    assert!(run(LogicalPlan::table(["LINEITEM"]), &open).is_ok());
+
+    let feed = |key: &str, value: &str| {
+        LogicalPlan::new(PlanNode::Read(ReadSource::table(
+            vec!["lineitem".to_owned()],
+            [(key.to_owned(), OptionValue::from_user(key, value))].into(),
+        )))
+    };
+    for (key, value) in [
+        ("readChangeFeed", "true"),
+        ("READCHANGEDATA", "TRUE"),
+        ("readChangeFeed", "maybe"),
+    ] {
+        assert_eq!(
+            class(&run(feed(key, value), &guarded())),
+            refused,
+            "{key}={value}"
+        );
+        assert!(run(feed(key, value), &open).is_ok(), "{key}={value}");
+    }
+    assert!(run(feed("readChangeFeed", "false"), &guarded()).is_ok());
+}
+
 #[test]
 fn pins_securables_and_fingerprint() {
     let a = run(QUERIES[20](), &ctx()).unwrap();
-    let pins: Vec<_> = a.pins.iter().map(|(t, v)| (t.to_string(), v.0)).collect();
+    let pins: Vec<_> = a
+        .pins
+        .iter()
+        .map(|(t, v)| (t.table.to_string(), v.version.0))
+        .collect();
     assert_eq!(
         pins,
         [("`spark_catalog`.`default`.`lineitem`".to_owned(), 7)]
@@ -1333,7 +1382,7 @@ impl crate::analyzer::Catalog for TableUnsupported {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogTableUnsupported {

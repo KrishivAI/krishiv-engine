@@ -45,6 +45,8 @@ impl Parser<'_> {
     /// fits after it ("missing"). Whether a token fits is decided by parsing
     /// the statement again with the edit made: it fits when the parse
     /// consumes it, and for a dropped token only when the wanted token is next.
+    /// A `Close::Extra` failure sets the `extra input` hint at the token in the
+    /// way (or the end of input) directly, with no re-parse.
     ///
     /// [`expect_closing`]: Parser::expect_closing
     #[inline(never)]
@@ -70,7 +72,9 @@ impl Parser<'_> {
                 }
             };
             let mut dropped = self.toks.clone();
-            if at < dropped.len() {
+            if matches!(how, Close::Extra) {
+                self.extra = Some(at);
+            } else if at < dropped.len() {
                 dropped.remove(at);
                 // The token after the dropped one must be the wanted one: it
                 // is what the state expects (operators that continue the
@@ -330,7 +334,8 @@ impl Parser<'_> {
 
     /// A token as an error message shows it: quoted text like Spark's, except
     /// that the text of a string literal, which may be a secret, is never
-    /// echoed (an unterminated one shows its quote, as Spark does).
+    /// echoed (an unterminated one shows its quote, as Spark does, and an empty
+    /// one, which has no text to hide, its quotes).
     pub(super) fn token_display(&self, t: Token) -> String {
         let text = t.span.text(self.src);
         match t.kind {
@@ -343,6 +348,7 @@ impl Parser<'_> {
                 let tag = text.get(1..).and_then(|t| t.find('$')).map_or(1, |i| i + 2);
                 format!("'{}'", text.get(..tag).unwrap_or("$"))
             }
+            TokenKind::String | TokenKind::DoubleQuoted if text.len() == 2 => format!("'{text}'"),
             k if k.is_string_like() => "a string literal".to_owned(),
             _ => {
                 let shown = text

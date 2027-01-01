@@ -30,6 +30,7 @@ pulls a banned crate, add `wrappers = ["<parent>"]` with a reason; do not remove
 ## Verify
 ```
 cargo update -p <crate>            # never a blanket `cargo update` in a feature PR
+cargo hakari generate              # refresh crates/krishiv-workspace-hack; commit the result
 cargo deny check                   # licenses, bans, advisories, multiple-versions (arrow/tokio/prost/pyo3)
 cargo machete                      # no unused deps
 cargo hack check --each-feature --workspace   # features stay additive
@@ -41,6 +42,8 @@ cargo clippy --workspace --all-targets -- -D warnings && cargo nextest run --wor
 
 ## Upgrades
 Renovate groups Arrow family, tonic+prost, OpenTelemetry weekly. Adopt each new **Arrow major within 2 weeks**.
+On a Renovate PR, run `cargo hakari generate` on the bot's branch and push the result: Renovate cannot, and the
+`layering` job fails while the list is stale.
 Bumps are mechanical (Haiku/Sonnet) but still get review; never mix a bump with feature work.
 object_store bumps: re-list `ClientConfigKey` in `crates/krishiv-store/src/http_clients.rs` (`KEYS`); the enum is
 non-exhaustive, so a new key is not caught by the compiler.
@@ -48,3 +51,5 @@ non-exhaustive, so a new key is not caught by the compiler.
 `crates/krishiv-exec/src/rows/norm_key.rs` in the same PR and re-pin its collated goldens. Collated IVM state keys are
 ICU sort-key bytes and carry `COLLATION_DATA` in their state name, so the bump makes an MV refresh in full
 (`missing_operator_state`) instead of reading keys an older ICU wrote (design 0.4-M1 §3 r8 F3).
+`slatedb` bumps: `cargo nextest run -p krishiv-sim --test stream_state_fixture` has to pass on the fixtures as they are
+(`tests/fixtures/stream-state/`), so that the new version reads the state files of the old one. Do not write them again.

@@ -20,7 +20,7 @@ pub enum Status {
     /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, unless the row's
     /// [`Coverage::refused`] names the arm's own `KRISHIV_UNSUPPORTED_FEATURE` refusal.
     Missing,
-    /// Never translated (decision 11 or a later phase): the same answer.
+    /// Never translated (decision 11 or a later phase): the same answers.
     OutOfScope,
 }
 
@@ -48,7 +48,7 @@ pub struct Coverage {
     pub number: u32,
     /// The status.
     pub status: Status,
-    /// The fields refused, for `Partial`; for `Missing`, the refusal that names the feature.
+    /// The fields refused, for `Partial`; for `Missing` and `OutOfScope`, the refusal that names the feature.
     pub refused: &'static str,
     /// What the arm lowers to in the IR.
     pub target: &'static str,
@@ -97,7 +97,7 @@ pub fn all() -> Vec<Coverage> {
 }
 
 oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
-    Read => ("read", 2, Partial, "DataSource.predicates (JDBC) and is_streaming", "Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE)", "P3-T012", 1),
+    Read => ("read", 2, Partial, "DataSource.predicates (JDBC)", "Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE)", "P3-T012", 1),
     Project => ("project", 3, Done, "", "Project; missing input → OneRowRelation", "P3-T012", 1),
     Filter => ("filter", 4, Done, "", "Filter", "P2-T091a", 0),
     Join => ("join", 5, Partial, "join_data_type (joinWith, typed)", "Join; join_data_type is Scala joinWith only → unsupported row", "P3-T012", 1),
@@ -118,7 +118,7 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     ShowString => ("show_string", 20, Missing, "", "the translator refuses it; the server answers a ROOT show_string itself (connect-server execute/show_string.rs: runs the input, ToPrettyString cells, truncate, vertical; AnalyzePlan of it is not done): execute, then format as Spark's Dataset.showString (truncate, vertical); returns a one-row, one-column relation", "P3-T012", 4),
     Drop => ("drop", 21, Partial, "columns that are qualified or tied to a DataFrame", "ColumnNames(Drop): by name; a plain one-part column expression resolves over the input (ambiguous is an error); unknown names ignored", "P3-T012", 4),
     Tail => ("tail", 22, Done, "", "Tail (the last n rows in plan order; not Sort + Limit); a negative n is INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE from the analyzer", "P3-T012", 3),
-    WithColumns => ("with_columns", 23, Partial, "Alias.metadata", "WithColumns; metadata on the column field", "P3-T012", 4),
+    WithColumns => ("with_columns", 23, Done, "", "WithColumns; metadata on the column field", "P3-T012", 4),
     Hint => ("hint", 24, Done, "", "Hint; as Spark 4.2: parameters are literals or lists of them, a partitioning hint is dropped with a warning (3.5 reads parameters differently)", "P3-T012", 3),
     Unpivot => ("unpivot", 25, Partial, "absent values, values that are not columns, and a column that is also an id or listed twice", "Project(ids, values) then Unpivot with nulls kept; values absent → every non-id column, known only after analysis", "P3-T012", 2),
     ToSchema => ("to_schema", 26, Missing, "", "lowering: Project of by-name Cast and reorder (Spark's Dataset.to)", "P3-T012", 4),
@@ -130,19 +130,19 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
     CoGroupMap => ("co_group_map", 32, Partial, "input_sorting_expressions, other_sorting_expressions, unequal key counts, Scala/Java functions (56K00), additional_includes", "CoGroupMap (cogroup applyInPandas 206, applyInArrow 210) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers", "P3-T014", 6),
     WithWatermark => ("with_watermark", 33, OutOfScope, "", "P4", "", 0),
     ApplyInPandasWithState => ("apply_in_pandas_with_state", 34, OutOfScope, "", "P4", "", 0),
-    HtmlString => ("html_string", 35, Missing, "", "as show_string, HTML form (served by the server as a ROOT, not translated)", "P3-T012", 4),
+    HtmlString => ("html_string", 35, Missing, "", "the translator refuses it; the server answers a ROOT html_string itself, as show_string (an HTML table with the escaping of Dataset.htmlString)", "P3-T012", 4),
     CachedLocalRelation => ("cached_local_relation", 36, Done, "", "Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation", "P3-T012", 7),
     CachedRemoteRelation => ("cached_remote_relation", 37, Done, "", "a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs", "P3-T083", 7),
     CommonInlineUserDefinedTableFunction => ("common_inline_user_defined_table_function", 38, Partial, "TABLE arguments (SubqueryExpression TABLE_ARG, df.asTable()), eval types other than 300/301/302", "TableFunction over the session's encoded name of an unregistered UDTF (the host's inline_python_udtf: krishiv_session::python_udtf_call_name, the definition in the name, no entry in the session's UDTF library), analyzed and planned as SQL's FROM f(..); the resolved call shows the client's function_name in lower case; named arguments as Alias, a plain alias unwrapped to a positional argument (Spark's builder); Usage on System(udf) before it runs, and before AnalyzePlan when it has no return type (analyze runs Python)", "P3-T014", 6),
     AsOfJoin => ("as_of_join", 39, Partial, "using_columns, the nearest direction, tolerance", "PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values matched within a DST fallback's reach in the session time zone (away from one, a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI", "P3-T012", 8),
-    CommonInlineUserDefinedDataSource => ("common_inline_user_defined_data_source", 40, Missing, "", "the Python data source scan (T040)", "P3-T040", 6),
+    CommonInlineUserDefinedDataSource => ("common_inline_user_defined_data_source", 40, Missing, "", "PySpark sends it only inside register_data_source; as a relation it is refused", "P3-T040", 6),
     WithRelations => ("with_relations", 41, Partial, "references around anything but SQL text (lateral joins, subqueries)", "Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it", "P3-T012", 4),
     Transpose => ("transpose", 42, Missing, "", "new Transpose (output schema depends on data; Spark resolves it in the analyzer)", "P3-T012", 3),
     UnresolvedTableValuedFunction => ("unresolved_table_valued_function", 43, Missing, "", "TableFunction", "P3-T012", 4),
     LateralJoin => ("lateral_join", 44, Partial, "a condition with JOIN_TYPE_LEFT_OUTER when the right side is a Python UDTF (refused by the analyzer, as SQL's LEFT JOIN LATERAL ... ON; known-differences); join types other than inner, cross and left outer are INVALID_LATERAL_JOIN_TYPE (Spark fails a classless require)", "Join with JoinKind::LateralInner (inner, cross) or LateralLeft (left outer), the node SQL's JOIN LATERAL lowers to; outer references (Column.outer()) are plain attributes resolved with the left side in scope; tests/udf.rs replays the lateralJoin UDTF goldens", "P3-T012", 8),
     ChunkedCachedLocalRelation => ("chunked_cached_local_relation", 45, Missing, "", "as #36, from chunked artifacts (4.1+); CHUNKED_CACHED_LOCAL_RELATION_WITHOUT_DATA", "P3-T083", 7),
     RelationChanges => ("relation_changes", 46, Missing, "", "CDC read (DataFrameReader.changes()): Delta change data feed through table_changes; the Iceberg changelog and is_streaming come later", "P3-T021b", 8),
-    NearestByJoin => ("nearest_by_join", 47, Missing, "", "top-k per left row by a ranking expression: new NearestByJoin, planned on T077's top-k (num_results 1–100,000)", "P3-T077", 8),
+    NearestByJoin => ("nearest_by_join", 47, Done, "", "krishiv_plan::nearest_by_join, the plan of SQL's JOIN ... NEAREST k BY; the arguments are checked in Dataset.nearestByJoin's order (NEAREST_BY_JOIN.*); approx gives the exact result", "P3-T077", 8),
     Zip => ("zip", 48, Done, "", "PlanNode::Zip; the analyzer merges the two projection chains over their shared base (Spark's ResolveZip), ZIP_PLANS_NOT_MERGEABLE otherwise", "P3-T012", 3),
     FillNa => ("fill_na", 90, Done, "", "ColumnNames(FillNa): the analyzer projects coalesce / nanvl of the cast value in the columns the value's type reaches; NA_FILL_VALUES_EMPTY, NA_FILL_VALUES_LENGTH_MISMATCH; several values are Spark's fillMap (every named column, the last value of a repeated name); a BYTE, SHORT, INT, FLOAT or DECIMAL value is accepted where Spark's one-value fill takes only Long, Double, String, Boolean", "P3-T012", 5),
     DropNa => ("drop_na", 91, Done, "", "ColumnNames(DropNa): the analyzer filters on the count of values that are neither NULL nor NaN (min_non_nulls, else every column of the subset); a nested field in the subset (`s.a`) is UNRESOLVED_COLUMN where Spark resolves it", "P3-T012", 5),
@@ -163,18 +163,18 @@ oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
 
 oneof! { expression, EXPRESSION_ROWS, expression::ExprType, "Expression.expr_type";
     Literal => ("literal", 1, Partial, "Time", "Literal/TypedLiteral; nested literals are Literal::{Array,KeyValueMap,Struct}; nanosecond timestamps are refused until the types exist", "P3-T012", 1),
-    UnresolvedAttribute => ("unresolved_attribute", 2, Partial, "is_metadata_column", "Column; metadata columns (_metadata) → the scan's metadata columns", "P3-T012", 1),
+    UnresolvedAttribute => ("unresolved_attribute", 2, Done, "", "Column; is_metadata_column → ColumnRef::metadata, a metadata column of the DataFrame plan_id names", "P3-T012", 1),
     UnresolvedFunction => ("unresolved_function", 3, Partial, "is_user_defined_function (qualified names) and is_internal", "Function with qualifier; internal functions map to Spark's internal names where Krishiv has them, otherwise 56K00-style refusal naming the function", "P3-T012", 1),
     ExpressionString => ("expression_string", 4, Done, "", "krishiv_sql::parse_and_lower_named_expression, as Session::select_expr and Session::expr (parser options from TranslateConf)", "P3-T012a", 1),
     UnresolvedStar => ("unresolved_star", 5, Done, "", "Star", "P2-T091a", 0),
-    Alias => ("alias", 6, Partial, "metadata and several names", "Alias; several names → MultiAlias (exists)", "P3-T012", 1),
+    Alias => ("alias", 6, Done, "", "Alias; several names → MultiAlias", "P3-T012", 1),
     Cast => ("cast", 7, Done, "", "Cast", "P2-T091a", 0),
     UnresolvedRegex => ("unresolved_regex", 8, Missing, "", "Star { regex } (the field exists)", "P3-T012", 2),
     SortOrder => ("sort_order", 9, Missing, "", "SortOrder, only inside Sort and Window", "P3-T012", 2),
     LambdaFunction => ("lambda_function", 10, Partial, "a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column", "Lambda (the analyzer binds it as the argument of a higher-order function)", "P3-T012", 2),
     Window => ("window", 11, Done, "", "ExprNode::Window", "P3-T012", 0),
-    UnresolvedExtractValue => ("unresolved_extract_value", 12, Missing, "", "Field", "P3-T012", 2),
-    UpdateFields => ("update_fields", 13, Missing, "", "UpdateFields", "P3-T012", 2),
+    UnresolvedExtractValue => ("unresolved_extract_value", 12, Done, "", "ExprNode::Function `__subscript`, as SQL's `base[extraction]`", "P3-T012", 0),
+    UpdateFields => ("update_fields", 13, Done, "", "UpdateFields, a multi-part field name nested", "P3-T012", 0),
     UnresolvedNamedLambdaVariable => ("unresolved_named_lambda_variable", 14, Done, "", "Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name)", "P3-T012", 2),
     CommonInlineUserDefinedFunction => ("common_inline_user_defined_function", 15, Partial, "scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes", "Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts", "P3-T014", 6),
     CallFunction => ("call_function", 16, Done, "", "Function (as #3, by name)", "P3-T012", 1),
@@ -192,20 +192,20 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     CreateDataframeView => ("create_dataframe_view", 3, Done, "", "DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`)", "P3-T012", 4),
     WriteOperationV2 => ("write_operation_v2", 4, Partial, "with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session)", "krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check", "P3-T012", 11),
     SqlCommand => ("sql_command", 5, Partial, "a command (not a query) over DataFrame arguments", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs)", "P3-T012", 1),
-    WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "", "P4", "", 0),
-    StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "", "P4", "", 0),
+    WriteStreamOperationStart => ("write_stream_operation_start", 6, Partial, "a Scala foreach or foreachBatch, foreachBatch on a server that is not Linux, and clusterBy; needs the server feature `streaming`", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
+    StreamingQueryCommand => ("streaming_query_command", 7, Partial, "lastProgress and recentProgress", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
     GetResourcesCommand => ("get_resources_command", 8, Missing, "", "an empty resource map (single node, no executors)", "P3-T012", 4),
-    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "", "P4", "", 0),
+    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, Partial, "listeners", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
     RegisterTableFunction => ("register_table_function", 10, Partial, "eval types other than 300/301/302 (Spark passes any to its worker)", "Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server)", "P3-T014", 6),
-    StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "", "P4", "", 0),
-    RegisterDataSource => ("register_data_source", 12, Missing, "", "T040", "P3-T040", 6),
+    StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "streaming queries (KRISHIV_UNSUPPORTED_FEATURE)", "P4", "", 0),
+    RegisterDataSource => ("register_data_source", 12, Partial, "writes through the source; SQL that names it (USING); streaming", "SessionPython::register_data_source (a built-in name is DATA_SOURCE_ALREADY_EXISTS); a Read of the name, in any case, constructs the class on the session's UDF workers while the plan is translated, AnalyzePlan included, after Usage on System(udf)", "P3-T040", 6),
     CreateResourceProfileCommand => ("create_resource_profile_command", 13, Missing, "", "refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR)", "P3-T012", 4),
     CheckpointCommand => ("checkpoint_command", 14, Done, "", "`DataFrame::checkpoint` / `local_checkpoint` (translate_command reads the flags; the server runs it and answers `checkpoint_command_result` with the id it holds the frame under; the operator floor of ADR 0046 §3b applies; the query carries no operation id or tags: an interrupt by operation id ends the command, one by tag does not reach it); tests/cache.rs, tests/auth.rs", "P3-T083", 7),
     RemoveCachedRemoteRelationCommand => ("remove_cached_remote_relation_command", 15, Done, "", "drops the session's frame under the id (an unknown id is not an error); tests/cache.rs", "P3-T083", 7),
     MergeIntoTableCommand => ("merge_into_table_command", 16, Missing, "", "DataFrame.mergeInto → MERGE (T023 for Parquet/Hive refusals, T021 Delta, T027 Iceberg)", "P3-T023", 11),
     MlCommand => ("ml_command", 17, OutOfScope, "", "machine learning is out of scope; a client may send it for cache cleanup when a session ends", "", 0),
     ExecuteExternalCommand => ("execute_external_command", 18, Missing, "", "refusal: runs a command on an external JDBC source (executeExternal); no JDBC connector in P3", "P3-T012", 4),
-    PipelineCommand => ("pipeline_command", 19, OutOfScope, "", "pipelines are out of scope until P4", "", 0),
+    PipelineCommand => ("pipeline_command", 19, Partial, "the refresh itself (start_run is checked, then refused until the engine deploys and runs pipelines), auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions", "`pipelines::pipeline_command` (the server keeps the graphs a session defines; `start_run` checks the graph, storage and selections, then calls `Pipelines::deploy` and `run`)", "P4-T044", 0),
     Extension => ("extension", 999, Partial, "every krishiv.v1 message: none is registered for a command yet (KRISHIV_UNSUPPORTED_FEATURE naming the capability)", "the krishiv.v1 registry (`extension::resolve`); the server runs a command extension when one is registered", "P3-T015", 10),
 }
 

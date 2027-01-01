@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter, Write};
 
 use krishiv_common::secret::SecretUrl;
+use twox_hash::XxHash3_128;
 
 use crate::walk::{self, Node};
 use crate::{
@@ -89,7 +90,8 @@ thread_local! {
 
 /// `e` as text for comparing expressions inside the engine (an aggregate's
 /// identity, a grouping key's): the display without redaction, so two calls
-/// that differ only in an AES key stay different. Never show or log it.
+/// that differ only in an AES key stay different. A text over the display's limit ends in a digest
+/// of the whole expression, so two long expressions differ too. Never show or log it.
 #[doc(hidden)]
 #[must_use]
 pub fn identity_string(e: &Expr) -> String {
@@ -133,6 +135,9 @@ impl Printer<'_> {
         let mut reached: HashMap<*const LogicalPlan, usize> = HashMap::new();
         let mut stack = vec![root];
         while let Some(plan) = stack.pop() {
+            if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+                continue;
+            }
             let mut next = subqueries(plan);
             plan.for_each_child(&mut |c| next.push(c));
             for child in next {
@@ -176,6 +181,11 @@ impl Printer<'_> {
             write!(f, " (shared #{n})")?;
         }
         writeln!(f)?;
+        // What a policy reads, filters and masks is never printed (E14): neither its text nor
+        // the shape below it.
+        if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+            return Ok(());
+        }
         let subqueries = subqueries(plan);
         let mut children = Vec::new();
         plan.for_each_child(&mut |c| children.push(c));
@@ -293,7 +303,14 @@ impl Display for NodeLine<'_> {
                 }
                 f.write_str("]")?;
                 scan.version
-                    .map_or(Ok(()), |v| write!(f, " @ version {}", v.0))
+                    .map_or(Ok(()), |pin| write!(f, " @ version {}", pin.version.0))
+            }
+            PlanNode::StreamScan(scan) => {
+                write!(f, "StreamScan {} [", SourceText(&scan.source))?;
+                for (i, c) in scan.output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")
             }
             PlanNode::Project { exprs, .. } => write!(f, "Project [{}]", List(exprs)),
             PlanNode::WithColumns { columns, .. } => {
@@ -807,16 +824,16 @@ impl Display for SourceText<'_> {
             }
         };
         match self.0.time_travel() {
-            None => {}
-            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::Version(v))) => {
-                // Spark's `AsOfVersion` quotes the version, a number too.
-                write!(f, " VERSION AS OF '{v}'")?;
-            }
-            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::TimestampMicros(m))) => {
-                write!(f, " TIMESTAMP AS OF {m}us")?;
-            }
+            None | Some(crate::TimeTravel::Resolved(crate::Canonical::Current)) => {}
+            Some(crate::TimeTravel::Spec(spec)) => version_spec(f, spec)?,
             Some(crate::TimeTravel::Timestamp(e)) => write!(f, " TIMESTAMP AS OF {}", Text(e))?,
             Some(crate::TimeTravel::Unlowered) => f.write_str(" TIMESTAMP AS OF <expression>")?,
+            Some(crate::TimeTravel::Resolved(crate::Canonical::Branch(b))) => {
+                write!(f, " VERSION AS OF '{b}'")?;
+            }
+            Some(crate::TimeTravel::Resolved(crate::Canonical::Snapshot(id))) => {
+                write!(f, " VERSION AS OF '{id}'")?;
+            }
         }
         if !options.is_empty() {
             f.write_str(" {")?;
@@ -937,6 +954,9 @@ impl Display for Text<'_> {
                     end -= 1;
                 }
                 f.write_str(&text[..end])?;
+                if IDENTITY.with(std::cell::Cell::get) {
+                    return write!(f, "...#{:032x}", digest(self.0));
+                }
                 return f.write_str("...(truncated)");
             }
             written += text.len();
@@ -953,11 +973,59 @@ impl Display for Text<'_> {
     }
 }
 
+/// A digest of the whole text of `root`, which the text itself may be too long to print. Each
+/// shared subtree is hashed once and enters its parents by its digest, so a DAG takes linear time.
+fn digest(root: &Expr) -> u128 {
+    let mut done: HashMap<*const Expr, u128> = HashMap::new();
+    let mut stack = vec![root];
+    let mut pieces = Vec::new();
+    let mut bytes = Vec::new();
+    while let Some(&e) = stack.last() {
+        if done.contains_key(&std::ptr::from_ref(e)) {
+            stack.pop();
+            continue;
+        }
+        pieces.clear();
+        expr_pieces(e, &mut pieces);
+        let waiting = stack.len();
+        stack.extend(pieces.iter().filter_map(|p| match p {
+            Piece::Expr(child) if !done.contains_key(&std::ptr::from_ref(*child)) => Some(*child),
+            _ => None,
+        }));
+        if stack.len() > waiting {
+            continue;
+        }
+        bytes.clear();
+        for piece in &pieces {
+            let text: &str = match piece {
+                Piece::Expr(child) => {
+                    bytes.push(1);
+                    let child = done.get(&std::ptr::from_ref(*child)).copied();
+                    bytes.extend_from_slice(&child.unwrap_or_default().to_le_bytes());
+                    continue;
+                }
+                Piece::Str(s) => s,
+                Piece::Owned(s) => s,
+            };
+            bytes.push(2);
+            bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        done.insert(std::ptr::from_ref(e), XxHash3_128::oneshot(&bytes));
+        stack.pop();
+    }
+    done.get(&std::ptr::from_ref(root))
+        .copied()
+        .unwrap_or_default()
+}
+
 /// A literal's text, never formatting more of a long string or binary
 /// value than an expression can print: the clipped value already overflows
-/// [`MAX_EXPR_TEXT`], so the writer cuts it and adds the marker.
+/// [`MAX_EXPR_TEXT`], so the writer cuts it and adds the marker. An identity's digest needs the
+/// whole value.
 fn literal_text(v: &Literal) -> String {
     match v {
+        v if IDENTITY.with(std::cell::Cell::get) => v.to_string(),
         Literal::String(s) if s.len() > MAX_EXPR_TEXT => {
             let mut end = MAX_EXPR_TEXT + 1;
             while !s.is_char_boundary(end) {
@@ -1097,6 +1165,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
                 | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. }
                 | FunctionId::Ai(_) => None,
             };
             // The model and the options are not arguments: only an identity shows them.
@@ -1107,7 +1176,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             }
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));
@@ -1116,7 +1185,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 id.name(),
                 op,
                 args,
-                &[],
+                id.arg_names(),
                 *distinct,
                 filter.as_deref(),
                 within_group,
@@ -1149,7 +1218,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             )));
         }
         // Spark prints the item only.
-        ExprNode::Pipe { expr, .. } | ExprNode::StoredField { expr, .. } => {
+        ExprNode::Pipe { expr, .. }
+        | ExprNode::StoredField { expr, .. }
+        | ExprNode::WithMetadata { expr, .. } => {
             out.push(Piece::Expr(expr));
         }
         ExprNode::MultiAlias { expr, names } => {
@@ -1640,5 +1711,18 @@ fn special(v: f64) -> &'static str {
         "Infinity"
     } else {
         "-Infinity"
+    }
+}
+
+/// The clause of a version spec. Reference options print with the read's other options.
+fn version_spec(f: &mut fmt::Formatter<'_>, spec: &crate::TableVersionSpec) -> fmt::Result {
+    match spec {
+        // Spark's `AsOfVersion` quotes the version, a number too.
+        crate::TableVersionSpec::Version(v) => write!(f, " VERSION AS OF '{v}'"),
+        crate::TableVersionSpec::TimestampMicros(m) => write!(f, " TIMESTAMP AS OF {m}us"),
+        crate::TableVersionSpec::ReaderOptions { clause, .. } => match clause {
+            None => Ok(()),
+            Some(c) => version_spec(f, &c.clone().into()),
+        },
     }
 }

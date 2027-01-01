@@ -7,9 +7,12 @@
 //!    allow-lists; a current transaction that also changes the protocol, or a winner that drops
 //!    a feature, is `DELTA_PROTOCOL_CHANGED`. Features are compared as Delta compares them
 //!    (`TableFeature.isProtocolRemovingFeatures`): a legacy protocol's implied features count.
-//! 2. **Metadata.** Any winner `metaData` is `DELTA_METADATA_CHANGED`, except an identity
-//!    high-water-mark update when the current transaction changes no metadata (the strict
-//!    legacy rule `checkNoMetadataUpdates`, without its row-tracking exception).
+//! 2. **Metadata.** A winner `metaData` is `DELTA_METADATA_CHANGED`, except, when the current
+//!    transaction changes no metadata, an identity high-water-mark update or a `metaData` equal
+//!    in every field to the one the transaction read ([`CurrentTxn::read_metadata`]). delta-spark writes
+//!    the table's `metaData` again, unchanged, with every protocol change, and its
+//!    `checkNoMetadataUpdates` accepts one with no difference. It also accepts some differences
+//!    (allow-listed configuration keys and schema changes); those conflict here.
 //! 3. **Domain metadata.** An overlapping domain is `DELTA_CONCURRENT_TRANSACTION`.
 //! 4. **App ids.** A winner `txn` for an app id the transaction read is
 //!    `DELTA_CONCURRENT_TRANSACTION`.
@@ -60,6 +63,7 @@ use krishiv_common::error::{
     DeltaConcurrentDeleteReadWithPartitionHint, DeltaConcurrentDeleteReadWithoutHint,
     DeltaConcurrentTransaction, DeltaMetadataChanged, DeltaProtocolChanged, KrishivError,
 };
+use serde_json::{Map, Value};
 
 use super::winner::{FileAction, ProtocolAction, WinningCommit};
 use super::{PartitionValues, ReadSet};
@@ -100,15 +104,35 @@ pub struct CurrentTxn {
     pub changes_metadata: bool,
     /// Whether it writes a `protocol` action.
     pub changes_protocol: bool,
+    /// The `metaData` of the table as read: a winner that writes the same one again changes
+    /// nothing (delta-spark resolves such a conflict: the field diff is empty).
+    pub read_metadata: Value,
     /// The domains it writes.
     pub domains: Vec<String>,
     /// Whether it is a blind append (only adds, no read of the table).
     pub blind_append: bool,
+    /// Whether it commits at `SnapshotIsolation` (it changes no data: `OPTIMIZE`, `REORG`): a
+    /// winner's added files never conflict with it.
+    pub snapshot_isolation: bool,
     /// A streaming sink's `txn` app id: its winners are checked by the sink's rule (module
     /// docs) instead of the append and delete-read steps.
     pub sink_app_id: Option<String>,
     /// The parse limits of the evaluator.
     pub limits: DeltaLimits,
+}
+
+/// A `metaData` action for comparison: a null field is as an absent one, and an absent
+/// `configuration` or format `options` as an empty map.
+fn normalised(metadata: &Map<String, Value>) -> Map<String, Value> {
+    let mut m = metadata.clone();
+    m.retain(|_, v| !v.is_null());
+    let empty = || Value::Object(Map::new());
+    m.entry("configuration").or_insert_with(empty);
+    if let Some(Value::Object(format)) = m.get_mut("format") {
+        format.retain(|_, v| !v.is_null());
+        format.entry("options").or_insert_with(empty);
+    }
+    m
 }
 
 /// A transaction's checker: what every winner is checked against, indexed once.
@@ -118,6 +142,8 @@ pub struct Checker {
     read_files: HashMap<String, PartitionValues>,
     removed: HashMap<String, PartitionValues>,
     read_features: BTreeSet<String>,
+    /// The `metaData` the transaction read, [`normalised`].
+    read_metadata: Option<Map<String, Value>>,
     partition_schema: Arc<StructType>,
     handler: KrishivEvaluationHandler,
 }
@@ -147,6 +173,7 @@ impl Checker {
             read_files: index(&txn.read_set.files),
             removed: index(&txn.removes),
             read_features,
+            read_metadata: txn.read_metadata.as_object().map(normalised),
             partition_schema,
             handler: KrishivEvaluationHandler::new(txn.limits),
             txn,
@@ -167,7 +194,8 @@ impl Checker {
         let txn = &self.txn;
         self.check_protocol(winner)?;
         if winner.metadata_changed
-            && !(winner.identity_only_metadata_update() && !txn.changes_metadata)
+            && (txn.changes_metadata
+                || !(winner.identity_only_metadata_update() || self.rewrites_metadata(winner)))
         {
             return Err(DeltaMetadataChanged {
                 table_name: txn.table.clone(),
@@ -204,6 +232,14 @@ impl Checker {
         }
         self.check_appends(winner)?;
         self.check_deletes(winner)
+    }
+
+    /// Whether the winner's `metaData` is the one the transaction read, written again unchanged.
+    fn rewrites_metadata(&self, winner: &WinningCommit) -> bool {
+        match (&self.read_metadata, &winner.metadata) {
+            (Some(read), Some(written)) => *read == normalised(written),
+            _ => false,
+        }
     }
 
     /// The sink rule's conflict for a foreign data-changing winner, or the sink's own winner
@@ -256,7 +292,7 @@ impl Checker {
             &WriteProtocol {
                 read: winner_read,
                 min_writer_version: i32::try_from(p.min_writer_version).unwrap_or(i32::MAX),
-                invariants_in_use: txn.read_protocol.invariants_in_use,
+                used: txn.read_protocol.used.clone(),
             },
         )?;
         if txn.changes_protocol || self.drops_features(p) {
@@ -283,7 +319,7 @@ impl Checker {
 
     fn check_appends(&self, winner: &WinningCommit) -> Result<(), KrishivError> {
         let txn = &self.txn;
-        if txn.blind_append || winner.adds.is_empty() {
+        if txn.blind_append || txn.snapshot_isolation || winner.adds.is_empty() {
             return Ok(());
         }
         let conflicting = if txn.read_set.whole_table || txn.partition_columns.is_empty() {

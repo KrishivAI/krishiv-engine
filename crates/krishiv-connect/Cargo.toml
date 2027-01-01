@@ -29,6 +29,7 @@ prost = { workspace = true, features = ["derive", "std", "no-recursion-limit"] }
 prost-types = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 insta.workspace = true
 prost-reflect = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true, features = ["std"] }

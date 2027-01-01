@@ -20,6 +20,7 @@ use krishiv_ai_sdk::{
 use krishiv_common::error::{
     KrishivAiFunctionCallFailed, KrishivAiProviderUnavailable, KrishivError,
 };
+use krishiv_functions::ai_tasks;
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_plan::AiFunction;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -52,6 +53,7 @@ pub(super) struct CallSpec {
     pub(super) params: CompleteParams,
     /// The type the answers must have.
     pub(super) typed: Option<TypedAnswer>,
+    pub(super) labels: Option<Vec<String>>,
 }
 
 /// What all calls of one task share.
@@ -124,7 +126,21 @@ pub(super) async fn answer_all(
 ) -> Result<Answers> {
     // Every input is held twice at most: here, and in the request in flight.
     let mut texts = env.memory.reservation();
-    grow(&mut texts, inputs.iter().map(|i| 2 * i.len() + 64).sum()).await?;
+    let bytes = inputs.iter().map(|i| 2 * i.len() + 64).sum();
+    match before(env.deadline, grow(&mut texts, bytes)).await {
+        Some(grown) => grown?,
+        None => {
+            queue.started();
+            let error = call.unavailable(0, &out_of_time());
+            if !call.is_try {
+                return Err(error);
+            }
+            return Ok(Answers {
+                rows: inputs.iter().map(|_| Err(error.clone())).collect(),
+                reservation: env.memory.reservation(),
+            });
+        }
+    }
     let mut held = env.memory.reservation();
 
     let mut rows: Vec<Option<Result<Answer>>> = Vec::with_capacity(inputs.len());
@@ -133,11 +149,20 @@ pub(super) async fn answer_all(
     for (i, input) in inputs.into_iter().enumerate() {
         let logged = env.log.as_ref().and_then(|l| l.get(&call.key(&input)));
         match logged {
-            Some(answer) => {
-                grow(&mut held, answer.bytes()).await?;
-                hits += 1;
-                rows.push(Some(Ok(answer)));
-            }
+            Some(answer) => match before(env.deadline, grow(&mut held, answer.bytes())).await {
+                Some(grown) => {
+                    grown?;
+                    hits += 1;
+                    rows.push(Some(Ok(answer)));
+                }
+                None => {
+                    let error = call.unavailable(0, &out_of_time());
+                    if !call.is_try {
+                        return Err(error);
+                    }
+                    rows.push(Some(Err(error)));
+                }
+            },
             None => {
                 rows.push(None);
                 open.push((i, input));
@@ -195,7 +220,7 @@ async fn request(
     mut open: Vec<Row>,
 ) -> Result<Answered> {
     // Held through the retries: a provider that fails gets fewer requests.
-    let _task = permit(&env.task).await?;
+    let task = before(env.deadline, permit(&env.task)).await.transpose()?;
     queue.started();
 
     let mut kept = env.memory.reservation();
@@ -203,12 +228,22 @@ async fn request(
     let mut attempt = 0;
     let mut estimates = HashMap::new();
     loop {
-        attempt += 1;
         // Reserved before the session permit is taken, so that a task short of
         // memory does not hold up the other tasks.
         let mut headroom = env.memory.reservation();
-        grow(&mut headroom, env.limits.max_response_bytes).await?;
-        let sent = send(&call, &env, &open, &mut estimates).await?;
+        let fits = match &task {
+            Some(_) => {
+                let grown = grow(&mut headroom, env.limits.max_response_bytes);
+                before(env.deadline, grown).await.transpose()?.is_some()
+            }
+            None => false,
+        };
+        let sent = if fits {
+            attempt += 1;
+            send(&call, &env, &open, &mut estimates).await?
+        } else {
+            Err(out_of_time())
+        };
 
         let mut bytes = 0;
         let mut fatal = None;
@@ -253,7 +288,20 @@ async fn request(
         let missing = bytes - part.size();
         kept.absorb(part).map_err(KrishivError::from)?;
         drop(headroom);
-        grow(&mut kept, missing).await?;
+        match before(env.deadline, grow(&mut kept, missing)).await {
+            Some(grown) => grown?,
+            None => {
+                // The answers are in the log; there is no memory to hold them here.
+                let error = call.unavailable(attempt, &out_of_time());
+                if !call.is_try {
+                    return Err(error);
+                }
+                let rows = answered.into_iter().map(|(i, _)| i);
+                let rows = rows.chain(again.into_iter().map(|(i, _)| i));
+                let failed = rows.map(|i| (i, Err(error.clone()))).collect();
+                return Ok((failed, env.memory.reservation()));
+            }
+        }
 
         let Some(error) = passing else {
             return Ok((answered, kept));
@@ -283,7 +331,16 @@ async fn send(
 ) -> Result<std::result::Result<Vec<Outcome<Answer>>, ProviderError>> {
     let sent = async {
         let _session = permit(&env.session).await?;
+        // `before` polls the work ahead of its timer, so a permit freed at the
+        // deadline is still handed over. Nothing may be sent then.
+        if env.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Ok(Err(out_of_time()));
+        }
         let in_flight = reserve(call, env, rows, estimates).await?;
+        // The reservation may have waited: nothing is sent past the deadline.
+        if env.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Ok(Err(out_of_time()));
+        }
         let sent = call.send(env, rows).await;
         // An answer of another type is refused, and its tokens still count.
         let (tokens, _) = used(&sent);
@@ -296,13 +353,17 @@ async fn send(
         }
         Ok(sent)
     };
-    before(env.deadline, sent).await.unwrap_or_else(|| {
-        Ok(Err(ProviderError::new(
-            ProviderErrorKind::Timeout,
-            "the query reached its deadline",
-            &[],
-        )))
-    })
+    before(env.deadline, sent)
+        .await
+        .unwrap_or_else(|| Ok(Err(out_of_time())))
+}
+
+fn out_of_time() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::Timeout,
+        "the query reached its deadline",
+        &[],
+    )
 }
 
 /// Counts the request that is about to be sent and sets its largest use aside,
@@ -326,7 +387,7 @@ async fn reserve(
         for (i, _) in rows {
             tokens_in = tokens_in.saturating_add(estimates.get(i).copied().unwrap_or(0));
         }
-        if call.function == AiFunction::Complete {
+        if call.function.is_completion() {
             let most = call.params.max_tokens.unwrap_or(LIMITED_MAX_TOKENS);
             tokens_out = u64::from(most).saturating_mul(length(rows.len()));
         }
@@ -420,11 +481,19 @@ impl RequestEnv {
     }
 }
 
+fn bad_vector() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::InvalidResponse,
+        "the embedding is empty or holds a value that is not a finite number",
+        &[],
+    )
+}
+
 impl CallSpec {
     /// Gives a completion without a limit on its answer one, so that the most
     /// it can use is known before it is sent.
     pub(super) fn limit_output(&mut self) {
-        if self.function == AiFunction::Complete && self.params.max_tokens.is_none() {
+        if self.function.is_completion() && self.params.max_tokens.is_none() {
             self.params.max_tokens = Some(LIMITED_MAX_TOKENS);
             // An answer cut at this length is not the answer without a limit.
             self.identity = format!("{}|max_tokens={LIMITED_MAX_TOKENS}", self.identity).into();
@@ -468,7 +537,7 @@ impl CallSpec {
     }
 
     fn rows_per_request(&self, limits: &AiLimits) -> usize {
-        if self.function == AiFunction::Complete {
+        if self.function.is_completion() {
             return 1;
         }
         let provider = &self.resolved.provider;
@@ -491,17 +560,40 @@ impl CallSpec {
 
     /// The answer, if it has the type the call asks for. The error does not
     /// quote the answer: it may hold data of the row.
+    /// A label outside the set is not an error: its row is NULL.
     fn checked(&self, answer: Answer) -> Outcome<Answer> {
-        match (&self.typed, &answer) {
-            (Some(typed), Answer::Text(completion)) if !typed.fits(&completion.text) => {
-                Err(ProviderError::new(
-                    ProviderErrorKind::InvalidResponse,
-                    "the answer does not match the response_format",
-                    &[],
-                ))
+        let answer = match answer {
+            Answer::Embedding(e) => return self.checked_vector(e),
+            other => other,
+        };
+        let fits = match (&answer, &self.typed) {
+            (Answer::Text(c), Some(typed)) => typed.fits(&c.text),
+            (Answer::Text(c), None) if self.function == AiFunction::Filter => {
+                ai_tasks::read_boolean(&c.text).is_some()
             }
-            _ => Ok(answer),
+            _ => true,
+        };
+        if fits {
+            return Ok(answer);
         }
+        Err(ProviderError::new(
+            ProviderErrorKind::InvalidResponse,
+            "the answer does not match the response_format",
+            &[],
+        ))
+    }
+
+    /// A vector of the model's dimension, holding finite numbers only.
+    fn checked_vector(&self, embedding: krishiv_ai_sdk::Embedding) -> Outcome<Answer> {
+        let embedding = match self.resolved.model.dimension {
+            Some(dimension) => check_embeddings(1, dimension, vec![Ok(embedding)])
+                .and_then(|mut one| one.pop().unwrap_or_else(|| Err(bad_vector())))?,
+            None => embedding,
+        };
+        if embedding.values.is_empty() || !embedding.values.iter().all(|v| v.is_finite()) {
+            return Err(bad_vector());
+        }
+        Ok(Answer::Embedding(embedding))
     }
 
     async fn send(
@@ -514,35 +606,31 @@ impl CallSpec {
         let model = self.resolved.model.clone();
         let provider = &self.resolved.provider;
         match self.function {
-            AiFunction::Complete => {
+            f if f.is_completion() => {
                 let batch = CompleteBatch::new(model, texts, self.params.clone());
                 let answers = check_rows(rows.len(), provider.complete(batch, &context).await?)?;
                 Ok(answers.into_iter().map(|a| a.map(Answer::Text)).collect())
             }
             AiFunction::Embed => {
-                let dimension = model.dimension;
                 let batch = EmbedBatch::new(model, texts);
-                let answers = provider.embed(batch, &context).await?;
-                let answers = match dimension {
-                    Some(dimension) => check_embeddings(rows.len(), dimension, answers)?,
-                    None => check_rows(rows.len(), answers)?,
-                };
-                let finite = |a: Outcome<krishiv_ai_sdk::Embedding>| match a {
-                    Ok(e) if e.values.is_empty() || !e.values.iter().all(|v| v.is_finite()) => {
-                        Err(ProviderError::new(
-                            ProviderErrorKind::InvalidResponse,
-                            "the embedding is empty or holds a value that is not a finite number",
-                            &[],
-                        ))
-                    }
-                    other => other.map(Answer::Embedding),
-                };
-                Ok(answers.into_iter().map(finite).collect())
+                let answers = check_rows(rows.len(), provider.embed(batch, &context).await?)?;
+                // The vectors are checked in `checked`, after their tokens are counted.
+                let wrap = |a: Outcome<krishiv_ai_sdk::Embedding>| a.map(Answer::Embedding);
+                Ok(answers.into_iter().map(wrap).collect())
             }
             AiFunction::CountTokens => {
                 let batch = TokenBatch::new(model, texts);
                 let counts = check_rows(rows.len(), provider.count_tokens(batch, &context).await?)?;
-                Ok(counts.into_iter().map(|n| Ok(Answer::Tokens(n))).collect())
+                // The column is an INT: a count it cannot hold is no answer.
+                let fits = |n| match i32::try_from(n) {
+                    Ok(_) => Ok(Answer::Tokens(n)),
+                    Err(_) => Err(ProviderError::new(
+                        ProviderErrorKind::InvalidResponse,
+                        "the token count is too large",
+                        &[],
+                    )),
+                };
+                Ok(counts.into_iter().map(fits).collect())
             }
             _ => Err(ProviderError::new(
                 ProviderErrorKind::Unsupported,

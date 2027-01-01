@@ -142,6 +142,8 @@ async fn a_refusal_or_a_bad_answer_gives_no_token() {
         (reply(401, ""), ServerRefused),
         (reply(403, ""), Refused),
         (reply(404, ""), Away),
+        // 409: the grant was not renewed lately. A renewal brings it back, so it is no refusal.
+        (reply(409, ""), Away),
         (reply(500, ""), Away),
         // A redirect is an answer like any other: it is not followed.
         (reply(307, ""), Away),
@@ -182,8 +184,11 @@ async fn a_slow_platform_does_not_outlast_the_query() {
         .exchange()
         .exchange(&request(Duration::from_millis(100)))
         .await;
+    let took = start.elapsed();
     assert_eq!(got.err(), Some(ExchangeError::Away));
-    assert!(start.elapsed() < TIMEOUT, "{:?}", start.elapsed());
+    // It used the time the query had. The query's limit ends it, not the exchange's own, which is far longer.
+    assert!(took >= Duration::from_millis(100), "{took:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }
 
 #[tokio::test]

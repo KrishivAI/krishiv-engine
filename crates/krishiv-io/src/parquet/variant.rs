@@ -50,7 +50,8 @@ use arrow_array::types::{
     Int16Type, Int32Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
 };
 use arrow_array::{Array, ArrayRef, StructArray};
-use arrow_schema::{DataType, FieldRef, TimeUnit};
+use arrow_schema::extension::{EXTENSION_TYPE_METADATA_KEY, EXTENSION_TYPE_NAME_KEY};
+use arrow_schema::{DataType, FieldRef, Schema, TimeUnit};
 use krishiv_common::error::KrishivError;
 use krishiv_kernels::variant::VariantColumnBuilder;
 use krishiv_types::DataType as SparkType;
@@ -84,7 +85,7 @@ fn spark_schema(footer: Option<&Vec<KeyValue>>) -> Option<SparkType> {
 
 /// The file's variants: what the decoder needs to turn decoded groups into
 /// the in-memory form.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Variants {
     /// The top-level columns that hold a variant at any depth (read whole:
     /// their shredded leaves are not in the engine schema).
@@ -101,6 +102,8 @@ impl Variants {
     /// (shared, counted in `ParquetMetaData::memory_size`).
     pub(crate) fn heap_size(&self) -> usize {
         use super::variant_check::{Annotated, Step};
+        // `(String, u64)` stands for one bucket: the name plus its control
+        // byte and growth slack (the set stores no hash).
         let roots = self.roots.capacity() * std::mem::size_of::<(String, u64)>()
             + self.roots.iter().map(String::capacity).sum::<usize>();
         let annotated = self.annotated.capacity() * std::mem::size_of::<Annotated>()
@@ -148,7 +151,8 @@ impl Variants {
         let mut roots = HashSet::new();
         let out = fields
             .iter()
-            .map(|f| {
+            .map(|decoded| {
+                let f = &without_extension_metadata(decoded);
                 let declared = match &spark {
                     _ if annotated.contains(f.name().as_str()) => Some(SparkType::Variant),
                     Some(SparkType::Struct(s)) => s
@@ -167,7 +171,7 @@ impl Variants {
                         .map(|t| parquet_declared(f.data_type(), t)),
                 };
                 let engine = engine_field(f, declared.as_ref());
-                if engine.data_type() != f.data_type() {
+                if engine.data_type() != decoded.data_type() {
                     roots.insert(f.name().clone());
                 }
                 engine
@@ -268,6 +272,73 @@ fn has_children(t: &TypePtr) -> bool {
 fn variant_shaped(children: &arrow_schema::Fields) -> bool {
     let has = |n: &str| children.iter().any(|c| c.name() == n);
     has("metadata") && (has("value") || has("typed_value"))
+}
+
+/// `field` without the empty extension metadata that arrow-rs adds to a decoded variant when
+/// parquet's `variant_experimental` is linked (a dependency may enable it), at any depth.
+fn without_extension_metadata(field: &FieldRef) -> FieldRef {
+    let data_type = map_children(field.data_type(), &without_extension_metadata);
+    let mut metadata = field.metadata().clone();
+    if metadata
+        .get(EXTENSION_TYPE_METADATA_KEY)
+        .is_some_and(String::is_empty)
+    {
+        metadata.remove(EXTENSION_TYPE_METADATA_KEY);
+    }
+    Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(data_type)
+            .with_metadata(metadata),
+    )
+}
+
+/// Whether `field`, or a field under it, carries the variant extension name. With
+/// `variant_experimental` linked, a converter left to itself annotates such a group.
+pub(super) fn tagged(field: &FieldRef) -> bool {
+    field.extension_type_name() == Some("arrow.parquet.variant")
+        || match field.data_type() {
+            DataType::Struct(c) => c.iter().any(tagged),
+            DataType::List(e)
+            | DataType::LargeList(e)
+            | DataType::FixedSizeList(e, _)
+            | DataType::Map(e, _) => tagged(e),
+            _ => false,
+        }
+}
+
+/// `schema` without the variant extension type, at any depth, for the Parquet schema conversion:
+/// with `variant_experimental` linked the converter would annotate on its own, and
+/// [`annotate`] alone says which variant groups are annotated.
+pub(super) fn unmarked(schema: &Schema) -> Schema {
+    Schema::new(schema.fields().iter().map(unmark).collect::<Vec<_>>())
+}
+
+fn unmark(field: &FieldRef) -> FieldRef {
+    let data_type = map_children(field.data_type(), &unmark);
+    let mut metadata = field.metadata().clone();
+    metadata.remove(EXTENSION_TYPE_NAME_KEY);
+    metadata.remove(EXTENSION_TYPE_METADATA_KEY);
+    Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(data_type)
+            .with_metadata(metadata),
+    )
+}
+
+/// `t` with `f` applied to its child fields.
+fn map_children(t: &DataType, f: &impl Fn(&FieldRef) -> FieldRef) -> DataType {
+    match t {
+        DataType::Struct(c) => DataType::Struct(c.iter().map(f).collect()),
+        DataType::List(e) => DataType::List(f(e)),
+        DataType::LargeList(e) => DataType::LargeList(f(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(f(e), *n),
+        DataType::Map(e, sorted) => DataType::Map(f(e), *sorted),
+        t => t.clone(),
+    }
 }
 
 /// `field` with its variants (as `spark` declares them) in the in-memory form.
@@ -704,23 +775,11 @@ pub(super) fn annotate(
     Ok(SchemaDescriptor::new(Arc::new(root)))
 }
 
-fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
+pub(super) fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
     FormatError::WriteFailed(e.to_string())
 }
 
-/// Whether an Arrow type holds a variant at any depth.
-pub(super) fn holds_variant(t: &DataType) -> bool {
-    if krishiv_types::arrow::is_variant_struct(t) {
-        return true;
-    }
-    match t {
-        DataType::Struct(c) => c.iter().any(|f| holds_variant(f.data_type())),
-        DataType::List(e) | DataType::LargeList(e) | DataType::Map(e, _) => {
-            holds_variant(e.data_type())
-        }
-        _ => false,
-    }
-}
+pub(super) use krishiv_types::arrow::holds_variant;
 
 /// `t` (the Parquet type of a field of type `arrow`) with its variant
 /// groups annotated.
@@ -769,7 +828,7 @@ fn annotate_type(t: &TypePtr, arrow: &DataType) -> FormatResult<TypePtr> {
 
 /// The group `t` with `fields`, its repetition, id and annotation kept
 /// (or `logical` instead).
-fn rebuild_group(
+pub(super) fn rebuild_group(
     t: &TypePtr,
     fields: Vec<TypePtr>,
     logical: Option<LogicalType>,

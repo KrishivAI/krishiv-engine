@@ -113,7 +113,7 @@ impl Fixture {
         self.env.rt.block_on(sink.append(commit, "t", head, rows))
     }
 
-    fn commit_append(
+    pub(super) fn commit_append(
         &self,
         sink: &IcebergMvTable,
         commit: &MvCommit,
@@ -145,16 +145,20 @@ pub(super) fn summary(m: &TableMetadata, id: i64, key: &str) -> Option<String> {
     snap?.summary().additional_properties.get(key).cloned()
 }
 
-/// The `.parquet` files under the warehouse once up to 5 s let a failed write's deletes
-/// bring them back to `want`.
+/// Waits until a failed write's deletes, a detached task, bring the `.parquet` files under the
+/// warehouse back to `want`, and returns the count. It returns as soon as they are gone; the two
+/// minutes only end a wait for files that nobody deletes, so that the caller's assertion reports
+/// the count instead of a test that hangs.
 pub(super) fn files_settled_at(f: &Fixture, want: usize) -> usize {
-    for _ in 0..500 {
-        if parquet_files(&f.env, false).len() == want {
-            break;
+    let start = std::time::Instant::now();
+    loop {
+        let files = parquet_files(&f.env, false).len();
+        // Fewer than `want` is a deleted file of the table, which no wait brings back.
+        if files <= want || start.elapsed() > Duration::from_secs(120) {
+            return files;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    parquet_files(&f.env, false).len()
 }
 
 #[test]

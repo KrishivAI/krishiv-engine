@@ -3,14 +3,60 @@
 //! so that it reads the frame's private fields and keeps `dataframe.rs` under the file-size limit
 //! (`cargo xtask file-size`).
 
+use std::sync::Arc;
+
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::TableColumn;
-use krishiv_plan::{PlanNode, ReadSource};
+use krishiv_plan::analyzer::{AnalyzedPlan, TableColumn};
+use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource};
+use krishiv_types::Metadata;
 
 use super::DataFrame;
 use crate::catalog::TempTable;
+use crate::session::{QueryEnv, Session};
 
 impl DataFrame {
+    /// The frame of `plan` over `session`, keeping the temporary views it reads: an invalid
+    /// frame when they cannot be kept.
+    pub(crate) fn over_temp_views(session: Session, plan: Arc<LogicalPlan>) -> Self {
+        DataFrame::new(session.clone(), Arc::clone(&plan))
+            .freeze_temp_reads()
+            .unwrap_or_else(|e| DataFrame::invalid(session, plan, e))
+    }
+
+    /// This frame keeping the temporary views its plan reads, as they are now
+    /// ([`crate::catalog::frozen_reads`]): what `Session::table` and `Session::sql` return.
+    pub(crate) fn freeze_temp_reads(mut self) -> Result<Self, KrishivError> {
+        if self.invalid.is_some() {
+            return Ok(self);
+        }
+        let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
+        let reads = crate::catalog::freeze_reads(
+            &self.session.state.catalog,
+            &self.plan,
+            case_sensitive,
+            self.session.session_qualifier(),
+        )?;
+        for read in reads {
+            self.keep.push(read);
+        }
+        Ok(self)
+    }
+
+    /// `plan` as the analysis in `env` reads it: a temporary view replaced or dropped since the
+    /// frame was made is read as it was.
+    pub(super) fn plan_over_frozen_reads(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+    ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        crate::catalog::thaw(
+            &self.session.state.catalog,
+            plan,
+            &crate::catalog::frozen_reads(&self.keep),
+            env.analysis.conf.case_sensitive,
+        )
+    }
+
     /// Registers this DataFrame as the temporary view `name`, replacing any
     /// table or view of that name (PySpark's `createOrReplaceTempView`).
     /// A view over a read by path lists its files again at every query;
@@ -168,8 +214,17 @@ impl DataFrame {
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
         // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
-        // persisted frame reads the cached data.
+        // persisted frame reads the cached data. A LeRobot read is no file table either
+        // (no file format is named `lerobot`): its view keeps the expanded plan. Nor is a JDBC load:
+        // its view is expanded and analyzed again by each query, so the access policy is asked each time.
+        #[cfg(feature = "jdbc")]
+        let of_server = matches!(&self.plan.node,
+            PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
+        #[cfg(not(feature = "jdbc"))]
+        let of_server = false;
         if !global
+            && !of_server
+            && !crate::lerobot::holds_lerobot(&self.plan)
             && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
             && !self.persisted(&analysis.analyzed).await
         {
@@ -204,7 +259,7 @@ impl DataFrame {
             global,
         )?;
         let table = TempTable::View {
-            plan: expanded,
+            plan: keep_metadata(expanded, &analysis.analyzed),
             columns,
             pins,
             text: None,
@@ -228,4 +283,43 @@ impl DataFrame {
         self.session.state.cache.forget_view(view, case_sensitive);
         Ok(())
     }
+}
+
+/// `plan` with each output column's field metadata written back onto it: the analyzed plan a
+/// view stores has none (`WithMetadata` is erased when it is resolved).
+///
+/// A commented `CHAR(n)` / `VARCHAR(n)` column is left alone, since given metadata replaces the
+/// declared type, and so is a repeated name, which `WithColumns` cannot address.
+fn keep_metadata(plan: Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> Arc<LogicalPlan> {
+    let output = &analyzed.output;
+    let columns: Vec<_> = output
+        .iter()
+        .zip(&analyzed.output_metadata)
+        .zip(&analyzed.output_declared)
+        .filter(|((column, metadata), declared)| {
+            let only_comment = metadata.as_map().keys().all(|k| k == Metadata::COMMENT);
+            !metadata.is_empty()
+                && !(only_comment && declared.is_some())
+                && output
+                    .iter()
+                    .filter(|other| other.name.eq_ignore_ascii_case(&column.name))
+                    .count()
+                    == 1
+        })
+        .map(|((column, metadata), _)| {
+            let quoted = format!("`{}`", column.name.replace('`', "``"));
+            let value = ExprNode::WithMetadata {
+                expr: Arc::new(crate::functions::col(&quoted).expr),
+                metadata: metadata.clone(),
+            };
+            (column.name.clone(), Arc::new(Expr::new(value)))
+        })
+        .collect();
+    if columns.is_empty() {
+        return plan;
+    }
+    Arc::new(LogicalPlan::new(PlanNode::WithColumns {
+        input: plan,
+        columns,
+    }))
 }

@@ -54,7 +54,7 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
-use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
+use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable, KrishivUnsupportedFeature};
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
@@ -67,7 +67,26 @@ use crate::operators::{ScalarExpr, global_ref, local_mut};
 use crate::shared::SharedSink;
 use crate::sync::{Mutex, lock};
 
-/// What a runtime prepares one call site of a Python UDF from.
+/// The runner conf entry that carries the argument names of a call with named
+/// arguments (`f(a => 1)`): [`arg_names_conf`]. Absent when every argument is
+/// positional. Read by `python/krishiv/_udf/worker.py` (`with_names`).
+pub const ARG_NAMES_CONF: &str = "krishiv.python.udf.arg_names";
+
+/// The value of [`ARG_NAMES_CONF`] for a call's argument names: a JSON array
+/// with one entry per argument, `null` for a positional one. `None` when no
+/// argument has a name.
+#[must_use]
+pub fn arg_names_conf(names: &[Option<String>]) -> Option<String> {
+    names.iter().any(Option::is_some).then(|| {
+        names
+            .iter()
+            .map(Option::as_deref)
+            .collect::<serde_json::Value>()
+            .to_string()
+    })
+}
+
+/// What a runtime prepares one call site of a Python or WebAssembly UDF from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdfCallSpec {
     /// The UDF's canonical (lower-case) name.
@@ -78,8 +97,14 @@ pub struct UdfCallSpec {
     pub eval_type: PythonEvalType,
     /// Whether calls may overlap.
     pub thread_safe: bool,
+    /// The digest of the registered module when this is a WebAssembly UDF; the
+    /// runtime refuses a call whose registration has another.
+    pub digest: Option<[u8; 32]>,
     /// The Spark types of the arguments, in order.
     pub arg_types: Vec<DataType>,
+    /// The parameter names the arguments were given by (`f(a => 1)`): empty
+    /// when all are positional, else one entry per argument.
+    pub arg_names: Vec<Option<String>>,
     /// The declared Spark return type.
     pub return_type: DataType,
     /// The Arrow type a call's result must have: the return type's client
@@ -87,7 +112,26 @@ pub struct UdfCallSpec {
     pub return_arrow: ArrowType,
 }
 
-/// Resolves the Python UDFs a plan names on the worker that runs it.
+/// Refuses a VARIANT, at any depth, as the input of a Python function that
+/// does not convert it to a `VariantVal`: the function would get its raw
+/// bytes and give a wrong result with no error. Scalar UDFs convert it and do
+/// not call this, the iterator kinds included; a [`UdfRuntime`] calls it for
+/// each column of a map, grouped, cogrouped or table function and of an
+/// `analyze`.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that is or holds a variant.
+pub fn refuse_variant_input(input: &ArrowType) -> std::result::Result<(), KrishivError> {
+    if krishiv_types::arrow::holds_variant(input) {
+        return Err(KrishivUnsupportedFeature {
+            feature: "a VARIANT input to a Python function (pass `to_json(v)` instead)".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Resolves the Python or WebAssembly UDFs a plan names on the worker that runs it.
 pub trait UdfRuntime: Send + Sync + fmt::Debug {
     /// The callable of `spec`.
     ///
@@ -112,6 +156,16 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
             version: spec.version.to_string(),
         }
         .into())
+    }
+
+    /// Prepares several grouped-aggregate calls over one grouping as one call, so
+    /// they run on one worker. The result has one column per spec, in order.
+    /// `None` when this runtime keeps one call per aggregate.
+    fn prepare_grouped_aggs(
+        &self,
+        _specs: &[crate::python_relation::RelationCallSpec],
+    ) -> Result<Option<Arc<dyn crate::python_relation::PreparedRelationUdf>>> {
+        Ok(None)
     }
 
     /// Runs a Python table function's static `analyze` for one call
@@ -145,6 +199,17 @@ pub trait PreparedUdf: Send + Sync {
     /// polled without a waker that ever fires. The result must have
     /// [`UdfCallSpec::return_arrow`]'s type and one value per row.
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, Result<ArrayRef>>;
+
+    /// Gives the UDF the query's memory account, once, before the first
+    /// call: a runtime that runs guests in this process charges their memory
+    /// to it. The default drops it (a Python worker's memory is limited by
+    /// its pool, not by the query).
+    fn start(&self, memory: Reservation) {
+        drop(memory);
+    }
+
+    /// No call follows: the runtime may free what it kept between calls.
+    fn finish(&self) {}
 }
 
 /// One call site of a [`PythonEvalSink`]: its argument expressions over the
@@ -531,6 +596,11 @@ impl Sink for PythonEvalSink {
     }
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
+        for call in &self.calls {
+            // A refused growth fails the call, it cannot spill: `unguarded`.
+            let memory = ctx.consumer().reservation().unguarded();
+            call.udf.start(memory);
+        }
         Ok(Arc::new(EvalGlobal {
             store: self.store.global_state(ctx)?,
             leftover: Mutex::new(Vec::new()),
@@ -661,6 +731,10 @@ impl Sink for PythonEvalSink {
                 }
             })
             .await?;
+            // Every call is done; the store below can be as large as the input.
+            for call in &self.calls {
+                call.udf.finish();
+            }
             for (partition, ready, slices) in leftover {
                 let mut batches: Vec<Batch> = ready.into_iter().collect();
                 for mut slice in slices {

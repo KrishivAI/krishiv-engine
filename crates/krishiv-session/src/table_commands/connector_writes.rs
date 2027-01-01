@@ -47,6 +47,7 @@ impl Session {
     /// `save(path)` argument, when one was given).
     ///
     /// # Errors
+    /// The refusal of a read-only or no-paths session, before the query or the connector runs;
     /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` without the SDK key; `UNSUPPORTED_FEATURE.TABLE_OPERATION`
     /// when the table does not declare the mode; the connector's open, write and commit errors.
     pub(crate) async fn write_connector(
@@ -57,6 +58,10 @@ impl Session {
         options: &BTreeMap<String, OptionValue>,
         paths: Vec<String>,
     ) -> Result<(), KrishivError> {
+        // No grant covers a connector's target, so a restricted session writes to none.
+        if self.state.mode.restricted() {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Write));
+        }
         let analysis = df.action_analysis().await?;
         if !krishiv_common::experimental::is_enabled(&analysis.env.config, "connectorSdk") {
             return Err(KrishivExperimentalFeatureDisabled {
@@ -112,6 +117,10 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
+        request.options = super::row_level::with_conf_distribution_mode(
+            std::mem::take(&mut request.options),
+            &analysis.env.config,
+        );
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(target, TableWriteRequest::Write(request)));
         async {

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::Int32Type;
+use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
@@ -387,16 +387,18 @@ fn partition_by_with_bogus_mode_reports_invalid_save_mode() {
 }
 
 #[test]
-fn unknown_format_fails_with_unsupported_feature() {
+fn a_write_to_binary_file_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = session();
-    // A Spark built-in source without an implementation, through `format`.
-    let path = out(&dir, "orc");
-    let err = block_on(s.table("people").write().format("orc").save(&path)).unwrap_err();
-    assert_eq!(err.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(err.to_string().contains("writing the orc format"), "{err}");
+    // Spark's own refusal: `binaryFile` is read only.
+    let path = out(&dir, "binary");
+    let err = block_on(s.table("people").write().format("binaryFile").save(&path)).unwrap_err();
+    assert_eq!(
+        err.error_class().name(),
+        "UNSUPPORTED_FEATURE.WRITE_FOR_BINARY_SOURCE"
+    );
     // The failed write leaves nothing behind.
-    assert!(!dir.path().join("orc").exists());
+    assert!(!dir.path().join("binary").exists());
 }
 
 #[test]
@@ -589,4 +591,48 @@ fn unknown_mode_fails_with_invalid_save_mode() {
     assert_eq!(err.error_class().name(), "INVALID_SAVE_MODE");
     assert!(err.to_string().contains("\"bogus\""), "{err}");
     assert!(!dir.path().join("t").exists());
+}
+
+/// The MCAP format declares that it writes, so a session write is not refused
+/// before it reaches the writer.
+#[test]
+fn mcap_typed_messages_save_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = out(&dir, "poses");
+    let poses = block_on(s.sql(
+        "SELECT CAST(id AS BIGINT) AS log_time, named_struct('x', 1.5D, 'frame', name) AS message FROM people",
+    ))
+    .unwrap();
+    block_on(
+        poses
+            .write()
+            .format("mcap")
+            .option("topic", "/pose")
+            .save(&path),
+    )
+    .unwrap();
+    let batches = block_on(
+        s.read()
+            .format("mcap")
+            .load([&path])
+            .select_expr(["log_time", "topic", "message_encoding"])
+            .unwrap()
+            .collect(),
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    for batch in &batches {
+        let times = batch.column(0).as_primitive::<Int64Type>();
+        for i in 0..batch.num_rows() {
+            rows.push((
+                times.value(i),
+                text(batch.column(1), i).unwrap(),
+                text(batch.column(2), i).unwrap(),
+            ));
+        }
+    }
+    rows.sort();
+    let row = |t| (t, "/pose".to_owned(), "protobuf".to_owned());
+    assert_eq!(rows, vec![row(1), row(2), row(3)]);
 }

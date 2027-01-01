@@ -13,8 +13,11 @@
 //! share a node (equal calls of a deterministic UDF are evaluated once, those of a nondeterministic
 //! one are not); a call over another
 //! call's result, or calls of another eval type, go in a node above.
+//!
+//! A WebAssembly UDF call is planned the same way, in nodes of its own: one
+//! node never mixes the two, so each node has one runtime.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, UnsupportedFeaturePythonUdfInOnClause};
@@ -32,11 +35,22 @@ use crate::error::Result;
 use crate::physical::{PhysNode, PythonCallPlan, compile_all};
 use crate::python_eval::output_schema;
 
-/// The eval type of `e` if it is a Python UDF call.
-fn python_call(e: &Expr) -> Option<PythonEvalType> {
+/// What evaluates a UDF call outside the expression compiler: the calls of
+/// one kind can share an eval node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    /// A Python worker, by eval type.
+    Python(PythonEvalType),
+    /// The WebAssembly host.
+    Wasm,
+}
+
+/// The kind of `e` if it is a Python or WebAssembly UDF call.
+fn python_call(e: &Expr) -> Option<CallKind> {
     match &e.node {
         ExprNode::Resolved(ResolvedExpr::Function(f)) => match &f.id {
-            FunctionId::PythonUdf { eval_type, .. } => Some(*eval_type),
+            FunctionId::PythonUdf { eval_type, .. } => Some(CallKind::Python(*eval_type)),
+            FunctionId::WasmUdf { .. } => Some(CallKind::Wasm),
             _ => None,
         },
         _ => None,
@@ -70,7 +84,7 @@ fn node_key(e: &Expr) -> usize {
     std::ptr::from_ref(e).addr()
 }
 
-/// Whether `e` holds a Python UDF call anywhere (not inside subqueries,
+/// Whether `e` holds a Python or WebAssembly UDF call anywhere (not inside subqueries,
 /// which are planned on their own). Each shared node is visited once.
 pub(crate) fn has_python_udf(e: &Expr) -> bool {
     has_python_udf_in(e, &|_| true, &mut HashSet::new())
@@ -82,21 +96,17 @@ pub(crate) fn has_python_udf(e: &Expr) -> bool {
 pub(crate) fn has_python_aggregate_udf(e: &Expr) -> bool {
     has_python_udf_in(
         e,
-        &|t| {
-            matches!(
+        &|k| {
+            matches!(k, CallKind::Python(t) if matches!(
                 t.kind(),
                 krishiv_plan::PythonUdfKind::GroupedAgg | krishiv_plan::PythonUdfKind::WindowAgg
-            )
+            ))
         },
         &mut HashSet::new(),
     )
 }
 
-fn has_python_udf_in(
-    e: &Expr,
-    of: &dyn Fn(PythonEvalType) -> bool,
-    seen: &mut HashSet<usize>,
-) -> bool {
+fn has_python_udf_in(e: &Expr, of: &dyn Fn(CallKind) -> bool, seen: &mut HashSet<usize>) -> bool {
     if python_call(e).is_some_and(of) {
         return true;
     }
@@ -127,21 +137,34 @@ fn innermost(e: &Arc<Expr>, out: &mut Vec<Arc<Expr>>, seen: &mut HashSet<usize>)
     e.for_each_child(&mut |c| innermost(c, out, seen));
 }
 
-/// `e` with each call of `columns` replaced by a read of its column.
-fn replaced(e: &Arc<Expr>, columns: &[(Arc<Expr>, BoundColumn)]) -> Result<Arc<Expr>> {
-    Arc::clone(e).transform_up(&mut |n: Arc<Expr>| -> Result<Arc<Expr>> {
-        if python_call(&n).is_none() {
-            return Ok(n);
+/// `exprs` with each call of `columns` replaced by a read of its column. A node the expressions share
+/// stays shared, also between two of them: two copies of a model call would be two requests.
+fn replaced(exprs: &[Arc<Expr>], columns: &[(Arc<Expr>, BoundColumn)]) -> Result<Vec<Arc<Expr>>> {
+    fn within(
+        e: Arc<Expr>,
+        columns: &[(Arc<Expr>, BoundColumn)],
+        done: &mut HashMap<*const Expr, Arc<Expr>>,
+    ) -> Result<Arc<Expr>> {
+        let key = Arc::as_ptr(&e);
+        if let Some(out) = done.get(&key) {
+            return Ok(Arc::clone(out));
         }
-        Ok(columns
-            .iter()
-            .find(|(call, _)| same_call(call, &n))
-            .map_or(n, |(_, column)| {
-                Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
-                    column.clone(),
-                ))))
-            }))
-    })
+        let mut out = e.map_children(|c| within(c, columns, done))?;
+        if python_call(&out).is_some()
+            && let Some((_, column)) = columns.iter().find(|(call, _)| same_call(call, &out))
+        {
+            let read = ExprNode::Resolved(ResolvedExpr::Column(column.clone()));
+            out = Arc::new(Expr::new(read));
+        }
+        done.insert(key, Arc::clone(&out));
+        Ok(out)
+    }
+    // `exprs` keeps every node alive, so an address names one node throughout.
+    let mut done = HashMap::new();
+    exprs
+        .iter()
+        .map(|e| within(Arc::clone(e), columns, &mut done))
+        .collect()
 }
 
 impl Planner<'_> {
@@ -180,6 +203,10 @@ impl Planner<'_> {
                 return Ok((input, exprs));
             };
             calls.retain(|c| python_call(c) == Some(first));
+            let prefix = match first {
+                CallKind::Python(_) => "pythonUDF",
+                CallKind::Wasm => "wasmUDF",
+            };
             let mut columns = Vec::with_capacity(calls.len());
             for (i, call) in calls.into_iter().enumerate() {
                 let ExprNode::Resolved(ResolvedExpr::Function(f)) = &call.node else {
@@ -187,17 +214,14 @@ impl Planner<'_> {
                 };
                 let column = BoundColumn {
                     id: self.fresh_id(),
-                    name: format!("pythonUDF{i}"),
+                    name: format!("{prefix}{i}"),
                     data_type: f.data_type.clone(),
                     nullable: true,
                 };
                 columns.push((call, column));
             }
             input = self.python_eval(input, &columns)?;
-            exprs = exprs
-                .iter()
-                .map(|e| replaced(e, &columns))
-                .collect::<Result<_>>()?;
+            exprs = replaced(&exprs, &columns)?;
         }
     }
 
@@ -212,7 +236,7 @@ impl Planner<'_> {
         for (call, column) in columns {
             if has_subquery(call) {
                 return Err(super::build::unsupported(
-                    "a subquery in the arguments of a Python UDF",
+                    "a subquery in the arguments of a Python or WebAssembly UDF",
                 ));
             }
             let ExprNode::Resolved(ResolvedExpr::Function(f)) = &call.node else {
@@ -433,5 +457,89 @@ fn spark_join_type(kind: JoinKind) -> &'static str {
         JoinKind::LeftSemi => "LEFT SEMI",
         JoinKind::LeftAnti => "LEFT ANTI",
         _ => "EXISTENCE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use krishiv_plan::{
+        AiCall, AiFunction, AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind,
+        PythonEvalType, ResolvedExpr, ResolvedFunction,
+    };
+    use krishiv_types::DataType;
+
+    use super::replaced;
+    use crate::planner::ai_guard::{boolean_call, next_steps};
+
+    fn udf_call() -> Arc<Expr> {
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id: FunctionId::PythonUdf {
+                    name: "f".to_owned(),
+                    version: 1,
+                    eval_type: PythonEvalType::ArrowBatched,
+                    thread_safe: true,
+                    arg_names: Vec::new(),
+                },
+                kind: FunctionKind::Scalar,
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: DataType::Boolean,
+                nullable: true,
+                deterministic: true,
+            },
+        ))))
+    }
+
+    /// Two expressions over one node (a model call in a query) still share it once the Python UDF
+    /// call below it is a column: a copy each would be computed twice.
+    #[test]
+    fn a_node_two_expressions_share_stays_one() {
+        let call = udf_call();
+        let shared = boolean_call(Builtin::Not, vec![Arc::clone(&call)], true);
+        let over = boolean_call(Builtin::Not, vec![Arc::clone(&shared)], true);
+        let column = BoundColumn {
+            id: AttrId(7),
+            name: "f".to_owned(),
+            data_type: DataType::Boolean,
+            nullable: true,
+        };
+
+        let out = replaced(&[shared, over], &[(call, column)]).unwrap();
+
+        let ExprNode::Resolved(ResolvedExpr::Function(over)) = &out[1].node else {
+            panic!("{:?} is not a call", out[1]);
+        };
+        assert!(Arc::ptr_eq(&out[0], &over.args[0]));
+        let ExprNode::Resolved(ResolvedExpr::Function(shared)) = &out[0].node else {
+            panic!("{:?} is not a call", out[0]);
+        };
+        assert!(matches!(
+            &shared.args[0].node,
+            ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == AttrId(7)
+        ));
+    }
+
+    /// A model call two expressions share, over a Python UDF call, is one step once that call is a
+    /// column: two would send each row to the provider twice.
+    #[test]
+    fn a_shared_model_call_over_a_python_call_is_one_step() {
+        let call = udf_call();
+        let ai =
+            AiCall::new(AiFunction::Complete, "m").over(vec![Arc::clone(&call)], DataType::Boolean);
+        let shared = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(ai))));
+        let over = boolean_call(Builtin::Not, vec![Arc::clone(&shared)], true);
+        let column = BoundColumn {
+            id: AttrId(7),
+            name: "pythonCall0".to_owned(),
+            data_type: DataType::Boolean,
+            nullable: true,
+        };
+        let out = replaced(&[shared, over], &[(call, column)]).unwrap();
+        assert_eq!(next_steps(&out).unwrap().len(), 1);
     }
 }

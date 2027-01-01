@@ -4,7 +4,14 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &RESULT_CACHE_ENABLED,
+    &RESULT_CACHE_TTL,
+    &RESULT_CACHE_MAX_BYTES,
+];
 
 /// Whether the process-wide result cache serves and stores query results.
 pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
@@ -15,10 +22,11 @@ pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
           with the same principal and access-policy version. Only queries over permanent \
           catalog tables with no non-deterministic function are cached. Entries are dropped by \
           `REFRESH TABLE`, `CLEAR CACHE` and every write the engine commits to a table they \
-          read; a change made outside the engine is not seen until the entry expires. Off by \
-          default.",
+          read; files another program changed are seen by the next run, because the tables' \
+          files are listed before an entry is served. Off by default.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -33,6 +41,7 @@ pub static RESULT_CACHE_TTL: ConfigEntry = ConfigEntry {
           expires. Needs `krishiv.resultCache.enabled`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -49,6 +58,7 @@ pub static RESULT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           entries go first, and entries past their ttl go whenever a result is stored. Needs `krishiv.resultCache.enabled`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };

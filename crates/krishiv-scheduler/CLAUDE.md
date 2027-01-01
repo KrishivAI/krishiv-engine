@@ -15,10 +15,18 @@ Paths are relative to this crate.
   `single`. A runtime filter whose producer and scan are in different fragments is dropped on both sides until
   P2-T177 unit 2 carries values across stages. Refuses unpinned hash exchanges, a hash exchange on a key the routing hash cannot hash
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
-  the plan is cut, so no map task fails on it), a nondeterministic shared plan read by several stages, and any model call (`PhysNode::AiEval`: its limits and answers
+  the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages, and any model call (`PhysNode::AiEval`: its limits and answers
   belong to one process). `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
-  `stage_tasks` refuses splits dealt for any other scan.
-- `src/deal.rs` `TableDealer`: a `StageSplits` dealing the listed files of named tables (P2-T178), used by the tests
+  `stage_tasks` refuses splits dealt for any other scan, and a task without an entry for one of these.
+- `src/split.rs` `split_nested_loops` (design P2-T052b, 2026-11-06): before fragmenting, a nested-loop join returning
+  build rows over a broadcast becomes `Union[Exchange(RoundRobin)(NLJ{marks}), Exchange(RoundRobin)(UnmatchedBuild)]`;
+  its local stage runs N tasks, each publishing a build-match bitmap; the runner ORs them (`merge_partials`, a missing one
+  fails the query) and ships them in `TaskSpec::marks` to the one-task `UnmatchedBuild` stage. Needs `plan_schemas`
+  (probe columns). `tests/nested_split.rs`.
+  `plan_data_schemas`: the exchange and probe columns the planner wrote into the plan (`ExchangePlan::schema`,
+  `NestedLoopPlan::probe_schema`); the runner and the simulated coordinator instantiate the plan unrun only when some
+  are missing (a plan written without them). `tests/tpch_stages.rs` checks they equal the instantiated ones.
+- `src/deal.rs` `ScanDealer`: a `StageSplits` dealing each scan by `ScanId` (`ScanDeal`: files or batches, in contiguous ranges); `TableDealer`: the listed files of named tables (P2-T178), used by the tests
   and the simulation's coordinator.
 - `src/stages.rs` `StageRunner`: a `krishiv_exec::Scheduler` running the stages bottom-up over a `LocalShuffle`
   (on disk in the worker's spill scope), each task its own instantiation from a `TaskSpec`; the root stage is one
@@ -30,6 +38,8 @@ Paths are relative to this crate.
   operators' named counters (`task_counter`, e.g. `broadcast_shared` / `broadcast_fallback`, `spilled_partitions`).
 - `tests/tpch_stages.rs` TPC-H SF0.01 on stages (4 partitions, whole and dealt scans; 8 partitions under a 16 MiB
   pool) equals one worker.
+- `tests/split_dealing.rs` every dealable source at several tasks: each row read once, a retried task reads the same
+  rows, and the tasks in order give the one-task order.
 
 ## Invariants
 - Tasks get only bytes-shaped inputs: the fragment (plan data) and a `TaskSpec`; nothing live crosses a task but the

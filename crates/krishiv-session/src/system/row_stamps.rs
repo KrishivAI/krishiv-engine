@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a statement stamps on its history row after it starts: tags and trace id.
+//! What a statement stamps on its history row after it starts: tags and trace.
 
 use std::sync::Arc;
 
 use super::QueryLog;
+use crate::table_commands::column_mapping::WriteLineage;
 
 impl QueryLog {
     /// The tags row `id` carries now: the snapshot taken when the statement started (the
@@ -26,10 +27,24 @@ impl QueryLog {
         ns
     }
 
-    /// Sets the trace id of row `id` (a statement with a trace of its own).
-    pub(crate) fn set_row_trace(&self, id: &str, trace_id: Option<String>) {
+    /// The resource group row `id` ran in and the nanoseconds it queued there; `(None, None)` when
+    /// no group admitted it.
+    pub(crate) fn row_queue(&self, id: &str) -> (Option<String>, Option<u64>) {
+        let mut out = (None, None);
         self.history.update(&self.session_id, id, |row| {
-            row.trace_id = trace_id;
+            if row.resource_group.is_some() {
+                out = (
+                    row.resource_group.clone(),
+                    row.queued_ns.and_then(|n| u64::try_from(n).ok()),
+                );
+            }
+        });
+        out
+    }
+    /// Sets the column lineage of row `id`, once its write succeeded (LN-E2).
+    pub(crate) fn set_column_lineage(&self, id: &str, lineage: Arc<WriteLineage>) {
+        self.history.update(&self.session_id, id, |row| {
+            row.column_lineage = Some(lineage);
         });
     }
 

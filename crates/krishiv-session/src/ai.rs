@@ -38,7 +38,7 @@ pub(crate) struct SessionAi {
     /// What the provider `gateway` calls models with.
     grant: Arc<SessionGrantSlot>,
     /// Requests in flight, for every query of the session together.
-    permits: OnceLock<Arc<Semaphore>>,
+    limiter: Mutex<Limiter>,
     log: Mutex<SessionLog>,
 }
 
@@ -75,7 +75,41 @@ impl fmt::Debug for SessionAi {
     }
 }
 
+/// The session's limit on requests in flight: one semaphore for every query,
+/// so a changed limit still counts the requests already on their way.
+#[derive(Debug, Default)]
+struct Limiter {
+    permits: Option<Arc<Semaphore>>,
+    /// The permits the semaphore stands for, idle or held.
+    size: usize,
+}
+
+impl Limiter {
+    /// The semaphore, resized to `wanted`. A permit held by a request cannot
+    /// be taken back: a later query takes the rest of a lowered limit.
+    fn sized(&mut self, wanted: usize) -> Arc<Semaphore> {
+        let permits = self.permits.get_or_insert_with(|| {
+            self.size = wanted;
+            Arc::new(Semaphore::new(wanted))
+        });
+        if wanted > self.size {
+            permits.add_permits(wanted - self.size);
+            self.size = wanted;
+        } else {
+            self.size -= permits.forget_permits(self.size - wanted);
+        }
+        Arc::clone(permits)
+    }
+}
+
 impl SessionAi {
+    /// The permits no request holds, once a query has made the limiter.
+    #[cfg(test)]
+    pub(crate) fn permits_available(&self) -> Option<usize> {
+        let permits = lock(&self.limiter).permits.clone();
+        permits.map(|p| p.available_permits())
+    }
+
     /// The AI state of a new session. With `gateway` it has the provider of that id, whose first call fails until
     /// the session has a grant.
     pub(crate) fn new(gateway: Option<&AiGateway>) -> Self {
@@ -102,10 +136,8 @@ impl SessionAi {
         time_limit: Option<Duration>,
         calls: Option<Arc<dyn CallSink>>,
     ) -> QueryAi {
-        let permits = self.permits.get_or_init(|| {
-            let permits = count(&config, &AI_MAX_IN_FLIGHT_PER_SESSION, 64);
-            Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS)))
-        });
+        let limit = count(&config, &AI_MAX_IN_FLIGHT_PER_SESSION, 64);
+        let permits = lock(&self.limiter).sized(limit.min(Semaphore::MAX_PERMITS));
         let log = if config.get(&AI_CACHE).and_then(ConfigValue::as_str) == Some("query") {
             Arc::default()
         } else {
@@ -114,7 +146,7 @@ impl SessionAi {
         QueryAi {
             inserted: lock(&self.providers).clone(),
             http: Arc::clone(&self.http),
-            permits: Arc::clone(permits),
+            permits,
             limits: limits(&config),
             // A limit too long for the clock is no limit.
             deadline: time_limit.and_then(|limit| Instant::now().checked_add(limit)),
@@ -131,7 +163,11 @@ impl SessionAi {
         let mut settings: Vec<(String, String)> = config
             .explicit_unregistered()
             .into_iter()
-            .filter(|(key, _)| key.starts_with(PROVIDER_PREFIX))
+            .filter(|(key, _)| {
+                // The declarations are read without regard to case, so this is too.
+                key.get(..PROVIDER_PREFIX.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(PROVIDER_PREFIX))
+            })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
         settings.sort_unstable();

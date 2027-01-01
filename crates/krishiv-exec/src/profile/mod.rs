@@ -19,16 +19,19 @@ mod json;
 mod scans;
 mod text;
 
+pub mod diagnosis;
 pub mod hints;
 
+pub use diagnosis::{Diagnosis, Finding, OperatorTime, TimeSplit, diagnose};
 pub use hints::{Hint, HintCode, HintSettings, hints};
 
 use krishiv_common::error::{KrishivError, KrishivInvalidProfileDocument};
 
 use crate::metrics::QueryMetrics;
-use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, WITH_SHARED};
-use crate::planner::{ExplainNode, NodeFacts};
+use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, TRANSFER_STEP, WITH_SHARED};
+use crate::planner::{ExplainNode, MemoryEstimate, NodeFacts};
 pub use ids::{dense_ids, dense_ids_all};
+use std::ops::Range;
 use std::sync::Arc;
 
 pub use scans::{ProfileScan, ScanColumn, profile_scans};
@@ -43,9 +46,10 @@ pub const PROFILE_VERSION: u64 = 1;
 /// [`PROFILE_VERSION`] (0 or absent: the first v1; 1: `usage`; 2: the scan read
 /// costs, `query.scan_reads_in_flight_mean` and the `scan_read*` operator
 /// extras; 3: each pipeline's `max_slice_ns` and `stalls`; 4: `trace`; 5: `usage.principal` and `usage.tags`; 6: `scans`, the tables read and the columns compared with values; 7: `hints` and the plan nodes' `facts`; 8: `usage.planning_ns`; 9: the operators'
-/// `spill_time_ns`, taken out of `blocked_on_memory_ns`). A reader ignores
-/// members it does not know, so a later minor still loads.
-pub const PROFILE_MINOR: u64 = 9;
+/// `spill_time_ns`, taken out of `blocked_on_memory_ns`; 10: a node's estimated memory,
+/// `facts.mem`, and the query's, `query.memory_estimate`; 11: `usage.resource_group` and
+/// `usage.queued_ns`). A reader ignores members it does not know, so a later minor still loads.
+pub const PROFILE_MINOR: u64 = 11;
 
 /// A node of the profiled plan: `EXPLAIN`'s node with its id.
 #[derive(Clone, Debug)]
@@ -82,7 +86,14 @@ impl ProfileNode {
     /// The tree of `plan` with node ids.
     #[must_use]
     pub fn of(plan: &PhysicalPlan) -> Self {
+        Self::with_hidden(plan).0
+    }
+
+    /// The tree of `plan`, and the ids of the nodes under its security barriers (E14), which the
+    /// tree does not show.
+    fn with_hidden(plan: &PhysicalPlan) -> (Self, Vec<Range<u32>>) {
         let mut next = 0;
+        let mut hidden = Vec::new();
         let mut children: Vec<Self> = plan
             .shared()
             .iter()
@@ -90,15 +101,23 @@ impl ProfileNode {
                 id: None,
                 name: SHARED_PLAN.to_owned(),
                 detail: format!("#{}", s.id.0),
-                children: vec![annotate(&s.plan, &s.explain, &mut next)],
+                children: vec![annotate(&s.plan, &s.explain, &mut next, &mut hidden)],
                 facts: None,
             })
             .collect();
-        let root = annotate(plan.root(), plan.explain(), &mut next);
-        let mut tree = if children.is_empty() {
+        let root = annotate(plan.root(), plan.explain(), &mut next, &mut hidden);
+        let transfers = plan.transfers();
+        let mut tree = if children.is_empty() && transfers.is_empty() {
             root
         } else {
             children.push(root);
+            children.extend(transfers.iter().map(|t| Self {
+                id: None,
+                name: TRANSFER_STEP.to_owned(),
+                detail: t.detail(),
+                children: vec![annotate(&t.plan, &t.explain, &mut next, &mut hidden)],
+                facts: None,
+            }));
             Self {
                 id: None,
                 name: WITH_SHARED.to_owned(),
@@ -108,7 +127,7 @@ impl ProfileNode {
             }
         };
         tree.dense_ids();
-        tree
+        (tree, hidden)
     }
 
     /// Renumbers the planner's high expression ids across every node's
@@ -159,8 +178,21 @@ const SUBQUERY: &str = "Subquery";
 /// as instantiation does) while walking `e`, the same subtree as `EXPLAIN`
 /// prints it. Where the two disagree on a node's inputs, the inputs keep
 /// their text without ids (and the numbering skips their subtrees).
-fn annotate(p: &PhysNode, e: &ExplainNode, next: &mut u32) -> ProfileNode {
+///
+/// A security barrier's line stands for `p` and everything below it: it has no id, and the ids it
+/// stands for are added to `hidden`.
+fn annotate(
+    p: &PhysNode,
+    e: &ExplainNode,
+    next: &mut u32,
+    hidden: &mut Vec<Range<u32>>,
+) -> ProfileNode {
     let id = *next;
+    if e.is_barrier() {
+        *next = id.saturating_add(size(p));
+        hidden.push(id..*next);
+        return ProfileNode::unmatched(e);
+    }
     *next = next.saturating_add(1);
     let inputs = p.children();
     let children = if inputs.len() == e.children.len() {
@@ -172,10 +204,10 @@ fn annotate(p: &PhysNode, e: &ExplainNode, next: &mut u32) -> ProfileNode {
                     id: None,
                     name: e.name.clone(),
                     detail: e.detail.clone(),
-                    children: vec![annotate(p, inner, next)],
+                    children: vec![annotate(p, inner, next, hidden)],
                     facts: None,
                 },
-                _ => annotate(p, e, next),
+                _ => annotate(p, e, next, hidden),
             })
             .collect()
     } else {
@@ -291,6 +323,10 @@ pub struct QueryProfile {
     /// `system.queries.planning_ns` (parse, analysis, optimization and physical planning, outside
     /// `wall_ns`). The session fills it; `None` for a profile built elsewhere.
     pub planning_ns: Option<u64>,
+    /// The operator part of the query's estimated memory (minor 10): the `query.memory_estimate`
+    /// member, for the drivers and limit it ran with. The session fills it; `None` elsewhere or
+    /// when no node has an estimate.
+    pub memory_estimate: Option<MemoryEstimate>,
 }
 
 /// The principal and tags a profile's `usage` names (T136), opaque ids, never credentials.
@@ -300,14 +336,24 @@ pub struct ProfileIdentity {
     pub principal: String,
     /// The session's tags, by key.
     pub tags: std::collections::BTreeMap<String, String>,
+    /// The resource group the query ran in, when the engine has a resource-group file.
+    pub resource_group: Option<String>,
+    /// Nanoseconds the query waited in its group's queue, when it was admitted by a group.
+    pub queued_ns: Option<u64>,
 }
 
 impl QueryProfile {
-    /// The profile of `plan` run with `metrics`.
+    /// The profile of `plan` run with `metrics`, without the counters of the operators under a
+    /// security barrier (E14): they count the rows its policy hides.
     #[must_use]
-    pub fn new(plan: &PhysicalPlan, metrics: QueryMetrics, detailed: bool) -> Self {
+    pub fn new(plan: &PhysicalPlan, mut metrics: QueryMetrics, detailed: bool) -> Self {
+        let (tree, hidden) = ProfileNode::with_hidden(plan);
+        metrics.operators.retain(|_, e| {
+            !e.node
+                .is_some_and(|n| hidden.iter().any(|h| h.contains(&n)))
+        });
         Self {
-            plan: ProfileNode::of(plan),
+            plan: tree,
             metrics,
             detailed,
             planning: None,
@@ -316,6 +362,7 @@ impl QueryProfile {
             scans: profile_scans(plan, &|_| None),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         }
     }
 

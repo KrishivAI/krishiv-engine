@@ -50,7 +50,8 @@ use crate::output_spill::{OutputSpill, SpillUnread, Unfinished, refused};
 use crate::sync::{Event, Mutex, lock};
 pub(super) use counting::set_pair_counter;
 use held::{
-    charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to, shrink_to, take_bytes,
+    LentHeadroom, charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to,
+    shrink_to, take_bytes,
 };
 use runs::tasks_of;
 pub(crate) use sorted_runs::SortedRuns;
@@ -80,7 +81,8 @@ const CHUNK: usize = 1024;
 /// buffer). A table of more than 16 state columns (32 IPC buffers,
 /// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
 /// its writes take from the pool's spill-scratch floor.
-const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
+pub(crate) const HEADROOM: usize =
+    krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a
@@ -545,6 +547,7 @@ impl HashAggregate {
         let bits = self.spill_bits.unwrap_or(bits);
         Some(Spiller {
             level0_bits: bits,
+            lent_credit: None,
             core: Arc::clone(&self.core),
             counters: Arc::clone(&self.counters),
             query: Arc::clone(ctx.query()),
@@ -566,6 +569,10 @@ struct Spiller {
     batch_size: usize,
     /// Width in bits of level 0 of the runs it writes (3..=6).
     level0_bits: u32,
+    /// Set while a table's headroom is lent ([`held::LentHeadroom`]): the
+    /// run writers' scratch stays the consumer's credit between frames, up
+    /// to this much credit.
+    lent_credit: Option<usize>,
 }
 
 impl Spiller {
@@ -578,10 +585,7 @@ impl Spiller {
     /// scratch may use the pool's spill-scratch floor, so a spill of a full
     /// pool does not fail for want of its writer's buffers.
     fn run_writer(&self) -> Result<SpillWriter> {
-        let schema = Arc::clone(&self.core.state_schema);
-        let scratch = self.consumer.reservation().for_spill_scratch();
-        let w = self.scope.writer(schema, scratch);
-        w.map_err(KrishivError::from)
+        self.floor_writer().map_err(KrishivError::from)
     }
 
     fn finish(&self, w: SpillWriter) -> Result<SpillFile> {
@@ -1143,8 +1147,8 @@ impl HashAggregate {
         Some(Box::new(move || {
             let mut runs = Vec::new();
             for (i, (p, t, mut r)) in tables.into_iter().enumerate() {
-                lend_headroom(&mut r);
-                runs.push(s.write_run(&t, if i == 1 { merged } else { 0 }, 0, p)?);
+                let from = if i == 1 { merged } else { 0 };
+                runs.push(s.write_run_lent(&t, &mut r, from, 0, p)?);
             }
             // Every table's memory is back in the pool.
             drop(writing);
@@ -1507,6 +1511,10 @@ impl Sink for HashAggregate {
         "HashAggregate"
     }
 
+    fn expect_single_partition(&self, single: bool) {
+        self.core.one_phase.set(single);
+    }
+
     /// `first`, `last` and the collected lists show the order of the input
     /// rows, which Spark takes partition by partition.
     fn keeps_source_order(&self) -> bool {
@@ -1759,15 +1767,14 @@ impl Sink for HashAggregate {
                         if let Some(r) = report.as_mut() {
                             t.record_exchange(r);
                         }
-                        if let Some(h) = held.as_mut() {
-                            lend_headroom(h);
-                        }
-                        runs.push(s.write_run(t, 0, 0, own_partition)?);
+                        runs.push(match held.as_mut() {
+                            Some(h) => s.write_run_lent(t, h, 0, 0, own_partition)?,
+                            None => s.write_run(t, 0, 0, own_partition)?,
+                        });
                     }
                     drop((own, held));
                     for (p, t, mut r) in combined {
-                        lend_headroom(&mut r);
-                        runs.push(s.write_run(&t, 0, 0, p)?);
+                        runs.push(s.write_run_lent(&t, &mut r, 0, 0, p)?);
                     }
                     Ok((runs, report))
                 })
@@ -1776,7 +1783,9 @@ impl Sink for HashAggregate {
                 mine.merge(&r);
             }
             lock(&g.inner).runs.extend(runs);
-            l.signal.set_spillable_bytes(0);
+            // What the next step holds again stays on offer: arbitration fails at
+            // once when a full pool shows nothing to ask (#1150).
+            self.publish_spillable(l)?;
             Ok(pre + freed_own + freed_combined)
         })
     }
@@ -1913,6 +1922,15 @@ impl Source for HashAggregate {
             loop {
                 let changed = out.changed.listen();
                 match out.claim(std::mem::take(&mut finished), &l.consumer) {
+                    // It may wait for another reader: never on a worker.
+                    Claim::Chunk(piece, range) if piece.table.takes_turns() => {
+                        let guard = l.query.blocking_started();
+                        let made = run_blocking(&*l.executor, move || {
+                            let _guard = guard;
+                            piece.batch(range)
+                        });
+                        return made.await.map(Some);
+                    }
                     Claim::Chunk(piece, range) => return piece.batch(range).map(Some),
                     Claim::Done => return Ok(None),
                     Claim::Failed(e) => return Err(e),

@@ -18,6 +18,7 @@ use krishiv_common::error::{
     KrishivError,
 };
 
+use crate::cancel::CancelReason;
 use crate::system::{Finished, OperatorRow, QueryRow};
 
 /// Finished rows one principal keeps; its oldest finished row goes first.
@@ -156,6 +157,15 @@ impl QueryOptions {
     /// collide.
     pub fn operation_id(mut self, id: impl Into<String>) -> Self {
         self.operation_id = Some(id.into());
+        self
+    }
+
+    /// The same options without the operation id, for the queries a request runs beside its own
+    /// statement (a pivot's values query, the first of two compared plans): the id names one
+    /// statement only.
+    #[doc(hidden)]
+    pub fn without_operation_id(mut self) -> Self {
+        self.operation_id = None;
         self
     }
 
@@ -448,6 +458,47 @@ impl QueryHistory {
         Ok(())
     }
 
+    /// Keeps `probe` on the running query `id` of session `session`, when events have a reader.
+    pub(crate) fn set_live(&self, session: &str, id: &str, probe: crate::progress::LiveProbe) {
+        if self.events.is_active() {
+            self.update(session, id, |row| row.live = Some(Arc::new(probe)));
+        }
+    }
+
+    /// Emits one `progress` event for every running query.
+    pub(crate) fn sample(&self) {
+        if !self.events.is_active() {
+            return;
+        }
+        // Declared before the lock: a query whose last owner this is drops after it.
+        let mut queries = Vec::new();
+        let mut guard = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let Rows { rows, held, bytes } = &mut *guard;
+        for row in rows.iter_mut() {
+            if row.ended_ms.is_some() || row.state != "running" || row.started_ms.is_none() {
+                continue;
+            }
+            let Some(probe) = row.live.clone() else {
+                continue;
+            };
+            let Some(query) = probe.query.upgrade() else {
+                continue;
+            };
+            // Under the rows lock, so no sample follows the query's end event.
+            let usage = probe.read(&query);
+            let event = self.events.progress(row, &usage);
+            let before = row.heap_bytes();
+            row.sampled = Some(Arc::new(usage));
+            *bytes = (*bytes + row.heap_bytes()).saturating_sub(before);
+            self.events.emit(event);
+            queries.push(query);
+        }
+        // A sample grows a running row; finished rows make room for it.
+        if *bytes > MAX_BYTES {
+            Rows::trim_parts(rows, held, bytes, "", 0, self.capacity);
+        }
+    }
+
     /// Applies `f` to the row `id` of session `session`, if it is still
     /// remembered.
     pub(crate) fn update(&self, session: &str, id: &str, f: impl FnOnce(&mut QueryRow)) {
@@ -516,11 +567,18 @@ impl QueryHistory {
     /// Marks the query `id` of session `session` finished.
     pub(crate) fn finish(&self, session: &str, id: &str, done: &Finished<'_>) {
         self.update(session, id, |row| {
-            row.state = done.state;
+            // The result cap may have closed the row first, as cancelled (`cancel::cap_result`).
+            let capped = row.state == "cancelled"
+                && row.cancel_reason == Some(CancelReason::ResultLimit.as_str());
+            if !capped {
+                row.state = done.state;
+            }
             row.ended_ms = Some(crate::system::now_ms());
             row.wall_ns = Some(done.wall_ns);
             row.peak_memory_bytes = Some(done.peak_memory_bytes);
-            row.error_class = done.error_class.map(str::to_owned);
+            if !capped {
+                row.error_class = done.error_class.map(str::to_owned);
+            }
             row.operators = done
                 .operators
                 .iter()
@@ -530,7 +588,14 @@ impl QueryHistory {
                 })
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
-            if let Some(t) = done.totals {
+            if done.state == "finished" {
+                if let Some(written) = &done.wrote {
+                    row.used.wrote(written);
+                }
+                row.used.files_pending();
+            }
+            row.live = None;
+            if let Some(t) = &done.totals {
                 row.workload_class = Some(t.workload_class);
                 row.cpu_ns = Some(t.cpu_ns);
                 row.rows_produced = t.rows_produced;
@@ -538,6 +603,7 @@ impl QueryHistory {
                 row.rows_read = t.rows_read;
                 row.rows_written = Some(t.rows_written);
                 row.bytes_written = Some(t.bytes_written);
+                row.bytes_by_location.clone_from(&t.bytes_by_location);
                 row.files_read = t.files_read;
                 row.files_written = Some(t.files_written);
                 row.spill_bytes = t.spill_bytes;
@@ -545,6 +611,10 @@ impl QueryHistory {
                 row.pipelines = t.pipelines;
                 row.workers = Some(t.workers);
                 row.ai = t.ai;
+            }
+            // A query cancelled while running is folded from counters read before this lock.
+            if let Some(sample) = row.sampled.take() {
+                crate::progress::not_below(row, &sample);
             }
         });
     }
@@ -776,6 +846,47 @@ mod tests {
         assert_eq!((held["b"].total, held["b"].finished), (2, 1));
     }
 
+    /// The end figures of a query cancelled while running come from counters read before the last
+    /// sample: they are raised to the sample's, and what the end leaves out stays out.
+    #[test]
+    fn end_figures_are_raised_to_the_last_sample() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("q");
+        row.wall_ns = Some(5);
+        row.cpu_ns = Some(100);
+        row.peak_memory_bytes = Some(1);
+        row.bytes_written = Some(9);
+        let sample = crate::progress::LiveUsage {
+            counters: krishiv_exec::LiveCounters {
+                elapsed: Some(std::time::Duration::from_nanos(7)),
+                busy: std::time::Duration::from_nanos(50),
+                spill_files: 3,
+                spill_bytes: 4,
+                peak_memory: 6,
+            },
+            workload_class: None,
+            bytes_read: Some(2),
+            bytes_written: 11,
+            files_written: 1,
+            bytes_by_location: Vec::new(),
+            withheld: false,
+        };
+        crate::progress::not_below(&mut row, &sample);
+        assert_eq!(
+            (
+                row.wall_ns,
+                row.cpu_ns,
+                row.peak_memory_bytes,
+                row.bytes_written
+            ),
+            (Some(7), Some(100), Some(6), Some(11))
+        );
+        assert_eq!(
+            (row.spill_bytes, row.spill_files, row.bytes_read),
+            (None, None, None)
+        );
+    }
+
     #[test]
     fn finished_rows_go_oldest_first_past_the_byte_bound() {
         let history = QueryHistory::new(1_000);
@@ -801,6 +912,68 @@ mod tests {
         history.push(big("run2"));
         let ids: Vec<String> = history.snapshot(None).into_iter().map(|r| r.id).collect();
         assert!(ids.contains(&"run".to_owned()) && ids.contains(&"run2".to_owned()));
+    }
+
+    #[test]
+    fn a_sample_that_grows_a_running_row_past_the_byte_bound_trims_finished_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let events = Arc::new(crate::events::EventBus::new("c".to_owned(), 100, 100));
+        events.register(Arc::new(crate::events::JsonLinesSink::new(
+            dir.path().join("events"),
+            1 << 20,
+            1,
+        )));
+        let history = QueryHistory::new(1_000).with_events(events);
+        let row = |id: &str, bytes: usize| {
+            let log = crate::system::QueryLog::default();
+            let mut r = log.snapshot_row_for_tests(id);
+            r.session_id = "s".to_owned();
+            r.text = Some("x".repeat(bytes));
+            r
+        };
+        let total = || -> usize {
+            history
+                .snapshot(None)
+                .iter()
+                .map(QueryRow::heap_bytes)
+                .sum()
+        };
+        history.push(row("finished", 1 << 20));
+        history.update("s", "finished", |r| r.ended_ms = Some(1));
+        let mut running = row("running", 0);
+        running.state = "running";
+        running.started_ms = Some(1);
+        running.ended_ms = None;
+        history.push(running);
+        // The two rows sit exactly at the bound, so the sample is what passes it.
+        let room = MAX_BYTES - total();
+        history.update("s", "running", |r| r.text = Some("x".repeat(room)));
+        assert_eq!(history.snapshot(None).len(), 2);
+
+        let pool = krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let query = krishiv_exec::QueryContext::new(
+            krishiv_exec::QueryId(1),
+            krishiv_exec::WorkloadClass::Interactive,
+            krishiv_exec::ExecConfig::default(),
+            pool,
+        );
+        let scheduler = krishiv_io::IoScheduler::new(krishiv_io::IoConfig::default());
+        history.set_live(
+            "s",
+            "running",
+            crate::progress::LiveProbe {
+                query: Arc::downgrade(&query),
+                io: scheduler.context(),
+                bytes_read: 0,
+                bytes_written: 0,
+                files_written: 0,
+                locations: Vec::new(),
+                withheld: false,
+            },
+        );
+        history.sample();
+        let ids: Vec<String> = history.snapshot(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["running"]);
     }
 
     #[test]
@@ -845,6 +1018,32 @@ mod tests {
             finished + row("big", 30 << 20).heap_bytes() <= MAX_BYTES + (1 << 20),
             "{finished}"
         );
+    }
+
+    #[test]
+    fn a_rows_reads_and_writes_count_against_the_byte_bound() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("1");
+        let without = row.heap_bytes();
+        let used = crate::events::SecurableRef {
+            kind: "table".to_owned(),
+            name: "n".repeat(100),
+            privilege: "SELECT".to_owned(),
+            columns: vec!["c".repeat(200)],
+            catalog: None,
+            schema: None,
+            table: None,
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            outcome: None,
+            location: Some("l".repeat(300)),
+        };
+        row.used.reads = vec![used.clone()].into();
+        row.used.writes = vec![used].into();
+        let strings = "table".len() + 100 + "SELECT".len() + 200 + 300;
+        assert!(row.heap_bytes() >= without + 2 * strings);
     }
 
     /// Rows added past the capacity while everything ran are trimmed as

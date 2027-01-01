@@ -301,7 +301,7 @@ impl FlightSqlServer {
         let sql: Arc<str> = Arc::from(request.query.as_str());
         let mut call = self.call_session(metadata, caller).await?;
         let entry = Arc::clone(&call.entry);
-        let session = entry.session();
+        let session = &call.session;
         let markers = krishiv_sql::parameter_markers(
             &sql,
             session.parser_options().double_quoted_identifiers,
@@ -366,6 +366,7 @@ impl FlightSqlServer {
             live: Arc::default(),
             // A prepared handle is not a ticket: it never holds a drain open.
             fetched: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            work: Arc::default(),
         };
         let cap = call.owner.cap_key();
         let inserted = inner

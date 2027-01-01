@@ -384,11 +384,31 @@ pub enum FunctionId {
         eval_type: PythonEvalType,
         /// Whether calls may run concurrently; `false` serialises them.
         thread_safe: bool,
+        /// The name each argument is passed by (`f(k, b => v)`); empty when
+        /// every argument is positional, else as long as the call's
+        /// arguments, positional ones (`None`) first. Two calls that differ
+        /// only here are different calls. Names are kept as written: Python
+        /// compares them exactly.
+        arg_names: Vec<Option<String>>,
     },
     /// A call of a model (I13): plan data only, resolved to a provider by the
     /// process that runs it. Build one with [`AiCall::over`](crate::AiCall::over),
     /// which marks the call nondeterministic.
     Ai(Box<crate::AiCall>),
+    /// A session-registered WebAssembly UDF (a module, or a script and the
+    /// module that interprets it): a plan reference by name, registration
+    /// version and content digest, never the code. The worker resolves it
+    /// through its WebAssembly runtime; one without a runtime, or without
+    /// that version, refuses the call (`KRISHIV_UDF_NOT_AVAILABLE`).
+    WasmUdf {
+        /// The canonical (lower-case) name: the identity, with `version`.
+        name: String,
+        /// The registration version: re-registering a name bumps it.
+        version: u32,
+        /// SHA-256 of the module and its setup payload: a worker holding
+        /// other code under this name and version refuses the call.
+        digest: [u8; 32],
+    },
 }
 
 /// The Python UDF kinds a plan can name, with Spark's `PythonEvalType`
@@ -594,7 +614,7 @@ pub struct PythonUdfRef {
 }
 
 impl PythonUdfRef {
-    /// The function identity it stands for.
+    /// The function identity it stands for, called by position.
     #[must_use]
     pub fn function_id(&self) -> FunctionId {
         FunctionId::PythonUdf {
@@ -602,6 +622,7 @@ impl PythonUdfRef {
             version: self.version,
             eval_type: self.eval_type,
             thread_safe: self.thread_safe,
+            arg_names: Vec::new(),
         }
     }
 
@@ -616,6 +637,7 @@ impl PythonUdfRef {
                 version,
                 eval_type,
                 thread_safe,
+                ..
             } => Some(Self {
                 name: name.clone(),
                 version: *version,
@@ -629,16 +651,53 @@ impl PythonUdfRef {
 }
 
 impl FunctionId {
+    /// Whether a call may pass arguments by name (`f(b => v)`) straight to
+    /// the function: a Python UDF called once per row or batch, or per group
+    /// or window (Spark 4.0 and later). The scalar iterator kinds take none
+    /// (Spark's `NAMED_PARAMETERS_NOT_SUPPORTED`).
+    #[must_use]
+    pub const fn takes_named_arguments(&self) -> bool {
+        match self {
+            Self::PythonUdf { eval_type, .. } => matches!(
+                eval_type.kind(),
+                PythonUdfKind::Scalar | PythonUdfKind::GroupedAgg | PythonUdfKind::WindowAgg
+            ),
+            _ => false,
+        }
+    }
+
+    /// The names the arguments are passed by: [`FunctionId::PythonUdf`]'s
+    /// `arg_names`, empty for any other function and for a positional call.
+    #[must_use]
+    pub fn arg_names(&self) -> &[Option<String>] {
+        match self {
+            Self::PythonUdf { arg_names, .. } => arg_names,
+            _ => &[],
+        }
+    }
+
     /// The canonical name.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
             Self::Builtin(b) => b.name(),
-            Self::Registry { name, .. } | Self::Udf { name, .. } | Self::PythonUdf { name, .. } => {
-                name
-            }
+            Self::Registry { name, .. }
+            | Self::Udf { name, .. }
+            | Self::PythonUdf { name, .. }
+            | Self::WasmUdf { name, .. } => name,
             Self::Ai(call) => call.name(),
         }
+    }
+
+    /// Whether this is a function a session registered (a Rust, Python or
+    /// WebAssembly UDF), which may share a built-in's name but not its
+    /// semantics.
+    #[must_use]
+    pub const fn is_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Udf { .. } | Self::PythonUdf { .. } | Self::WasmUdf { .. }
+        )
     }
 }
 

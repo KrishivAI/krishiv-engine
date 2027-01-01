@@ -84,6 +84,24 @@ fn grouping_outputs_the_first_value_of_each_key() {
     );
 }
 
+/// `DISTINCT` and `UNION` over a collated column that is not a plain projection (a union's
+/// output) dedupe on the collation key too (collations #531 follow-up).
+#[test]
+fn distinct_over_a_union_dedupes_on_the_key() {
+    let u = "SELECT c COLLATE utf8_lcase AS c FROM VALUES ('a'),('B') t(c) \
+             UNION ALL SELECT c COLLATE utf8_lcase FROM VALUES ('A'),('b'),('c') t(c)";
+    assert_eq!(
+        sorted(&format!("SELECT DISTINCT lower(c) FROM ({u})")),
+        ["a", "b", "c"]
+    );
+    assert_eq!(
+        rows(&format!(
+            "SELECT count(*) FROM (SELECT DISTINCT c FROM ({u}))"
+        )),
+        ["3"]
+    );
+}
+
 #[test]
 fn grouping_sets_group_by_key() {
     for g in ["ROLLUP(c)", "CUBE(c)", "GROUPING SETS ((c), ())"] {
@@ -505,6 +523,29 @@ fn icu_collations_stay_refused_in_every_key_position() {
             ErrorClass::KrishivUnsupportedFeature,
             "{sql}"
         );
+    }
+}
+
+/// The refusal names the missing feature (R1-D-8: the Python wheel has no `collations-icu`).
+#[cfg(not(feature = "collations-icu"))]
+#[test]
+fn icu_refusals_name_the_missing_feature() {
+    const NO_ICU: &str = "this build has no ICU collations";
+    let s = Session::new().unwrap();
+    for sql in [
+        "SELECT c FROM (SELECT 'a' COLLATE unicode_ci AS c) ORDER BY c",
+        "SELECT upper('a' COLLATE de)",
+    ] {
+        let msg = rows_in(&s, sql).unwrap_err().to_string();
+        assert!(msg.contains(NO_ICU), "{sql}: {msg}");
+    }
+    // A non-ICU refusal does not mention it.
+    let msg = rows_in(
+        &s,
+        "SELECT mode(c) FROM (SELECT 'a' COLLATE utf8_lcase AS c)",
+    );
+    if let Err(e) = msg {
+        assert!(!e.to_string().contains(NO_ICU));
     }
 }
 

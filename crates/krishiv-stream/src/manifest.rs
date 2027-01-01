@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checkpoint manifest of a checkpoint epoch (S0 §5.2): source offsets, state snapshots,
 //! watermarks, ended splits, the key-group hash and the sinks' lake-commit groups. Written once,
-//! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`] form. The JSON uses lists
+//! create-if-absent, as the body of a checkpoint entry of the log ([`crate::log_entry`]). The JSON uses lists
 //! of entries (never maps with encoded keys) and hex for opaque bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,15 +9,36 @@ use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
 use krishiv_plan_codec::ReaderFeatures;
-use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateNamespace, StateOperatorId, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
+    WatermarkId,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
-use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
+use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId, WrittenBy};
+use crate::data_loss::SourceLoss;
+use crate::plan_check::{
+    OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator, check_names,
+};
+use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::state_layout::{STATE_SLOTS, StatePlace};
+use crate::ttl::{StateTtl, TtlClock};
+
+/// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
+/// feature of the checkpoint and not of a plan, so the plan codec does not know it. A build
+/// without state TTL refuses the checkpoint: at the operators' unknown `ttl` field while one has
+/// a TTL, else by this id.
+pub const STATE_TTL_FEATURE: &str = "state-ttl";
+
+/// The ids of `features` this build lacks: neither `reader` has them nor the checkpoint format.
+pub(crate) fn missing_features<'a>(
+    reader: &ReaderFeatures,
+    features: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    reader.missing(features.into_iter().filter(|f| *f != STATE_TTL_FEATURE))
+}
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
 pub const MANIFEST_FORMAT_VERSION: u16 = 1;
@@ -36,7 +57,7 @@ pub struct Manifest {
     pub epoch: EpochId,
     /// Per split, the offset after the epoch: the restore point in every profile.
     pub source_offsets: BTreeMap<SourceSplit, SourceOffset>,
-    /// Per stateful operator, its handles' snapshots.
+    /// Per stateful operator, its handles' snapshots: one per key-group range, for all its states.
     pub state: BTreeMap<StateOperatorId, Vec<StateSnapshot>>,
     /// The global value per watermark operator, microseconds.
     pub watermarks: BTreeMap<WatermarkId, i64>,
@@ -44,7 +65,8 @@ pub struct Manifest {
     pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
     /// Splits that reached `End`, per source (kept for the life of the checkpoint).
     pub ended_splits: BTreeMap<SourceId, Vec<SplitId>>,
-    /// The `H_kg` version of the state's key groups; another version refuses to restore.
+    /// The `H_kg` version of the state's key groups, the highest among the pipeline's stateful
+    /// operators; a pipeline that needs another version refuses to restore.
     pub key_group_hash: u32,
     /// The number of key groups.
     pub key_groups: u32,
@@ -62,12 +84,38 @@ pub struct Manifest {
     /// The id the next new operator gets; ids are never reused, so every id in `operators` is
     /// below it. Every id in `state` is one of `operators` (decode checks both).
     pub next_operator_id: u32,
+    /// The slot the next new state gets, at most [`STATE_SLOTS`]; slots are never reused, so every
+    /// slot in `operators` is below it. A restart from an older manifest takes it back too, which
+    /// is safe: the slots given since are in no state that manifest names.
+    pub next_state_slot: u32,
     /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
     pub engine_version: String,
     /// The ADR 0040 plan features the query's plan uses (E22). A build that lacks one refuses to
     /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
     /// refusal can name them.
     pub plan_features: BTreeSet<String>,
+    /// Late input rows per operator from the query's start through this epoch. Empty when none
+    /// were dropped, and in a manifest written before the field.
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Input rows whose event time was too far ahead of the clock, per watermark, from the
+    /// query's start through this epoch. Empty when none were seen, and in a manifest written
+    /// before the field.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// Records left out (`onBadRecord=skip|dead_letter`) from the query's start through this
+    /// epoch. Zero in a manifest written before the field.
+    pub bad_records: u64,
+    /// What each split lost before the query read it, from the query's start through this epoch
+    /// (`failOnDataLoss` off). Empty when nothing was, and in a manifest written before the field.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
+    /// The query's data time once this epoch is committed, in microseconds since the epoch;
+    /// `None` when unknown, and in a manifest written before the field.
+    pub data_time_us: Option<i64>,
+    /// Per source that has one, what it read ([`StreamSource::identity`](crate::source::StreamSource::identity)),
+    /// taken with `source_offsets`. A restart refuses another one.
+    pub source_identities: BTreeMap<SourceId, SourceIdentity>,
+    /// Per split of a source that reports it, the end of what the source held when
+    /// `source_offsets` were taken; compared at a restart when there is no identity.
+    pub high_water: BTreeMap<SourceSplit, SourceOffset>,
 }
 
 /// The version of this build, written into every manifest it creates.
@@ -77,7 +125,7 @@ impl Manifest {
     /// The plan features of this manifest that `reader` does not implement, sorted (E22).
     #[must_use]
     pub fn missing_plan_features(&self, reader: &ReaderFeatures) -> Vec<String> {
-        reader.missing(self.plan_features.iter().map(String::as_str))
+        missing_features(reader, self.plan_features.iter().map(String::as_str))
     }
 }
 
@@ -104,12 +152,6 @@ pub struct SinkGroup {
 }
 
 impl Manifest {
-    /// The manifest's path under the checkpoint root.
-    #[must_use]
-    pub fn path(epoch: EpochId) -> String {
-        format!("manifests/{}.json", epoch.0)
-    }
-
     /// The path of the epoch record this manifest belongs to.
     #[must_use]
     pub fn epoch_record_ref(&self) -> String {
@@ -122,14 +164,22 @@ impl Manifest {
     /// # Errors
     /// When a sink lists an at-least-once txn (`TxnPayload::None` never goes into a manifest).
     pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
-        let json = wire::ManifestJson::from_manifest(self).map_err(|message| {
-            CheckpointFileError::Body {
-                kind: KIND,
-                message,
-                written_by: None,
-            }
-        })?;
-        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
+        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &self.to_body(KIND)?)
+    }
+
+    /// The manifest as the JSON body of a file of `kind`.
+    ///
+    /// # Errors
+    /// As [`Self::encode`].
+    pub(crate) fn to_body(
+        &self,
+        kind: &'static str,
+    ) -> Result<impl Serialize + use<>, CheckpointFileError> {
+        wire::ManifestJson::from_manifest(self).map_err(|message| CheckpointFileError::Body {
+            kind,
+            message,
+            written_by: None,
+        })
     }
 
     /// Reads a manifest file.
@@ -140,35 +190,37 @@ impl Manifest {
     /// `plan_features` when a lenient pass still reads them (E22: a newer build's plan is refused
     /// by its features, not by the field it added).
     pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
-        let versions = MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION;
-        let strict = checkpoint_file::decode::<wire::ManifestJson>(KIND, versions.clone(), bytes)
-            .and_then(|(_, json)| {
-                json.into_manifest()
-                    .map_err(|message| CheckpointFileError::Body {
-                        kind: KIND,
-                        message,
-                        written_by: None,
-                    })
-            });
-        match strict {
-            Err(CheckpointFileError::Body { kind, message, .. }) => {
-                let written_by =
-                    checkpoint_file::decode::<wire::WrittenByJson>(KIND, versions, bytes)
-                        .ok()
-                        .map(|(_, w)| {
-                            Box::new(WrittenBy {
-                                engine_version: w.engine_version,
-                                plan_features: w.plan_features,
-                            })
-                        });
-                Err(CheckpointFileError::Body {
-                    kind,
-                    message,
-                    written_by,
-                })
-            }
-            other => other,
-        }
+        let file = RawFile::open(bytes)?;
+        file.check(
+            KIND,
+            &(MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION),
+        )?;
+        Self::from_body(KIND, file.body(KIND)?)
+    }
+
+    /// Reads the intact body of a file of `kind`.
+    ///
+    /// # Errors
+    /// [`CheckpointFileError::Body`], with what a lenient pass reads as in [`Self::decode`].
+    pub(crate) fn from_body(kind: &'static str, body: &[u8]) -> Result<Self, CheckpointFileError> {
+        checkpoint_file::parse::<wire::ManifestJson>(kind, body)
+            .map_err(|e| match e {
+                CheckpointFileError::Body { message, .. } => message,
+                e => e.to_string(),
+            })
+            .and_then(wire::ManifestJson::into_manifest)
+            .map_err(|message| CheckpointFileError::Body {
+                kind,
+                message,
+                written_by: checkpoint_file::parse::<wire::WrittenByJson>(kind, body)
+                    .ok()
+                    .map(|w| {
+                        Box::new(WrittenBy {
+                            engine_version: w.engine_version,
+                            plan_features: w.plan_features,
+                        })
+                    }),
+            })
     }
 }
 
@@ -225,9 +277,59 @@ mod wire {
         sinks: Vec<SinkJson>,
         operators: Vec<OperatorJson>,
         next_operator_id: u32,
+        next_state_slot: u32,
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        late_rows: Vec<LateRowsJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        future_rows: Vec<FutureRowsJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bad_records: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_loss: Vec<SourceLossJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_time_us: Option<i64>,
+        /// Absent when no source has one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_identities: Vec<IdentityJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        high_water: Vec<SplitOffsetJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct IdentityJson {
+        source: u32,
+        version: u16,
+        /// Hex.
+        bytes: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LateRowsJson {
+        operator: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FutureRowsJson {
+        watermark: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceLossJson {
+        source: u32,
+        split: String,
+        gaps: u64,
+        missing: u64,
+        unknown_gaps: u64,
+        last_from: OffsetJson,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -238,8 +340,22 @@ mod wire {
         kind: String,
         /// Hex: a u64 does not survive every JSON reader as a number.
         lineage: String,
+        /// Hex, in the same hash version.
+        detail: String,
         lineage_version: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         states: Vec<StateJson>,
+        /// Absent without a TTL, so such a manifest reads the same to a build without S14.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl: Option<TtlJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TtlJson {
+        duration_us: i64,
+        clock: String,
     }
 
     /// A schema is Spark's JSON form of its struct type (`DataType.json`), kept as that string so
@@ -248,9 +364,21 @@ mod wire {
     #[serde(deny_unknown_fields)]
     struct StateJson {
         name: String,
+        slot: u16,
         key_schema: String,
-        value_schema: String,
+        /// The schemas its values may be in, by the id each value starts with. This version writes
+        /// and reads one.
+        value_schemas: Vec<ValueSchemaJson>,
+        /// The id of the schema new values are written in.
+        value_schema_id: u16,
         value_encoding_version: u8,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ValueSchemaJson {
+        id: u16,
+        schema: String,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -280,9 +408,9 @@ mod wire {
     struct SnapshotJson {
         query_id: String,
         operator: u32,
-        name: String,
         groups_start: u32,
         groups_end: u32,
+        epoch: u64,
         backend: String,
         format_version: u16,
         handle: String,
@@ -387,6 +515,7 @@ mod wire {
             .step_by(2)
             .map(|i| {
                 s.get(i..i + 2)
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|d| u8::from_str_radix(d, 16).ok())
                     .ok_or_else(|| format!("bad hex {s:?}"))
             })
@@ -414,6 +543,38 @@ mod wire {
         }
     }
 
+    fn split_offsets_json(offsets: &BTreeMap<SourceSplit, SourceOffset>) -> Vec<SplitOffsetJson> {
+        offsets
+            .iter()
+            .map(|(s, o)| SplitOffsetJson {
+                source: s.source.0,
+                split: s.split.as_str().to_owned(),
+                offset: OffsetJson {
+                    version: o.version,
+                    bytes: hex(&o.bytes),
+                },
+            })
+            .collect()
+    }
+
+    fn split_offsets(
+        what: &str,
+        entries: Vec<SplitOffsetJson>,
+    ) -> Parse<BTreeMap<SourceSplit, SourceOffset>> {
+        unique(
+            what,
+            entries.into_iter().map(|e| {
+                Ok((
+                    source_split(e.source, &e.split),
+                    SourceOffset {
+                        version: e.offset.version,
+                        bytes: unhex(&e.offset.bytes)?,
+                    },
+                ))
+            }),
+        )
+    }
+
     fn schema_json(fields: &[StructField]) -> Parse<String> {
         Ok(DataType::Struct(StructType::new(fields.iter().cloned())).json())
     }
@@ -434,19 +595,33 @@ mod wire {
                 ordinal: op.ordinal,
                 kind: d.kind.spark_name().to_owned(),
                 lineage: format!("{:016x}", d.lineage),
+                detail: format!("{:016x}", d.detail),
                 lineage_version: op.lineage_version,
+                name: d.name.clone(),
                 states: d
                     .states
                     .iter()
                     .map(|(name, s)| {
+                        let place = op.places.get(name).ok_or_else(|| {
+                            format!("operator {} has no place for state {name:?}", id.0)
+                        })?;
                         Ok(StateJson {
                             name: name.clone(),
+                            slot: place.slot.0,
                             key_schema: schema_json(&s.key)?,
-                            value_schema: schema_json(&s.value)?,
+                            value_schemas: vec![ValueSchemaJson {
+                                id: place.value_schema.0,
+                                schema: schema_json(&s.value)?,
+                            }],
+                            value_schema_id: place.value_schema.0,
                             value_encoding_version: s.value_encoding_version,
                         })
                     })
                     .collect::<Parse<_>>()?,
+                ttl: op.ttl.map(|t| TtlJson {
+                    duration_us: t.duration_us,
+                    clock: t.clock.name().to_owned(),
+                }),
             })
         }
 
@@ -455,13 +630,35 @@ mod wire {
                 .ok_or_else(|| format!("unknown operator kind {:?}", self.kind))?;
             let lineage = u64::from_str_radix(&self.lineage, 16)
                 .map_err(|_| format!("bad lineage {:?}", self.lineage))?;
+            let detail = u64::from_str_radix(&self.detail, 16)
+                .map_err(|_| format!("bad detail {:?}", self.detail))?;
             let mut states = BTreeMap::new();
+            let mut places = BTreeMap::new();
             for s in self.states {
+                let [value] = &s.value_schemas[..] else {
+                    return Err(format!(
+                        "state {:?} of operator {} has {} value schemas, not 1",
+                        s.name,
+                        self.id,
+                        s.value_schemas.len()
+                    ));
+                };
+                if value.id != s.value_schema_id {
+                    return Err(format!(
+                        "state {:?} of operator {} is written in value schema {}, which it does not list",
+                        s.name, self.id, s.value_schema_id
+                    ));
+                }
                 let schemas = StateSchemas {
                     key: schema_fields(&s.key_schema)?,
-                    value: schema_fields(&s.value_schema)?,
+                    value: schema_fields(&value.schema)?,
                     value_encoding_version: s.value_encoding_version,
                 };
+                let place = StatePlace {
+                    slot: StateSlot(s.slot),
+                    value_schema: ValueSchemaId(s.value_schema_id),
+                };
+                places.insert(s.name.clone(), place);
                 if states.insert(s.name.clone(), schemas).is_some() {
                     return Err(format!(
                         "operator {} lists state {:?} twice",
@@ -469,6 +666,20 @@ mod wire {
                     ));
                 }
             }
+            let ttl = match self.ttl {
+                None => None,
+                Some(t) if t.duration_us <= 0 => {
+                    return Err(format!(
+                        "operator {} has a TTL of {} us",
+                        self.id, t.duration_us
+                    ));
+                }
+                Some(t) => Some(StateTtl {
+                    duration_us: t.duration_us,
+                    clock: TtlClock::from_name(&t.clock)
+                        .ok_or_else(|| format!("unknown TTL clock {:?}", t.clock))?,
+                }),
+            };
             Ok((
                 StateOperatorId(self.id),
                 StoredOperator {
@@ -477,15 +688,21 @@ mod wire {
                     descriptor: OperatorDescriptor {
                         kind,
                         lineage,
+                        detail,
+                        name: self.name,
+                        previous: None,
                         states,
                     },
+                    places,
+                    ttl,
                 },
             ))
         }
     }
 
-    /// Ordinals `0..len` once each; every operator id below `next`.
+    /// State names valid and unique; ordinals `0..len` once each; every operator id below `next`.
     fn check_operators(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        check_names(ops.values().map(|op| &op.descriptor))?;
         let mut ordinals: Vec<u32> = ops.values().map(|op| op.ordinal).collect();
         ordinals.sort_unstable();
         if ordinals.iter().zip(0u32..).any(|(&o, i)| o != i) {
@@ -503,14 +720,61 @@ mod wire {
         Ok(())
     }
 
+    /// Every slot below `next` and used once; `next` itself no more than one past the last slot.
+    fn check_slots(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        if next > STATE_SLOTS {
+            return Err(format!("next_state_slot {next} is over {STATE_SLOTS}"));
+        }
+        let mut seen = BTreeSet::new();
+        for (id, op) in ops {
+            for (name, place) in &op.places {
+                let slot = place.slot;
+                if u32::from(slot.0) >= next {
+                    return Err(format!(
+                        "slot {slot} of state {name:?} of operator {} is not below next_state_slot {next}",
+                        id.0
+                    ));
+                }
+                if !seen.insert(slot) {
+                    return Err(format!("two states have slot {slot}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// No key group of an operator is in two of its snapshots.
+    fn check_ranges(id: StateOperatorId, snapshots: &[StateSnapshot]) -> Parse<()> {
+        let mut ranges: Vec<_> = snapshots
+            .iter()
+            .map(|s| (s.groups.start, s.groups.end))
+            .collect();
+        ranges.sort_unstable();
+        match ranges.windows(2).find(|w| matches!(w, [a, b] if b.0 < a.1)) {
+            Some(w) => Err(format!("snapshots of operator {} overlap: {w:?}", id.0)),
+            None => Ok(()),
+        }
+    }
+
+    /// No snapshot is newer than the checkpoint; one of an idle range is older.
+    fn check_epochs(id: StateOperatorId, snapshots: &[StateSnapshot], epoch: EpochId) -> Parse<()> {
+        match snapshots.iter().find(|s| s.epoch > epoch) {
+            Some(s) => Err(format!(
+                "a snapshot of operator {} has epoch {}, after the checkpoint's epoch {}",
+                id.0, s.epoch.0, epoch.0
+            )),
+            None => Ok(()),
+        }
+    }
+
     impl From<&StateSnapshot> for SnapshotJson {
         fn from(s: &StateSnapshot) -> Self {
             Self {
                 query_id: s.namespace.query.to_string(),
                 operator: s.namespace.operator.0,
-                name: s.namespace.name.to_string(),
                 groups_start: s.groups.start,
                 groups_end: s.groups.end,
+                epoch: s.epoch.0,
                 backend: s.backend.to_string(),
                 format_version: s.format_version,
                 handle: hex(&s.handle),
@@ -532,9 +796,9 @@ mod wire {
                 namespace: StateNamespace {
                     query: query_id(&self.query_id)?,
                     operator: StateOperatorId(self.operator),
-                    name: Arc::from(self.name),
                 },
                 groups,
+                epoch: EpochId(self.epoch),
                 backend: Arc::from(self.backend),
                 format_version: self.format_version,
                 handle: unhex(&self.handle)?,
@@ -585,8 +849,25 @@ mod wire {
         list.into_iter().map(TxnJson::into_txn).collect()
     }
 
+    /// Both directions check this, so that no build writes a manifest it cannot read back.
+    fn check_ttl_feature<'a>(
+        operators: &BTreeMap<StateOperatorId, StoredOperator>,
+        mut features: impl Iterator<Item = &'a String>,
+    ) -> Parse<()> {
+        if operators.values().any(|op| op.ttl.is_some())
+            && !features.any(|f| f == STATE_TTL_FEATURE)
+        {
+            return Err(format!(
+                "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
+            ));
+        }
+        Ok(())
+    }
+
     impl ManifestJson {
         pub(super) fn from_manifest(m: &Manifest) -> Parse<Self> {
+            check_ttl_feature(&m.operators, m.plan_features.iter())?;
+            check_names(m.operators.values().map(|op| &op.descriptor))?;
             let txns = |list: &[PreparedTxn]| -> Parse<Vec<TxnJson>> {
                 list.iter().map(TxnJson::from_txn).collect()
             };
@@ -612,18 +893,7 @@ mod wire {
                 generation: m.generation,
                 epoch: m.epoch.0,
                 epoch_record_ref: m.epoch_record_ref(),
-                source_offsets: m
-                    .source_offsets
-                    .iter()
-                    .map(|(s, o)| SplitOffsetJson {
-                        source: s.source.0,
-                        split: s.split.as_str().to_owned(),
-                        offset: OffsetJson {
-                            version: o.version,
-                            bytes: hex(&o.bytes),
-                        },
-                    })
-                    .collect(),
+                source_offsets: split_offsets_json(&m.source_offsets),
                 state: m
                     .state
                     .iter()
@@ -684,8 +954,49 @@ mod wire {
                     .map(|(id, op)| OperatorJson::from_operator(*id, op))
                     .collect::<Parse<_>>()?,
                 next_operator_id: m.next_operator_id,
+                next_state_slot: m.next_state_slot,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
+                late_rows: m
+                    .late_rows
+                    .iter()
+                    .map(|(&operator, &rows)| LateRowsJson { operator, rows })
+                    .collect(),
+                future_rows: m
+                    .future_rows
+                    .iter()
+                    .map(|(&watermark, &rows)| FutureRowsJson {
+                        watermark: watermark.0,
+                        rows,
+                    })
+                    .collect(),
+                bad_records: (m.bad_records > 0).then_some(m.bad_records),
+                source_loss: m
+                    .source_loss
+                    .iter()
+                    .map(|(s, loss)| SourceLossJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        gaps: loss.gaps,
+                        missing: loss.missing,
+                        unknown_gaps: loss.unknown_gaps,
+                        last_from: OffsetJson {
+                            version: loss.last_from.version,
+                            bytes: hex(&loss.last_from.bytes),
+                        },
+                    })
+                    .collect(),
+                data_time_us: m.data_time_us,
+                source_identities: m
+                    .source_identities
+                    .iter()
+                    .map(|(source, identity)| IdentityJson {
+                        source: source.0,
+                        version: identity.version,
+                        bytes: hex(&identity.bytes),
+                    })
+                    .collect(),
+                high_water: split_offsets_json(&m.high_water),
             })
         }
 
@@ -711,7 +1022,10 @@ mod wire {
                         .into_iter()
                         .map(SnapshotJson::into_snapshot)
                         .collect::<Parse<Vec<_>>>()?;
-                    Ok((StateOperatorId(op.operator), snaps))
+                    let id = StateOperatorId(op.operator);
+                    check_ranges(id, &snaps)?;
+                    check_epochs(id, &snaps, epoch)?;
+                    Ok((id, snaps))
                 }),
             )?;
             let mut operators = BTreeMap::new();
@@ -722,6 +1036,7 @@ mod wire {
                 }
             }
             check_operators(&operators, self.next_operator_id)?;
+            check_slots(&operators, self.next_state_slot)?;
             // Every state belongs to an operator the plan check sees (Fable r1 nit 3).
             if let Some(id) = state.keys().find(|id| !operators.contains_key(id)) {
                 return Err(format!(
@@ -738,6 +1053,7 @@ mod wire {
             if self.plan_features.iter().any(String::is_empty) {
                 return Err("a plan feature id is empty".to_owned());
             }
+            check_ttl_feature(&operators, self.plan_features.iter())?;
             let sinks = unique(
                 "sinks",
                 self.sinks.into_iter().map(|s| {
@@ -773,18 +1089,7 @@ mod wire {
                 query_id: query_id(&self.query_id)?,
                 generation: self.generation,
                 epoch,
-                source_offsets: unique(
-                    "source_offsets",
-                    self.source_offsets.into_iter().map(|e| {
-                        Ok((
-                            source_split(e.source, &e.split),
-                            SourceOffset {
-                                version: e.offset.version,
-                                bytes: unhex(&e.offset.bytes)?,
-                            },
-                        ))
-                    }),
-                )?,
+                source_offsets: split_offsets("source_offsets", self.source_offsets)?,
                 state,
                 watermarks: unique(
                     "watermarks",
@@ -834,8 +1139,47 @@ mod wire {
                 sinks,
                 operators,
                 next_operator_id: self.next_operator_id,
+                next_state_slot: self.next_state_slot,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
+                late_rows: unique(
+                    "late_rows",
+                    self.late_rows.into_iter().map(|l| Ok((l.operator, l.rows))),
+                )?,
+                future_rows: unique(
+                    "future_rows",
+                    self.future_rows
+                        .into_iter()
+                        .map(|f| Ok((WatermarkId(f.watermark), f.rows))),
+                )?,
+                bad_records: self.bad_records.unwrap_or(0),
+                source_loss: unique(
+                    "source_loss",
+                    self.source_loss.into_iter().map(|l| {
+                        let loss = SourceLoss {
+                            gaps: l.gaps,
+                            missing: l.missing,
+                            unknown_gaps: l.unknown_gaps,
+                            last_from: SourceOffset {
+                                version: l.last_from.version,
+                                bytes: unhex(&l.last_from.bytes)?,
+                            },
+                        };
+                        Ok((source_split(l.source, &l.split), loss))
+                    }),
+                )?,
+                data_time_us: self.data_time_us,
+                source_identities: unique(
+                    "source_identities",
+                    self.source_identities.into_iter().map(|e| {
+                        let identity = SourceIdentity {
+                            version: e.version,
+                            bytes: unhex(&e.bytes)?,
+                        };
+                        Ok((SourceId(e.source), identity))
+                    }),
+                )?,
+                high_water: split_offsets("high_water", self.high_water)?,
             })
         }
     }
@@ -843,3 +1187,8 @@ mod wire {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
+}

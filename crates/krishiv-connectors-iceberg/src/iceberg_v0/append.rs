@@ -50,7 +50,10 @@ use iceberg::spec::{
     SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestLimit, KrishivUnsupportedFeature,
+};
+use krishiv_exec::planner::IngestMarks;
 
 use super::data_file::check_partition;
 use super::filter::{
@@ -70,10 +73,10 @@ pub(crate) const WRITE_METADATA_PATH: &str = "write.metadata.path";
 const PARTITION_SUMMARY_LIMIT: &str = "write.summary.partition-limit";
 
 /// Java's `SnapshotSummary.CHANGED_PARTITION_COUNT_PROP`.
-const CHANGED_PARTITION_COUNT: &str = "changed-partition-count";
+pub(crate) const CHANGED_PARTITION_COUNT: &str = "changed-partition-count";
 
 /// Java's `SnapshotSummary.PARTITION_SUMMARY_PROP`.
-const PARTITION_SUMMARIES_INCLUDED: &str = "partition-summaries-included";
+pub(crate) const PARTITION_SUMMARIES_INCLUDED: &str = "partition-summaries-included";
 
 /// Java's `SnapshotSummary.CREATED_MANIFESTS_COUNT`.
 pub(crate) const MANIFESTS_CREATED: &str = "manifests-created";
@@ -89,6 +92,30 @@ pub(crate) const WRITE_ID_PROP: &str = "krishiv.write-id";
 
 /// The summary key of the caller's idempotency key (`krishiv.write.idempotencyKey`, E34).
 pub(crate) const IDEMPOTENCY_KEY_PROP: &str = "krishiv.idempotency-key";
+
+/// The summary key of the branch a write targeted; absent for `main`, the only branch written
+/// before the key existed. A fast-forward moves the ref only, so the snapshot keeps naming the
+/// branch it was written to.
+pub(crate) const BRANCH_PROP: &str = "krishiv.branch";
+
+/// The branch a write commits to when it names none.
+pub(crate) const MAIN_BRANCH: &str = "main";
+
+/// The refusal of a write to the tag `name`, with Iceberg's text.
+pub(crate) fn tag_target(name: &str) -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: format!(
+            "{name} is a tag, not a branch. Tags cannot be targets for producing snapshots"
+        ),
+    }
+    .into()
+}
+
+/// Whether a snapshot `base` still holds was committed to `branch` with the idempotency key `key`
+/// (E34).
+pub(crate) fn records_idempotency_key(base: &TableMetadata, key: &str, branch: &str) -> bool {
+    base.snapshots().any(|s| carries_key(s, key, branch))
+}
 
 /// The summary key of the query that wrote a snapshot.
 pub(crate) const QUERY_ID_PROP: &str = "krishiv.query-id";
@@ -201,6 +228,9 @@ pub(crate) struct NewManifests {
     /// change landing at any point before the request is applied is reverted too. Empty:
     /// properties are kept.
     pub(crate) properties: Vec<(String, String)>,
+    /// The push-ingest marks this append moves ([`Self::set_ingest_marks`]); the commit loop
+    /// compares it with every attempt's base.
+    pub(crate) ingest_marks: IngestMarks,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -233,8 +263,81 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            ingest_marks: IngestMarks::default(),
             attempts: 0,
         }
+    }
+
+    /// Writes `marks` with the rows: every attempt sets each stream's table property to its offset
+    /// in the same request that adds the snapshot.
+    pub(crate) fn set_ingest_marks(&mut self, marks: IngestMarks) {
+        self.properties.extend(
+            marks
+                .iter()
+                .map(|mark| (ingest_property(mark.stream()), mark.offset().to_string())),
+        );
+        self.ingest_marks = marks;
+    }
+}
+
+/// The table property that holds the committed offset of the push-ingest stream `stream`
+/// (design `0.4-push-ingest` §4).
+pub(crate) fn ingest_property(stream: &str) -> String {
+    format!("{INGEST_PREFIX}{stream}")
+}
+
+const INGEST_PREFIX: &str = "krishiv.ingest.";
+
+/// The push-ingest streams one table holds an offset of, at most: every reader of the table loads
+/// its properties.
+pub(super) const MAX_INGEST_STREAMS: usize = 1_000;
+
+/// Refuses `new` more push-ingest streams on a table that would then hold more than
+/// [`MAX_INGEST_STREAMS`].
+///
+/// # Errors
+/// `KRISHIV_INGEST_LIMIT`.
+pub(super) fn check_ingest_streams(
+    metadata: &TableMetadata,
+    new: usize,
+) -> Result<(), KrishivError> {
+    if new == 0 {
+        return Ok(());
+    }
+    let held = metadata
+        .properties()
+        .keys()
+        .filter(|key| key.starts_with(INGEST_PREFIX))
+        .count();
+    if held + new <= MAX_INGEST_STREAMS {
+        return Ok(());
+    }
+    Err(KrishivIngestLimit {
+        limit: MAX_INGEST_STREAMS.to_string(),
+        limit_name: "streams per Iceberg table".to_owned(),
+    }
+    .into())
+}
+
+/// The offset `metadata` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a property that is no offset: read as "none", it would let a stream start
+/// over and write its rows twice.
+pub(crate) fn held_ingest_mark(
+    metadata: &TableMetadata,
+    stream: &str,
+) -> Result<Option<i64>, KrishivError> {
+    let property = ingest_property(stream);
+    let Some(value) = metadata.properties().get(&property) else {
+        return Ok(None);
+    };
+    match value.parse::<i64>() {
+        Ok(offset) if offset >= 0 => Ok(Some(offset)),
+        _ => Err(InternalError {
+            message: format!("The table property {property} does not hold an ingest offset."),
+        }
+        .into()),
     }
 }
 
@@ -266,6 +369,26 @@ pub(crate) async fn write_new_manifests(
     io: &FileIO,
     metadata: &TableMetadata,
     files: Vec<(i32, DataFile)>,
+    snapshot_id: i64,
+    commit_uuid: &str,
+    written: &mut Vec<String>,
+) -> Result<NewManifests, KrishivError> {
+    write_manifests_at(io, metadata, files, None, snapshot_id, commit_uuid, written).await
+}
+
+/// [`write_new_manifests`], the entries carrying the data sequence numbers `removals` gives them:
+/// the data files [`Removals::data_sequence_number`] (Java's `RewriteFiles.dataSequenceNumber`: a
+/// compaction's files keep the starting snapshot's, so an equality delete committed since still
+/// applies to them), each delete file its own of [`Removals::delete_sequence_numbers`]. Their file
+/// sequence number is the new snapshot's all the same.
+///
+/// # Errors
+/// As [`write_new_manifests`].
+pub(crate) async fn write_manifests_at(
+    io: &FileIO,
+    metadata: &TableMetadata,
+    files: Vec<(i32, DataFile)>,
+    removals: Option<&Removals>,
     snapshot_id: i64,
     commit_uuid: &str,
     written: &mut Vec<String>,
@@ -355,6 +478,13 @@ pub(crate) async fn write_new_manifests(
                 snapshot_id,
                 target_size_bytes,
                 content,
+                data_sequence_number: removals
+                    .and_then(Removals::data_sequence_number)
+                    .filter(|_| content == ManifestContentType::Data)
+                    .unwrap_or(UNASSIGNED_SEQUENCE_NUMBER),
+                by_location: removals
+                    .filter(|_| content == ManifestContentType::Deletes)
+                    .map(|r| &r.delete_sequence_numbers),
             };
             manifests.extend(writer.write(&mut names, files).await?);
         }
@@ -391,6 +521,7 @@ pub(crate) async fn write_new_manifests(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        ingest_marks: IngestMarks::default(),
         attempts: 0,
     })
 }
@@ -407,21 +538,33 @@ pub(crate) struct WriteIds<'a> {
     /// found under another id means "this write is in the table", and this
     /// execution's files are then orphans.
     ///
-    /// The key is matched over every snapshot of the table, not only the
-    /// branch's ancestry, so a key is one write to one branch: a caller must
-    /// never reuse it for a write to another branch (re-review nit 2; the MV
+    /// The id is matched over every snapshot of the table, whatever its
+    /// branch and wherever the branch has moved since: it answers "did this
+    /// request land". It is one write to one branch: a caller must never
+    /// reuse it for a write to another branch (re-review nit 2; the MV
     /// sink, `mv_sink.rs`, writes its ref with a fresh id per write).
     pub(crate) write_id: &'a str,
     /// The query that wrote, when known.
     pub(crate) query_id: Option<&'a str>,
-    /// The caller's idempotency key (E34), recorded in the summary. A snapshot carrying it is
-    /// this write, whatever its write id: a retried statement has a new write id, so the commit
-    /// loop's own-key search matches the key too.
+    /// The caller's idempotency key (E34), recorded in the summary. A snapshot carrying it that
+    /// was written to the same branch is this write, whatever its write id
+    /// ([`carries_key`]): a retried statement has a new write id, so the commit loop's own-key
+    /// search matches the key too. The same key on another branch is another write.
     pub(crate) idempotency_key: Option<&'a str>,
     /// More `krishiv.*` summary entries, written after the ids (an MV sink's mark, epoch and
     /// source versions: krishiv-exec `mv_table`, design `0.4-M3-lake-mvs.md` §2.4). Empty for
     /// every other write.
     pub(crate) extra: &'a [(&'a str, String)],
+}
+
+/// Whether `snapshot` is the write of the caller's idempotency `key` to `branch` (design
+/// `0.4-iceberg-branches-tags.md` §4.1). Asked of every snapshot of the table, not of the
+/// branch's ancestry: a branch rewound, or dropped and made again, since the write landed must
+/// not take it twice.
+pub(crate) fn carries_key(snapshot: &Snapshot, key: &str, branch: &str) -> bool {
+    let props = &snapshot.summary().additional_properties;
+    props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|k| k == key)
+        && props.get(BRANCH_PROP).map_or(MAIN_BRANCH, String::as_str) == branch
 }
 
 /// One commit attempt: the request's body and the files written for it.
@@ -500,12 +643,7 @@ pub(crate) async fn prepare(
     if let Some(r) = &base_ref
         && !r.is_branch()
     {
-        return Err(KrishivError::from(KrishivUnsupportedFeature {
-            feature: format!(
-                "{branch} is a tag, not a branch. Tags cannot be targets for producing snapshots"
-            ),
-        })
-        .into());
+        return Err(tag_target(branch).into());
     }
     // A dangling ref is refused: read as "no base", the list would drop every
     // file the branch holds.
@@ -549,19 +687,15 @@ pub(crate) async fn prepare(
     } else {
         None
     };
-    // A rewrite's manifests hold only `EXISTING` entries with explicit data sequence
-    // numbers, so their writer's minimum is final: Java's `ManifestWriter` keeps it
-    // (`minDataSequenceNumber`) and only a manifest of new entries inherits the snapshot's.
-    let rewrite = new.replaces.is_some();
+    // The minimum data sequence number stays the writer's (Java's `ManifestWriter`,
+    // `minDataSequenceNumber`): explicit for a manifest rewrite's `EXISTING` entries and a
+    // compaction's files, unassigned for entries that inherit this snapshot's.
     let fresh: Vec<ManifestFile> = new
         .manifests
         .iter()
         .cloned()
         .map(|mut m| {
             m.sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            if !rewrite {
-                m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            }
             m.first_row_id = None;
             m
         })
@@ -694,7 +828,11 @@ pub(crate) async fn prepare(
         props.insert("entries-processed".to_owned(), "0".to_owned());
         props.insert(CHANGED_PARTITION_COUNT.to_owned(), "0".to_owned());
     }
-    if new.removals.as_ref().is_some_and(|r| r.replace_partitions) {
+    if new
+        .removals
+        .as_ref()
+        .is_some_and(|r| r.replace_partitions && !r.picked)
+    {
         // `BaseReplacePartitions` (`:36`).
         props.insert("replace-partitions".to_owned(), "true".to_owned());
     }
@@ -706,6 +844,9 @@ pub(crate) async fn prepare(
     props.insert(WRITE_ID_PROP.to_owned(), ids.write_id.to_owned());
     if let Some(k) = ids.idempotency_key {
         props.insert(IDEMPOTENCY_KEY_PROP.to_owned(), k.to_owned());
+    }
+    if branch != MAIN_BRANCH {
+        props.insert(BRANCH_PROP.to_owned(), branch.to_owned());
     }
     if let Some(q) = ids.query_id {
         props.insert(QUERY_ID_PROP.to_owned(), q.to_owned());
@@ -878,6 +1019,10 @@ fn operation(new: &NewManifests) -> Operation {
     // `StreamingDelete.operation` is `delete`, an empty one too.
     if removals.streaming_delete {
         return Operation::Delete;
+    }
+    // `BaseRewriteFiles.operation`.
+    if removals.compaction.is_some() {
+        return Operation::Replace;
     }
     // `BaseReplacePartitions.operation` (`:45-48`).
     if removals.replace_partitions {

@@ -138,6 +138,22 @@ fn a_registered_function_without_a_signature_is_an_error() {
 }
 
 #[test]
+fn some_functions_take_a_list_where_pyspark_does() {
+    let g = generated_for(&["array", "map", "percentile", "greatest"]);
+    let columns = "*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]";
+    for text in [&g.py, &g.pyi] {
+        assert!(text.contains(&format!("def array({columns}) -> Column:")));
+        assert!(text.contains(&format!("def create_map({columns}) -> Column:")));
+        assert!(text.contains("percentage: Column | float | list[float] | tuple[float, ...]"));
+        assert!(text.contains("def greatest(*cols: ColumnOrName) -> Column:"));
+    }
+    assert!(g.py.contains("_call(\"array\", *_cols_or_list(cols))"));
+    assert!(g.py.contains("_call(\"map\", *_cols_or_list(cols))"));
+    assert!(g.py.contains("_lit_or_list(percentage, \"percentage\")"));
+    assert!(g.py.contains("_call(\"greatest\", *_cols(cols))"));
+}
+
+#[test]
 fn renders_optional_reversed_checked_and_deprecated_calls() {
     let g = generated_for(&[
         "ceil",
@@ -281,6 +297,17 @@ fn parameters_parse_into_surface_neutral_kinds() {
     );
 }
 
+#[test]
+fn each_hand_written_js_function_is_exported() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../js/src/functions/lambda.ts");
+    let source = std::fs::read_to_string(path).expect("reads lambda.ts");
+    for name in super::js::HAND_WRITTEN_REGISTRY {
+        let export = format!("export function {}(", super::js::function_name(name));
+        assert!(source.contains(&export), "lambda.ts lacks {export}");
+    }
+}
+
 /// A registered name must be covered per surface: an exclusion for another surface does not count.
 #[test]
 fn an_exclusion_covers_only_its_own_surfaces() {
@@ -310,10 +337,10 @@ fn an_int_parameter_takes_only_an_int_as_a_literal() {
 fn dict_options_use_the_map_literal_conversion() {
     let g = generated_for(&["from_json", "schema_of_json", "to_json"]);
     assert!(g.py.contains(
-        "def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:"
+        "def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None = None) -> Column:"
     ), "{}", g.py);
     assert!(g.py.contains(
-        "return _call(\"from_json\", _named(col, \"col\"), _lit(schema, \"schema\"), *_opt(_opts, options, \"options\"))"
+        "return _call(\"from_json\", _named(col, \"col\"), _schema(schema, \"schema\"), *_opt(_opts, options, \"options\"))"
     ), "{}", g.py);
     assert!(g.py.contains(
         "def schema_of_json(json: Column | str, options: dict[str, str] | None = None) -> Column:"

@@ -64,6 +64,26 @@ pub fn aes_encrypt(
     support::call("aes_encrypt", call_args)
 }
 
+/// Spark's `ai_classify` (`docs/reference/sql/functions/ai_classify.md`).
+#[must_use]
+pub fn ai_classify(
+    input: Column,
+    labels: Column,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, labels];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_classify", call_args)
+}
+
 /// Spark's `ai_complete` (`docs/reference/sql/functions/ai_complete.md`).
 #[must_use]
 pub fn ai_complete(
@@ -107,6 +127,133 @@ pub fn ai_embed(input: Column, model: Option<Column>) -> Column {
         call_args.push(value);
     }
     support::call("ai_embed", call_args)
+}
+
+/// Spark's `ai_extract` (`docs/reference/sql/functions/ai_extract.md`).
+#[must_use]
+pub fn ai_extract(
+    input: Column,
+    fields: Column,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, fields];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_extract", call_args)
+}
+
+/// Spark's `ai_filter` (`docs/reference/sql/functions/ai_filter.md`).
+#[must_use]
+pub fn ai_filter(predicate_prompt: Column, input: Column) -> Column {
+    support::call("ai_filter", vec![predicate_prompt, input])
+}
+
+/// Spark's `ai_redact` (`docs/reference/sql/functions/ai_redact.md`).
+#[must_use]
+pub fn ai_redact(
+    input: Column,
+    categories: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = categories {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_redact", call_args)
+}
+
+/// Spark's `ai_sentiment` (`docs/reference/sql/functions/ai_sentiment.md`).
+#[must_use]
+pub fn ai_sentiment(input: Column, model: Option<Column>, options: Option<Column>) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_sentiment", call_args)
+}
+
+/// Spark's `ai_similarity` (`docs/reference/sql/functions/ai_similarity.md`).
+#[must_use]
+pub fn ai_similarity(a: Column, b: Column, model: Option<Column>) -> Column {
+    let mut call_args = vec![a, b];
+    if let Some(value) = model {
+        call_args.push(value);
+    }
+    support::call("ai_similarity", call_args)
+}
+
+/// Spark's `ai_summarize` (`docs/reference/sql/functions/ai_summarize.md`).
+#[must_use]
+pub fn ai_summarize(
+    input: Column,
+    max_words: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = max_words {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_summarize", call_args)
+}
+
+/// Spark's `ai_translate` (`docs/reference/sql/functions/ai_translate.md`).
+#[must_use]
+pub fn ai_translate(
+    input: Column,
+    to_lang: Column,
+    from_lang: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, to_lang];
+    if let Some(value) = from_lang {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_translate", call_args)
 }
 
 /// Spark's `assert_true` (`docs/reference/sql/functions/assert_true.md`).
@@ -469,6 +616,26 @@ pub fn try_aes_decrypt(
     support::call("try_aes_decrypt", call_args)
 }
 
+/// Spark's `try_ai_classify` (`docs/reference/sql/functions/try_ai_classify.md`).
+#[must_use]
+pub fn try_ai_classify(
+    input: Column,
+    labels: Column,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, labels];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_classify", call_args)
+}
+
 /// Spark's `try_ai_complete` (`docs/reference/sql/functions/try_ai_complete.md`).
 #[must_use]
 pub fn try_ai_complete(
@@ -492,6 +659,123 @@ pub fn try_ai_complete(
         call_args.push(value);
     }
     support::call("try_ai_complete", call_args)
+}
+
+/// Spark's `try_ai_extract` (`docs/reference/sql/functions/try_ai_extract.md`).
+#[must_use]
+pub fn try_ai_extract(
+    input: Column,
+    fields: Column,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, fields];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_extract", call_args)
+}
+
+/// Spark's `try_ai_filter` (`docs/reference/sql/functions/try_ai_filter.md`).
+#[must_use]
+pub fn try_ai_filter(predicate_prompt: Column, input: Column) -> Column {
+    support::call("try_ai_filter", vec![predicate_prompt, input])
+}
+
+/// Spark's `try_ai_redact` (`docs/reference/sql/functions/try_ai_redact.md`).
+#[must_use]
+pub fn try_ai_redact(
+    input: Column,
+    categories: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = categories {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_redact", call_args)
+}
+
+/// Spark's `try_ai_sentiment` (`docs/reference/sql/functions/try_ai_sentiment.md`).
+#[must_use]
+pub fn try_ai_sentiment(input: Column, model: Option<Column>, options: Option<Column>) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_sentiment", call_args)
+}
+
+/// Spark's `try_ai_summarize` (`docs/reference/sql/functions/try_ai_summarize.md`).
+#[must_use]
+pub fn try_ai_summarize(
+    input: Column,
+    max_words: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = max_words {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_summarize", call_args)
+}
+
+/// Spark's `try_ai_translate` (`docs/reference/sql/functions/try_ai_translate.md`).
+#[must_use]
+pub fn try_ai_translate(
+    input: Column,
+    to_lang: Column,
+    from_lang: Option<Column>,
+    model: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input, to_lang];
+    if let Some(value) = from_lang {
+        call_args.push(value);
+    } else if model.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_translate", call_args)
 }
 
 /// Spark's `try_variant_array_append` (`docs/reference/sql/functions/try_variant_array_append.md`).

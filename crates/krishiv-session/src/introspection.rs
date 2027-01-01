@@ -10,7 +10,7 @@ use krishiv_common::error::{
     ExpectPermanentViewNotTemp, KrishivError, KrishivUnsupportedFeature, SchemaNotFound,
     ShowColumnsWithConflictNamespace, UnresolvedColumnWithSuggestion,
 };
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_sql::ast::{
     DdlName, Describe, DescribeKind, PartitionSpec, Show, ShowKind, ShowPattern,
 };
@@ -24,6 +24,7 @@ use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
 
+mod catalog_views;
 mod describe_json;
 mod show_json;
 
@@ -213,7 +214,8 @@ fn shown_type(
         .unwrap_or_else(|| t.catalog_string())
 }
 
-fn sql_literal(v: &str) -> String {
+/// `v` as a SQL string literal.
+pub(crate) fn sql_literal(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
@@ -306,6 +308,16 @@ impl Session {
         self.frame_with_order(columns, booleans, rows, true).await
     }
 
+    /// [`Self::ordered_frame`] that keeps the written order of the rows of a frame with a `key`
+    /// column too: Spark lists a catalog view's properties unsorted.
+    pub(crate) async fn listed_frame(
+        &self,
+        columns: &[CommandColumn],
+        rows: Vec<Vec<Cell>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.numbered_frame(columns, &[], rows, true).await
+    }
+
     /// [`Self::ordered_frame`], with the rows sorted into their written order
     /// only when `sorted`. Spark's `SHOW COLUMNS` plan is not a sort, so its
     /// golden results compare as a set; a sort node would compare them in order.
@@ -315,6 +327,19 @@ impl Session {
         booleans: &[&str],
         rows: Vec<Vec<Cell>>,
         sorted: bool,
+    ) -> Result<DataFrame, KrishivError> {
+        // Rows with a `key` column come out sorted by it; the others keep
+        // their order through the hidden column.
+        let written = sorted && !columns.iter().any(|c| c.name == "key");
+        self.numbered_frame(columns, booleans, rows, written).await
+    }
+
+    async fn numbered_frame(
+        &self,
+        columns: &[CommandColumn],
+        booleans: &[&str],
+        rows: Vec<Vec<Cell>>,
+        written: bool,
     ) -> Result<DataFrame, KrishivError> {
         let mut all = vec![CommandColumn::new("__krishiv_row_order")];
         all.extend_from_slice(columns);
@@ -327,12 +352,10 @@ impl Session {
             })
             .collect();
         let df = self.string_frame(&all, keyed).await?;
-        // Rows with a `key` column come out sorted by it; the others keep
-        // their order through the hidden column.
-        let df = if columns.iter().any(|c| c.name == "key") || !sorted {
-            df
-        } else {
+        let df = if written {
             df.order_by([col("__krishiv_row_order")])
+        } else {
+            df
         };
         let df = df.select(columns.iter().map(|c| {
             if booleans.contains(&c.name) {
@@ -442,6 +465,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         if let Some(kind) = show_json::json_form(&show.kind) {
             return self.show_as_json(show, kind, original).await;
+        }
+        if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
         }
         let store = &self.state.catalog.store;
         match &show.kind {
@@ -623,7 +649,14 @@ impl Session {
                     if !parent.is_empty() {
                         return Err(crate::catalog_registry::schema_not_found("system", parent));
                     }
-                    Vec::new()
+                    // Its one schema, when `krishiv.system.catalog` names a catalog to answer it.
+                    let records = self.declared_catalogs().records();
+                    records
+                        .map(|_| crate::system::JOBS)
+                        .filter(|n| keep(pattern.as_ref(), n))
+                        .map(|n| vec![s(n)])
+                        .into_iter()
+                        .collect()
                 } else {
                     if !catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) {
                         // The current catalog is a declared one that lists nothing here.
@@ -817,12 +850,24 @@ impl Session {
             // `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`. Only the bare form can name a temporary
             // view, which prints as written; a permanent view prints with its catalog and namespace.
             let temp = namespace.is_none() && self.temp_entry_of(&name, &env);
-            let permanent = self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
-                .is_some_and(|t| t.view.is_some());
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            if !temp {
+                // The statement was checked on the namespace. Whether a partition exists is the
+                // table's data, so it needs `Select` on the table, as `SHOW PARTITIONS` does, and
+                // a row filter refuses it (E14).
+                let shown = stored.as_deref().map_or_else(
+                    || {
+                        Securable::Table(TableIdent {
+                            catalog: crate::catalog::CATALOG.to_owned(),
+                            namespace: vec![name.namespace.clone()],
+                            name: name.name.clone(),
+                        })
+                    },
+                    Self::relation_securable,
+                );
+                self.authorize_shown(&shown, Privilege::Select).await?;
+            }
+            let permanent = stored.is_some_and(|t| t.view.is_some());
             if temp || permanent {
                 return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                     operation: "SHOW TABLE EXTENDED ... PARTITION ...".to_owned(),
@@ -1083,7 +1128,7 @@ impl Session {
             if env.analysis.conf.case_sensitive {
                 first == database
             } else {
-                first.to_lowercase() == database.to_lowercase()
+                krishiv_types::fold_name(first) == krishiv_types::fold_name(database)
             }
         };
         if from.first().is_some_and(same) {
@@ -1227,8 +1272,22 @@ impl Session {
                         )
                         .await;
                 }
+                let partitioned = partition.is_some();
+                if let Some(done) = self
+                    .declared_view_describe(
+                        table,
+                        mode.as_ref(),
+                        partitioned,
+                        column,
+                        *as_json,
+                        &env,
+                    )
+                    .await?
+                {
+                    return Ok(done);
+                }
                 let name = self.table_or_session_view(table, &env)?;
-                let privilege = if mode.is_some() || partition.is_some() {
+                let privilege = if mode.is_some() || partitioned {
                     Privilege::Select
                 } else {
                     Privilege::Browse
@@ -1407,12 +1466,6 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_NAMESPACE, &[], rows)
                     .await
             }
-            // Delta's commit history: the D1 bundle reads it; until then the statement parses as
-            // what it is and says so, instead of looking for a table named HISTORY.
-            DescribeKind::History { .. } => Err(krishiv_common::error::KrishivUnsupportedFeature {
-                feature: "DESCRIBE HISTORY".to_owned(),
-            }
-            .into()),
             DescribeKind::Function { extended, name, .. } => {
                 let parts = crate::access::ddl_parts(name, &env)?;
                 self.describe_function(&parts, *extended).await

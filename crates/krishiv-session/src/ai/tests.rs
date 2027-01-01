@@ -234,6 +234,18 @@ fn another_provider_address_starts_a_new_log_and_another_model_does_not() {
 }
 
 #[test]
+fn a_provider_key_in_another_case_starts_a_new_log_too() {
+    let session = session();
+    let here: &[(&str, &str)] = &[("KRISHIV.AI.Provider.local.url", "http://localhost:1/v1")];
+    let there: &[(&str, &str)] = &[("KRISHIV.AI.Provider.local.url", "http://localhost:2/v1")];
+    let first = session.query(config(&[here]), None, None).log;
+    assert!(!Arc::ptr_eq(
+        &first,
+        &session.query(config(&[there]), None, None).log
+    ));
+}
+
+#[test]
 fn debug_shows_no_setting() {
     let session = session();
     let query = session.query(

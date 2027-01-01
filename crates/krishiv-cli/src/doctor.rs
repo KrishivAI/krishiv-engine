@@ -221,6 +221,8 @@ fn authentication(host: IpAddr, settings: &Settings) -> Check {
     let oidc = offline.oidc.is_on() || offline.impersonation.signed_assertion;
     offline.oidc = Default::default();
     offline.impersonation.signed_assertion = false;
+    // A running server holds the lock of its revocation file, and the doctor must not take it.
+    offline.revocation_file = None;
     match ServerAuth::new(&offline) {
         Ok(_) if oidc => Check::ok(
             "authentication",
@@ -230,8 +232,8 @@ fn authentication(host: IpAddr, settings: &Settings) -> Check {
         Err(e) => Check::fail(
             "authentication",
             e.to_string(),
-            "make each secret an `env:NAME` or a `file:` readable by this user and by no one else \
-             (mode 0600)",
+            "change what the message names: each secret is an `env:NAME` or a `file:` readable by this \
+             user and by no one else (mode 0600), and its value is as long as the message asks",
         ),
     }
 }

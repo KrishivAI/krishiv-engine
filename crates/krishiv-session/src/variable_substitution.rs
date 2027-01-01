@@ -22,10 +22,14 @@
 //! text (`spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`, `spark.sql.session.timeZone`) fails the
 //! statement with Spark's `INVALID_CONF_VALUE.*` (Spark 3.5's classless `IllegalArgumentException` is raised with
 //! the 4.x class, a known difference). Not yet as Spark: `${system:..}` reads the environment (no JVM).
+//!
+//! The dollar-quoted body of a `CREATE FUNCTION .. LANGUAGE <not SQL> AS $$..$$` is never substituted: it is
+//! program text, and `${name}` is JavaScript's template syntax. Spark has no such statement.
 
 use std::borrow::Cow;
 
 use krishiv_common::error::KrishivError;
+use krishiv_sql::lexer::{Sym, TokenKind, is_keyword, tokenize};
 
 impl crate::Session {
     /// `query` as this session's parser reads it: its `${name}` references replaced from the
@@ -53,6 +57,12 @@ impl crate::Session {
     /// reference is `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`, as in [`Self::substitute_variables`]:
     /// a caller that parses the text itself (a Connect expression string) has no later
     /// substitution to raise it.
+    ///
+    /// # Errors
+    /// The returned function fails with `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` on
+    /// a circular reference, `KRISHIV_SUBSTITUTION_LIMIT` when the expansion passes a
+    /// limit, and with the error of a configuration lookup (an unset typed Spark entry
+    /// is `INVALID_CONF_VALUE`).
     #[cfg(feature = "unstable-ir")]
     pub fn variable_substituter(
         &self,
@@ -81,9 +91,7 @@ impl crate::Session {
     ) -> Result<Cow<'q, str>, KrishivError> {
         let profile = self.state.conf.profile();
         let serving = self.serves_others();
-        if crate::conf::get(config, "spark.sql.variable.substitute")
-            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
-        {
+        if self.substitutes_with(config) {
             substitute(
                 query,
                 &Sources {
@@ -113,6 +121,20 @@ impl crate::Session {
         } else {
             Ok(Cow::Borrowed(query))
         }
+    }
+
+    /// Whether `${...}` in a statement of this session is replaced before the statement is parsed:
+    /// `spark.sql.variable.substitute` says so, except in a session that runs built-in functions
+    /// only ([`Self::new_built_ins_only_session_as_with_profile`]), which never replaces it.
+    #[must_use]
+    pub fn substitutes_variables(&self) -> bool {
+        self.substitutes_with(&self.state.conf.snapshot())
+    }
+
+    fn substitutes_with(&self, config: &krishiv_common::config::Config) -> bool {
+        !self.state.mode.builtins_only()
+            && crate::conf::get(config, "spark.sql.variable.substitute")
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
     }
 
     /// Whether this session is a served one: its runtime (`DeclMode::Server`) serves callers other
@@ -177,7 +199,60 @@ pub(crate) fn substitute<'a>(
     if !text.contains("${") {
         return Ok(Cow::Borrowed(text));
     }
-    go(text, sources, &mut Vec::new(), &mut Spent { references: 0 }).map(Cow::Owned)
+    let (used, spent) = (&mut Vec::new(), &mut Spent { references: 0 });
+    let mut out = String::new();
+    let mut at = 0;
+    for body in foreign_bodies(text) {
+        out.push_str(&go(&text[at..body.start], sources, used, spent)?);
+        out.push_str(&text[body.clone()]);
+        at = body.end;
+    }
+    out.push_str(&go(&text[at..], sources, used, spent)?);
+    // `go` checks each piece; the limit is on the whole text.
+    if spent.references > 0 && out.len() > MAX_OUTPUT {
+        return Err(limit("length", format!("{MAX_OUTPUT} bytes")));
+    }
+    Ok(Cow::Owned(out))
+}
+
+/// Where the dollar-quoted bodies of functions in a language other than SQL are in `text`: each
+/// `AS $tag$..$tag$` with `CREATE` and `LANGUAGE <not SQL>` before it in the same statement.
+fn foreign_bodies(text: &str) -> Vec<std::ops::Range<usize>> {
+    // Most texts with a `${` have no such function: they are not lexed.
+    if !text
+        .as_bytes()
+        .windows(8)
+        .any(|w| w.eq_ignore_ascii_case(b"language"))
+    {
+        return Vec::new();
+    }
+    let (mut create, mut foreign, mut after_language, mut after_as) = (false, false, false, false);
+    let mut found = Vec::new();
+    for token in tokenize(text) {
+        let range = token.span.range();
+        match token.kind {
+            TokenKind::Comment => continue,
+            TokenKind::Sym(Sym::Semi) => (create, foreign) = (false, false),
+            TokenKind::DollarString if create && foreign && after_as => found.push(range.clone()),
+            _ => {}
+        }
+        let word = match token.kind {
+            TokenKind::Word => &text[range],
+            _ => "",
+        };
+        create |= is_keyword(word, "CREATE");
+        // The language may be a quoted name.
+        let language = match token.kind {
+            TokenKind::QuotedIdent | TokenKind::DoubleQuoted | TokenKind::String => {
+                text[token.span.range()].trim_matches(['`', '"', '\''])
+            }
+            _ => word,
+        };
+        foreign |= after_language && !language.is_empty() && !is_keyword(language, "SQL");
+        after_language = is_keyword(word, "LANGUAGE");
+        after_as = is_keyword(word, "AS");
+    }
+    found
 }
 
 /// `text` substituted, `used` the references whose values it came from (Spark's `usedRefs`).

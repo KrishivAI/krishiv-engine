@@ -113,3 +113,9 @@ def test_order_by_names_an_output_alias_before_an_expression():
     assert c.derive_sort_keys("SELECT y AS x, x AS z FROM t ORDER BY x DESC, z") == [0, 1]
     assert c.derive_sort_keys("SELECT a x, b x FROM t ORDER BY x") is None  # ambiguous output name
     assert c.derive_sort_keys("SELECT a + 1 AS s FROM t ORDER BY a + 1") == [0]  # no such name: the expression
+
+
+def test_an_integer_is_not_the_float_that_it_was_rounded_from():
+    assert not c.values_equal(1, 1.4)
+    assert not c.values_equal(1.4, 1)
+    assert c.values_equal(2, 2.0)

@@ -55,7 +55,7 @@ impl SecretRef {
         Err(invalid(
             key,
             crate::secret::REDACTED,
-            "a secret must be a reference, env:NAME or file:/path (ADR 0038)",
+            "a secret must be a reference, env:NAME or file:/path",
         ))
     }
 
@@ -111,13 +111,29 @@ pub fn read_private_file(
     path: &std::path::Path,
     most: usize,
 ) -> Result<SecretString, KrishivError> {
+    read_checked_file(key, path, most, check_private)
+}
+
+/// The contents of the file `path` as [`read_private_file`] reads it, with `check` deciding from
+/// the file's metadata whether it is private enough. `check` gets the key and the path as shown in
+/// errors.
+///
+/// # Errors
+///
+/// The errors of [`read_private_file`], and those of `check`.
+pub fn read_checked_file(
+    key: &str,
+    path: &std::path::Path,
+    most: usize,
+    check: fn(&str, &str, &std::fs::Metadata) -> Result<(), KrishivError>,
+) -> Result<SecretString, KrishivError> {
     use std::io::Read as _;
     let shown = format!("file:{}", path.display());
     let unreadable =
         |e: std::io::Error| invalid(key, &shown, &format!("cannot be read: {}", e.kind()));
-    check_private(key, &shown, &std::fs::metadata(path).map_err(unreadable)?)?;
+    check(key, &shown, &std::fs::metadata(path).map_err(unreadable)?)?;
     let file = std::fs::File::open(path).map_err(unreadable)?;
-    check_private(key, &shown, &file.metadata().map_err(unreadable)?)?;
+    check(key, &shown, &file.metadata().map_err(unreadable)?)?;
     let mut bytes = Vec::new();
     file.take(most as u64 + 1)
         .read_to_end(&mut bytes)

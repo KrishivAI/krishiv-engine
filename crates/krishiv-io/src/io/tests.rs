@@ -17,8 +17,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::directories::without_markers;
 use super::*;
 use crate::format::ReadAt;
+
+mod listing;
 
 struct Setup {
     sched: Arc<IoScheduler>,
@@ -1320,7 +1323,7 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
         let io = sched.context();
         let dir = Path::from_absolute_path(&root).unwrap();
-        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        let names = |listed: Held<Vec<ObjectMeta>>| -> Vec<String> {
             listed
                 .iter()
                 .map(|m| {
@@ -1449,6 +1452,37 @@ fn a_store_failure_whose_text_shows_the_cause_is_not_repeated() {
 }
 
 #[test]
+fn a_refused_request_tells_the_client_only_that_access_was_denied() {
+    let file = FileRef {
+        store: StoreId::new("s3://bucket"),
+        path: "secret-dir/k".into(),
+        size: 1,
+        version: VersionToken::Immutable,
+        modified_micros: None,
+    };
+    let refused = |path: &str| object_store::Error::PermissionDenied {
+        path: path.to_owned(),
+        source: "SignatureDoesNotMatch".into(),
+    };
+    let unknown = object_store::Error::Unauthenticated {
+        path: "k".to_owned(),
+        source: "InvalidAccessKeyId".into(),
+    };
+    for store_error in [refused("secret-dir/k"), unknown] {
+        let Attempt::Fail(e) = classify(&store_error, &file) else {
+            panic!("a refused request is not retried: {store_error}");
+        };
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivObjectStoreAccessDenied
+        );
+        let client = e.for_client().error().to_string();
+        assert!(client.contains("denied access"), "{client}");
+        assert!(!client.contains("secret-dir"), "{client}");
+    }
+}
+
+#[test]
 fn a_store_failure_keeps_no_presigned_query_of_its_text() {
     // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
     let reason =
@@ -1504,4 +1538,28 @@ fn a_local_file_is_printed_as_spark_prints_it() {
     // Already in the scan form, and an object store's path: both stay.
     assert_eq!(crate::scan_path(scan), scan);
     assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
+}
+
+#[test]
+fn a_create_only_write_never_replaces_an_object() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        let path = Path::from("t/data");
+        let read = async || s.inner.get(&path).await.unwrap().bytes().await.unwrap();
+        let first = Bytes::from_static(b"first");
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // After an unanswered attempt an object with these bytes is this write.
+        s.fault.fail_next_puts(1);
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // With every attempt answered it is someone else's, whatever it holds.
+        for bytes in [first.clone(), Bytes::from_static(b"other")] {
+            let e = s.io.create_object(&s.id, &path, bytes).await.unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+        }
+        assert_eq!(read().await, first);
+    });
 }

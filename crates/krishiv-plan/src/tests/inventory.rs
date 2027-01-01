@@ -31,6 +31,7 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Sql { .. } => "PlanNode::Sql",
         PlanNode::OneRowRelation => "PlanNode::OneRowRelation",
         PlanNode::Scan(_) => "PlanNode::Scan",
+        PlanNode::StreamScan(_) => "PlanNode::StreamScan",
         PlanNode::Project { .. } => "PlanNode::Project",
         PlanNode::WithColumns { .. } => "PlanNode::WithColumns",
         PlanNode::Filter { .. } => "PlanNode::Filter",
@@ -98,6 +99,7 @@ fn expr_kind(expr: &Expr) -> &'static str {
         ExprNode::Cast { .. } => "ExprNode::Cast",
         ExprNode::Collate { .. } => "ExprNode::Collate",
         ExprNode::StoredField { .. } => "ExprNode::StoredField",
+        ExprNode::WithMetadata { .. } => "ExprNode::WithMetadata",
         ExprNode::Alias { .. } => "ExprNode::Alias",
         ExprNode::MultiAlias { .. } => "ExprNode::MultiAlias",
         ExprNode::Pipe { .. } => "ExprNode::Pipe",
@@ -191,6 +193,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         name: vec!["a".to_owned()],
         plan_id: Some(PlanId(1)),
         by_identifier: false,
+        metadata: false,
     }));
     let parquet = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
         time_travel: None,
@@ -266,6 +269,13 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
                 name: "m".to_owned(),
                 metrics: vec![Arc::new(Expr::function("count", vec![c("a")]))],
             }),
+        ),
+        (
+            "readStream",
+            LogicalPlan::new(PlanNode::StreamScan(crate::StreamScan {
+                source: crate::ReadSource::files("rate", Vec::new(), BTreeMap::new()),
+                output: Vec::new(),
+            })),
         ),
     ]
 }

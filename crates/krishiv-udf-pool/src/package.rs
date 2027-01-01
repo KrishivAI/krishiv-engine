@@ -42,6 +42,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../worker/krishiv/_udf/pandas_utils.py"),
     ),
     (
+        "krishiv/_udf/foreach_batch.py",
+        include_str!("../worker/krishiv/_udf/foreach_batch.py"),
+    ),
+    (
         "krishiv/_udf/pool_worker.py",
         include_str!("../worker/krishiv/_udf/pool_worker.py"),
     ),
@@ -50,8 +54,20 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../worker/krishiv/_udf/relations.py"),
     ),
     (
+        "krishiv/_udf/stateful.py",
+        include_str!("../worker/krishiv/_udf/stateful.py"),
+    ),
+    (
         "krishiv/_udf/source.py",
         include_str!("../worker/krishiv/_udf/source.py"),
+    ),
+    (
+        "krishiv/_udf/stream_sink.py",
+        include_str!("../worker/krishiv/_udf/stream_sink.py"),
+    ),
+    (
+        "krishiv/_udf/stream_source.py",
+        include_str!("../worker/krishiv/_udf/stream_source.py"),
     ),
     (
         "krishiv/_udf/types.py",

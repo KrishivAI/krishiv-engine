@@ -5,7 +5,38 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &IO_MAX_CONCURRENT_REQUESTS,
+    &IO_BLOCKING_THREADS,
+    &IO_COALESCE_BYTES,
+    &IO_COALESCE_WASTE_BYTES,
+    &IO_COALESCE_WASTE_DIVISOR,
+    &IO_MAX_REQUEST_BYTES,
+    &IO_PREFETCH_BYTES,
+    &IO_PARQUET_PAGE_INDEX_ENABLED,
+    &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    &IO_LATE_MATERIALIZATION,
+    &IO_FOOTER_READ_BYTES,
+    &IO_METADATA_CACHE_BYTES,
+    &IO_CACHE_ENABLED,
+    &IO_CACHE_PATH,
+    &IO_LOCAL_ALLOWED_ROOTS,
+    &IO_OBJECT_STORE_ALLOWED_PREFIXES,
+    &IO_CACHE_DISK_BYTES,
+    &IO_CACHE_BLOCK_BYTES,
+    &IO_CACHE_MEMORY_BYTES,
+    &IO_MULTIPART_PART_BYTES,
+    &IO_MAX_RETRIES,
+    &IO_REQUEST_TIMEOUT,
+    &IO_CREDENTIALS_REFRESH_SKEW,
+    &BINARY_FILE_MAX_LENGTH,
+    &IO_IMAGE_MAX_PIXELS,
+];
 
 /// `krishiv.io.maxConcurrentRequests`.
 pub static IO_MAX_CONCURRENT_REQUESTS: ConfigEntry = ConfigEntry {
@@ -17,6 +48,7 @@ pub static IO_MAX_CONCURRENT_REQUESTS: ConfigEntry = ConfigEntry {
           at most `krishiv.io.blockingThreads` of them run at once.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -33,6 +65,7 @@ pub static IO_BLOCKING_THREADS: ConfigEntry = ConfigEntry {
           executor.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -47,6 +80,7 @@ pub static IO_COALESCE_BYTES: ConfigEntry = ConfigEntry {
           (`krishiv.io.coalesceWasteBytes`, `krishiv.io.coalesceWasteDivisor`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -62,6 +96,7 @@ pub static IO_COALESCE_WASTE_BYTES: ConfigEntry = ConfigEntry {
           files, 1 MiB for object stores and HTTP, where a request costs latency.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -75,6 +110,7 @@ pub static IO_COALESCE_WASTE_DIVISOR: ConfigEntry = ConfigEntry {
           (or `krishiv.io.coalesceWasteBytes`, whichever is larger).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -88,6 +124,7 @@ pub static IO_MAX_REQUEST_BYTES: ConfigEntry = ConfigEntry {
           still fetched whole).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -101,6 +138,7 @@ pub static IO_PREFETCH_BYTES: ConfigEntry = ConfigEntry {
           reserved from the query's memory pool and dropped first under memory pressure.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -116,6 +154,7 @@ pub static IO_PARQUET_PAGE_INDEX_ENABLED: ConfigEntry = ConfigEntry {
           without a page index pay nothing.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -131,7 +170,25 @@ pub static IO_PARQUET_BLOOM_FILTER_ENABLED: ConfigEntry = ConfigEntry {
           that fails a check is ignored. Files without Bloom filters pay nothing.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// `krishiv.io.parquet.dictionaryCodeFilter.enabled`.
+pub static IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet scan tests a join's runtime filter once per dictionary entry of the \
+          key column and drops rows by their dictionary codes, before the other columns of the \
+          row group are read and decoded. It applies to integer, string and binary keys whose \
+          column chunk is all dictionary encoded, and turns itself off for a column when the \
+          filter keeps more than 90% of the rows. Query results are the same either way.",
+    scope: Scope::Session,
+    group: ConfigGroup::General,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 
@@ -147,6 +204,7 @@ pub static IO_PARQUET_DICTIONARY_FILTER_ENABLED: ConfigEntry = ConfigEntry {
           fails a check is ignored. Dictionary pages above 16 MiB are not read.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -163,6 +221,7 @@ pub static IO_LATE_MATERIALIZATION: ConfigEntry = ConfigEntry {
           (a corrupt page or invalid UTF-8 in a column it does not read) are not raised.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -176,6 +235,7 @@ pub static IO_FOOTER_READ_BYTES: ConfigEntry = ConfigEntry {
           request; a format may ask for more (up to 1 MiB).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -189,6 +249,7 @@ pub static IO_METADATA_CACHE_BYTES: ConfigEntry = ConfigEntry {
           entries are evicted). `0` disables it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -201,6 +262,7 @@ pub static IO_CACHE_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Cache the byte ranges read from remote object stores (data pages, footers and page indexes alike) in aligned blocks on local disk, with a small in-memory tier in front. A block is keyed by the store, the path, the object's version (ETag or modification time) and the block index, so an overwritten object never serves old bytes. The disk part starts empty and is removed when the session ends. Any cache failure falls back to the store. Local files are never cached.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -213,6 +275,7 @@ pub static IO_CACHE_PATH: ConfigEntry = ConfigEntry {
     doc: "Directory of the block cache's disk part (a local SSD). Each cache uses a subdirectory of its own, empties it when created and removes it when dropped; subdirectories no running cache holds any longer are removed too. When unset: `krishiv-block-cache-<uid>` under the system temp directory (a directory this user does not own is refused).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -231,6 +294,7 @@ pub static IO_LOCAL_ALLOWED_ROOTS: ConfigEntry = ConfigEntry {
           makes listings refuse links out of the roots.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -256,6 +320,7 @@ pub static IO_OBJECT_STORE_ALLOWED_PREFIXES: ConfigEntry = ConfigEntry {
           is allowed. Embedded use and a server without authentication do not read it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -268,6 +333,7 @@ pub static IO_CACHE_DISK_BYTES: ConfigEntry = ConfigEntry {
     doc: "Size cap of the block cache's disk part; the least recently used blocks are removed to stay under it (it may exceed the cap by one block while a block is written).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -280,6 +346,7 @@ pub static IO_CACHE_BLOCK_BYTES: ConfigEntry = ConfigEntry {
     doc: "Size of the aligned blocks the cache stores and fetches; a read is served from the blocks it overlaps.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -292,6 +359,7 @@ pub static IO_CACHE_MEMORY_BYTES: ConfigEntry = ConfigEntry {
     doc: "Size of the block cache's in-memory tier (least recently used blocks). `0` keeps blocks on disk only.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -305,6 +373,7 @@ pub static IO_MULTIPART_PART_BYTES: ConfigEntry = ConfigEntry {
           never needs more than the 10,000 parts object stores allow).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -318,6 +387,7 @@ pub static IO_MAX_RETRIES: ConfigEntry = ConfigEntry {
           timeout), with jittered exponential backoff honouring `Retry-After`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -330,6 +400,7 @@ pub static IO_REQUEST_TIMEOUT: ConfigEntry = ConfigEntry {
     doc: "Timeout of one object-store request attempt; a timed-out attempt is retried.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -345,6 +416,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
           expiry.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -358,6 +430,23 @@ pub static BINARY_FILE_MAX_LENGTH: ConfigEntry = ConfigEntry {
           that reads the `content` of a longer file fails.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.sources.binaryFile.maxLength"),
+};
+
+/// Most pixels of one image the `image` source decodes.
+pub static IO_IMAGE_MAX_PIXELS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.image.maxPixels",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1 << 26)),
+    doc: "The most pixels (width x height) of one image the `image` data source decodes: a larger \
+          image is a row with `-1` sizes and empty `data` (Spark has no limit and decodes it). \
+          Decoding reserves what the decoder will hold on the query's memory pool, which depends on \
+          the format: from about 6 bytes a pixel (8-bit) to 36 (a float RGBA TIFF, held twice).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    group: ConfigGroup::General,
+    spark_alias: None,
 };

@@ -12,7 +12,8 @@ use krishiv_exec::physical::{AiCallPlan, PhysNode};
 use krishiv_plan::{AiCall, AiFunction, AttrId, ai_call};
 
 use crate::decode::{self, Decoder};
-use crate::encode::{self, Encoder, map_entry};
+use crate::encode::{self, Encoder};
+use crate::encode_options::map_entry;
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
 
@@ -82,9 +83,9 @@ fn plain(key: &str, value: &str) -> Result<String> {
 }
 
 /// One option of a call. A token limit is the one sensitive-looking key let through, and only with a count for its
-/// value.
+/// value (spaces around it are fine, as in the planner).
 fn option(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
-    if key == MAX_TOKENS && value.parse::<u64>().is_ok() {
+    if key == MAX_TOKENS && value.trim().parse::<u64>().is_ok() {
         return Ok(pb::MapLiteralEntry {
             key: key.to_owned(),
             value: value.to_owned(),
@@ -99,6 +100,13 @@ pub(crate) fn encode_call(call: &AiCall) -> Result<pb::AiFunctionCall> {
         AiFunction::Complete => pb::AiFunctionKind::Complete,
         AiFunction::Embed => pb::AiFunctionKind::Embed,
         AiFunction::CountTokens => pb::AiFunctionKind::CountTokens,
+        AiFunction::Classify => pb::AiFunctionKind::Classify,
+        AiFunction::Extract => pb::AiFunctionKind::Extract,
+        AiFunction::Summarize => pb::AiFunctionKind::Summarize,
+        AiFunction::Translate => pb::AiFunctionKind::Translate,
+        AiFunction::Sentiment => pb::AiFunctionKind::Sentiment,
+        AiFunction::Redact => pb::AiFunctionKind::Redact,
+        AiFunction::Filter => pb::AiFunctionKind::Filter,
         _ => {
             return Err(CodecError::Unsupported(format!(
                 "`{}`, an AI function this version does not know",
@@ -131,6 +139,13 @@ pub(crate) fn decode_call(c: &pb::AiFunctionCall) -> Result<AiCall> {
         Ok(pb::AiFunctionKind::Complete) => AiFunction::Complete,
         Ok(pb::AiFunctionKind::Embed) => AiFunction::Embed,
         Ok(pb::AiFunctionKind::CountTokens) => AiFunction::CountTokens,
+        Ok(pb::AiFunctionKind::Classify) => AiFunction::Classify,
+        Ok(pb::AiFunctionKind::Extract) => AiFunction::Extract,
+        Ok(pb::AiFunctionKind::Summarize) => AiFunction::Summarize,
+        Ok(pb::AiFunctionKind::Translate) => AiFunction::Translate,
+        Ok(pb::AiFunctionKind::Sentiment) => AiFunction::Sentiment,
+        Ok(pb::AiFunctionKind::Redact) => AiFunction::Redact,
+        Ok(pb::AiFunctionKind::Filter) => AiFunction::Filter,
         Ok(pb::AiFunctionKind::Unspecified) | Err(_) => {
             return Err(corrupt("an unknown AI function"));
         }

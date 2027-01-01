@@ -867,6 +867,7 @@ fn expansion_copies_keep_their_input_ndv() {
             columns: HashMap::from([(
                 "a".to_owned(),
                 ColumnStats {
+                    avg_width: None,
                     source: StatSource::default(),
                     distinct: Some(10),
                     nulls: Some(0),
@@ -940,6 +941,39 @@ fn renaming_aliases_keep_their_input() {
     +- SubqueryAlias x (p, q, r)
        +- Scan spark_catalog.default.t [a#0, b#1, c#2]
     ");
+}
+
+#[test]
+fn limit_and_offset_pass_projections() {
+    let ctx = support::ctx();
+    // The sort column is not selected: the projection that drops it is
+    // between the `OFFSET` and the sort.
+    let plan = support::resolve("SELECT b FROM t ORDER BY a, b LIMIT 2 OFFSET 1", &ctx);
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let mut p = optimized.root();
+    while let PlanNode::Project { input, .. } = &p.node {
+        p = input;
+    }
+    let PlanNode::Limit { input, .. } = &p.node else {
+        panic!("{}", optimized.root());
+    };
+    let PlanNode::Offset { input, .. } = &input.node else {
+        panic!("{}", optimized.root());
+    };
+    assert!(
+        matches!(input.node, PlanNode::Sort { global: true, .. }),
+        "{}",
+        optimized.root()
+    );
+    for seed in 1..=8 {
+        let db = data::small(seed);
+        assert_eq!(
+            eval::rows(&db, optimized.root()),
+            eval::rows(&db, plan.root()),
+            "seed {seed}"
+        );
+    }
 }
 
 #[test]
@@ -1087,17 +1121,17 @@ fn a_file_scan_may_read_no_column() {
         let root = Arc::clone(plan.root())
             .transform_up(&mut |n: Arc<LogicalPlan>| {
                 Ok::<_, std::convert::Infallible>(match &n.node {
-                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
-                        node: PlanNode::Scan(Scan {
+                    PlanNode::Scan(s) => Arc::new(
+                        LogicalPlan::new(PlanNode::Scan(Scan {
                             source: krishiv_plan::ReadSource::files(
                                 format,
                                 Vec::new(),
                                 std::collections::BTreeMap::new(),
                             ),
                             ..s.clone()
-                        }),
-                        origin: n.origin,
-                    }),
+                        }))
+                        .with_origin(n.origin),
+                    ),
                     _ => n,
                 })
             })
@@ -1124,17 +1158,17 @@ fn a_renaming_projection_lets_a_file_scan_read_no_column() {
         let root = Arc::clone(plan.root())
             .transform_up(&mut |n: Arc<LogicalPlan>| {
                 Ok::<_, std::convert::Infallible>(match &n.node {
-                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
-                        node: PlanNode::Scan(Scan {
+                    PlanNode::Scan(s) => Arc::new(
+                        LogicalPlan::new(PlanNode::Scan(Scan {
                             source: krishiv_plan::ReadSource::files(
                                 "parquet",
                                 Vec::new(),
                                 std::collections::BTreeMap::new(),
                             ),
                             ..s.clone()
-                        }),
-                        origin: n.origin,
-                    }),
+                        }))
+                        .with_origin(n.origin),
+                    ),
                     _ => n,
                 })
             })

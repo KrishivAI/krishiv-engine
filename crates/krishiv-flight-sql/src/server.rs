@@ -30,6 +30,7 @@ use crate::encode::EncodeLimits;
 use crate::gate::FlightGate;
 use crate::handles::{HandleLimits, Handles};
 use crate::metrics::Requests;
+use crate::push_ingest::{PushLimits, PushSlots};
 use crate::sessions::{Holds, Release, Sessions};
 use crate::sql_info::{ServerInfo, sql_info_data_for};
 use crate::statement::FetchCell;
@@ -54,6 +55,8 @@ pub struct FlightSqlConfig {
     pub max_inbound_message_size: usize,
     /// How result streams are cut (the module constants; tests use smaller ones).
     pub encode: EncodeLimits,
+    /// The limits of push ingest streams (the defaults; tests use smaller ones).
+    pub push: PushLimits,
     /// The most operations one session holds (`krishiv.connect.maxOperationsPerSession`): a
     /// `DoGet` and a running command register one each, as Connect's `ExecutePlan` does.
     pub max_operations_per_session: usize,
@@ -75,6 +78,7 @@ impl Default for FlightSqlConfig {
             max_command_result_bytes: 16 << 20,
             max_inbound_message_size: 128 << 20,
             encode: EncodeLimits::default(),
+            push: PushLimits::default(),
             max_operations_per_session: ExecuteLimits::default().max_operations_per_session,
             max_batch_rows: 10_000,
             metadata_timeout: Duration::from_secs(60),
@@ -137,6 +141,7 @@ impl FlightSqlConfig {
                 d.max_inbound_message_size,
             ),
             encode: d.encode,
+            push: d.push,
             max_operations_per_session: ExecuteLimits::from_config(config)
                 .max_operations_per_session,
             max_batch_rows: size(config, &FLIGHT_SQL_MAX_BATCH_ROWS, d.max_batch_rows),
@@ -160,6 +165,9 @@ pub(crate) struct Payload {
     /// Whether a fetch of this ticket has begun: until then it is work the server accepted and a
     /// client has not collected, which a drain waits for (design P3-T066 §5.1).
     pub(crate) fetched: Arc<std::sync::atomic::AtomicBool>,
+    /// The unfetched ticket as work of the runtime (`GetLoad`'s `idle_since`): dropped when a
+    /// fetch begins or when the handle goes. Empty for a prepared handle.
+    pub(crate) work: Arc<Mutex<Option<krishiv_session::WorkGuard>>>,
 }
 
 /// The operations live on one handle (design §4.1, §4.5), shared by every copy of its payload.
@@ -261,6 +269,8 @@ pub(crate) struct Inner {
     pub(crate) config: FlightSqlConfig,
     /// The live `DoGet` streams' idle cells, for the sweep (design §4.2).
     pub(crate) fetches: Mutex<Vec<Weak<FetchCell>>>,
+    /// The open push ingest streams.
+    pub(crate) pushes: Arc<PushSlots>,
 }
 
 /// Krishiv's Arrow Flight SQL service (module docs). Cheap to clone: the state is shared.
@@ -308,6 +318,7 @@ impl FlightSqlServer {
                 xdbc_type_info: xdbc_type_info_data()?,
                 config,
                 fetches: Mutex::new(Vec::new()),
+                pushes: Arc::default(),
             }),
         })
     }

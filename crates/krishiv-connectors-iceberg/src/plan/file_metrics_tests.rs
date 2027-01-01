@@ -131,7 +131,9 @@ fn nan_unknown_and_missing_statistics() {
     // (Java reads min and max of one footer statistic together).
     assert!(!m.null_counts.contains_key(&2));
     assert!(!m.lower_bounds.contains_key(&2) && !m.upper_bounds.contains_key(&2));
-    assert!(!m.lower_bounds.contains_key(&3));
+    // Iceberg writes a uuid column's bounds, as the 16 bytes of the value.
+    assert_eq!(m.lower_bounds[&3], [0x00_u8; 16]);
+    assert_eq!(m.upper_bounds[&3], [0xff_u8; 16]);
     // A column without statistics has no metrics.
     assert!(!m.value_counts.contains_key(&4));
 }

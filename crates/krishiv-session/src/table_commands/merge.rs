@@ -20,7 +20,11 @@
 //!    matches.
 //! 3. **Multiple matches** per the table's [`CardinalityRule`]: Delta's
 //!    `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE` unless the only `MATCHED` clause is
-//!    one unconditional `DELETE` (`MergeIntoCommandBase.scala:265-282`).
+//!    one unconditional `DELETE` (`MergeIntoCommandBase.scala:265-282`); Spark's
+//!    `MERGE_CARDINALITY_VIOLATION` with the same exemption, and none at all without a `MATCHED`
+//!    clause (`RewriteMergeIntoTable`, golden `tests/spark-golden/iceberg-oracle/merge.json`).
+//!    There a `NOT MATCHED BY SOURCE` statement writes a kept target row once per source row that
+//!    matches it, as Spark does.
 //! 4. **Rewrite**: the touched files joined to the source (keeping the target rows, and the
 //!    source rows when there are `NOT MATCHED` clauses: `writeAllChanges`), the rows the clauses
 //!    delete or no clause inserts dropped, every column the first firing clause's value (an
@@ -28,7 +32,8 @@
 //!    target's own, through `PhysNode::TableWrite` into the table's
 //!    [`rewriter`](RowLevelTable::rewriter). An insert-only `MERGE` (delta-spark's
 //!    `writeOnlyInserts`) writes the source rows no target row matches (a left anti join) and
-//!    touches no file.
+//!    touches no file; under Spark's rule it is an append, which no concurrent commit conflicts
+//!    with ([`RowLevelWrite::read`] is `None`).
 //!
 //! The counts of each kind of change go to the rewriter as options ([`COUNTS_OPTION`]), with the
 //! clauses ([`CLAUSES_OPTION`]) and the `ON` condition as written; the result is the table's
@@ -43,12 +48,13 @@
 //! The table raises its own error classes through [`RowLevelTable::error`]: the planner holds no
 //! table format's code beyond the [`CardinalityRule`] it reads.
 //!
-//! Not here yet: schema evolution (`WITH SCHEMA EVOLUTION` does not parse; under
-//! `spark.databricks.delta.schema.autoMerge.enabled` a `MERGE` that would add a column is
-//! refused), Spark's own `MERGE_CARDINALITY_VIOLATION` rule (a table with
-//! [`CardinalityRule::SparkMergeCardinality`] is refused until its oracle exists),
-//! `spark.sql.caseSensitive = true` (refused), nested assignment keys and column defaults for an
-//! omitted `INSERT` column (its default, else `NULL`, is written).
+//! Schema evolution (`WITH SCHEMA EVOLUTION`, `spark.databricks.delta.schema.autoMerge.enabled`):
+//! `UPDATE SET *` and `INSERT *` add the source's columns and nested fields a Delta target
+//! lacks; another table refuses a `MERGE` that would add a column. `UPDATE SET *` keeps the
+//! target's struct fields the source lacks; an explicit assignment writes NULL to them.
+//!
+//! Not here yet: `spark.sql.caseSensitive = true` (refused), nested assignment keys and column
+//! defaults for an omitted `INSERT` column (its default, else `NULL`, is written).
 
 use krishiv_common::error::ErrorClass;
 use std::collections::BTreeSet;
@@ -62,17 +68,17 @@ use futures::StreamExt;
 use krishiv_common::error::{
     KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
 };
-use krishiv_exec::physical::{PhysNode, TableWriteRequest};
+use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
-    RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
+    CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext,
+    ReadFiles, RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::{
-    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, first_scan, ident,
+    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident, logical_scan,
 };
 use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
@@ -100,7 +106,7 @@ pub(crate) const CLAUSES_OPTION: &str = "__krishiv_row_level_merge_clauses";
 const INSERT_ONLY_CONF: &str = "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled";
 
 /// delta-spark's automatic schema evolution (`schema.autoMerge.enabled`, default false).
-const AUTO_MERGE_CONF: &str = "spark.databricks.delta.schema.autoMerge.enabled";
+pub(super) const AUTO_MERGE_CONF: &str = "spark.databricks.delta.schema.autoMerge.enabled";
 
 /// The column marking a target row of the join (a suffix is added if a column has the name).
 const TARGET_PRESENT: &str = "__krishiv_merge_target_present";
@@ -133,7 +139,7 @@ impl ClauseKind {
 #[derive(Debug, Clone)]
 pub(crate) enum ClauseAction {
     /// `UPDATE SET c = v, ...`.
-    Update(Vec<Assignment>),
+    Update(Vec<Assignment<MergeExpr>>),
     /// `UPDATE SET *`.
     UpdateStar,
     /// `DELETE`.
@@ -141,7 +147,7 @@ pub(crate) enum ClauseAction {
     /// `INSERT *`.
     InsertStar,
     /// `INSERT (c, ...) VALUES (v, ...)`.
-    Insert(Vec<Assignment>),
+    Insert(Vec<Assignment<MergeExpr>>),
 }
 
 impl ClauseAction {
@@ -159,23 +165,118 @@ impl ClauseAction {
 pub(crate) struct MergeClause {
     pub(crate) kind: ClauseKind,
     /// `AND ...` as written.
-    pub(crate) condition: Option<String>,
+    pub(crate) condition: Option<MergeExpr>,
     pub(crate) action: ClauseAction,
 }
 
-/// A `MERGE INTO` statement, its parts as SQL text.
+/// An expression of a `MERGE`: the text a statement wrote, or a column `DataFrame.mergeInto` got.
+#[derive(Debug, Clone)]
+pub(crate) enum MergeExpr {
+    Sql(String),
+    /// The column and how messages print it.
+    Column {
+        column: Box<Column>,
+        text: String,
+    },
+}
+
+impl MergeExpr {
+    /// The expression, parsed when it is text.
+    pub(crate) fn column(
+        &self,
+        parser: &krishiv_sql::ParserOptions,
+    ) -> Result<Column, KrishivError> {
+        match self {
+            Self::Sql(text) => crate::functions::expr_with(text, parser),
+            Self::Column { column, .. } => Ok((**column).clone()),
+        }
+    }
+
+    /// The text messages and the commit's metadata show.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Sql(text) | Self::Column { text, .. } => text,
+        }
+    }
+}
+
+impl From<String> for MergeExpr {
+    fn from(text: String) -> Self {
+        Self::Sql(text)
+    }
+}
+
+impl From<&str> for MergeExpr {
+    fn from(text: &str) -> Self {
+        Self::Sql(text.to_owned())
+    }
+}
+
+impl From<Column> for MergeExpr {
+    fn from(column: Column) -> Self {
+        let text = column.expr.to_string();
+        Self::Column {
+            column: Box::new(column),
+            text,
+        }
+    }
+}
+
+/// The source of a `MERGE`: a query's text, or the frame `DataFrame.mergeInto` was called on.
+#[derive(Debug, Clone)]
+pub(crate) enum MergeSourceFrame {
+    Query(String),
+    Frame(Box<DataFrame>),
+}
+
+impl From<String> for MergeSourceFrame {
+    fn from(query: String) -> Self {
+        Self::Query(query)
+    }
+}
+
+/// What `DataFrame.mergeInto` gives a `MERGE` besides its target.
+#[derive(Debug)]
+pub(crate) struct MergeFrameParts {
+    pub(crate) source: DataFrame,
+    pub(crate) source_alias: String,
+    pub(crate) on: Column,
+    pub(crate) clauses: Vec<MergeFrameClause>,
+}
+
+/// A clause of `DataFrame.mergeInto`.
+#[derive(Debug, Clone)]
+pub(crate) struct MergeFrameClause {
+    pub(crate) kind: ClauseKind,
+    pub(crate) condition: Option<Column>,
+    pub(crate) action: MergeFrameAction,
+}
+
+/// What such a clause does; a target column is the name parts of its key.
+#[derive(Debug, Clone)]
+pub(crate) enum MergeFrameAction {
+    Update(Vec<(Vec<String>, Column)>),
+    UpdateStar,
+    Delete,
+    Insert(Vec<(Vec<String>, Column)>),
+    InsertStar,
+}
+
+/// A `MERGE INTO` statement or `DataFrame.mergeInto`, its parts as SQL text or as frames and columns.
 #[derive(Debug, Clone)]
 pub(crate) struct MergeStatement {
+    /// `MERGE WITH SCHEMA EVOLUTION` was written.
+    pub(crate) with_schema_evolution: bool,
     /// The target as Spark's errors print it (a name the session reads).
     pub(crate) target: String,
     /// The name the statement reads the target under.
     pub(crate) target_alias: String,
-    /// The source: a query.
-    pub(crate) source: String,
+    /// The source: a query or a frame.
+    pub(crate) source: MergeSourceFrame,
     /// The name the statement reads the source under.
     pub(crate) source_alias: String,
     /// The `ON` condition.
-    pub(crate) on: String,
+    pub(crate) on: MergeExpr,
     pub(crate) clauses: Vec<MergeClause>,
 }
 
@@ -189,8 +290,16 @@ pub(super) struct Resolved {
     pub(super) cond: Option<krishiv_plan::Expr>,
     pub(super) delete: bool,
     pub(super) insert: bool,
+    /// `UPDATE SET *`: under schema evolution it keeps the target's struct fields the source
+    /// lacks.
+    pub(super) star_update: bool,
     /// Per target column the value a clause assigns, parsed, qualified as `cond`.
     pub(super) exprs: Vec<Option<krishiv_plan::Expr>>,
+    /// Per target column the type of that value, set under schema evolution only (the value is
+    /// then stored with its struct fields paired by name).
+    pub(super) types: Vec<Option<DataType>>,
+    /// Per target column whether that value is the `DEFAULT` the column declares.
+    pub(super) defaults: Vec<bool>,
 }
 
 /// What the find query found.
@@ -256,13 +365,14 @@ impl Session {
         else {
             return Ok(None);
         };
-        let physical = match plain.physical(&probe.analyzed, &probe.env).await {
-            Ok((_, physical)) => physical,
+        match plain.physical(&probe.analyzed, &probe.env).await {
+            Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
             Err(_) => return Ok(None),
-        };
-        let Some(scan) = first_scan(physical.root()) else {
+        }
+        // The logical scan: a physical plan may read one table in parts, which take no writes.
+        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
             return Ok(None);
         };
         let Ok(provider) = probe.env.catalog.provider(&scan) else {
@@ -271,19 +381,23 @@ impl Session {
         let Some(table) = provider.row_level(RowLevelOperation::Merge) else {
             return Ok(None);
         };
+        super::row_level::note_target_read(&*provider);
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
-        // As `UPDATE` and `DELETE`: a session key is refused before anything runs (E34).
-        super::row_level::refuse_idempotency_key(&probe.env.config)?;
-        let rule = table.capabilities().cardinality;
-        if rule != CardinalityRule::DeltaWithUnconditionalDeleteExemption {
-            return Err(KrishivUnsupportedFeature {
-                feature: "MERGE INTO a table with Spark's own multiple-match (cardinality) rule"
-                    .to_owned(),
-            }
-            .into());
+        #[cfg(feature = "delta")]
+        let is_delta = delta_root.is_some();
+        #[cfg(not(feature = "delta"))]
+        let is_delta = false;
+        let caps = table.capabilities();
+        let mut key_options = std::collections::BTreeMap::new();
+        if caps.idempotent_commit {
+            super::row_level::apply_idempotency_key(&probe.env.config, &mut key_options)?;
+        } else {
+            super::row_level::refuse_idempotency_key(&probe.env.config)?;
         }
+        // Spark's own rule: Delta's settings below do not apply to such a table.
+        let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
         // The flags come from the statement's own snapshot, the one its probe analysis read.
         let conf = &probe.env.config;
         let flag =
@@ -296,7 +410,8 @@ impl Session {
             }
             .into());
         }
-        let evolve = flag(AUTO_MERGE_CONF) == Some(true);
+        let evolve =
+            m.with_schema_evolution || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true));
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output
@@ -324,14 +439,33 @@ impl Session {
         });
         // The source is a query of the statement: inside a script it reads the script's locals
         // (only the target probe above runs without them).
-        let source = self.nested_frame(&m.source).await?;
-        let source_columns: Vec<String> = source
-            .schema()
-            .await?
+        let source = match &m.source {
+            MergeSourceFrame::Query(query) => self.nested_frame(query).await?,
+            MergeSourceFrame::Frame(frame) => frame.as_ref().clone(),
+        };
+        let source_schema = source.schema().await?;
+        let source_columns: Vec<String> = source_schema
             .fields()
             .iter()
             .map(|f| f.name().clone())
             .collect();
+        // `*` under schema evolution adds the source's columns and nested fields the target lacks.
+        let star = m.clauses.iter().any(|c| {
+            matches!(
+                c.action,
+                ClauseAction::UpdateStar | ClauseAction::InsertStar
+            )
+        });
+        // An explicit assignment of a column the target has adds the nested fields of the
+        // source's column of that name too; the fields a value lacks become NULL (unlike `*`).
+        let evolved: Vec<TableColumn> = if evolve && star {
+            evolved_columns(&columns, &source_schema, is_delta, &m.target)?
+        } else if evolve {
+            let assigned = assigned_by_name(m, &columns, &source_schema);
+            evolved_columns(&columns, &assigned, is_delta, &m.target)?
+        } else {
+            columns.clone()
+        };
         // The presence markers take names that no target or source column spells.
         let taken: Vec<&str> = columns
             .iter()
@@ -368,15 +502,22 @@ impl Session {
             source_alias: &m.source_alias,
             target_alias: &m.target_alias,
             columns: &columns,
+            evolved: &evolved,
             source_columns: &source_columns,
             table: &table,
             evolve,
             parser: &probe.env.parser,
         };
-        let probe_join = checks.on(&empty_target, &probe_source, &m.on).await?;
+        let (probe_join, conflict) = checks.on(&empty_target, &probe_source, &m.on).await?;
         let (resolved, value_types) = checks
             .clauses(&m.clauses, &empty_target, &probe_source, &probe_join)
             .await?;
+        // Off the source as the statement wrote it, before it is pinned or spilled.
+        let lineage = self
+            .merge_lineage(&probe.env, m, &resolved, &evolved, &source)
+            .await;
+        #[cfg(feature = "delta")]
+        let lineage = self.retain_in_merge(lineage, m, &resolved, &columns).await;
 
         let has = |k: ClauseKind| resolved.iter().any(|c| c.kind == k);
         let (matched, inserts, by_source) = (
@@ -384,7 +525,28 @@ impl Session {
             has(ClauseKind::NotMatched),
             has(ClauseKind::NotMatchedBySource),
         );
-        let insert_only = !matched && !by_source && flag(INSERT_ONLY_CONF) != Some(false);
+        let insert_only =
+            !matched && !by_source && (spark_rule || flag(INSERT_ONLY_CONF) != Some(false));
+
+        // A retry of a committed MERGE stops here: its source would join the merged table, where a
+        // row the first run inserted can match twice and fail the statement.
+        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&key_options)
+            && table.has_idempotency_key(&key).await?
+        {
+            tracing::info!(
+                target: "krishiv::dml",
+                key = key.as_str(),
+                table = m.target.as_str(),
+                "MERGE skipped: the table already records its idempotency key"
+            );
+            return match table.output(&RowLevelCounts::affected(0)) {
+                Some(batch) => self
+                    .script_result(batch.schema(), vec![batch])
+                    .await
+                    .map(Some),
+                None => self.empty_frame().await.map(Some),
+            };
+        }
 
         // 1. The source: as it is (insert-only), a pinned snapshot, or a spilled copy
         // (`merge_source.rs`).
@@ -405,7 +567,7 @@ impl Session {
             0
         };
         let s = source_frame(&held.frame);
-        let on = crate::functions::expr_with(&m.on, &probe.env.parser)?;
+        let on = m.on.column(&probe.env.parser)?;
         let tp = qualified(&m.target_alias, &target_present);
         let sp = qualified(&m.source_alias, &source_present);
         let guards: Vec<Column> = resolved
@@ -506,7 +668,7 @@ impl Session {
         };
         let scan_ms = find_started.elapsed().as_millis();
 
-        // 3. The multiple-match check (Delta's rule; an insert-only `MERGE` skips it).
+        // 3. The multiple-match check (an insert-only `MERGE` skips it).
         let exempt = {
             let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
             matches!(
@@ -514,7 +676,12 @@ impl Session {
                 (Some(c), None) if c.delete && c.condition.is_none()
             )
         };
+        // Spark checks the cardinality of `MATCHED` clauses only.
+        let exempt = exempt || (spark_rule && !matched);
         if found.multiple > 0 && !exempt {
+            if spark_rule {
+                return Err(krishiv_common::error::MergeCardinalityViolation {}.into());
+            }
             return Err(
                 krishiv_common::error::DeltaMultipleSourceRowMatchingTargetRowInMerge {
                     usage_reference: super::merge_checks::USAGE_REFERENCE.to_owned(),
@@ -548,7 +715,7 @@ impl Session {
                     &rows.filter(keep),
                     &resolved,
                     &guards,
-                    &columns,
+                    (&columns, &evolved),
                     None,
                     Vec::new(),
                 )?,
@@ -584,7 +751,7 @@ impl Session {
                     &rows.filter(fires),
                     &resolved,
                     &guards,
-                    &columns,
+                    (&columns, &evolved),
                     Some(&m.target_alias),
                     row_id,
                 )?;
@@ -604,7 +771,7 @@ impl Session {
                         &rows.filter(keep),
                         &resolved,
                         &guards,
-                        &columns,
+                        (&columns, &evolved),
                         Some(&m.target_alias),
                         Vec::new(),
                     )?,
@@ -612,13 +779,15 @@ impl Session {
             }
         };
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = find_scan(physical.root(), &target_name)
+        let target = find_scan(analysis.analyzed.plan.root(), &target_name)
             .ok_or_else(|| internal("a MERGE rewrite that reads no target".to_owned()))?;
         // The rewrite's own read of the target is the hidden provider: a scan of the target in it
         // is an assignment subquery's read of the table. The source is read before the rewrite (a
         // snapshot or a spilled copy), so its own plan is asked too.
         let source_analysis = source.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &source_analysis.analyzed)?;
         let rereads = |plan: &krishiv_plan::LogicalPlan, catalog: &crate::catalog::QueryCatalog| {
             #[cfg(feature = "delta")]
             if let Some(root) = &delta_root {
@@ -640,11 +809,6 @@ impl Session {
         } else {
             Some(Arc::new(on_of(&m.on, &probe.env.parser)?))
         };
-        #[cfg(test)]
-        super::row_level::tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((m.target.clone(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             RowLevelOperation::Merge,
             m.target.clone(),
@@ -652,8 +816,32 @@ impl Session {
             found.touched.clone(),
             read_filter.clone(),
         )
-        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
+        // Spark plans an insert-only `MERGE` as an append: no conflict check of its read.
+        .with_read(
+            (!(spark_rule && insert_only))
+                .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
+        );
+        request = conflict.on(request, by_source || rereads_target);
+        #[cfg(test)]
+        super::row_level::tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                m.target.clone(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
+        if evolved.len() != columns.len()
+            || evolved
+                .iter()
+                .zip(&columns)
+                .any(|(new, old)| new.data_type != old.data_type)
+        {
+            request
+                .options
+                .insert("mergeSchema".to_owned(), "true".to_owned());
+        }
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved
                 .iter()
@@ -685,7 +873,7 @@ impl Session {
                 serde_json::json!({
                     "kind": c.kind.json(),
                     "action": c.action.json(),
-                    "condition": c.condition,
+                    "condition": c.condition.as_ref().map(MergeExpr::text),
                 })
             })
             .collect();
@@ -695,7 +883,7 @@ impl Session {
                 CLAUSES_OPTION,
                 serde_json::Value::Array(clauses).to_string(),
             ),
-            (CONDITION_OPTION, m.on.clone()),
+            (CONDITION_OPTION, m.on.text().to_owned()),
             (SCAN_MS_OPTION, scan_ms.to_string()),
             (ALIAS_OPTION, m.target_alias.clone()),
         ];
@@ -704,10 +892,16 @@ impl Session {
                 .options
                 .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
         }
+        if spark_rule && insert_only {
+            request
+                .options
+                .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());
+        }
         for (k, v) in options {
             request.options.insert(k.to_owned(), v);
         }
-        request.options = super::row_level::with_conf_user_metadata(
+        request.options.extend(key_options);
+        request.options = super::row_level::with_conf_write_options(
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );
@@ -726,11 +920,12 @@ impl Session {
                 &table,
                 RowLevelOperation::Merge,
                 e,
-                &columns,
+                &evolved,
                 &value_types,
             ));
         }
         self.refresh_files();
+        self.record_lineage(crate::session::command_row(), lineage);
 
         let mut out = RowLevelCounts::affected(0);
         out.updated = matched_updated + by_source_updated;
@@ -747,7 +942,8 @@ impl Session {
     }
 }
 
-/// The written rows of `rows` (the join, filtered): each target column the value of the first
+/// The written rows of `rows` (the join, filtered): each target column (`evolved`: the target's
+/// `columns`, then those the statement adds) the value of the first
 /// clause that fires (an `UPDATE`'s value or the target's own, an `INSERT`'s value or `NULL`),
 /// else the target's own (`target`: the target's alias; `None`: no target row is read, an
 /// insert-only `MERGE`), then `extra`.
@@ -755,20 +951,28 @@ fn merge_project(
     rows: &DataFrame,
     resolved: &[Resolved],
     guards: &[Column],
-    columns: &[TableColumn],
+    (columns, evolved): (&[TableColumn], &[TableColumn]),
     target: Option<&str>,
     extra: Vec<Column>,
 ) -> Result<DataFrame, KrishivError> {
-    let mut select = Vec::with_capacity(columns.len());
-    for (i, c) in columns.iter().enumerate() {
+    let mut select = Vec::with_capacity(evolved.len() + extra.len());
+    for (i, c) in evolved.iter().enumerate() {
         let null = || {
             Column::new(krishiv_plan::Expr::literal(krishiv_plan::Literal::Null(
                 Some(c.data_type.clone()),
             )))
         };
-        let own = match target {
-            Some(t) => expr(&qualified(t, &c.name))?,
-            None => null(),
+        let own = match (target, columns.get(i)) {
+            (Some(t), Some(old)) => {
+                let own = expr(&qualified(t, &c.name))?;
+                if old.data_type == c.data_type {
+                    own
+                } else {
+                    cast_by_name(own, &old.data_type, &c.data_type.as_nullable())
+                }
+            }
+            // No target row is read, or the statement adds the column.
+            _ => null(),
         };
         let mut branches = Vec::new();
         for (clause, guard) in resolved.iter().zip(guards) {
@@ -776,7 +980,19 @@ fn merge_project(
                 continue;
             }
             let value = match clause.exprs.get(i).cloned().flatten() {
-                Some(v) => Column::new(v).cast_ansi(c.data_type.clone()),
+                Some(v) => match clause.types.get(i).cloned().flatten() {
+                    Some(from) => match (target, columns.get(i)) {
+                        (Some(t), Some(old)) if clause.star_update => update_star(
+                            Column::new(v),
+                            &from,
+                            expr(&qualified(t, &c.name))?,
+                            &old.data_type,
+                            &c.data_type.as_nullable(),
+                        ),
+                        _ => cast_by_name(Column::new(v), &from, &c.data_type.as_nullable()),
+                    },
+                    None => Column::new(v).cast_ansi(c.data_type.clone()),
+                },
                 None if clause.insert => null(),
                 None => own.clone(),
             };
@@ -791,7 +1007,7 @@ fn merge_project(
 impl Session {
     /// The frame of `query`, analysed from inside a statement `sql` is already running. Boxed
     /// as `dyn` because `sql` awaits statements that await this.
-    fn nested_frame<'a>(
+    pub(super) fn nested_frame<'a>(
         &'a self,
         query: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<DataFrame, KrishivError>> + Send + 'a>> {
@@ -799,27 +1015,30 @@ impl Session {
     }
 }
 
-/// The scan of the hidden table `name` in `node`.
-fn find_scan(node: &PhysNode, name: &str) -> Option<krishiv_plan::Scan> {
-    match node {
-        PhysNode::Scan(s) => match &s.scan.source {
-            krishiv_plan::ReadSource::Table { name: parts, .. }
-                if parts.last().is_some_and(|p| p == name) =>
-            {
-                Some(s.scan.clone())
-            }
-            _ => None,
-        },
-        _ => node.children().into_iter().find_map(|c| find_scan(c, name)),
+/// The scan of the table `name`, depth first. Looked up in the logical plan: a physical plan may
+/// read one table in parts, which take no writes.
+fn find_scan(plan: &krishiv_plan::LogicalPlan, name: &str) -> Option<krishiv_plan::Scan> {
+    if let krishiv_plan::PlanNode::Scan(s) = &plan.node
+        && let krishiv_plan::ReadSource::Table { name: parts, .. } = &s.source
+        && parts.last().is_some_and(|p| p == name)
+    {
+        return Some(s.clone());
     }
+    let mut found = None;
+    plan.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = find_scan(c, name);
+        }
+    });
+    found
 }
 
 /// The `ON` condition as the table's conflict check takes it (parsed, unresolved).
 fn on_of(
-    on: &str,
+    on: &MergeExpr,
     parser: &krishiv_sql::ParserOptions,
 ) -> Result<krishiv_plan::Expr, KrishivError> {
-    Ok(crate::functions::expr_with(on, parser)?.expr)
+    Ok(on.column(parser)?.expr)
 }
 
 /// The find query's rows (`f`, `act`, `rows`, `touch`, `multiple`, `ins`) folded into a
@@ -916,6 +1135,38 @@ impl Session {
         m: &krishiv_sql::ast::Merge,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        self.exec_merge_with(m, original, None).await
+    }
+
+    /// `DataFrame.mergeInto`: `target` (SQL text of its name) resolved and authorized exactly as
+    /// the statement's target is, with the source, the condition and the clauses of `parts`.
+    pub(crate) async fn exec_merge_frame(
+        &self,
+        target: &str,
+        parts: MergeFrameParts,
+    ) -> Result<DataFrame, KrishivError> {
+        // Only the target of this statement is used; its source, condition and clause stand in for
+        // the frame's, so the target takes the one path every `MERGE INTO` takes.
+        let text =
+            format!("MERGE INTO {target} USING (SELECT 1) AS s ON true WHEN MATCHED THEN DELETE");
+        let env = self.query_env();
+        let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
+        let class = krishiv_sql::classify(&statement);
+        self.authorize_statement(&statement, class, &env).await?;
+        let krishiv_sql::ast::Statement::Merge(m) = &statement else {
+            return Err(internal(
+                "mergeInto did not build a MERGE statement".to_owned(),
+            ));
+        };
+        self.exec_merge_with(m, &text, Some(parts)).await
+    }
+
+    async fn exec_merge_with(
+        &self,
+        m: &krishiv_sql::ast::Merge,
+        original: &str,
+        frame: Option<MergeFrameParts>,
+    ) -> Result<DataFrame, KrishivError> {
         use krishiv_sql::ast::{MergeAction, MergeInsert, MergeMatched, MergeSource};
         let env = self.query_env();
         // What Spark analyzes before the target: the `ON` and clause expressions' subqueries and a
@@ -979,13 +1230,9 @@ impl Session {
             .into());
         }
         // The target's columns and defaults as its log has them now (a path target has no entry).
+        let declared = self.declared_write_parts(&m.target, &env)?;
         let target_columns = self
-            .target_columns(
-                &name,
-                &quoted,
-                self.declared_write_parts(&m.target, &env)?,
-                &env,
-            )
+            .target_columns(&name, &quoted, declared.clone(), &env)
             .await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
@@ -993,10 +1240,15 @@ impl Session {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let target_alias = m
-            .target_alias
-            .as_ref()
-            .map_or_else(|| name.name.clone(), |a| a.value.clone());
+        // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+        let written = declared.filter(|_| m.target_alias.is_none());
+        let target_alias = m.target_alias.as_ref().map_or_else(
+            || {
+                let last = written.as_ref().and_then(|w| w.last());
+                last.unwrap_or(&name.name).clone()
+            },
+            |a| a.value.clone(),
+        );
         let (source, source_alias) = match &m.source {
             MergeSource::Table {
                 name,
@@ -1037,8 +1289,14 @@ impl Session {
         // name, `namespace.name` or `spark_catalog.namespace.name` (any case). Any other first part
         // stays, so it is a nested field or, naming no target column, an unresolved name.
         let explicit_alias = m.target_alias.is_some();
-        let target_key = |parts: &[krishiv_sql::ast::Ident]| -> (String, bool) {
-            let parts: Vec<&str> = parts.iter().map(|p| p.value.as_str()).collect();
+        let target_key = |parts: &[&str]| -> (String, Vec<String>) {
+            if let Some(written) = &written {
+                let rest = super::declared_writes::unqualified(parts, written);
+                return (
+                    rest.join("."),
+                    rest.iter().map(|p| (*p).to_owned()).collect(),
+                );
+            }
             let qualifiers: Vec<Vec<&str>> = if explicit_alias {
                 vec![vec![target_alias.as_str()]]
             } else {
@@ -1052,11 +1310,38 @@ impl Session {
                 .iter()
                 .find(|q| {
                     parts.len() > q.len()
-                        && q.iter().zip(&parts).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                        && q.iter()
+                            .zip(parts.iter())
+                            .all(|(a, b)| a.eq_ignore_ascii_case(b))
                 })
                 .map_or(0, Vec::len);
             let rest = &parts[skip..];
-            (rest.join("."), rest.len() > 1)
+            (
+                rest.join("."),
+                rest.iter().map(|p| (*p).to_owned()).collect(),
+            )
+        };
+        fn names(parts: &[krishiv_sql::ast::Ident]) -> Vec<&str> {
+            parts.iter().map(|p| p.value.as_str()).collect()
+        }
+        // A column an `INSERT` clause leaves out takes its default (Spark's
+        // `ResolveDefaultColumns` on the `INSERT` action; `DEFAULTS.json` `update_and_merge`),
+        // else `NULL`.
+        let with_defaults = |mut assignments: Vec<Assignment<MergeExpr>>| {
+            for c in target_columns.iter().flatten() {
+                let written = assignments
+                    .iter()
+                    .any(|a| !a.nested() && a.column.eq_ignore_ascii_case(&c.name));
+                if let (false, Some(d)) = (written, &c.default) {
+                    assignments.push(Assignment {
+                        parts: vec![c.name.clone()],
+                        declared_default: true,
+                        column: c.name.clone(),
+                        value: Some(format!("CAST(({d}) AS {})", c.data_type.sql()).into()),
+                    });
+                }
+            }
+            assignments
         };
         let mut clauses = Vec::with_capacity(m.clauses.len());
         for c in &m.clauses {
@@ -1070,12 +1355,13 @@ impl Session {
                     assignments
                         .iter()
                         .map(|a| {
-                            let (column, nested) = target_key(&a.target.parts);
+                            let (column, parts) = target_key(&names(&a.target.parts));
                             Assignment {
                                 column,
-                                nested,
+                                parts,
+                                declared_default: false,
                                 value: (!crate::command::is_bare_default(&a.value))
-                                    .then(|| slice(a.value.span)),
+                                    .then(|| slice(a.value.span).into()),
                             }
                         })
                         .collect(),
@@ -1086,51 +1372,84 @@ impl Session {
                 MergeAction::Insert(MergeInsert::Values {
                     columns, values, ..
                 }) => {
-                    let mut assignments: Vec<Assignment> = columns
+                    let assignments: Vec<Assignment<MergeExpr>> = columns
                         .iter()
                         .zip(values)
                         .map(|(c, v)| {
-                            let (column, nested) = target_key(&c.parts);
+                            let (column, parts) = target_key(&names(&c.parts));
                             Assignment {
-                                nested,
+                                parts,
                                 column,
-                                value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
+                                declared_default: false,
+                                value: (!crate::command::is_bare_default(v))
+                                    .then(|| slice(v.span).into()),
                             }
                         })
                         .collect();
-                    // A column the clause leaves out takes its default (Spark's
-                    // `ResolveDefaultColumns` on the `INSERT` action; `DEFAULTS.json`
-                    // `update_and_merge`), else `NULL`.
-                    if let Some(columns) = &target_columns {
-                        for c in columns {
-                            let written = assignments
-                                .iter()
-                                .any(|a| !a.nested && a.column.eq_ignore_ascii_case(&c.name));
-                            if let (false, Some(d)) = (written, &c.default) {
-                                assignments.push(Assignment {
-                                    nested: false,
-                                    column: c.name.clone(),
-                                    value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
-                                });
-                            }
-                        }
-                    }
-                    ClauseAction::Insert(assignments)
+                    ClauseAction::Insert(with_defaults(assignments))
                 }
                 _ => return Err(internal("a MERGE action of an unknown form".to_owned())),
             };
             clauses.push(MergeClause {
                 kind,
-                condition: c.condition.as_ref().map(|e| slice(e.span)),
+                condition: c.condition.as_ref().map(|e| slice(e.span).into()),
                 action,
             });
         }
+        let (source, source_alias, on, clauses) = match frame {
+            None => (
+                source.into(),
+                source_alias,
+                slice(m.on.span).into(),
+                clauses,
+            ),
+            Some(parts) => {
+                let assigned = |set: Vec<(Vec<String>, Column)>| -> Vec<Assignment<MergeExpr>> {
+                    set.into_iter()
+                        .map(|(key, value)| {
+                            let key: Vec<&str> = key.iter().map(String::as_str).collect();
+                            let (column, parts) = target_key(&key);
+                            Assignment {
+                                column,
+                                parts,
+                                declared_default: false,
+                                value: Some(value.into()),
+                            }
+                        })
+                        .collect()
+                };
+                let clauses = parts
+                    .clauses
+                    .into_iter()
+                    .map(|c| MergeClause {
+                        kind: c.kind,
+                        condition: c.condition.map(MergeExpr::from),
+                        action: match c.action {
+                            MergeFrameAction::Update(set) => ClauseAction::Update(assigned(set)),
+                            MergeFrameAction::UpdateStar => ClauseAction::UpdateStar,
+                            MergeFrameAction::Delete => ClauseAction::Delete,
+                            MergeFrameAction::Insert(set) => {
+                                ClauseAction::Insert(with_defaults(assigned(set)))
+                            }
+                            MergeFrameAction::InsertStar => ClauseAction::InsertStar,
+                        },
+                    })
+                    .collect();
+                (
+                    MergeSourceFrame::Frame(Box::new(parts.source)),
+                    parts.source_alias,
+                    parts.on.into(),
+                    clauses,
+                )
+            }
+        };
         let statement = MergeStatement {
+            with_schema_evolution: m.with_schema_evolution,
             target: quoted.clone(),
             target_alias,
             source,
             source_alias,
-            on: slice(m.on.span),
+            on,
             clauses,
         };
         // The statement's hidden tables (the target's scans, the source's copy) go at its end,
@@ -1145,6 +1464,25 @@ impl Session {
             self.state.catalog.store.bump();
             self.forget_column_stats(&name);
             self.forget_cached(&name);
+            #[cfg(feature = "delta")]
+            {
+                use crate::store::CatalogStore as _;
+                // Every catalog table at the target's location follows the log: a target named
+                // by path has no entry of its own, and others may name the same location.
+                let location = match self.state.catalog.store.table(&name.namespace, &name.name) {
+                    Some(entry) => Some(entry.location.display().to_string()),
+                    None => match crate::access::ddl_parts(&m.target, &env)?.as_slice() {
+                        [format, path] if format.eq_ignore_ascii_case("delta") => {
+                            Some(path.clone())
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(location) = location {
+                    self.follow_path_write(&self.qualify_path(&location)?)
+                        .await?;
+                }
+            }
             return Ok(done);
         }
         // No MERGE-capable row-level table: the refusal path, on the target already checked.
@@ -1157,5 +1495,109 @@ impl Session {
             original,
         )
         .await
+    }
+}
+
+/// The fields of `source` named like a column of the target that a clause of `m` assigns
+/// (`UPDATE SET c = ..`, `INSERT (c) VALUES (..)`). Only the target path counts, whatever the
+/// value is (delta-spark 4.4.1, `filterSchema` in `ResolveDeltaMergeInto`).
+fn assigned_by_name(
+    m: &MergeStatement,
+    columns: &[TableColumn],
+    source: &arrow_schema::Schema,
+) -> arrow_schema::Schema {
+    let same = |a: &str, b: &str| a.trim().trim_matches('`').eq_ignore_ascii_case(b);
+    let assigns = |name: &str| {
+        m.clauses.iter().any(|c| match &c.action {
+            ClauseAction::Update(assignments) | ClauseAction::Insert(assignments) => {
+                assignments.iter().any(|a| match a.parts.as_slice() {
+                    [column] => same(column, name),
+                    [alias, column] => same(alias, &m.target_alias) && same(column, name),
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
+    };
+    arrow_schema::Schema::new(
+        source
+            .fields()
+            .iter()
+            .filter(|f| {
+                columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(f.name()))
+                    && assigns(f.name())
+            })
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The target's columns after a `*` clause under schema evolution: with the columns and nested
+/// fields only the source has. Delta tables alone take new columns; another table refuses them.
+fn evolved_columns(
+    columns: &[TableColumn],
+    source: &arrow_schema::Schema,
+    delta: bool,
+    target: &str,
+) -> Result<Vec<TableColumn>, KrishivError> {
+    #[cfg(feature = "delta")]
+    if delta {
+        let source = source
+            .fields()
+            .iter()
+            .map(|f| Ok((f.name().clone(), DataType::from_arrow_field(f)?)))
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        return super::delta_evolution::merged_columns(columns, &source, true, target);
+    }
+    let _ = (delta, target);
+    let new = source.fields().iter().find(|f| {
+        !columns
+            .iter()
+            .any(|c| c.name.to_lowercase() == f.name().to_lowercase())
+    });
+    match new {
+        Some(f) => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "MERGE INTO with schema evolution (adding the column `{}`)",
+                f.name()
+            ),
+        }
+        .into()),
+        None => Ok(columns.to_vec()),
+    }
+}
+
+/// [`cast_by_name`] for an `UPDATE SET *` value: the fields of the target's struct `own` (type
+/// `old`) that the source lacks keep their value.
+fn update_star(
+    value: Column,
+    from: &DataType,
+    own: Column,
+    old: &DataType,
+    to: &DataType,
+) -> Column {
+    #[cfg(feature = "delta")]
+    {
+        super::delta_evolution::by_name_keeping(value, from, own, old, to, 0)
+    }
+    #[cfg(not(feature = "delta"))]
+    {
+        let _ = (own, old);
+        cast_by_name(value, from, to)
+    }
+}
+
+/// `value` of type `from` stored as `to`, its struct fields paired by name.
+fn cast_by_name(value: Column, from: &DataType, to: &DataType) -> Column {
+    #[cfg(feature = "delta")]
+    {
+        super::delta_evolution::by_name(value, from, to, 0)
+    }
+    #[cfg(not(feature = "delta"))]
+    {
+        let _ = from;
+        value.cast_ansi(to.clone())
     }
 }

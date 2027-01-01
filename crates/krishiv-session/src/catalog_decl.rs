@@ -22,13 +22,16 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+//!                                                                                  platform's metric view routes, `http` only on this machine; called with the
+//!                                                                                  catalog's own credential)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
-//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
@@ -83,6 +86,15 @@ pub fn is_catalog_key(key: &str) -> bool {
 #[must_use]
 pub fn is_declaration_key(key: &str) -> bool {
     is_catalog_key(key) && krishiv_common::config::lookup(key).is_none()
+}
+
+/// Whether `key` is the `warehouse` setting of a declared catalog, under either prefix.
+pub(crate) fn is_warehouse_key(key: &str) -> bool {
+    is_declaration_key(key)
+        && strip_prefix_ci(key, CATALOG_PREFIX)
+            .or_else(|| strip_prefix_ci(key, SPARK_CATALOG_PREFIX))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(_, field)| field == "warehouse")
 }
 
 /// Whether a runtime serves callers other than the process owner, and so where its catalog
@@ -153,7 +165,17 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser"],
+            Self::IcebergRest => &[
+                "prefix",
+                "write",
+                "actAsUser",
+                "metricViewsUrl",
+                "signingName",
+                "region",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+            ],
             Self::Hive => &[
                 "requestTimeout",
                 "write",
@@ -171,7 +193,7 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Memory => &[],
         }
     }
@@ -426,7 +448,7 @@ impl CatalogDecl {
     /// The hosts this catalog's own clients may reach at private addresses by name.
     ///
     /// The hosts this catalog's own clients may reach at private addresses by name: its
-    /// `uri` and token endpoint, and nothing a catalog response names.
+    /// `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
@@ -441,6 +463,12 @@ impl CatalogDecl {
         if self.kind == CatalogType::Glue
             && let Some(endpoint) = self.options.get("endpoint")
             && let Some(host) = krishiv_io::egress::host_of(endpoint)
+        {
+            hosts.push(host);
+        }
+        if self.kind == CatalogType::IcebergRest
+            && let Some(url) = self.options.get("metricViewsUrl")
+            && let Some(host) = krishiv_io::egress::host_of(url)
         {
             hosts.push(host);
         }
@@ -894,7 +922,7 @@ fn map_unity_auth(
 }
 
 /// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
-fn is_loopback_uri(uri: &str) -> bool {
+pub(crate) fn is_loopback_uri(uri: &str) -> bool {
     let uri = uri.trim();
     let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
     else {

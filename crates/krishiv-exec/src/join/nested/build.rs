@@ -6,7 +6,7 @@
 
 mod combined;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use arrow_array::RecordBatch;
@@ -69,10 +69,37 @@ pub(super) struct BuildGlobal {
     /// The combined rows' hook finished a write.
     changed: Event,
     ready: OnceLock<Arc<Ready>>,
+    /// Runs on `finalize`'s thread at each [`Unoffered`] moment.
+    #[cfg(test)]
+    at: Mutex<Option<AtMoment>>,
 }
 
-/// The finalized build. Rows are numbered for [`Marks`]: the in-memory
-/// batches first, then each file's batches in file order.
+/// The moments of a `finalize` whose rows no hook offers for spill and whose
+/// write has not begun (for tests: what another driver's round sees then).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unoffered {
+    /// The rows are still the combined rows' consumer's.
+    Combined,
+    /// The rows are the finalizing driver's.
+    Merged,
+}
+
+/// What a test runs at each [`Unoffered`] moment.
+#[cfg(test)]
+type AtMoment = Box<dyn FnMut(Unoffered) + Send>;
+
+#[cfg(test)]
+impl BuildGlobal {
+    fn reached(&self, moment: Unoffered) {
+        if let Some(f) = &mut *lock(&self.at) {
+            f(moment);
+        }
+    }
+}
+
+/// The finalized build. Rows are numbered for [`Marks`] in the collected
+/// segments' order, so `memory_bases` need not start at 0.
 pub(super) struct Ready {
     /// The build batches held in memory.
     pub(super) memory: Arc<[RecordBatch]>,
@@ -88,6 +115,9 @@ pub(super) struct Ready {
     /// (a spilled build: the last one emits the build rows).
     pub(super) drivers: AtomicUsize,
     pub(super) finished: AtomicUsize,
+    /// The local half of a split join published the bitmap (a build in
+    /// memory: the first driver to flush does).
+    pub(super) published: AtomicBool,
     /// What `memory` and `marks` are charged to.
     _memory: Vec<Reservation>,
 }
@@ -302,6 +332,8 @@ impl Sink for BuildSink {
                 .then(|| combined::Combined::register(ctx, Weak::clone(me), Arc::clone(&self.0))),
             changed: Event::default(),
             ready: OnceLock::new(),
+            #[cfg(test)]
+            at: Mutex::new(None),
         }))
     }
 
@@ -382,17 +414,26 @@ impl Sink for BuildSink {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let g = global_ref::<BuildGlobal>(global, "NestedLoopJoinBuild")?;
-            let mut segments = loop {
+            let (mut segments, combined) = loop {
                 let written = g.changed.listen();
                 {
                     let mut collect = lock(&g.collect);
                     // The hook's file joins the segments when its write ends.
                     if !collect.hook_writing {
                         collect.finalizing = true;
-                        if let Some(c) = &g.combined {
+                        // From here until this finalize has written the rows
+                        // or decided to keep them, no hook offers them:
+                        // another driver's round that cannot spill enough
+                        // waits for this finalize instead of failing its
+                        // request or aborting a query. First the combined
+                        // rows' consumer counts as finishing, then, once the
+                        // rows are this driver's, its own.
+                        let combined = g.combined.as_ref().map(|c| {
+                            let finishing = c.consumer.finishing();
                             c.hook.set_spillable_bytes(0);
-                        }
-                        break std::mem::take(&mut collect.segments);
+                            finishing
+                        });
+                        break (std::mem::take(&mut collect.segments), combined);
                     }
                 }
                 written.await;
@@ -400,16 +441,32 @@ impl Sink for BuildSink {
             // A failed hook write lost the rows it took: the query failed,
             // and no result may be read without them.
             ctx.query().check_cancelled()?;
+            #[cfg(test)]
+            g.reached(Unoffered::Combined);
             // Once part of the build is on disk, so is the rest: batches kept
             // in memory would stay reserved through the whole flush phase,
             // beside every driver's chunk and spill readers. One exception:
             // rows whose write is refused on a full pool stay in memory (see
             // the refusal arm below, #1243).
+            let unwritten = if segments.iter().any(|s| matches!(s, Segment::File(_))) {
+                // Held until the rows are written or kept. While this driver
+                // waits in a round of its own (the write's scratch) it counts
+                // for nothing, so two finalizes never wait for each other.
+                let finishing = ctx.consumer().consumer().finishing();
+                merged_memory(ctx.consumer().consumer(), &mut segments)?
+                    .map(|(batches, reservation)| (batches, reservation, finishing))
+            } else {
+                None
+            };
+            // The rows are this driver's now, or stay in memory for the
+            // probe: nothing of the combined rows' consumer is about to be
+            // released, and this driver may wait for memory below.
+            drop(combined);
             if let Some(scope) = &self.0.spec.spill
-                && segments.iter().any(|s| matches!(s, Segment::File(_)))
-                && let Some((batches, mut reservation)) =
-                    merged_memory(ctx.consumer().consumer(), &mut segments)?
+                && let Some((batches, mut reservation, _finishing)) = unwritten
             {
+                #[cfg(test)]
+                g.reached(Unoffered::Merged);
                 // One write of every in-memory segment: their rows together
                 // lend its scratch. Written one by one, a small segment
                 // cannot fund its writer on a full pool while the others,
@@ -441,38 +498,34 @@ impl Sink for BuildSink {
                     Err(e) => return Err(e),
                 }
             }
+            // Numbered in segment order, which with one ordered driver is the
+            // exchange order a split join's unmatched-build half replays: a
+            // refused write leaves memory rows after the spilled ones.
             let mut memory = Vec::new();
+            let mut memory_bases = Vec::new();
             let mut reservations = Vec::new();
             let mut files = Vec::new();
+            let mut rows = 0u64;
             for s in segments {
                 match s {
                     Segment::Memory {
                         batches,
                         reservation,
                     } => {
-                        memory.extend(batches);
+                        for batch in batches {
+                            memory_bases.push(rows);
+                            rows += batch.num_rows() as u64;
+                            memory.push(batch);
+                        }
                         reservations.push(reservation);
                     }
-                    Segment::File(f) => files.push(f),
+                    Segment::File(f) => {
+                        let base = rows;
+                        rows += f.num_rows();
+                        files.push((f, base));
+                    }
                 }
             }
-            let mut rows = 0u64;
-            let memory_bases: Vec<u64> = memory
-                .iter()
-                .map(|b| {
-                    let base = rows;
-                    rows += b.num_rows() as u64;
-                    base
-                })
-                .collect();
-            let files: Vec<(Arc<SpillFile>, u64)> = files
-                .into_iter()
-                .map(|f| {
-                    let base = rows;
-                    rows += f.num_rows();
-                    (f, base)
-                })
-                .collect();
             let marks = if self.0.join_type().builds_preserved() {
                 let mut r = ctx.consumer().reservation();
                 r.grow(Marks::bytes(rows))
@@ -491,6 +544,7 @@ impl Sink for BuildSink {
                 claim: AtomicUsize::new(0),
                 drivers: AtomicUsize::new(0),
                 finished: AtomicUsize::new(0),
+                published: AtomicBool::new(false),
                 _memory: reservations,
             });
             g.ready

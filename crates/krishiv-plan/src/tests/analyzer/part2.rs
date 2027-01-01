@@ -107,6 +107,21 @@ fn variable_versions_change_the_fingerprint() {
     assert_ne!(key, digest(&changed));
 }
 
+/// `spark.wap.branch` changes what a read returns, so a plan is not reused after it changed.
+#[test]
+fn the_wap_branch_changes_the_fingerprint() {
+    use crate::analyzer::fingerprint;
+    use std::collections::BTreeMap;
+    let digest = |branch: Option<&str>| {
+        let mut c = ctx();
+        c.wap_branch = branch.map(Into::into);
+        fingerprint(&c, BTreeMap::new()).digest()
+    };
+    assert_ne!(digest(None), digest(Some("a")));
+    assert_ne!(digest(None), digest(Some("")));
+    assert_ne!(digest(Some("a")), digest(Some("b")));
+}
+
 /// A subexpression shared through `Arc` inside a lateral alias item and a
 /// sort key over a dropped column is bound and walked once.
 #[test]
@@ -279,7 +294,10 @@ fn one_snapshot_per_table_per_query() {
         )
         .project(vec![c("x.a"), c("y.a")]);
     let a = run(plan, &ctx).unwrap();
-    assert_eq!(a.pins.values().map(|v| v.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        a.pins.values().map(|v| v.version.0).collect::<Vec<_>>(),
+        [1]
+    );
     assert_eq!(a.plan.root().to_string().matches("@ version 1").count(), 2);
 }
 
@@ -377,7 +395,7 @@ fn stars_in_calls_and_elsewhere() {
         class(&run(filtered, &ctx)),
         "INVALID_USAGE_OF_STAR_OR_REGEX"
     );
-    // A USING column two left-side columns could mean.
+    // A USING column two left-side columns could mean is the first of them, as in Spark.
     let joined = LogicalPlan::table(["t"])
         .join(
             LogicalPlan::table(["u"]),
@@ -389,7 +407,10 @@ fn stars_in_calls_and_elsewhere() {
             JoinKind::Inner,
             JoinCondition::Using(vec!["a".to_owned()]),
         );
-    assert_eq!(class(&run(joined, &ctx)), "AMBIGUOUS_REFERENCE");
+    let joined = run(joined, &ctx).unwrap();
+    let names: Vec<&str> = joined.output.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "a").count(), 2, "{names:?}");
+    assert_eq!(names[0], "a");
     // An already resolved scan of files is checked against the files, which
     // needs a file resolver (see `tests::files`).
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {

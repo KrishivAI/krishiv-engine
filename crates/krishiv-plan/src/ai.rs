@@ -6,12 +6,16 @@
 //! runs the call resolves the model name through its own provider registry.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use krishiv_common::secret::{OptionValue, SecretUrl};
 use krishiv_types::DataType;
 
-use crate::{Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr, ResolvedFunction};
+use crate::{
+    Expr, ExprNode, FunctionId, FunctionKind, LogicalPlan, ResolvedExpr, ResolvedFunction,
+};
 
 /// The functions that ask a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,10 +27,41 @@ pub enum AiFunction {
     Embed,
     /// `ai_count_tokens`: how many tokens the model sees in a text.
     CountTokens,
+    /// `ai_classify`: one of the labels the call names, or NULL.
+    Classify,
+    /// `ai_extract`: the named fields of a text, as a struct.
+    Extract,
+    /// `ai_summarize`: a summary of a text.
+    Summarize,
+    /// `ai_translate`: a text in another language.
+    Translate,
+    /// `ai_sentiment`: `positive`, `negative`, `neutral` or `mixed`.
+    Sentiment,
+    /// `ai_redact`: a text with its personal data masked.
+    Redact,
+    /// `ai_filter`: whether a statement holds.
+    Filter,
+}
+
+impl AiFunction {
+    /// Whether the call asks a text model for an answer: `ai_complete` and every task function, whose prompt
+    /// template is the call's `system` option.
+    #[must_use]
+    pub const fn is_completion(self) -> bool {
+        !matches!(self, Self::Embed | Self::CountTokens)
+    }
+
+    /// Whether the call is a task function: its prompt template is Krishiv's, its answer checked.
+    #[must_use]
+    pub const fn is_task(self) -> bool {
+        self.is_completion() && !matches!(self, Self::Complete)
+    }
 }
 
 /// One call of a model: everything a request depends on except its input.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// `Debug` hides the credentials of a URL in the texts, as the display of a string literal does.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AiCall {
     /// What is asked.
     pub function: AiFunction,
@@ -40,6 +75,35 @@ pub struct AiCall {
     pub response_format: Option<String>,
     /// The options of the call by name: `max_tokens`, `system` and `temperature`. The analyzer refuses any other.
     pub options: BTreeMap<String, String>,
+}
+
+/// How the value of a model call's option is treated: a secret when its key or its URL says so.
+pub(crate) fn call_option_value(key: &str, value: &str) -> OptionValue {
+    // `max_tokens` reads as sensitive ("token") but is a count.
+    if key == "max_tokens" && value.trim().parse::<u64>().is_ok() {
+        return OptionValue::Plain(value.to_owned());
+    }
+    OptionValue::from_user(key, value)
+}
+
+impl fmt::Debug for AiCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown =
+            |s: &String| SecretUrl::parse(s).map_or_else(|| s.clone(), |url| url.to_string());
+        let options: BTreeMap<String, String> = self
+            .options
+            .iter()
+            .map(|(k, v)| (shown(k), call_option_value(k, v).to_string()))
+            .collect();
+        f.debug_struct("AiCall")
+            .field("function", &self.function)
+            .field("is_try", &self.is_try)
+            .field("model", &shown(&self.model))
+            .field("template_version", &self.template_version)
+            .field("response_format", &self.response_format.as_ref().map(shown))
+            .field("options", &options)
+            .finish()
+    }
 }
 
 impl AiCall {
@@ -66,6 +130,20 @@ impl AiCall {
             (AiFunction::Embed, true) => "try_ai_embed",
             (AiFunction::CountTokens, false) => "ai_count_tokens",
             (AiFunction::CountTokens, true) => "try_ai_count_tokens",
+            (AiFunction::Classify, false) => "ai_classify",
+            (AiFunction::Classify, true) => "try_ai_classify",
+            (AiFunction::Extract, false) => "ai_extract",
+            (AiFunction::Extract, true) => "try_ai_extract",
+            (AiFunction::Summarize, false) => "ai_summarize",
+            (AiFunction::Summarize, true) => "try_ai_summarize",
+            (AiFunction::Translate, false) => "ai_translate",
+            (AiFunction::Translate, true) => "try_ai_translate",
+            (AiFunction::Sentiment, false) => "ai_sentiment",
+            (AiFunction::Sentiment, true) => "try_ai_sentiment",
+            (AiFunction::Redact, false) => "ai_redact",
+            (AiFunction::Redact, true) => "try_ai_redact",
+            (AiFunction::Filter, false) => "ai_filter",
+            (AiFunction::Filter, true) => "try_ai_filter",
         }
     }
 
@@ -87,7 +165,7 @@ impl AiCall {
     }
 
     /// Everything but the name, as one text two different calls never share: strings are quoted
-    /// and escaped. Keys and identity strings hold it.
+    /// and escaped. It holds the options as written: compare it, never show or log it.
     #[must_use]
     pub fn identity(&self) -> String {
         let mut out = format!("model={:?},template={}", self.model, self.template_version);
@@ -100,6 +178,16 @@ impl AiCall {
         }
         out
     }
+}
+
+/// Whether `plan` calls a model anywhere, in a subquery plan or an inlined view too.
+#[must_use]
+pub fn calls_a_model(plan: &LogicalPlan) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Plan(plan), |node| match node {
+        crate::walk::Node::Expr(e) if ai_call(e).is_some() => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
 }
 
 /// The model call `e` is, if it is one.

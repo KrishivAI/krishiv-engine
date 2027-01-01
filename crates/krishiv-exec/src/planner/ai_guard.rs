@@ -38,8 +38,9 @@ use super::build::unsupported;
 use super::python_udf::has_python_udf;
 use crate::error::Result;
 
-/// The places one expression keeps apart. A subexpression that more branches share is taken to run
-/// wherever the branches meet, so that a walk over nested shared branches stays linear.
+/// The places one expression keeps apart, after complementary branches are
+/// joined. An expression reached by more is refused: widening its guard to a
+/// place the branches share would call the model on rows that no branch reaches.
 const MAX_PLACES: usize = 16;
 
 /// An expression to compute into a column of its own before the ones that read it.
@@ -54,8 +55,25 @@ pub(crate) struct Step {
     pub(crate) guard: Option<Arc<Expr>>,
 }
 
+impl Step {
+    /// `condition`, this step's expression of `data_type` (the first argument of `coalesce` is a
+    /// condition of any type), evaluated only on the rows that reach it and NULL on the others: an
+    /// outer condition can be what keeps it from raising.
+    pub(crate) fn where_reached(&self, condition: Arc<Expr>, data_type: DataType) -> Arc<Expr> {
+        match &self.guard {
+            None => condition,
+            Some(guard) => call(
+                Builtin::When,
+                vec![Arc::clone(guard), condition],
+                data_type,
+                true,
+            ),
+        }
+    }
+}
+
 /// What must hold of a condition for a row to go on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Test {
     True,
     NotTrue,
@@ -75,15 +93,6 @@ struct Link {
 /// The way from a root to a node: `None` where every row gets.
 type Path = Option<Arc<Link>>;
 
-fn then(parent: &Path, on: &Arc<Expr>, test: Test, ansi: Option<bool>) -> Path {
-    Some(Arc::new(Link {
-        parent: parent.clone(),
-        on: Arc::clone(on),
-        test,
-        ansi,
-    }))
-}
-
 /// Whether every row that takes `path` passes `at`, by construction of the two.
 fn passes(path: &Path, at: &Path) -> bool {
     let Some(at) = at else {
@@ -99,140 +108,216 @@ fn passes(path: &Path, at: &Path) -> bool {
     false
 }
 
-/// The longest way that every path of `paths` begins with.
-fn meeting(first: &Path, paths: &[Path]) -> Path {
-    let mut at = first.clone();
-    while !paths.iter().all(|p| passes(p, &at)) {
-        at = at.and_then(|l| l.parent.clone());
+/// Adds a path to the paths of one expression: a path that passes a stored one
+/// adds nothing, and two complementary branches of one condition join into the
+/// path of their parent. No other paths are joined.
+fn add_path(paths: &mut Vec<Path>, mut new: Path) -> Result<()> {
+    if paths.iter().any(|p| passes(&new, p)) {
+        return Ok(());
     }
-    at
+    while let Some(link) = new.clone() {
+        let other = paths.iter().position(|p| {
+            p.as_ref().is_some_and(|o| {
+                complements(o.test, link.test)
+                    && o.ansi == link.ansi
+                    && Arc::ptr_eq(&o.on, &link.on)
+                    && o.parent.as_ref().map(Arc::as_ptr) == link.parent.as_ref().map(Arc::as_ptr)
+            })
+        });
+        let Some(other) = other else { break };
+        paths.remove(other);
+        new.clone_from(&link.parent);
+    }
+    paths.retain(|p| !passes(p, &new));
+    if paths.len() >= MAX_PLACES {
+        return Err(unsupported(
+            "an AI function shared by more than 16 conditional branches (compute it once in a \
+             column of its own, or use fewer branches)",
+        ));
+    }
+    paths.push(new);
+    Ok(())
+}
+
+/// Whether the two tests of one condition hold for every row between them.
+fn complements(a: Test, b: Test) -> bool {
+    matches!(
+        (a, b),
+        (Test::True | Test::NotFalse, Test::NotTrue) | (Test::NotTrue, Test::True | Test::NotFalse)
+    )
 }
 
 type Key = *const Expr;
+
+/// An expression under the ANSI mode that reaches it.
+type Node = (Arc<Expr>, Option<bool>);
+
+/// An expression's child, the mode that reaches it and the branches it adds.
+type Edge = (Arc<Expr>, Option<bool>, Path);
+
+/// What one shared link is keyed by: parent, expression, test and ANSI mode.
+type LinkKey = (Option<*const Link>, Key, Test, Option<bool>);
 
 /// One walk over expressions for the nodes `target` accepts.
 struct Walk<'a> {
     target: &'a dyn Fn(&Expr) -> bool,
     holds: HashMap<Key, bool>,
-    /// The paths each node was entered by, none passing another.
+    links: HashMap<LinkKey, Arc<Link>>,
+    /// The paths each node is reached by, none passing another.
     entered: HashMap<(Key, Option<bool>), Vec<Path>>,
-    /// The targets that hold no other, in first-seen order.
-    found: Vec<(Arc<Expr>, Option<bool>)>,
+    /// The targets that hold no other, in the order first seen.
+    found: Vec<Node>,
 }
 
 impl<'a> Walk<'a> {
+    /// Orders the nodes so that each comes after all its parents, then gives
+    /// each node its paths once: shared subexpressions stay linear.
     fn over(exprs: &[Arc<Expr>], target: &'a dyn Fn(&Expr) -> bool) -> Result<Self> {
         let mut walk = Self {
             target,
             holds: HashMap::new(),
+            links: HashMap::new(),
             entered: HashMap::new(),
             found: Vec::new(),
         };
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
         for e in exprs {
-            walk.visit(e, &None, None)?;
+            walk.visit(e, None, &mut seen, &mut order)?;
+        }
+        for e in exprs {
+            if walk.holds(e) {
+                add_path(
+                    walk.entered.entry((Arc::as_ptr(e), None)).or_default(),
+                    None,
+                )?;
+            }
+        }
+        for (e, ansi) in order.iter().rev() {
+            if walk.is_found(e) {
+                continue;
+            }
+            for path in walk.paths(e, *ansi).to_vec() {
+                for (child, ansi, path) in walk.edges(e, *ansi, &path)? {
+                    if walk.holds(&child) {
+                        let key = (Arc::as_ptr(&child), ansi);
+                        add_path(walk.entered.entry(key).or_default(), path)?;
+                    }
+                }
+            }
         }
         Ok(walk)
     }
 
-    /// Whether `e` is or holds a target.
     fn holds(&mut self, e: &Expr) -> bool {
-        let key = std::ptr::from_ref(e);
-        if let Some(known) = self.holds.get(&key) {
-            return *known;
+        let key: Key = e;
+        if let Some(holds) = self.holds.get(&key) {
+            return *holds;
         }
         let holds = (self.target)(e) || self.below(e);
         self.holds.insert(key, holds);
         holds
     }
 
-    /// Whether a child of `e` holds a target.
     fn below(&mut self, e: &Expr) -> bool {
-        let mut found = false;
-        e.for_each_child(&mut |c| found = found || self.holds(c));
-        found
+        let mut any = false;
+        e.for_each_child(&mut |c| any = self.holds(c) || any);
+        any
     }
 
-    /// Notes that `path` enters `e`; the path to go on with, or `None` if the rows it brings have
-    /// been here.
-    fn enter(&mut self, e: &Arc<Expr>, ansi: Option<bool>, path: &Path) -> Option<Path> {
-        let paths = self.entered.entry((Arc::as_ptr(e), ansi)).or_default();
-        if paths.iter().any(|p| passes(path, p)) {
-            return None;
+    fn is_found(&mut self, e: &Expr) -> bool {
+        (self.target)(e) && !self.below(e)
+    }
+
+    /// Appends the nodes under `e` that hold a target to `order`, children first.
+    fn visit(
+        &mut self,
+        e: &Arc<Expr>,
+        ansi: Option<bool>,
+        seen: &mut HashSet<(Key, Option<bool>)>,
+        order: &mut Vec<Node>,
+    ) -> Result<()> {
+        if !self.holds(e) || !seen.insert((Arc::as_ptr(e), ansi)) {
+            return Ok(());
         }
-        let path = if paths.len() < MAX_PLACES {
-            path.clone()
+        if self.is_found(e) {
+            self.found.push((Arc::clone(e), ansi));
         } else {
-            meeting(path, paths)
-        };
-        paths.retain(|p| !passes(p, &path));
-        paths.push(path.clone());
-        Some(path)
+            for (child, ansi, _) in self.edges(e, ansi, &None)? {
+                self.visit(&child, ansi, seen, order)?;
+            }
+        }
+        order.push((Arc::clone(e), ansi));
+        Ok(())
     }
 
-    fn visit(&mut self, e: &Arc<Expr>, path: &Path, ansi: Option<bool>) -> Result<()> {
-        if !self.holds(e) {
-            return Ok(());
-        }
-        let Some(mut path) = self.enter(e, ansi, path) else {
-            return Ok(());
-        };
-        if (self.target)(e) && !self.below(e) {
-            if !self
-                .found
-                .iter()
-                .any(|(f, mode)| Arc::ptr_eq(f, e) && *mode == ansi)
-            {
-                self.found.push((Arc::clone(e), ansi));
-            }
-            return Ok(());
-        }
+    fn link(&mut self, parent: &Path, on: &Arc<Expr>, test: Test, ansi: Option<bool>) -> Path {
+        let key = (
+            parent.as_ref().map(Arc::as_ptr),
+            Arc::as_ptr(on),
+            test,
+            ansi,
+        );
+        let link = self.links.entry(key).or_insert_with(|| {
+            Arc::new(Link {
+                parent: parent.clone(),
+                on: Arc::clone(on),
+                test,
+                ansi,
+            })
+        });
+        Some(Arc::clone(link))
+    }
+
+    /// The children of `e`, reached by `path`. Which children and modes they
+    /// are does not depend on the path.
+    fn edges(&mut self, e: &Expr, ansi: Option<bool>, path: &Path) -> Result<Vec<Edge>> {
+        let mut edges = Vec::new();
         match &e.node {
-            ExprNode::Lambda { .. } => Err(unsupported(
-                "an AI function inside a lambda (call it over a column, or explode the array first)",
-            )),
-            ExprNode::Resolved(ResolvedExpr::EvalMode { ansi, expr, .. }) => {
-                self.visit(expr, &path, Some(*ansi))
+            ExprNode::Lambda { .. } => {
+                return Err(unsupported(
+                    "an AI function inside a lambda (call it over a column, or explode the array first)",
+                ));
+            }
+            ExprNode::Resolved(ResolvedExpr::EvalMode {
+                ansi: mode, expr, ..
+            }) => edges.push((Arc::clone(expr), Some(*mode), path.clone())),
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.id == FunctionId::Builtin(Builtin::When) =>
+            {
+                let mut path = path.clone();
+                for branch in f.args.chunks(2) {
+                    match branch {
+                        [c, v] => {
+                            edges.push((Arc::clone(c), ansi, path.clone()));
+                            let then = self.link(&path, c, Test::True, ansi);
+                            edges.push((Arc::clone(v), ansi, then));
+                            path = self.link(&path, c, Test::NotTrue, ansi);
+                        }
+                        rest => {
+                            edges.extend(rest.iter().map(|a| (Arc::clone(a), ansi, path.clone())));
+                        }
+                    }
+                }
             }
             ExprNode::Resolved(ResolvedExpr::Function(f)) => {
                 let after = match &f.id {
-                    FunctionId::Builtin(Builtin::When) => {
-                        for branch in f.args.chunks(2) {
-                            match branch {
-                                [c, v] => {
-                                    self.visit(c, &path, ansi)?;
-                                    self.visit(v, &then(&path, c, Test::True, ansi), ansi)?;
-                                    path = then(&path, c, Test::NotTrue, ansi);
-                                }
-                                rest => {
-                                    for e in rest {
-                                        self.visit(e, &path, ansi)?;
-                                    }
-                                }
-                            }
-                        }
-                        return Ok(());
-                    }
-                    FunctionId::Builtin(Builtin::And) => Test::NotFalse,
-                    FunctionId::Builtin(Builtin::Or) => Test::NotTrue,
-                    FunctionId::Registry { name, .. } if name == "coalesce" => Test::Null,
-                    _ => return self.children(e, &path, ansi),
+                    FunctionId::Builtin(Builtin::And) => Some(Test::NotFalse),
+                    FunctionId::Builtin(Builtin::Or) => Some(Test::NotTrue),
+                    FunctionId::Registry { name, .. } if name == "coalesce" => Some(Test::Null),
+                    _ => None,
                 };
+                let mut path = path.clone();
                 for a in &f.args {
-                    self.visit(a, &path, ansi)?;
-                    path = then(&path, a, after, ansi);
+                    edges.push((Arc::clone(a), ansi, path.clone()));
+                    if let Some(test) = after {
+                        path = self.link(&path, a, test, ansi);
+                    }
                 }
-                Ok(())
             }
-            _ => self.children(e, &path, ansi),
+            _ => e.for_each_child(&mut |c| edges.push((Arc::clone(c), ansi, path.clone()))),
         }
-    }
-
-    fn children(&mut self, e: &Arc<Expr>, path: &Path, ansi: Option<bool>) -> Result<()> {
-        let mut children = Vec::new();
-        e.for_each_child(&mut |c| children.push(c));
-        children
-            .into_iter()
-            .try_for_each(|c| self.visit(c, path, ansi))
+        Ok(edges)
     }
 
     /// The paths to `e`, one of the nodes found.
@@ -378,6 +463,16 @@ fn boolean(value: bool) -> Arc<Expr> {
 }
 
 fn predicate(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
+    // A `CASE` of a guard ends in a literal, and `IS NOT NULL` is never NULL.
+    boolean_call(op, args, op == Builtin::Not)
+}
+
+pub(super) fn boolean_call(op: Builtin, args: Vec<Arc<Expr>>, nullable: bool) -> Arc<Expr> {
+    call(op, args, DataType::Boolean, nullable)
+}
+
+fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) -> Arc<Expr> {
+    let deterministic = args.iter().all(|e| is_deterministic(e));
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id: FunctionId::Builtin(op),
@@ -386,10 +481,9 @@ fn predicate(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
             distinct: false,
             filter: None,
             within_group: Vec::new(),
-            data_type: DataType::Boolean,
-            // `CASE` here ends in a literal, and `IS NOT NULL` is never NULL.
-            nullable: op == Builtin::Not,
-            deterministic: true,
+            data_type,
+            nullable,
+            deterministic,
         },
     ))))
 }

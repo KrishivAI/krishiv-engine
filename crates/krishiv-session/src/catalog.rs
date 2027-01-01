@@ -14,6 +14,7 @@
 //! planned, and scans them as a [`FileTable`] whose footers give the
 //! optimizer its statistics.
 
+use self::streaming_leaves::streaming_leaves;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,27 +23,27 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
-    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
+    RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
-    assign_file_splits, plan_file_partitions,
+    PhysicalPlan, ScanDeal, ScanNode, SplitFileRef, TaskSpec, plan_file_partitions,
 };
 use krishiv_exec::planner::{FileTable, MemoryTable, TableProvider, TableProviderResolver};
 use krishiv_io::IoContext;
 use krishiv_io::split::SplitConfig;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogResolver, FileMetadata, NameForm, TableColumn, TableIdent,
-    TableKind, TableMeta,
+    TableKind, TableMeta, pin_without_time_travel,
 };
 use krishiv_plan::{
-    ALIAS_PART_SEP, Cte, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource, Scan,
-    TableVersion,
+    ALIAS_PART_SEP, Canonical, Cte, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource,
+    Scan, TableRead,
 };
 
 use crate::cache::{RelationCache, is_cache_name};
+use crate::catalog_registry::DeclaredKey;
 
 mod connectors;
 mod declared;
@@ -50,15 +51,24 @@ pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
 mod file_tables;
+mod frozen_reads;
+use frozen_reads::frozen_target;
+pub(crate) use frozen_reads::{freeze_reads, frozen_reads, thaw};
 mod global_views;
+mod identities;
+use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
-use self::global_views::{is_global_pin, is_shared_name};
 mod key_facts;
 mod ndv_sampling;
+mod pinning;
+pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod sources;
+mod streaming_leaves;
 pub(crate) use session_catalog::key_of;
+pub(crate) use sources::{file_metadata, table_source};
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -106,8 +116,21 @@ pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         quote(name)
     } else {
-        quote(&name.to_lowercase())
+        quote(&krishiv_types::fold_name(name))
     }
+}
+
+/// Whose code a scan of a [`TempTable::Provider`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceCode {
+    /// The engine's own: a script's result, a memory sink's rows.
+    Engine,
+    /// The program's that embeds the engine ([`crate::Session::register_batch_source`]), like a function in its
+    /// registry: reading it needs no right.
+    Embedder,
+    /// A client's (a Python data source, [`crate::Session::put_source_provider`]): each read needs the right to
+    /// run client code.
+    Client,
 }
 
 /// A temporary table or view.
@@ -123,6 +146,9 @@ pub(crate) enum TempTable {
     Provider {
         columns: Vec<TableColumn>,
         table: Arc<dyn TableProvider>,
+        /// Whose code a scan runs: any but the engine's is refused in a session that runs built-in
+        /// functions only.
+        code: SourceCode,
     },
     /// A read by path, with the columns inferred when the view was created.
     Files {
@@ -258,6 +284,8 @@ pub(crate) struct SessionCatalog {
     /// and the entry in `tables` change under this lock, which is always taken before that one.
     sources: std::sync::Mutex<HashMap<String, usize>>,
     epoch: AtomicU64,
+    /// The hidden copies frames hold of the temporary views they read ([`frozen_reads`]).
+    frozen: std::sync::Mutex<Vec<std::sync::Weak<frozen_reads::FrozenEntry>>>,
     /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
     /// The global temporary views and their pins: the principal's, shared by its sessions on
@@ -316,6 +344,9 @@ pub(crate) struct FileScans {
     /// key counts, reserves from a child of it, since the query's own pool
     /// exists only once planning is done.
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
+    /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
+    #[cfg(feature = "jdbc")]
+    pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
 
 impl FileScans {
@@ -343,7 +374,12 @@ impl FileScans {
 }
 
 /// A snapshot pinned by hidden name, and how many actions pinned it.
-type Pinned = (Arc<dyn TableProvider>, usize);
+struct Pinned {
+    table: Arc<dyn TableProvider>,
+    /// What the snapshot was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
+    actions: usize,
+}
 
 /// The session catalog as one query sees it: the catalog resolver and the
 /// table providers of its scans.
@@ -365,16 +401,20 @@ pub(crate) struct QueryCatalog {
         )
     )]
     pub(crate) delta: Arc<crate::delta::DeltaReads>,
-    scans: FileScans,
-    /// Entries loaded by this query, by lower-case name.
+    pub(crate) scans: FileScans,
+    /// Entries loaded by this query: a temporary entry or a table read bare under [`key_of`]
+    /// the name it was written with, a permanent table also under `namespace.table` in lower case.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
-    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
-    /// lower-case name: `loaded` cannot hold two that differ in case.
-    spellings: Mutex<HashMap<String, String>>,
+    /// The mean value bytes `ANALYZE ... FOR COLUMNS` stored (`avgLen`) of each permanent table this
+    /// query loaded, by the keys of `loaded`: given to the table's file statistics when it is opened
+    /// (design `0.4-MEM-EST` 4.5).
+    widths: Mutex<HashMap<String, Vec<(String, f64)>>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
+    /// The permanent tables' listings the result cache's key was built from, used by the run.
+    listed: Mutex<Vec<(FilesKey, Arc<krishiv_exec::files::FileListing>)>>,
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     epoch: u64,
@@ -443,9 +483,10 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
-            spellings: Mutex::new(HashMap::new()),
+            widths: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            listed: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
             epoch,
             namespace,
@@ -479,13 +520,22 @@ impl QueryCatalog {
     }
 
     /// Keeps the snapshot `table` for this query's scans of the hidden `name`.
-    pub(crate) fn pin_cached(&self, name: String, table: Arc<dyn TableProvider>) {
+    pub(crate) fn pin_cached(
+        &self,
+        name: String,
+        table: Arc<dyn TableProvider>,
+        reads: Arc<[crate::events::ReadIdentity]>,
+    ) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = pinned
-            .entry(name)
-            .or_insert_with(|| (Arc::clone(&table), 0));
-        slot.0 = table;
-        slot.1 += 1;
+        let actions = pinned.get(&name).map_or(0, |p| p.actions) + 1;
+        pinned.insert(
+            name,
+            Pinned {
+                table,
+                reads,
+                actions,
+            },
+        );
     }
 
     /// Lets go of one pin of the hidden `name` ([`Self::pin_cached`]); the
@@ -493,8 +543,8 @@ impl QueryCatalog {
     pub(crate) fn unpin_cached(&self, name: &str) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = pinned.get_mut(name) {
-            slot.1 = slot.1.saturating_sub(1);
-            if slot.1 == 0 {
+            slot.actions = slot.actions.saturating_sub(1);
+            if slot.actions == 0 {
                 pinned.remove(name);
             }
         }
@@ -550,9 +600,17 @@ impl QueryCatalog {
     /// permanent table; else the bare name of a temporary entry (a temporary
     /// view or table is found by its bare name however the scan spells it).
     fn entry_of(&self, name: &[String]) -> Option<(String, Arc<TempTable>)> {
-        let last = name.last()?.to_lowercase();
-        [entry_key(name)?, last]
-            .into_iter()
+        let last = name.last()?;
+        // A bare name is tried as written first: with `spark.sql.caseSensitive`, names that
+        // differ in case are two entries.
+        let qualified = (name.len() > 1).then(|| entry_key(name)).flatten();
+        let written = qualified.iter().cloned().chain([last.clone()]);
+        let folded = qualified
+            .iter()
+            .map(|k| krishiv_types::fold_name(k))
+            .chain([krishiv_types::fold_name(last)]);
+        written
+            .chain(folded)
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
     }
 
@@ -560,7 +618,7 @@ impl QueryCatalog {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&name.to_lowercase())
+            .get(name)
             .cloned()
     }
 
@@ -574,6 +632,42 @@ impl QueryCatalog {
             .any(|t| matches!(&**t, TempTable::Files { .. }))
     }
 
+    /// The reads by path of the temporary views this query loaded: a plan names such a view as a
+    /// table, not the files it reads.
+    pub(crate) fn loaded_view_files(&self) -> Vec<ReadSource> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter_map(|t| match &**t {
+                TempTable::Files {
+                    source,
+                    permanent: false,
+                    ..
+                } => Some(source.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether this query loaded a table whose scan runs code that is not the engine's.
+    pub(crate) fn loaded_user_code(&self) -> bool {
+        self.loaded_code(|code| code != SourceCode::Engine)
+    }
+
+    /// Whether this query loaded a table whose scan runs a client's code.
+    pub(crate) fn loaded_client_code(&self) -> bool {
+        self.loaded_code(|code| code == SourceCode::Client)
+    }
+
+    fn loaded_code(&self, which: impl Fn(SourceCode) -> bool) -> bool {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|t| matches!(&**t, TempTable::Provider { code, .. } if which(*code)))
+    }
+
     /// Whether a physical plan decided a scan against this catalog. Each
     /// plan binds its own scans and the list is never trimmed, so an
     /// analysis that holds some is not reused: a repeated action would
@@ -584,6 +678,19 @@ impl QueryCatalog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
+    }
+
+    /// Whether this query listed the files of a scan, for the result cache's key or to open them. An
+    /// analysis that did is not reused, whether it ran, was answered from the result cache or
+    /// failed: the next run lists the files as they are then.
+    pub(crate) fn has_listed_files(&self) -> bool {
+        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !listed.is_empty() {
+            return true;
+        }
+        drop(listed);
+        let opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        !opened.is_empty()
     }
 
     /// Every file table opened for the query, in opening order.
@@ -626,12 +733,12 @@ impl QueryCatalog {
 
     /// Whether any scan of `plan` reads a Delta table: every tree
     /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
-    /// ([`PhysNode::children`]), not only the streaming pipeline.
+    /// ([`krishiv_exec::physical::PhysNode::children`]), not only the streaming pipeline.
     #[cfg(feature = "delta")]
     fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
-        let mut stack: Vec<&PhysNode> = plan.roots().collect();
+        let mut stack: Vec<&krishiv_exec::physical::PhysNode> = plan.roots().collect();
         while let Some(node) = stack.pop() {
-            if let PhysNode::Scan(scan) = node {
+            if let krishiv_exec::physical::PhysNode::Scan(scan) = node {
                 let delta = match &scan.scan.source {
                     ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
                         |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
@@ -663,8 +770,8 @@ impl QueryCatalog {
     /// so the same listing and config give every task the same splits, and
     /// a retried task reads the same ones. A split carries a byte range,
     /// never row-group indices: the coordinator reads no footers. A scan
-    /// the stage reads whole (a table without a relation lease) gets no
-    /// entry.
+    /// without splits (a table without a relation lease, a row-level
+    /// statement's target) gets no entry and needs a stage of one task.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for no tasks, a task count past `u32`, or a scan
@@ -710,122 +817,12 @@ impl QueryCatalog {
             return Err(unsupported("a shared plan across several tasks"));
         }
         scans.sort_by_key(|s| s.id);
-        let mut assigned: Vec<(ScanId, ScanSplitsKind)> = Vec::new();
         // A worker cannot open the session's Delta snapshots, so no stage
         // that reads Delta anywhere (a build side, a subquery or a shared
         // plan included, not only the streaming pipeline) leaves the driver.
         #[cfg(feature = "delta")]
         if self.reads_delta(plan) {
             return Err(unsupported("a Delta scan in a distributed stage"));
-        }
-        for scan in scans {
-            match &scan.scan.source {
-                ReadSource::Table {
-                    time_travel: _,
-                    name,
-                    options,
-                } => {
-                    let last = name.last().map_or("", String::as_str);
-                    // A declared catalog's table is opened on the driver with the session's
-                    // stores; a worker cannot open it yet (design P3-T067 PR-58b).
-                    if self.is_declared_scan(name, scan.scan.version) {
-                        return Err(self.declared_refusal(name, " in a distributed stage"));
-                    }
-                    let Some(table) = self.loaded(last) else {
-                        // A relation cache snapshot lives on the driver (design P3-T083
-                        // §3.8): a memory snapshot is dealt as a memory table without a
-                        // lease is (no assignment: a stage of one task reads it whole);
-                        // a disk snapshot is a driver-local file no worker can open, so
-                        // such a plan is refused, not failed as an internal error.
-                        if crate::cache::is_cache_name(last) {
-                            if self.cache.is_on_disk(last) {
-                                return Err(unsupported(
-                                    "a scan of a disk-cached relation in a distributed stage",
-                                ));
-                            }
-                            continue;
-                        }
-                        if let Some(e) = self.declared_read(name) {
-                            return Err(e);
-                        }
-                        return Err(InternalError {
-                            message: format!("the scanned table {last} was not loaded"),
-                        }
-                        .into());
-                    };
-                    match &*table {
-                        TempTable::Memory { table, .. } => {
-                            if let Some(lease) = table.relation_lease() {
-                                assigned.push((
-                                    scan.id,
-                                    ScanSplitsKind::Batches {
-                                        relation: lease.reference(),
-                                        batches: lease.batches(),
-                                    },
-                                ));
-                            }
-                        }
-                        TempTable::Files {
-                            source,
-                            known,
-                            permanent,
-                            ..
-                        } => {
-                            let key = if options.is_empty() {
-                                FilesKey::View(last.to_lowercase())
-                            } else {
-                                // The key `open_files` and the provider build: the entry's own.
-                                reference_key(
-                                    self.entry_of(name)
-                                        .map_or_else(|| last.to_lowercase(), |(k, _)| k),
-                                    *known,
-                                    *permanent,
-                                    source,
-                                    options,
-                                )
-                                .0
-                            };
-                            let table = self.opened(&key).ok_or_else(|| InternalError {
-                                message: "a scan of files that was not opened before planning"
-                                    .to_owned(),
-                            })?;
-                            assigned.push((scan.id, self.file_splits(&table, total_slots)?));
-                        }
-                        // A row-level target plans its own splits through its scan.
-                        TempTable::Provider { .. } => {}
-                        TempTable::View { .. } => {
-                            return Err(InternalError {
-                                message: "a scan of a temporary view that was not inlined"
-                                    .to_owned(),
-                            }
-                            .into());
-                        }
-                    }
-                }
-                source @ ReadSource::Files { .. } => {
-                    let key = FilesKey::Read(source.clone());
-                    let table = self.opened(&key).ok_or_else(|| InternalError {
-                        message: "a scan of files that was not opened before planning".to_owned(),
-                    })?;
-                    assigned.push((scan.id, self.file_splits(&table, total_slots)?));
-                }
-                ReadSource::Local(l) => {
-                    // The batches live in the session's store; the splits name
-                    // them by hash. A relation the store lost is an engine
-                    // bug, never an empty scan.
-                    let lease = self.scans.local_lease(l)?;
-                    assigned.push((
-                        scan.id,
-                        ScanSplitsKind::Batches {
-                            relation: lease.reference(),
-                            batches: lease.batches(),
-                        },
-                    ));
-                }
-                _ => {
-                    return Err(unsupported("this scan"));
-                }
-            }
         }
         // `partitions` already holds `tasks` as a `u32`: iterating it
         // cannot fail the conversion the `tasks` range would repeat.
@@ -836,27 +833,146 @@ impl QueryCatalog {
                 ..TaskSpec::whole()
             })
             .collect();
-        for (id, kind) in assigned {
-            match kind {
-                ScanSplitsKind::Files { files, partitions } => {
-                    for (splits, spec) in assign_file_splits(&files, &partitions, tasks)
-                        .into_iter()
-                        .zip(specs.iter_mut())
-                    {
-                        spec.scans.insert(id, splits);
+        for scan in scans {
+            match self.scan_deal(scan, total_slots)? {
+                Some(deal) => {
+                    for (splits, spec) in deal.deal(tasks).into_iter().zip(specs.iter_mut()) {
+                        spec.scans.insert(scan.id, splits);
                     }
                 }
-                ScanSplitsKind::Batches { relation, batches } => {
-                    for (splits, spec) in assign_batch_splits(relation, batches, tasks)
-                        .into_iter()
-                        .zip(specs.iter_mut())
-                    {
-                        spec.scans.insert(id, splits);
-                    }
+                // Without an entry each task would read the scan whole, and
+                // its rows would come back once per task.
+                None if tasks > 1 => {
+                    return Err(unsupported("a scan without splits across several tasks"));
                 }
+                None => {}
             }
         }
         Ok(specs)
+    }
+
+    /// How the driver shares `scan` out over the tasks of its stage; `None`
+    /// for a scan without splits, which one task reads whole.
+    ///
+    /// # Errors
+    /// As [`Self::task_specs`], for the scan alone.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the distributed scheduler is the caller; unit tests cover it until then"
+        )
+    )]
+    fn scan_deal(
+        &self,
+        scan: &ScanNode,
+        total_slots: u64,
+    ) -> Result<Option<ScanDeal>, KrishivError> {
+        match &scan.scan.source {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
+                let last = name.last().map_or("", String::as_str);
+                // A declared catalog's table is opened on the driver with the session's
+                // stores; a worker cannot open it yet (design P3-T067 PR-58b).
+                if self.is_declared_scan(&scan.scan) {
+                    return Err(self.declared_refusal(name, " in a distributed stage"));
+                }
+                let Some(table) = self.loaded_for(name) else {
+                    // A relation cache snapshot lives on the driver (design P3-T083
+                    // §3.8): a memory snapshot is dealt as a memory table without a
+                    // lease is (no assignment: a stage of one task reads it whole);
+                    // a disk snapshot is a driver-local file no worker can open, so
+                    // such a plan is refused, not failed as an internal error.
+                    if crate::cache::is_cache_name(last) {
+                        if self.cache.is_on_disk(last) {
+                            return Err(unsupported(
+                                "a scan of a disk-cached relation in a distributed stage",
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                    if let Some(e) = self.declared_read(name) {
+                        return Err(e);
+                    }
+                    return Err(InternalError {
+                        message: format!("the scanned table {last} was not loaded"),
+                    }
+                    .into());
+                };
+                match &*table {
+                    TempTable::Memory { table, .. } => {
+                        if let Some(lease) = table.relation_lease() {
+                            return Ok(Some(ScanDeal::Batches {
+                                relation: lease.reference(),
+                                batches: lease.batches(),
+                            }));
+                        }
+                    }
+                    TempTable::Files {
+                        source,
+                        known,
+                        permanent,
+                        ..
+                    } => {
+                        let key = if options.is_empty() {
+                            FilesKey::View(krishiv_types::fold_name(last))
+                        } else {
+                            // The key `open_files` and the provider build: the entry's own.
+                            reference_key(
+                                self.entry_of(name)
+                                    .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k),
+                                *known,
+                                *permanent,
+                                source,
+                                options,
+                            )
+                            .0
+                        };
+                        let table = self.opened(&key).ok_or_else(|| InternalError {
+                            message: "a scan of files that was not opened before planning"
+                                .to_owned(),
+                        })?;
+                        return Ok(Some(self.file_splits(&table, total_slots)));
+                    }
+                    // A row-level target plans its own splits through its scan.
+                    TempTable::Provider { .. } => {}
+                    TempTable::View { .. } => {
+                        return Err(InternalError {
+                            message: "a scan of a temporary view that was not inlined".to_owned(),
+                        }
+                        .into());
+                    }
+                }
+            }
+            source @ ReadSource::Files { .. } => {
+                #[cfg(feature = "jdbc")]
+                if is_jdbc(source) {
+                    return Err(unsupported("distributed JDBC scan"));
+                }
+                let key = FilesKey::Read(source.clone());
+                let table = self.opened(&key).ok_or_else(|| InternalError {
+                    message: "a scan of files that was not opened before planning".to_owned(),
+                })?;
+                return Ok(Some(self.file_splits(&table, total_slots)));
+            }
+            ReadSource::Local(l) => {
+                // The batches live in the session's store; the splits name
+                // them by hash. A relation the store lost is an engine
+                // bug, never an empty scan.
+                let lease = self.scans.local_lease(l)?;
+                return Ok(Some(ScanDeal::Batches {
+                    relation: lease.reference(),
+                    batches: lease.batches(),
+                }));
+            }
+            _ => {
+                return Err(unsupported("this scan"));
+            }
+        }
+        Ok(None)
     }
 
     /// The file splits of an opened file table: the listed files with
@@ -868,11 +984,7 @@ impl QueryCatalog {
             reason = "the distributed scheduler is the caller; unit tests cover it until then"
         )
     )]
-    fn file_splits(
-        &self,
-        table: &FileTable,
-        total_slots: u64,
-    ) -> Result<ScanSplitsKind, KrishivError> {
+    fn file_splits(&self, table: &FileTable, total_slots: u64) -> ScanDeal {
         let config = SplitConfig::from_config(&self.scans.config, total_slots);
         let format = table.format();
         let options = table.options();
@@ -884,34 +996,8 @@ impl QueryCatalog {
         let partitions = plan_file_partitions(&config, &files, |f| {
             format.capabilities(&options).is_splittable(f.path.as_ref())
         });
-        Ok(ScanSplitsKind::Files { files, partitions })
+        ScanDeal::Files { files, partitions }
     }
-}
-
-/// What [`QueryCatalog::task_specs`] deals to a stage's tasks: a file
-/// scan's planned partitions, or a memory scan's batch count.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the distributed scheduler is the caller; unit tests cover it until then"
-    )
-)]
-enum ScanSplitsKind {
-    /// The listed files with their versions, and their planned partitions.
-    Files {
-        /// The scan's files, in listing order.
-        files: Vec<SplitFileRef>,
-        /// Their partitions.
-        partitions: Vec<krishiv_io::split::FilePartition>,
-    },
-    /// A relation's content hash and batch count.
-    Batches {
-        /// The relation, by content hash.
-        relation: krishiv_memory::RelationRef,
-        /// The number of stored batches.
-        batches: usize,
-    },
 }
 
 /// Aborts its task when dropped.
@@ -938,80 +1024,6 @@ async fn run_on<T: Send + 'static>(
     }
 }
 
-/// The scans of the streaming pipeline of `root`: those a task splits.
-/// Joins contribute only their probe side and nodes only their streaming
-/// input; subquery plans and join builds read whole (no entry), so tasks
-/// join probe shares against full builds and evaluate subqueries over full
-/// inputs.
-fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>, bool) {
-    #[derive(Default)]
-    struct Leaves<'a> {
-        scans: Vec<&'a krishiv_exec::physical::ScanNode>,
-        range: bool,
-    }
-    fn go<'a>(node: &'a PhysNode, out: &mut Leaves<'a>) {
-        match node {
-            PhysNode::Scan(scan) => out.scans.push(scan),
-            PhysNode::OneRow
-            | PhysNode::SharedRead { .. }
-            | PhysNode::LoopRef { .. }
-            | PhysNode::ExchangeSource { .. }
-            | PhysNode::StreamExchangeSource { .. }
-            // An incremental plan's stream nodes run in krishiv-stream, never as split batch tasks (batch
-            // instantiation refuses them), so they add no split leaves.
-            | PhysNode::StreamDeltaScan(_)
-            | PhysNode::StreamDeltaJoin(_)
-            | PhysNode::StreamIncAggregate(_)
-            | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => {}
-            PhysNode::UnionLoop {
-                anchor, recursive, ..
-            } => {
-                go(anchor, out);
-                go(recursive, out);
-            }
-            PhysNode::Range(_) => out.range = true,
-            PhysNode::Filter { input, .. }
-            | PhysNode::Project { input, .. }
-            | PhysNode::ReplicateRows { input, .. }
-            | PhysNode::Sample { input, .. }
-            | PhysNode::CollectMetrics { input, .. }
-            | PhysNode::Generate { input, .. }
-            | PhysNode::Expand { input, .. }
-            | PhysNode::Limit { input, .. }
-            | PhysNode::Tail { input, .. }
-            | PhysNode::Sort { input, .. }
-            | PhysNode::TopN { input, .. }
-            | PhysNode::LateFetch { input, .. }
-            | PhysNode::Window { input, .. }
-            | PhysNode::WindowGroupLimit { input, .. }
-            | PhysNode::Aggregate { input, .. }
-            | PhysNode::PythonEval { input, .. }
-            | PhysNode::AiEval { input, .. }
-            | PhysNode::PythonMap { input, .. }
-            | PhysNode::PythonGroupMap { input, .. }
-            | PhysNode::PythonCoGroupMap { input, .. }
-            | PhysNode::PythonUdtf { input, .. }
-            | PhysNode::PythonAggregate { input, .. }
-            | PhysNode::WriteFiles { input, .. }
-            | PhysNode::TableWrite { input, .. } => go(input, out),
-            PhysNode::Exchange(e) => go(&e.input, out),
-            PhysNode::StreamExchange(e) => go(&e.input, out),
-            PhysNode::HashJoin(join) => go(&join.probe, out),
-            PhysNode::SortMergeJoin(join) => go(&join.probe, out),
-            PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
-            PhysNode::Union { inputs } => {
-                for input in inputs {
-                    go(input, out);
-                }
-            }
-        }
-    }
-    let mut out = Leaves::default();
-    go(root, &mut out);
-    (out.scans, out.range)
-}
-
 /// The table `name`: the one this query already loaded, so every spelling
 /// of a name binds one table even if another thread replaces it meanwhile,
 /// else the session's.
@@ -1024,7 +1036,7 @@ fn resolve(
     let first = loaded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&name.to_lowercase())
+        .get(key_of(name, form.case_sensitive).as_ref())
         .cloned();
     match first {
         Some(t) if !form.case_sensitive || session.get(name, true).is_some() => Some(t),
@@ -1032,18 +1044,14 @@ fn resolve(
     }
 }
 
-/// The key a query loads an entry under, from a scan's name: a single
+/// The key a query loads an entry under, from a scan's name, as spelled there: a single
 /// part is a temporary entry (or a permanent table found by its bare name);
 /// `namespace.table` (a leading catalog part dropped) a permanent table.
 fn entry_key(name: &[String]) -> Option<String> {
     match name {
         [] => None,
-        [one] => Some(one.to_lowercase()),
-        [.., namespace, table] => Some(format!(
-            "{}.{}",
-            namespace.to_lowercase(),
-            table.to_lowercase()
-        )),
+        [one] => Some(one.clone()),
+        [.., namespace, table] => Some(format!("{namespace}.{table}")),
     }
 }
 
@@ -1059,14 +1067,11 @@ impl QueryCatalog {
         ) else {
             return Ok(meta);
         };
+        // As `load_stored` keys it: the identifier is lower case unless case-sensitive.
         let key = format!(
             "{}.{}",
-            meta.ident
-                .namespace
-                .first()
-                .map_or("", String::as_str)
-                .to_lowercase(),
-            meta.ident.name.to_lowercase()
+            meta.ident.namespace.first().map_or("", String::as_str),
+            meta.ident.name
         );
         let entry = self.loaded(&key);
         let Some(TempTable::Files {
@@ -1108,31 +1113,6 @@ impl QueryCatalog {
         Ok(meta)
     }
 
-    /// Refuses a second spelling of a temporary view's name: the query would read one of the
-    /// two views for both.
-    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
-        let mut spellings = self
-            .spellings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let first = spellings
-            .entry(name.to_lowercase())
-            .or_insert_with(|| name.to_owned());
-        if first == name {
-            return Ok(());
-        }
-        // This class: the analyzer hides every other class's text behind it.
-        Err(KrishivCatalogFailure {
-            catalog: format!("`{CATALOG}`"),
-            relation_name: format!("`{}`", name.replace('`', "``")),
-            reason: format!(
-                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
-                 differ only in case; read each in its own query"
-            ),
-        }
-        .into())
-    }
-
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1143,7 +1123,10 @@ impl QueryCatalog {
         let (namespace, name) = if form.case_sensitive {
             (namespace.clone(), id.name.clone())
         } else {
-            (namespace.to_lowercase(), id.name.to_lowercase())
+            (
+                krishiv_types::fold_name(namespace),
+                krishiv_types::fold_name(&id.name),
+            )
         };
         let table = self.session.store.table(&namespace, &name)?;
         if table.view.is_some() {
@@ -1166,14 +1149,24 @@ impl QueryCatalog {
             permanent: true,
             partitions: file_tables::known_partitions(&table),
         });
+        let widths: Vec<(String, f64)> = table
+            .column_stats
+            .iter()
+            .filter_map(|(c, s)| Some((c.clone(), s.avg_col_len.parse::<f64>().ok()?)))
+            .collect();
+        // The names are as `entry_key` reads them off the scan: lower case unless case-sensitive.
+        let qualified = format!("{namespace}.{name}");
+        {
+            let mut stored = self.widths.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.insert(qualified.clone(), widths.clone());
+            if !form.qualified {
+                stored.insert(key_of(&name, form.case_sensitive).into_owned(), widths);
+            }
+        }
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        // Keys are lower case whatever the session's case sensitivity: `entry_key` spells scans that way.
-        loaded.insert(
-            format!("{}.{}", namespace.to_lowercase(), name.to_lowercase()),
-            Arc::clone(&entry),
-        );
+        loaded.insert(qualified, Arc::clone(&entry));
         if !form.qualified {
-            loaded.insert(name.to_lowercase(), entry);
+            loaded.insert(key_of(&name, form.case_sensitive).into_owned(), entry);
         }
         Some(TableMeta {
             ident: TableIdent {
@@ -1182,7 +1175,8 @@ impl QueryCatalog {
                 name,
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: file_metadata(&table.provider),
             column_comments: table
@@ -1192,37 +1186,6 @@ impl QueryCatalog {
                 .collect(),
         })
     }
-}
-
-/// The `_metadata` column of a table read through the file source
-/// `provider` (Spark: file sources; row positions only from Parquet).
-pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => FileMetadata::WithRowIndex,
-        "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
-        _ => FileMetadata::None,
-    }
-}
-
-/// The read of a table's files.
-pub(crate) fn table_source(table: &crate::store::CatalogTable) -> ReadSource {
-    ReadSource::files(
-        table.provider.clone(),
-        vec![krishiv_common::secret::OptionValue::from_user(
-            "path",
-            table.location.display().to_string(),
-        )],
-        table
-            .options
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    krishiv_common::secret::OptionValue::from_user(k, v),
-                )
-            })
-            .collect(),
-    )
 }
 
 pub(super) fn unsupported(feature: &str) -> KrishivError {
@@ -1248,137 +1211,144 @@ impl Catalog for QueryCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
-            // `information_schema.<view>`: rows built from the store, listed as `SHOW TABLES` does.
-            if let [namespace] = id.namespace.as_slice()
-                && namespace.eq_ignore_ascii_case(crate::information_schema::NAMESPACE)
-                && crate::information_schema::is_view(&id.name)
-                && let Some(source) = &self.system.information
-                && let Some((columns, table)) = source.provider(&id.name).await?
-            {
-                let name = id.name.to_lowercase();
-                self.loaded
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(
-                        format!("{}.{name}", crate::information_schema::NAMESPACE),
-                        Arc::new(TempTable::Memory {
-                            columns: columns.clone(),
-                            table,
-                        }),
-                    );
-                return Ok(Some(TableMeta {
-                    ident: TableIdent {
-                        catalog: CATALOG.to_owned(),
-                        namespace: vec![crate::information_schema::NAMESPACE.to_owned()],
-                        name,
-                    },
-                    columns,
-                    version: None,
-                    kind: TableKind::Table,
-                    file_metadata: FileMetadata::None,
-                    column_comments: BTreeMap::new(),
-                }));
+            let read = read.without_reference_options();
+            let meta = self.load_current(id, form).await?;
+            if meta.is_some() {
+                // No table of this catalog keeps a history: only a selector is refused here.
+                pin_without_time_travel(id, &read)?;
             }
-            // Temporary views resolve for unqualified names only: Spark
-            // finds `v` but not `default.v` or `spark_catalog.default.v`.
-            // A temporary table that shadows a stored one is analyzed under this namespace (below),
-            // so a plan resolved from it names it again here.
-            let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
-            let found = if form.qualified && !marked {
-                None
-            } else {
-                resolve(&self.loaded, &self.session, &id.name, form)
-            };
-            let Some(table) = found else {
-                if form.temporary_only {
-                    return Ok(None);
-                }
-                let meta = self.load_stored(id, form);
-                #[cfg(feature = "delta")]
-                let meta = match meta {
-                    Some(meta) => Some(self.feed_meta(meta).await?),
-                    None => None,
-                };
-                return Ok(meta);
-            };
-            #[cfg(feature = "delta")]
-            // Without a range the options are ignored by a source that is not Delta, as Spark does.
-            if self
-                .delta
-                .feed_reads
-                .options(None, &id.name)
-                .is_some_and(|options| {
-                    crate::delta::names_change_range(options.keys())
-                        || matches!(
-                            &*table,
-                            TempTable::Files {
-                                source: ReadSource::Files { format, .. },
-                                ..
-                            } if format.eq_ignore_ascii_case("delta")
-                        )
-                })
-            {
-                // A permanent table an earlier lookup of this query cached under its bare name.
-                if matches!(
-                    &*table,
-                    TempTable::Files {
-                        permanent: true,
-                        ..
-                    }
-                ) && let Some(meta) = self.load_stored(id, form)
-                {
-                    return Ok(Some(self.feed_meta(meta).await?));
-                }
-                return Err(unsupported(
-                    "a change data feed read of a temporary table or view",
-                ));
-            }
-            if form.case_sensitive {
-                self.one_spelling(&id.name)?;
-            }
-            let (columns, kind) = match &*table {
-                TempTable::Memory { columns, .. }
-                | TempTable::Files { columns, .. }
-                | TempTable::Provider { columns, .. } => (columns.clone(), TableKind::Table),
-                TempTable::View { columns, .. } => (columns.clone(), TableKind::View),
-            };
-            let file_metadata = match &*table {
-                TempTable::Files {
-                    source: ReadSource::Files { format, .. },
-                    ..
-                } => file_metadata(format),
-                _ => FileMetadata::None,
-            };
-            let name = id.name.to_lowercase();
+            Ok(meta)
+        })
+    }
+}
+
+impl QueryCatalog {
+    /// The table, view or temporary relation `id` names now.
+    async fn load_current(
+        &self,
+        id: &TableIdent,
+        form: NameForm,
+    ) -> Result<Option<TableMeta>, KrishivError> {
+        // `information_schema.<view>`: rows built from the store, listed as `SHOW TABLES` does.
+        if let [namespace] = id.namespace.as_slice()
+            && namespace.eq_ignore_ascii_case(crate::information_schema::NAMESPACE)
+            && crate::information_schema::is_view(&id.name)
+            && let Some(source) = &self.system.information
+            && let Some((columns, table)) = source.provider(&id.name).await?
+        {
+            let name = krishiv_types::fold_name(&id.name);
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(name.clone(), table);
-            // The name in a plan is what tells two tables apart (for their scans and for the
-            // relation cache), so a temporary table may not share a stored table's.
-            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
-            let namespace = if marked || shadows {
-                krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
-            } else {
-                NAMESPACE
-            };
-            Ok(Some(TableMeta {
+                .insert(
+                    format!("{}.{name}", crate::information_schema::NAMESPACE),
+                    Arc::new(TempTable::Memory {
+                        columns: columns.clone(),
+                        table,
+                    }),
+                );
+            return Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
-                    namespace: vec![namespace.to_owned()],
+                    namespace: vec![crate::information_schema::NAMESPACE.to_owned()],
                     name,
                 },
                 columns,
-                version: None,
-                kind,
-                file_metadata,
+                pin: None,
+                canonical: Canonical::Current,
+                kind: TableKind::Table,
+                file_metadata: FileMetadata::None,
                 column_comments: BTreeMap::new(),
-            }))
-        })
+            }));
+        }
+        // Temporary views resolve for unqualified names only: Spark
+        // finds `v` but not `default.v` or `spark_catalog.default.v`.
+        // A temporary table that shadows a stored one is analyzed under this namespace (below),
+        // so a plan resolved from it names it again here.
+        let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
+        let found = if form.qualified && !marked {
+            None
+        } else {
+            resolve(&self.loaded, &self.session, &id.name, form)
+        };
+        let Some(table) = found else {
+            if form.temporary_only {
+                return Ok(None);
+            }
+            let meta = self.load_stored(id, form);
+            #[cfg(feature = "delta")]
+            let meta = match meta {
+                Some(meta) => Some(self.feed_meta(meta).await?),
+                None => None,
+            };
+            return Ok(meta);
+        };
+        #[cfg(feature = "delta")]
+        // Without a range the options are ignored by a source that is not Delta, as Spark does.
+        if self.delta.feed_reads.options(None, &id.name).is_some_and(|options| {
+            crate::delta::names_change_range(options.keys())
+                || matches!(&*table, TempTable::Files { source: ReadSource::Files { format, .. }, .. }
+                    if format.eq_ignore_ascii_case("delta"))
+        }) {
+            // A permanent table an earlier lookup of this query cached under its bare name.
+            if matches!(
+                &*table,
+                TempTable::Files {
+                    permanent: true,
+                    ..
+                }
+            ) && let Some(meta) = self.load_stored(id, form)
+            {
+                return Ok(Some(self.feed_meta(meta).await?));
+            }
+            return Err(unsupported(
+                "a change data feed read of a temporary table or view",
+            ));
+        }
+        let (columns, kind) = match &*table {
+            TempTable::Memory { columns, .. }
+            | TempTable::Files { columns, .. }
+            | TempTable::Provider { columns, .. } => (columns.clone(), TableKind::Table),
+            TempTable::View { columns, .. } => (columns.clone(), TableKind::View),
+        };
+        let file_metadata = match &*table {
+            TempTable::Files {
+                source: ReadSource::Files { format, .. },
+                ..
+            } => file_metadata(format),
+            _ => FileMetadata::None,
+        };
+        let name = krishiv_types::fold_name(&id.name);
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key_of(&id.name, form.case_sensitive).into_owned(), table);
+        // The name in a plan is what tells two tables apart (for their scans and for the
+        // relation cache), so a temporary table may not share a stored table's.
+        let stored = key_of(&id.name, form.case_sensitive);
+        let shadows = self.session.store.table(NAMESPACE, &stored).is_some();
+        let namespace = if marked || shadows {
+            krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+        } else {
+            NAMESPACE
+        };
+        Ok(Some(TableMeta {
+            ident: TableIdent {
+                catalog: CATALOG.to_owned(),
+                namespace: vec![namespace.to_owned()],
+                name,
+            },
+            columns,
+            pin: None,
+            canonical: Canonical::Current,
+            kind,
+            file_metadata,
+            column_comments: BTreeMap::new(),
+        }))
     }
 }
 
@@ -1413,6 +1383,20 @@ impl CatalogResolver for QueryCatalogs {
 
     fn epoch(&self) -> u64 {
         0
+    }
+}
+
+#[cfg(feature = "jdbc")]
+impl QueryCatalog {
+    /// The provider of a JDBC read, described by this query's analysis.
+    fn jdbc_provider(&self, source: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        match self.scans.jdbc.provider(source) {
+            Some(table) => Ok(table),
+            None => Err(InternalError {
+                message: "a JDBC scan was planned before its table was described".to_owned(),
+            }
+            .into()),
+        }
     }
 }
 
@@ -1455,8 +1439,8 @@ impl TableProviderResolver for QueryCatalog {
         };
         kind.store(true, std::sync::atomic::Ordering::SeqCst);
         // A declared catalog's table, opened before planning (`open_declared`).
-        if let ReadSource::Table { name, .. } = &scan.source
-            && let Some(provider) = self.declared_provider(name, scan.version)
+        if let Some(provider) =
+            DeclaredKey::of_scan(scan).and_then(|key| self.declared_provider(&key))
         {
             return Ok(provider);
         }
@@ -1487,7 +1471,7 @@ impl TableProviderResolver for QueryCatalog {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(last)
-                        .map(|(table, _)| Arc::clone(table));
+                        .map(|p| Arc::clone(&p.table));
                     if let Some(cached) = pinned.or_else(|| self.cache.table(last)) {
                         return Ok(cached);
                     }
@@ -1512,7 +1496,7 @@ impl TableProviderResolver for QueryCatalog {
                     } => {
                         let key = self
                             .entry_of(name)
-                            .map_or_else(|| last.to_lowercase(), |(k, _)| k);
+                            .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k);
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.
@@ -1522,7 +1506,11 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
-                        #[cfg(not(feature = "delta"))]
+                        #[cfg(feature = "jdbc")]
+                        if is_jdbc(&effective) {
+                            return self.jdbc_provider(&effective);
+                        }
+                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
                         let _ = effective;
                         self.files_provider(&key)
                     }
@@ -1538,6 +1526,8 @@ impl TableProviderResolver for QueryCatalog {
             source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
                 self.delta.provider(source)
             }
+            #[cfg(feature = "jdbc")]
+            source if is_jdbc(source) => self.jdbc_provider(source),
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
             }
@@ -1615,6 +1605,15 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The session's time zone, in which a `timestampAsOf` read option is cast (`None`: UTC).
+    pub(crate) zone: Option<krishiv_plan::analyzer::SessionZone>,
+    /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
+    pub(crate) declared: Option<DeclaredViews>,
+    /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
+    /// files (`None` where no declared view is expanded).
+    pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
+    /// The views of declared catalogs loaded so far (`None`: they are not read here).
+    pub(crate) catalog_views: Option<&'a CatalogViewSource<'a>>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1693,8 +1692,12 @@ pub(crate) struct DefinerRead {
 pub(crate) struct ReadCandidate {
     /// The name parts as the plan spells them.
     pub(crate) written: Vec<String>,
-    /// The namespace and name the catalog stores, when the name is a permanent view.
-    pub(crate) view: Option<(String, String)>,
+    /// The view's full name, catalog first, when the name is a permanent view.
+    pub(crate) view: Option<Vec<String>>,
+    /// The metric view of a declared catalog the name is.
+    pub(crate) declared: Option<TableIdent>,
+    /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    pub(crate) withheld: bool,
 }
 
 /// What [`expand_views`] found besides the expanded plan.
@@ -1712,6 +1715,8 @@ pub(crate) struct Expansion {
     pub(crate) stored_reads: Vec<crate::view_schema::StoredRead>,
     /// The views inlined, for the lineage side table (`AnalyzedPlan::views`, located once analyzed).
     pub(crate) views: Vec<krishiv_plan::analyzer::views::ViewExpansion>,
+    /// The metric views inlined, which have no entry in [`Self::views`] (for `AnalyzedPlan::view_reads`).
+    pub(crate) metrics: Vec<krishiv_plan::analyzer::views::MetricSource>,
     /// The `SQL SECURITY DEFINER` views inlined, outer views first.
     pub(crate) definers: Vec<DefinerRead>,
     /// What the temporary views inlined kept ([`TempTable::View::keeps`]), from the entries expanded.
@@ -1720,190 +1725,23 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined source of each metric view of a declared catalog read: nothing of the reading
+    /// session resolves in it, as in a stored view's text (`AnalysisContext::stored_view_texts`).
+    pub(crate) source_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// The names that may be views of a declared catalog and were not loaded yet: the caller loads them and
+    /// expands the original plan again.
+    pub(crate) missing_views: Vec<krishiv_plan::analyzer::TableIdent>,
+    /// The catalog views inlined, inner views before the views that read them.
+    pub(crate) catalog_reads: Vec<CatalogViewRead>,
 }
 
-/// The pinned plan, the hidden names it reads (the new view owns them,
-/// see [`TempTable::View`]) and the hidden entries to store with it.
-type PinnedPlan = (Arc<LogicalPlan>, Vec<String>, Vec<(String, Arc<TempTable>)>);
-
-/// A handle of its own on `table`'s data: a script result is kept while anything but its
-/// catalog holds its entry ([`script_results::retain`]), so the shared map must not hold the
-/// session's handle, or the session would keep the result after its frames are gone.
-fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
-    match &**table {
-        TempTable::Memory { columns, table } => Arc::new(TempTable::Memory {
-            columns: columns.clone(),
-            table: Arc::clone(table),
-        }),
-        TempTable::Provider { columns, table } => Arc::new(TempTable::Provider {
-            columns: columns.clone(),
-            table: Arc::clone(table),
-        }),
-        _ => Arc::clone(table),
-    }
-}
-
-/// Snapshots the temporary tables the analyzed `plan` reads: pins each
-/// memory or file-backed entry under a hidden name and rewrites its scans
-/// to it, so the plan stays bound to the tables it was analyzed against
-/// however the session's names change afterwards (a view built from itself
-/// reads the old definition; a view over a file-backed view survives its
-/// replacement or removal). Reads by path are self-contained and need no
-/// pinning.
-///
-/// A scan that already reads a pin (inlined from another view) reuses it,
-/// so views over views share the pin instead of stacking a new one per
-/// view. Returns the pinned plan, the hidden names it reads (the new view
-/// owns them, see [`TempTable::View`]) and the hidden entries to store
-/// with it: the caller inserts both atomically with
-/// [`SessionCatalog::put_with_pins`].
-///
-/// A `global` view is read by other sessions of the principal, which do not
-/// hold this session's entries: every hidden entry it reads (another view's
-/// pin, a script result, a checkpoint) is pinned again under a global pin
-/// name, and its new pins take global names, so all of them live in the
-/// shared map beside the view. A session view over a global view does the
-/// mirror: each global pin it reads is pinned again under a session name, so
-/// dropping or replacing the global view leaves it its data.
-///
-/// # Errors
-/// `INTERNAL_ERROR` for a scan of a temporary view that was not inlined.
-pub(crate) fn pin_temp_tables(
-    catalog: &SessionCatalog,
-    plan: &Arc<LogicalPlan>,
-    case_sensitive: bool,
-    global: bool,
-) -> Result<PinnedPlan, KrishivError> {
-    let mut pinner = Pinner {
-        catalog,
-        case_sensitive,
-        global,
-        pins: HashMap::new(),
-        owned: BTreeSet::new(),
-        new_pins: Vec::new(),
-    };
-    let plan = crate::run_site::detach_sources(pinner.run(plan)?);
-    Ok((plan, pinner.owned.into_iter().collect(), pinner.new_pins))
-}
-
-/// [`pin_temp_tables`]: the pins handed out so far, by lower-case table
-/// name, every hidden name the pinned plan reads, and the hidden entries
-/// to store with the owning view.
-struct Pinner<'a> {
-    catalog: &'a SessionCatalog,
-    case_sensitive: bool,
-    /// The view is global: every pin goes to the shared map.
-    global: bool,
-    pins: HashMap<String, String>,
-    owned: BTreeSet<String>,
-    new_pins: Vec<(String, Arc<TempTable>)>,
-}
-
-impl Pinner<'_> {
-    fn run(&mut self, plan: &Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> {
-        if let PlanNode::Scan(scan) = &plan.node
-            && let ReadSource::Table { name, .. } = &scan.source
-            && let Some(last) = name.last()
-        {
-            // A hidden entry of the other map (a session entry under a global view, a global
-            // pin under a session view) is pinned again in the view's own map, so the view
-            // owns everything it reads whatever happens to the view that pinned it first.
-            if is_hidden_name(last) && is_global_pin(last) != self.global {
-                return Ok(self.repin(plan, scan, last));
-            }
-            if is_hidden_name(last) || is_cache_name(last) {
-                self.owned.insert(last.to_lowercase());
-                return Ok(Arc::clone(plan));
-            }
-            // A `system` table is the engine's, whatever the session names
-            // its own tables: it is read as it is when the view is queried.
-            if crate::system::is_system_table(name) {
-                return Ok(Arc::clone(plan));
-            }
-            let key = last.to_lowercase();
-            if !self.pins.contains_key(&key) {
-                let pin = match self.catalog.get(last, self.case_sensitive) {
-                    Some(table)
-                        if matches!(
-                            &*table,
-                            TempTable::Memory { .. }
-                                | TempTable::Files { .. }
-                                | TempTable::Provider { .. }
-                        ) =>
-                    {
-                        let hidden = self.catalog.next_hidden_name(self.global);
-                        self.owned.insert(hidden.clone());
-                        self.new_pins.push((hidden.clone(), table));
-                        hidden
-                    }
-                    _ => String::new(),
-                };
-                self.pins.insert(key.clone(), pin);
-            }
-            if let Some(hidden) = self.pins.get(&key).filter(|h| !h.is_empty()) {
-                let mut pinned = scan.clone();
-                if let ReadSource::Table { name, .. } = &mut pinned.source {
-                    *name = vec![hidden.clone()];
-                }
-                return Ok(Arc::new(
-                    LogicalPlan::new(PlanNode::Scan(pinned)).with_origin(plan.origin),
-                ));
-            }
-            return Ok(Arc::clone(plan));
-        }
-        let plan = Arc::clone(plan).map_children(|child| self.run(&child))?;
-        plan.map_expressions(|expr| self.run_expr(&expr))
-    }
-
-    /// The scan `plan` of the hidden entry `last` of the other map, read instead through a pin
-    /// of the same entry in the view's own map: a global view's pins all live in the shared
-    /// map, a session view's in the session's (the shared map's collector counts only its own
-    /// views' pins). An entry no longer held keeps its name, read as missing as before.
-    fn repin(&mut self, plan: &Arc<LogicalPlan>, scan: &Scan, last: &str) -> Arc<LogicalPlan> {
-        let key = last.to_lowercase();
-        if !self.pins.contains_key(&key) {
-            let pin = match self.catalog.get(last, false) {
-                Some(table) => {
-                    let hidden = self.catalog.next_hidden_name(self.global);
-                    self.owned.insert(hidden.clone());
-                    self.new_pins.push((hidden.clone(), own_handle(&table)));
-                    hidden
-                }
-                None => String::new(),
-            };
-            self.pins.insert(key.clone(), pin);
-        }
-        let Some(hidden) = self.pins.get(&key).filter(|h| !h.is_empty()) else {
-            self.owned.insert(key);
-            return Arc::clone(plan);
-        };
-        let mut pinned = scan.clone();
-        if let ReadSource::Table { name, .. } = &mut pinned.source {
-            *name = vec![hidden.clone()];
-        }
-        Arc::new(LogicalPlan::new(PlanNode::Scan(pinned)).with_origin(plan.origin))
-    }
-
-    /// `expr` with the scans read by the subquery plans inside it pinned.
-    fn run_expr(&mut self, expr: &Arc<Expr>) -> Result<Arc<Expr>, KrishivError> {
-        let expr = Arc::clone(expr).map_children(|child| self.run_expr(&child))?;
-        if let ExprNode::Subquery { kind, plan } = &expr.node {
-            let pinned = self.run(plan)?;
-            if !Arc::ptr_eq(&pinned, plan) {
-                return Ok(Arc::new(Expr {
-                    node: ExprNode::Subquery {
-                        kind: kind.clone(),
-                        plan: pinned,
-                    },
-                    origin: expr.origin,
-                }));
-            }
-        }
-        Ok(expr)
-    }
+/// Whether `source` reads a relational table over JDBC, not files.
+#[cfg(feature = "jdbc")]
+fn is_jdbc(source: &ReadSource) -> bool {
+    matches!(source, ReadSource::Files { format, .. } if crate::jdbc_write::handles(format))
 }
 
 /// Whether `a` and `b` name the same view: exactly when `case_sensitive`,
@@ -1961,5 +1799,5 @@ pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
 mod tests;
 
 mod expand;
-pub(crate) use expand::ReachedView;
 use expand::*;
+pub(crate) use expand::{CatalogViewRead, CatalogViewSource, DeclaredViews, ReachedView};

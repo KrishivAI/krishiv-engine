@@ -71,6 +71,29 @@ pub fn lite_range(
     Ok((start <= end).then_some((start, end)))
 }
 
+/// The newest commit at or before the cut `cut_ms`, which a LITE run records in
+/// `_last_vacuum_info`; `None` when every commit of the log is younger. A kernel call: run it
+/// inside [`DeltaEngine::delta_blocking`].
+///
+/// # Errors
+/// The kernel's and the handlers' errors for the table `table`.
+pub fn newest_before(
+    engine: &DeltaEngine,
+    snapshot: &Snapshot,
+    cut_ms: i64,
+    table: &str,
+) -> Result<Option<u64>, KrishivError> {
+    match latest_version_as_of(snapshot, engine, cut_ms, HistoryCommitType::Published) {
+        Ok(commit) => Ok(Some(commit.version)),
+        Err(KernelError::LogHistory(e))
+            if matches!(*e, LogHistoryError::TimestampOutOfRange { .. }) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(from_kernel(&e, table)),
+    }
+}
+
 /// The LITE candidates of `snapshot` at the cut `cut_ms`, with `last` the version
 /// `_last_vacuum_info` holds. A kernel call: run it inside [`DeltaEngine::delta_blocking`].
 ///
@@ -85,15 +108,7 @@ pub fn lite_scan(
     table: &str,
 ) -> Result<LiteScan, KrishivError> {
     let kernel = |err: &KernelError| from_kernel(err, table);
-    let end = match latest_version_as_of(snapshot, engine, cut_ms, HistoryCommitType::Published) {
-        Ok(commit) => Some(commit.version),
-        Err(KernelError::LogHistory(e))
-            if matches!(*e, LogHistoryError::TimestampOutOfRange { .. }) =>
-        {
-            None
-        }
-        Err(e) => return Err(kernel(&e)),
-    };
+    let end = newest_before(engine, snapshot, cut_ms, table)?;
     let log_root = log_root(engine.table_root())?;
     let earliest = get_earliest_commit(engine, &log_root, None, HistoryCommitType::Published)
         .map_err(|e| kernel(&e))?;
@@ -166,7 +181,12 @@ fn commits(
 
 /// The version of a commit file's URL (`.../<20 digits>.json`), `None` for any other log file.
 pub(crate) fn commit_version(url: &Url) -> Option<u64> {
-    let name = url.path_segments()?.next_back()?;
+    let mut segments = url.path_segments()?.rev();
+    let name = segments.next()?;
+    // Only a direct child of the log: a file of the same name deeper down is no commit.
+    if segments.next() != Some("_delta_log") {
+        return None;
+    }
     let digits = name.strip_suffix(".json")?;
     if digits.len() != 20 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

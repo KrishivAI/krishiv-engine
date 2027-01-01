@@ -6,11 +6,16 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod ai;
+mod groups;
 mod handled_booleans;
+mod orc;
 mod readiness;
 mod spark_value_errors;
+mod state;
 mod stream;
 mod stream_recovery;
+mod watermark_policy;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -262,6 +267,20 @@ fn bloom_memory_tier_defaults_on_and_parses() {
 }
 
 #[test]
+fn the_coordinator_folder_has_no_default_and_only_the_start_can_set_it() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&COORDINATOR_DIR), None);
+    c.set("krishiv.coordinator.dir", "/var/lib/krishiv/coordinator")
+        .unwrap();
+    assert_eq!(
+        c.get(&COORDINATOR_DIR).and_then(ConfigValue::as_str),
+        Some("/var/lib/krishiv/coordinator")
+    );
+    assert_eq!(COORDINATOR_DIR.settable_by, SettableBy::Startup);
+    assert_eq!(COORDINATOR_DIR.scope, Scope::Cluster);
+}
+
+#[test]
 fn the_server_role_defaults_to_standalone_and_takes_only_its_three_values() {
     let role = |c: &Config| {
         c.get(&SERVER_ROLE)
@@ -299,28 +318,6 @@ fn the_variant_pushdown_switch_is_a_boolean() {
         c.get(&VARIANT_PUSH_INTO_SCAN),
         Some(&ConfigValue::Bool(false))
     );
-}
-
-#[test]
-fn state_entries_parse_and_default() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        (
-            c.get(&STATE_MAX_INSTANCES_PER_WORKER)
-                .and_then(ConfigValue::as_int),
-            c.get(&STATE_PUT_BUFFER_BYTES)
-                .and_then(ConfigValue::as_size),
-            c.get(&STATE_BLOCK_CACHE_BYTES)
-                .and_then(ConfigValue::as_size),
-        )
-    };
-    assert_eq!(get(&c), (Some(128), Some(64 << 20), Some(256 << 20)));
-    c.set("krishiv.state.maxInstancesPerWorker", "16").unwrap();
-    c.set("krishiv.state.putBufferBytes", "8m").unwrap();
-    c.set("krishiv.state.blockCacheBytes", "1g").unwrap();
-    assert_eq!(get(&c), (Some(16), Some(8 << 20), Some(1 << 30)));
-    assert!(c.set("krishiv.state.maxInstancesPerWorker", "0").is_err());
-    assert!(c.set("krishiv.state.putBufferBytes", "lots").is_err());
 }
 
 #[test]
@@ -744,7 +741,7 @@ fn registry_is_well_formed() {
 #[test]
 fn docs_markdown_lists_every_entry_deterministically() {
     let md = docs_markdown();
-    assert!(md.contains("\n# Krishiv configuration reference\n"));
+    assert!(md.contains("\n# Krishiv Data Engine configuration reference\n"));
     assert!(md.contains(
         "| Key | Type | Default | Scope | Settable by | Since | Spark alias | Description |"
     ));
@@ -1023,6 +1020,9 @@ mod optimizer_sharing;
 mod ranged_int_keys;
 mod semi_through_join;
 mod time_type;
+mod topic_lists;
+mod topn_below_project;
+mod wasm_udf;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {
@@ -1208,59 +1208,6 @@ fn amounts_are_read_without_rounding() {
     ] {
         assert_eq!(parse_millionths(text), None, "{text}");
     }
-}
-
-#[test]
-fn ai_entries_parse_and_default() {
-    use super::registry::{
-        AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-        AI_MAX_RETRIES,
-    };
-    let mut c = Config::new();
-    let limits = |c: &Config| {
-        [
-            &AI_BATCH_MAX_INPUTS,
-            &AI_MAX_IN_FLIGHT_PER_TASK,
-            &AI_MAX_IN_FLIGHT_PER_SESSION,
-            &AI_MAX_RETRIES,
-        ]
-        .map(|e| c.get(e).and_then(ConfigValue::as_int))
-    };
-    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(4)]);
-    assert_eq!(
-        c.get(&AI_CACHE).and_then(ConfigValue::as_str),
-        Some("session")
-    );
-    // No retries is a choice; no request at all is not.
-    c.set("krishiv.ai.maxRetries", "0").unwrap();
-    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(0)]);
-    for key in [
-        "krishiv.ai.batch.maxInputs",
-        "krishiv.ai.maxInFlightPerTask",
-        "krishiv.ai.maxInFlightPerSession",
-    ] {
-        assert!(c.set(key, "0").is_err(), "{key}");
-    }
-    assert!(c.set("krishiv.ai.maxRetries", "-1").is_err());
-    // No budget unless one is set, and an amount keeps its digits.
-    use super::registry::{AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS};
-    assert!(c.get(&AI_QUERY_MAX_TOKENS).is_none() && c.get(&AI_QUERY_MAX_COST).is_none());
-    c.set("krishiv.ai.query.maxTokens", "5000").unwrap();
-    c.set("krishiv.ai.query.maxCost", " 2.50 ").unwrap();
-    assert_eq!(
-        c.get(&AI_QUERY_MAX_TOKENS).and_then(ConfigValue::as_int),
-        Some(5000)
-    );
-    assert_eq!(
-        c.get(&AI_QUERY_MAX_COST).and_then(ConfigValue::as_str),
-        Some("2.50")
-    );
-    assert!(c.set("krishiv.ai.query.maxTokens", "0").is_err());
-    for bad in ["0", "0.000", "-1", "1e3", "$5", "0.0000001", ""] {
-        assert!(c.set("krishiv.ai.query.maxCost", bad).is_err(), "{bad}");
-    }
-    c.set("krishiv.ai.cache", "query").unwrap();
-    assert!(c.set("krishiv.ai.cache", "persistent").is_err());
 }
 
 #[test]
@@ -1503,6 +1450,17 @@ fn the_dictionary_filter_is_on_by_default_and_parses() {
         c.set("krishiv.io.parquet.dictionaryFilter.enabled", "maybe")
             .is_err()
     );
+}
+
+#[test]
+fn the_dictionary_code_filter_is_off_by_default_and_parses() {
+    let mut c = Config::new();
+    let key = "krishiv.io.parquet.dictionaryCodeFilter.enabled";
+    let entry = &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED;
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(false)));
+    c.set(key, "true").unwrap();
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(true)));
+    assert!(c.set(key, "maybe").is_err());
 }
 
 #[test]
@@ -1876,6 +1834,14 @@ fn a_key_named_like_a_credential_is_on_the_allow_list() {
             "a secret reference (`env:NAME` or `file:/path`); the server refuses a literal at startup",
         ),
         (
+            "krishiv.mcp.limits.perToken",
+            "a number of calls one token may make in a minute, not a credential",
+        ),
+        (
+            "krishiv.stream.writerToken",
+            "a number that orders the starts of one query, not a credential",
+        ),
+        (
             "krishiv.write.idempotencyKey",
             "a caller-chosen job id that makes a retried write a no-op, not a credential",
         ),
@@ -1925,44 +1891,19 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
-
-/// The S18 join flags are off by default and take only a boolean.
-#[test]
-fn stream_join_flags_default_off() {
-    let mut c = Config::new();
-    for key in [
-        "krishiv.experimental.streaming.temporalJoin.enabled",
-        "krishiv.experimental.streaming.lookupJoin.enabled",
-    ] {
-        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
-        c.set(key, "true").unwrap();
-        assert!(crate::experimental::is_enabled(&c, key), "{key}");
-        assert!(c.set(key, "sometimes").is_err(), "{key}");
-    }
-    assert_eq!(
-        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-}
+mod stream_and_mcp;
 
 #[test]
-fn ai_declarations_keep_the_names_their_user_chose() {
+fn image_max_pixels_defaults_and_rejects_zero() {
     let mut c = Config::new();
-    for key in [
-        "krishiv.ai.model.default",
-        "krishiv.ai.models.gpt-4.1.provider",
-        "krishiv.ai.provider.local.url",
-    ] {
-        assert!(c.set(key, "x").unwrap().is_none(), "{key}");
-        assert!(c.explicit_unregistered().contains(&(key, "x")), "{key}");
-    }
-    // Any other unknown `krishiv.ai.*` key is still a mistake.
-    assert!(c.set("krishiv.ai.model", "x").is_err());
-    assert!(c.set("krishiv.ai.batch.maxInput", "1").is_err());
+    assert_eq!(
+        c.get(&IO_IMAGE_MAX_PIXELS).and_then(ConfigValue::as_int),
+        Some(1 << 26)
+    );
+    c.set("krishiv.io.image.maxPixels", "1000").unwrap();
+    assert_eq!(
+        c.get(&IO_IMAGE_MAX_PIXELS).and_then(ConfigValue::as_int),
+        Some(1000)
+    );
+    assert!(c.set("krishiv.io.image.maxPixels", "0").is_err());
 }

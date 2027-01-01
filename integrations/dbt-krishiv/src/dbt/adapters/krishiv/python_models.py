@@ -15,6 +15,7 @@ from dbt.adapters.events.logging import AdapterLogger
 from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.krishiv.connections import ANSI_MODE, KrishivCredentials, check_seconds
+from dbt.adapters.krishiv.tags import query_tags
 
 logger = AdapterLogger("Krishiv")
 
@@ -130,6 +131,7 @@ class ConnectJobHelper(PythonJobHelper):
         open_session: Callable[[KrishivCredentials], Any] = open_session,
     ) -> None:
         self.name = parsed_model["alias"]
+        self.unique_id = parsed_model.get("unique_id")
         self.credentials = credential
         self.open_session = open_session
         timeout = parsed_model["config"].get("timeout", credential.query_timeout)
@@ -139,6 +141,8 @@ class ConnectJobHelper(PythonJobHelper):
     def submit(self, compiled_code: str) -> None:
         file = f"<Python model {self.name}>"
         spark = self.open_session(self.credentials)
+        for tag in query_tags(self.unique_id, self.credentials.task):
+            spark.addTag(tag)
         finished, timed_out = threading.Event(), threading.Event()
 
         def watch() -> None:

@@ -5,9 +5,10 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 # Iceberg REST catalog
 
 **Source: yes. Sink: appends, whole-table overwrites, `DELETE` and `UPDATE`, with `option.write = true` (see [Iceberg](iceberg.md)).** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
-server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
+server built with the `catalog-iceberg-rest` feature. The 0.3.2 release binary has it.
 
-A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
+A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session, and the config of
+`krishiv.start_local` for a local Connect server. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
 <!-- no-run: needs LAKE_TOKEN set and a running Iceberg REST catalog -->
@@ -28,6 +29,9 @@ spark = (
 spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 ```
 
+This example is one person's embedded session: one catalog token, and files read with the session's own storage key. On a server that
+several people use, declare the catalog as in [Let the catalog decide who may read](#let-the-catalog-decide-who-may-read).
+
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
 | `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
@@ -41,12 +45,65 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
 | `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is ignored, so set the store's endpoint in the session (`fs.s3a.endpoint`) |
-| `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
-| `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
+| `option.prefix` | none | the REST path prefix (`v1/<prefix>/...`): plain segments separated by `/`. A `prefix` in the server's `/v1/config` `overrides` wins over it; it wins over one in `defaults` |
+| `option.write` | `false` | `true` lets `INSERT`, the DataFrame appends and the [DDL below](#schemas-and-tables) change the catalog; `false` keeps it read-only |
+| `option.signingName` | | turns on AWS SigV4 signing of catalog requests for this service name; needs `option.region`, `option.accessKeyId` and `option.secretAccessKey` (optional `option.sessionToken`; secrets are `env:NAME` or `file:/path`), cannot be combined with another auth setting, and is required for Amazon S3 Tables |
 
 `krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
+
+## Let the catalog decide who may read
+
+On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user of Spark Connect when all four of
+these are true:
+
+1. Clients log in with OIDC, so every request carries the user's own token.
+2. The catalog has `auth = delegated`. The catalog then sees the user, not the server.
+3. The catalog has `storage = vended`, the default. Files are read with the short-lived credentials the catalog hands out for that table.
+4. The catalog's bucket is **not** in `krishiv.io.objectStore.allowedPrefixes`. Tables are then read by name only.
+
+```text
+krishiv.catalog.lake.type = iceberg-rest
+krishiv.catalog.lake.uri = https://catalog.example.com/catalog
+krishiv.catalog.lake.warehouse = analytics
+krishiv.catalog.lake.auth = delegated
+krishiv.catalog.lake.delegation = forward
+krishiv.catalog.lake.audience = lakekeeper
+krishiv.catalog.lake.storage = vended
+```
+
+A user without the right to a table is then refused, and so is a read of the table's files by path. The catalog chooses the error: when it
+answers 404, as Lakekeeper does for a table the user may not see, the user gets `TABLE_OR_VIEW_NOT_FOUND`, as for a table that does not
+exist. When it answers 403, the user gets `KRISHIV_CATALOG_FAILURE` with that status, which tells them that the catalog refused the request.
+
+Flight SQL and the SQL statement API do not pass the user's token to a delegated catalog yet. Use Spark Connect for these tables: the other
+two answer `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`, also for users who have the right.
+
+**When the catalog's rights do not hold for each user.** In these setups Krishiv's roles decide, not the catalog's table rights:
+
+| Setup | What decides |
+|---|---|
+| The catalog's bucket is in `allowedPrefixes` and the server has a storage key or an instance role for it | Every `operator` and `admin` may read the files under that prefix by path, whatever the catalog says |
+| `storage = allowed-prefixes` | The same: this mode needs the listed bucket and the server's key. Use it when everyone on the server may read the whole bucket |
+| `auth = token` or `auth = client-credentials` | The catalog sees one client for everybody, so every `operator` and `admin` has that client's rights |
+| No login on the server | There are no users to tell apart. A delegated catalog refuses, but listed paths are open to everyone |
+| An embedded session | The process holds the keys, so its user has the rights of those keys |
+
+**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user, so a user who has just read the table
+can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
+that time.
+
+A permanent view made in Krishiv over such a table is not under the catalog's rights; see
+[Views over a table you may not read](../deploy/access-control.md#views-over-a-table-you-may-not-read).
+
+## Schemas and tables
+
+With `option.write = true`: `CREATE SCHEMA`, `ALTER SCHEMA` (`SET PROPERTIES`, `SET LOCATION`, `COMMENT ON SCHEMA`),
+`DROP SCHEMA`, `CREATE TABLE`, `DROP TABLE` and `TRUNCATE TABLE` (no `PARTITION`). `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`,
+`PARTITIONED BY` column names and `IF NOT EXISTS`; partition transforms, column comments and column defaults are refused.
+`DROP SCHEMA` drops only an empty schema, with or without `CASCADE`. A DDL request the server may have received is not
+sent again: after an error, check the catalog before running the statement again.
 
 **Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
 `KRISHIV_CATALOG_LOCATION_REFUSED`.

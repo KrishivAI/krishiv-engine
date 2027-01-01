@@ -12,10 +12,14 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
+use krishiv_exec::planner::{
+    ExplainNode, MemoryBasis, MemoryTarget, PhysicalPlan, ProviderStatistics,
+    TableProviderResolver, operator_total,
+};
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::AnalyzedPlan;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_plan::{LogicalPlan, Plan};
+use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
 use crate::cache::CacheScan;
@@ -38,8 +42,8 @@ impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
     }
 }
 
-/// Spark's text for a query that does not plan under the simple and
-/// formatted modes (its message is not part of it).
+/// The line Spark 4 prints above the reason a query does not plan under the
+/// simple and formatted modes.
 const PLANNING_ERROR: &str = "Error occurred during query planning: ";
 
 /// The stages of a query that planned.
@@ -117,7 +121,11 @@ impl Session {
                     .1
                     .to_text(krishiv_exec::profile::TextOptions::default())
             }
-            krishiv_sql::ast::ExplainMode::Verbose => explained.verbose().await?.to_text(),
+            krishiv_sql::ast::ExplainMode::Verbose => {
+                let (verbose, tree) = explained.verbose_full().await?;
+                let target = self.memory_target(&self.query_env());
+                verbose.to_text() + &crate::profile::memory_section(&tree, target)
+            }
             mode => {
                 explained
                     .explain_for_metadata_text(mode.into(), true)
@@ -127,7 +135,7 @@ impl Session {
         // Spark's planning failure is one row per line of its text (`ExplainCommand`), as the
         // metric-view refusals give it (`failed`).
         if let Some(rest) = text.strip_prefix(PLANNING_ERROR)
-            && rest.starts_with("\n[INTERNAL_ERROR]")
+            && rest.starts_with('\n')
         {
             let rows = std::iter::once(PLANNING_ERROR)
                 .chain(rest.lines().skip(1))
@@ -273,14 +281,29 @@ pub struct Estimate {
     pub scan_bytes: Option<u64>,
     /// The estimated rows of the result; `None` when unknown.
     pub rows: Option<u64>,
+    /// The estimated peak memory of the operators if nothing spills, in bytes, for this process's compute threads
+    /// (scan decoding and read-ahead are not in it); `None` when no operator has an estimate or a table below one
+    /// has no statistics.
+    pub peak_memory_bytes: Option<u64>,
+    /// What those operators need to finish by spilling, in bytes; `None` as [`Self::peak_memory_bytes`].
+    pub min_memory_bytes: Option<u64>,
+    /// Some operator that holds memory has no estimate, so the two memory totals are lower bounds; `false` when
+    /// there are no totals.
+    pub memory_lower_bound: bool,
+    /// The drivers per pipeline the memory totals are for.
+    pub memory_drivers: usize,
+    /// The query memory limit, in bytes, the memory totals are for; `None` without one.
+    pub memory_limit: Option<u64>,
     /// The physical plan outline, one line per node (engine-generated text, no cell content).
     pub plan: Vec<String>,
 }
 
 impl Session {
     /// The estimate of what the SQL `query` would scan, before it runs anything (ADR 0041): for a query, the
-    /// query; for `INSERT ... SELECT`, the source query (the write itself is not planned, so nothing is written).
-    /// `None` for any other statement (DDL, commands, other writes): there is nothing to estimate.
+    /// query; for `INSERT ... SELECT` and `CREATE TABLE ... AS`, the source query (the write itself is not planned, so
+    /// nothing is written).
+    /// For `EXECUTE IMMEDIATE` of a literal text, the statement in that text. `None` for any other statement
+    /// (DDL, commands, other writes): there is nothing to estimate.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -296,40 +319,83 @@ impl Session {
     /// Parse, analysis, access-policy and planning errors of the query, as for `sql`.
     pub async fn estimate_sql(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let (session, query) = (self.clone(), query.to_owned());
-        self.on_executor(async move { session.estimate_sql_here(&query).await })
+        self.on_executor(async move { session.estimate_sql_here(&query, None, None).await })
             .await
     }
 
-    async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
-        let env = self.query_env();
-        let query = self.substituted(query)?;
-        let resolved = self.resolve_identifier_clauses(&query, &env.parser).await?;
-        let redacted = krishiv_sql::redact_sql(&resolved);
-        let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
-        // statement reads.
-        let mut statement = &statement;
-        while let Statement::Explain(e) = statement
-            && e.mode == krishiv_sql::ast::ExplainMode::Analyze
-        {
-            statement = &e.statement;
-        }
-        let (source, reads) = match statement {
-            Statement::Query(q) => (q, true),
-            Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
-                (&i.clauses[0].query, false)
-            }
-            _ => return Ok(None),
-        };
-        let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .estimate_inner(reads)
+    /// As [`Self::estimate_sql`], with the memory totals for a process of `drivers` compute
+    /// threads and a query memory limit of `limit` bytes (design 4.3), for a caller that asks
+    /// before the process that runs the query exists. `None` takes this session's.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = futures::executor::block_on(s.estimate_sql_for("SELECT 1", Some(4), Some(1 << 30)))?;
+    /// assert_eq!(e.map(|e| (e.memory_drivers, e.memory_limit)), Some((4, Some(1 << 30))));
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::estimate_sql`].
+    pub async fn estimate_sql_for(
+        &self,
+        query: &str,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Option<Estimate>, KrishivError> {
+        let (session, query) = (self.clone(), query.to_owned());
+        self.on_executor(async move { session.estimate_sql_here(&query, drivers, limit).await })
             .await
-            .map(Some)
+    }
+
+    async fn estimate_sql_here(
+        &self,
+        query: &str,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Option<Estimate>, KrishivError> {
+        let env = self.query_env();
+        let (mut session, mut text) = (self.clone(), self.substituted(query)?.into_owned());
+        // The statement, and the two levels of `EXECUTE IMMEDIATE` text that can run.
+        for _ in 0..3 {
+            let resolved = (session.resolve_identifier_clauses(&text, &env.parser)).await?;
+            let redacted = krishiv_sql::redact_sql(&resolved);
+            let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
+            // statement reads.
+            let mut statement = &statement;
+            while let Statement::Explain(e) = statement
+                && e.mode == krishiv_sql::ast::ExplainMode::Analyze
+            {
+                statement = &e.statement;
+            }
+            let (source, reads) = match statement {
+                Statement::Query(q) => (q, true),
+                Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
+                    (&i.clauses[0].query, false)
+                }
+                Statement::CreateTable(t) if let Some(q) = &t.as_query => (q, false),
+                // Its text runs without variable substitution and without the script's variables.
+                Statement::ExecuteImmediate(e) if e.using.is_empty() => {
+                    let Some(inner) = krishiv_sql::immediate_text(e) else {
+                        return Ok(None);
+                    };
+                    text = inner.to_owned();
+                    session = self.with_locals(Vec::new());
+                    continue;
+                }
+                _ => return Ok(None),
+            };
+            let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            return DataFrame::new(session, Arc::clone(plan.root()))
+                .estimate_inner(drivers, limit, reads)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 }
 
@@ -348,21 +414,52 @@ impl DataFrame {
     /// # Errors
     /// Analysis, access-policy and planning errors, as for an action.
     pub async fn estimate(&self) -> Result<Estimate, KrishivError> {
+        self.estimate_for(None, None).await
+    }
+
+    /// As [`Self::estimate`], with the memory totals for `drivers` compute threads and a query
+    /// memory limit of `limit` bytes, as [`Session::estimate_sql_for`].
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let e = futures::executor::block_on(s.table("t").estimate_for(Some(4), None))?;
+    /// assert_eq!(e.memory_drivers, 4);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::estimate`].
+    pub async fn estimate_for(
+        &self,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Estimate, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(async move { df.estimate_inner(true).await })
+            .on_executor(async move { df.estimate_inner(drivers, limit, true).await })
             .await
     }
 
     /// `reads` is false for the source of a write, which scans where a read may be answered from
     /// table metadata.
-    async fn estimate_inner(&self, reads: bool) -> Result<Estimate, KrishivError> {
+    async fn estimate_inner(
+        &self,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+        reads: bool,
+    ) -> Result<Estimate, KrishivError> {
         let analysis = self.analysis().await?;
+        let mut env = crate::session::QueryEnv::clone(&analysis.env);
+        let own = self.session.memory_target(&env);
+        let target = MemoryTarget::new(drivers.unwrap_or(own.drivers), limit.or(own.limit));
+        env.memory_target = Some(target);
         let (optimized, physical) = self
             .session
-            .physical_counted(&analysis.analyzed, &analysis.env, reads)
+            .physical_counted(&analysis.analyzed, &env, reads)
             .await?;
-        Ok(estimate_of(&optimized, &physical, &analysis.env.catalog))
+        Ok(estimate_of(&optimized, &physical, &env.catalog, target))
     }
 }
 
@@ -371,6 +468,7 @@ pub(crate) fn estimate_of(
     optimized: &Plan,
     physical: &PhysicalPlan,
     catalog: &Arc<crate::catalog::QueryCatalog>,
+    target: MemoryTarget,
 ) -> Estimate {
     let stats = ProviderStatistics(Arc::clone(catalog) as Arc<dyn TableProviderResolver>);
     let estimates = PlanStats::compute(optimized.root(), &stats);
@@ -414,19 +512,25 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    let rows = estimates
-        .has_statistics(root)
+    // Neither number for a read through a policy: both count the rows it hides (E14).
+    let guarded = root.reads_through_barrier();
+    if guarded {
+        scan_bytes = None;
+    }
+    let rows = (!guarded && estimates.has_statistics(root))
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
-    let plan = physical
-        .explain_all()
-        .to_string()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let tree = physical.explain_all();
+    let memory = operator_total(&tree, target).filter(|m| m.basis == MemoryBasis::Statistics);
+    let plan = tree.to_string().lines().map(str::to_owned).collect();
     Estimate {
         scan_bytes: scan_bytes.map(f64_to_u64),
         rows,
+        peak_memory_bytes: memory.map(|m| m.peak_bytes),
+        min_memory_bytes: memory.map(|m| m.min_bytes),
+        memory_lower_bound: memory.is_some_and(|m| m.lower_bound),
+        memory_drivers: target.drivers,
+        memory_limit: target.limit,
         plan,
     }
 }
@@ -443,7 +547,15 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         // Before any section shows the analyzed plan: it holds the queries of its definer views
@@ -454,7 +566,15 @@ impl DataFrame {
             .await
         {
             Ok(()) => {}
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         }
         // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
@@ -462,7 +582,15 @@ impl DataFrame {
         self.session.register_pending_caches().await;
         let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    Some(&analysis),
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         let shown = substituted.as_ref().unwrap_or(&analysis.analyzed);
@@ -481,7 +609,21 @@ impl DataFrame {
                     }
                     (optimized, tree, scanned)
                 }
-                Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+                // Spark's extended and cost texts hold the refusal of a stream in the sections of the
+                // plans it stops; its other modes raise it.
+                Err(e)
+                    if lenient
+                        || (matches!(mode, ExplainMode::Extended | ExplainMode::Cost)
+                            && shown.plan.root().is_streaming()) =>
+                {
+                    return Ok(failed(
+                        mode,
+                        &parsed,
+                        Some(&analysis),
+                        &e,
+                        Some(self.session.state.profile),
+                    ));
+                }
                 Err(e) => return Err(e),
             };
         let planned = Planned {
@@ -499,7 +641,13 @@ impl DataFrame {
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
-        let samples = planned.analysis.env.catalog.sample_notes(false);
+        // A table read through a policy shows neither them nor the advice of other queries (E14).
+        let guarded = planned.optimized.root().reads_through_barrier();
+        let samples = if guarded {
+            Vec::new()
+        } else {
+            planned.analysis.env.catalog.sample_notes(false)
+        };
         if mode == ExplainMode::Cost && !samples.is_empty() {
             let _ = write!(
                 text,
@@ -508,12 +656,12 @@ impl DataFrame {
             );
         }
         // Only when the cache is on for the query, so the plan text stays Spark's by default.
-        if let Some(note) = self.session.result_cache_note(&planned.analysis) {
+        if let Some(note) = self.session.result_cache_note(&planned.analysis).await {
             let _ = write!(text, "\n== Result Cache ==\n{note}\n");
         }
         // Only with a history that has advice for a table the query reads (P3-T025); read here, after
         // planning, so no query's planning pays for it.
-        if let Some(section) = self.session.partition_advice_section(&scanned).await {
+        if !guarded && let Some(section) = self.session.partition_advice_section(&scanned).await {
             let _ = write!(text, "\n{section}");
         }
         Ok(text)
@@ -525,7 +673,10 @@ impl DataFrame {
     /// `AnalyzePlan.explain`, SQL `EXPLAIN`; ADR 0046 §3b, design P3 PR-14d D1). A principal whose
     /// ordinary (`Select`) analysis passes gets [`Self::explain_text`], unchanged. Otherwise the
     /// plan is shown with the data withheld ([`Self::explain_withheld`]). The trial analysis logs
-    /// no audit record: its denial is an answer, not a refusal. `cost` keeps `Select`: its numbers
+    /// no audit record: its denial is an answer, not a refusal. On the read-only copy
+    /// ([`Session::clone_read_only`](crate::Session::clone_read_only)) it is a refusal, and leaves the
+    /// record the query itself would leave: that session runs what a program or a model wrote, and
+    /// the audit log must show what it probed (ADR 0071 point 3). `cost` keeps `Select`: its numbers
     /// are the data.
     pub(crate) async fn explain_for_metadata_text(
         &self,
@@ -535,17 +686,19 @@ impl DataFrame {
         if mode == ExplainMode::Cost {
             return self.explain_text(mode, lenient).await;
         }
-        match self.trial_analysis().await {
+        match self.trial_analysis_for_record().await {
             // An access refusal (a denial, a policy error, a row filter or mask on `Select`):
             // the withheld plan. Any other failure is the ordinary explain's to show.
-            Err(e)
+            Err(refusal)
                 if matches!(
-                    e.error_class(),
+                    refusal.0.error_class(),
                     ErrorClass::KrishivInsufficientPermissions
                         | ErrorClass::KrishivUnsupportedFeature
                 ) =>
             {
-                self.explain_withheld(mode, lenient).await
+                let (e, whole) = *refusal;
+                self.explain_withheld(mode, lenient, whole.unwrap_or(e))
+                    .await
             }
             _ => self.explain_text(mode, lenient).await,
         }
@@ -556,21 +709,45 @@ impl DataFrame {
     /// note; a note line says so. A plan that reads a permanent view still needs `Select` on it:
     /// the plan shows the inlined body, and a view's text is data (ADR 0046, update 2026-11-12).
     /// A file listing or footer failure is shown without its
-    /// paths, which can carry partition values.
+    /// paths, which can carry partition values. `refusal` is why the data is withheld,
+    /// unredacted and so never shown: the audit log of the read-only copy gets it once the checks
+    /// here, which log their own denials, have passed.
     async fn explain_withheld(
         &self,
         mode: ExplainMode,
         lenient: bool,
+        refusal: KrishivError,
     ) -> Result<String, KrishivError> {
         let parsed = self.plan.to_string();
+        // A check below that fails for another reason than a refusal (a column that does not
+        // exist) logs nothing, so the refusal's record is written here.
+        let record = |e: &KrishivError| {
+            if self.session.state.hides_history
+                && !matches!(
+                    e.error_class(),
+                    ErrorClass::KrishivInsufficientPermissions
+                        | ErrorClass::KrishivUnsupportedFeature
+                        | ErrorClass::KrishivMcpStatementNotAllowed
+                )
+            {
+                crate::access::log_denial(&self.session.state, StatementClass::Read, &refusal);
+            }
+        };
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
-            Err(e) => return Err(e),
+            Err(e) => {
+                record(&e);
+                return if lenient && !self.session.refused_user_code(&e) {
+                    Ok(failed(mode, &parsed, None, &e, None))
+                } else {
+                    Err(e)
+                };
+            }
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
+            record(&e);
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -581,11 +758,16 @@ impl DataFrame {
             .authorize_shown_definer_reads(&analysis.analyzed)
             .await
         {
+            record(&e);
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
+        }
+        if self.session.state.hides_history {
+            // Logged for its record; the plan below is still the answer.
+            crate::access::log_denial(&self.session.state, StatementClass::Read, &refusal);
         }
         let (optimized, physical) = match self
             .session
@@ -596,7 +778,7 @@ impl DataFrame {
             Err(e) => {
                 let e = withheld_error(&e);
                 return if lenient {
-                    Ok(failed(mode, &parsed, Some(&analysis), &e))
+                    Ok(failed(mode, &parsed, Some(&analysis), &e, None))
                 } else {
                     Err(e)
                 };
@@ -613,6 +795,15 @@ impl DataFrame {
         let mut text = render(mode, &parsed, &planned, &stats);
         let _ = write!(text, "\n{WITHHELD_NOTE}\n");
         Ok(text)
+    }
+}
+
+impl Session {
+    /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
+    /// as running the query does, not as a line of the plan text.
+    fn refused_user_code(&self, e: &KrishivError) -> bool {
+        self.state.mode.builtins_only()
+            && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
     }
 }
 
@@ -651,7 +842,12 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 /// selectivities and sizes by Spark's default column widths.
 fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
-    let note = |p: &LogicalPlan| estimates.describe(p);
+    // At and above a security barrier the numbers come from the rows its policy hides (E14).
+    let note = |p: &LogicalPlan| {
+        (!p.reads_through_barrier())
+            .then(|| estimates.describe(p))
+            .flatten()
+    };
     optimized.root().display_with(&note).to_string()
 }
 
@@ -728,12 +924,15 @@ fn subtree_size(node: &ExplainNode) -> usize {
 }
 
 /// What Spark prints for a query that failed: `analysis` is `Some` when
-/// the failure came after analysis.
+/// the failure came after analysis. `reason` is the profile to tell the
+/// failure as; `None` for a withheld explain, whose simple and formatted
+/// texts do not say why.
 fn failed(
     mode: ExplainMode,
     parsed: &str,
     analysis: Option<&Arc<Analysis>>,
     error: &KrishivError,
+    reason: Option<SparkProfile>,
 ) -> String {
     // A metric-view read or `measure(..)` left in the plan: Spark's planner fails before any
     // section prints, and `ExplainCommand` gives the failure's lines whatever the mode.
@@ -763,10 +962,22 @@ fn failed(
         ExplainMode::Codegen => format!("{error}\n"),
         // An access refusal (its parameters already redacted where they are a definer's) is told
         // as the other forms tell it, never as an empty line (review r7 n6).
-        _ if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
+        // So is what a read-only session refuses, such as the query history on its copy.
+        _ if matches!(
+            error.error_class(),
+            ErrorClass::KrishivInsufficientPermissions | ErrorClass::KrishivMcpStatementNotAllowed
+        ) =>
+        {
             format!("{PLANNING_ERROR}\n{error}")
         }
-        _ => PLANNING_ERROR.to_owned(),
+        // Spark 3.5 prints the exception under the plan's header; 4.0 on, under its own line.
+        _ => match reason {
+            Some(SparkProfile::V3_5) => {
+                format!("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: {error}\n")
+            }
+            Some(_) => format!("{PLANNING_ERROR}\n{error}"),
+            None => PLANNING_ERROR.to_owned(),
+        },
     }
 }
 
@@ -859,10 +1070,7 @@ impl DataFrame {
         mode: ExplainMode,
     ) -> Option<ExplainNode> {
         let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
-        let own = AnalyzedPlan {
-            plan,
-            ..(*analysis.analyzed).clone()
-        };
+        let own = (*analysis.analyzed).clone().with_plan(plan);
         let (substituted, lease) = self.cache_substituted_below(analysis, &own).ok()?;
         let shown = substituted.as_ref().unwrap_or(&own);
         let (_, physical) = self

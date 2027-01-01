@@ -28,7 +28,7 @@ use krishiv_common::config::{
     CATALOG_MAX_COLUMNS, CATALOG_MAX_METADATA_BYTES, Config, ConfigValue,
 };
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{CancellationToken, QueryContext};
+use krishiv_exec::{CancellationToken, InFlight, Kept, QueryContext};
 use krishiv_io::{IoContext, StoreId};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use url::Url;
@@ -290,6 +290,13 @@ impl DeltaEngine {
         self.shared.root.url()
     }
 
+    /// The canonical directory of a local table, as resolved when it was opened; `None` on an
+    /// object store. A caller that authorized a directory compares the two before it writes.
+    #[must_use]
+    pub fn local_dir(&self) -> Option<&std::path::Path> {
+        self.shared.root.local_dir()
+    }
+
     /// The table root, confining every path read under it.
     pub(crate) fn root(&self) -> &TableRoot {
         &self.shared.root
@@ -298,6 +305,11 @@ impl DeltaEngine {
     /// The parse limits.
     pub(crate) fn limits(&self) -> &DeltaLimits {
         &self.shared.limits
+    }
+
+    /// What the handlers share: the bridge from the log pool to the runtime.
+    pub(crate) fn shared(&self) -> &Shared {
+        &self.shared
     }
 
     /// Fails with the kernel's `Cancelled` once this engine's cancellation fired.
@@ -391,9 +403,25 @@ impl DeltaEngine {
         F: FnOnce(&DeltaEngine) -> T + Send + 'static,
     {
         let engine = self.clone();
+        // The closure runs on although this future is dropped, so it holds the guard.
+        let in_flight = self.in_flight();
         self.pool
-            .run(self.shared.cancel.cancelled(), move || f(&engine))
+            .run(self.shared.cancel.cancelled(), move || {
+                let _in_flight = in_flight;
+                f(&engine)
+            })
             .await
+    }
+
+    /// Counts work of the statement until the guard drops: the statement is not ended before
+    /// then. The count is of the query this engine is bound to, and of the caller's
+    /// [`krishiv_exec::keeping`] registration (a command that runs no query).
+    pub(crate) fn in_flight(&self) -> (Option<InFlight>, Option<Kept>) {
+        let query = match &self.shared.cancel {
+            Cancel::Query(query) => Some(query.blocking_started()),
+            Cancel::Token(_) => None,
+        };
+        (query, krishiv_exec::kept())
     }
 }
 

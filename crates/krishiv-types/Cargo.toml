@@ -1,6 +1,6 @@
 [package]
 name = "krishiv-types"
-description = "Internal type representations"
+description = "Spark data types, DDL parsing and the Arrow-backed Batch"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -23,6 +23,7 @@ krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 serde_json = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 proptest = { workspace = true, features = ["std"] }
 

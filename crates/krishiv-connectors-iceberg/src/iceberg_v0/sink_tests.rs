@@ -34,6 +34,7 @@ use super::append::{QUERY_ID_PROP, WRITE_ID_PROP};
 use super::commit::{CommitOutcome, CommitTable};
 use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, ixn_schema, provider_session};
+use super::rest_commit::STALE;
 use super::table::IcebergTable;
 use crate::plan::VersionSpec;
 
@@ -125,11 +126,24 @@ impl CommitTable for Catalog {
         }
         let mut s = self.state.lock().unwrap();
         if requirements.iter().any(|r| r.check(Some(&s.0)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         let mut b = TableMetadataBuilder::new_from_metadata(s.0.clone(), Some(s.1.clone()));
         for u in updates {
-            b = u.apply(b).unwrap();
+            b = match u.apply(b) {
+                Ok(b) => b,
+                // As the real committers: another writer's commit moved the sequence number.
+                Err(e) if STALE.iter().any(|s| e.to_string().contains(s)) => {
+                    return CommitOutcome::Conflict {
+                        stale: true,
+                        class: None,
+                    };
+                }
+                Err(e) => panic!("an update was refused: {e}"),
+            };
         }
         let next = b.build().unwrap().metadata;
         s.2 += 1;
@@ -140,8 +154,14 @@ impl CommitTable for Catalog {
         CommitOutcome::Committed(Box::new(next))
     }
 
-    async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
-        Ok(self.metadata())
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        let m = self.metadata();
+        // As a REST catalog answers `snapshots=refs`.
+        Ok(if all_snapshots {
+            m
+        } else {
+            super::commit_tests::refs_only(&m)
+        })
     }
 
     async fn load_located(
@@ -212,7 +232,11 @@ impl ExecNode for Write {
     }
 }
 
-/// A source of `batches`, one per driver (so as many drivers as batches),
+/// The compute threads of a test's query, whatever the machine has: a query runs at most this many
+/// drivers.
+pub(super) const DRIVERS: usize = 4;
+
+/// A source of `batches`, one per driver (so as many drivers as batches, at most [`DRIVERS`]),
 /// that never ends after them when `stall`.
 pub(super) struct PerDriver {
     pub(super) schema: SchemaRef,
@@ -228,6 +252,10 @@ impl Source for PerDriver {
         Ok(Arc::new(std::sync::atomic::AtomicUsize::new(0)))
     }
     fn max_parallelism(&self, _global: &GlobalState) -> usize {
+        assert!(
+            self.batches.len() <= DRIVERS,
+            "a batch without a driver is never read"
+        );
         self.batches.len()
     }
     fn local_state(
@@ -380,7 +408,11 @@ pub(super) fn run_in(
         ExecConfig::default(),
         Arc::clone(&pool),
     );
-    let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
+    let executor = ExecutorConfig {
+        compute_threads: DRIVERS,
+        ..ExecutorConfig::default()
+    };
+    let runner = QueryRunner::new(TokioExecutor::new(&executor).unwrap());
     let node = Arc::new(Write {
         input: Arc::new(Scan(input)),
         sink,

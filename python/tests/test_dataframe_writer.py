@@ -160,13 +160,41 @@ def test_partition_by_with_bogus_mode_raises_invalid_save_mode(df: DataFrame, tm
     assert not os.path.exists(path)
 
 
-def test_unknown_format_raises_unsupported(df: DataFrame, tmp_path: Any) -> None:
-    for format in ("orc",):
-        path = str(tmp_path / format)
-        with pytest.raises(errors.UnsupportedOperationException) as bad:
-            df.write.format(format).save(path)
-        assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-        assert not os.path.exists(path)
+def test_unknown_format_raises_data_source_not_found(df: DataFrame, tmp_path: Any) -> None:
+    path = str(tmp_path / "t")
+    with pytest.raises(errors.AnalysisException) as bad:
+        df.write.format("nosuchformat").save(path)
+    assert bad.value.getCondition() == "DATA_SOURCE_NOT_FOUND"
+    assert not os.path.exists(path)
+
+
+def test_libsvm_refuses_other_schemas_before_writing(df: DataFrame, tmp_path: Any) -> None:
+    # Spark 4.2.0's text (tests/fixtures/spark-4.2.0/libsvm.json); LibSVM holds a label and a feature vector only.
+    path = str(tmp_path / "t")
+    with pytest.raises(errors.SparkRuntimeException) as bad:
+        df.write.format("libsvm").save(path)
+    assert (
+        "Illegal schema for libsvm data, "
+        "schema=StructType(StructField(id,LongType,true),StructField(name,StringType,true))"
+    ) in str(bad.value)
+    assert not os.path.exists(path)
+
+
+def test_orc_shortcut_passes_its_arguments_on(df: DataFrame, tmp_path: Any) -> None:
+    path = str(tmp_path / "t")
+    df.write.orc(path, "overwrite", "id", "snappy")
+    files = [name for _, _, names in os.walk(path) for name in names if name.endswith(".orc")]
+    assert len(files) == 3
+    assert all(name.endswith(".snappy.orc") for name in files)
+    assert {name for name in os.listdir(path) if name.startswith("id=")} == {"id=1", "id=2", "id=3"}
+    df.write.orc(path, mode="append", partitionBy="id")
+    assert sorted(r["id"] for r in df.sparkSession.read.orc(path).collect()) == [1, 1, 2, 2, 3, 3]
+    with pytest.raises(errors.AnalysisException) as bad:
+        df.write.orc(path)
+    assert bad.value.getCondition() == "PATH_ALREADY_EXISTS"
+    with pytest.raises(errors.UnsupportedOperationException) as unsupported:
+        df.write.orc(str(tmp_path / "u"), compression="lzo")
+    assert unsupported.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_csv_modes(df: DataFrame, tmp_path: Any) -> None:
@@ -290,12 +318,11 @@ def test_writeto_overwrite_reports_insert_as_unsupported(df: DataFrame) -> None:
     assert len(df.sparkSession.table("t").collect()) == 3
 
 
-def test_writeto_overwrite_partitions_reports_insert_as_unsupported(df: DataFrame) -> None:
+def test_writeto_overwrite_partitions_refuses_a_v1_table(df: DataFrame) -> None:
     df.writeTo("t").create()
-    with pytest.raises(errors.UnsupportedOperationException) as bad:
+    with pytest.raises(errors.AnalysisException) as bad:
         df.writeTo("t").overwritePartitions()
-    assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-    assert "INSERT" in str(bad.value)
+    assert bad.value.getCondition() == "_LEGACY_ERROR_TEMP_1012"
     assert len(df.sparkSession.table("t").collect()) == 3
 
 
@@ -422,15 +449,14 @@ def test_bucketing_is_refused_as_spark_refuses_it(df: DataFrame, tmp_path: Any) 
     assert error_class(partitioned.value) == "PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO"
 
 
-def test_text_writes_one_column_and_orc_is_unsupported(spark: SparkSession, df: DataFrame, tmp_path: Any) -> None:
+def test_text_writes_one_column_and_orc_writes_the_table(spark: SparkSession, df: DataFrame, tmp_path: Any) -> None:
     path = str(tmp_path / "t")
     df.select("name").write.text(path)
     assert spark.read.format("text").load(path).count() == 3
     with pytest.raises(errors.PySparkException):
         df.write.text(str(tmp_path / "two"))  # two columns: Spark's text source takes one
-    with pytest.raises(errors.PySparkException) as orc:
-        df.write.format("orc").save(str(tmp_path / "o"))
-    assert error_class(orc.value) == "KRISHIV_UNSUPPORTED_FEATURE"
+    df.write.format("orc").save(str(tmp_path / "o"))
+    assert spark.read.format("orc").load(str(tmp_path / "o")).count() == 3
 
 
 def test_bucket_by_and_sort_by_reject_a_list_with_more_columns(df: DataFrame) -> None:

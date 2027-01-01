@@ -128,6 +128,7 @@ impl Instantiation<'_> {
             template_version: call.template_version,
             params: complete_params(call, &resolved)?,
             typed: self.typed_answer(call, &f.data_type)?,
+            labels: labels(call)?,
             resolved,
             guard: compiled.next(),
             input,
@@ -140,7 +141,12 @@ impl Instantiation<'_> {
     /// How the answers of a call with a `response_format` are read; `output` is
     /// the type of the call.
     fn typed_answer(&self, call: &AiCall, output: &DataType) -> Result<Option<TypedAnswer>> {
-        if call.response_format.is_none() {
+        // The answers of these are read by `krishiv_functions::ai_tasks`.
+        let read_as_text = matches!(
+            call.function,
+            AiFunction::Classify | AiFunction::Sentiment | AiFunction::Filter
+        );
+        if call.response_format.is_none() || read_as_text {
             return Ok(None);
         }
         let answer = match output {
@@ -162,6 +168,18 @@ impl Instantiation<'_> {
     }
 }
 
+/// The labels an answer may be, for a function that answers one of a set.
+fn labels(call: &AiCall) -> Result<Option<Vec<String>>> {
+    if !matches!(call.function, AiFunction::Classify | AiFunction::Sentiment) {
+        return Ok(None);
+    }
+    call.response_format
+        .as_deref()
+        .and_then(krishiv_functions::ai_tasks::format_labels)
+        .map(Some)
+        .ok_or_else(|| internal(format!("{} without its labels", call.name())))
+}
+
 fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
     let Capabilities {
         complete,
@@ -170,7 +188,7 @@ fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
         ..
     } = resolved.provider.capabilities(&resolved.model);
     let can = match call.function {
-        AiFunction::Complete => complete,
+        f if f.is_completion() => complete,
         AiFunction::Embed => embed,
         AiFunction::CountTokens => count_tokens,
         _ => false,
@@ -200,21 +218,21 @@ fn complete_params(call: &AiCall, resolved: &ResolvedModel) -> Result<CompletePa
     for (key, value) in &call.options {
         let bad = || refused(call, &format!("the option {key} cannot be {value:?}"));
         match (call.function, key.as_str()) {
-            (AiFunction::Complete, "temperature") => {
+            (f, "temperature") if f.is_completion() => {
                 let t: f64 = value.trim().parse().map_err(|_| bad())?;
                 if !t.is_finite() || t < 0.0 {
                     return Err(bad());
                 }
                 params.temperature = Some(t);
             }
-            (AiFunction::Complete, "max_tokens") => {
+            (f, "max_tokens") if f.is_completion() => {
                 let n: u32 = value.trim().parse().map_err(|_| bad())?;
                 if n == 0 {
                     return Err(bad());
                 }
                 params.max_tokens = Some(n);
             }
-            (AiFunction::Complete, "system") => params.system = Some(value.clone()),
+            (f, "system") if f.is_completion() => params.system = Some(value.clone()),
             _ => return Err(refused(call, &format!("there is no option {key:?}"))),
         }
     }

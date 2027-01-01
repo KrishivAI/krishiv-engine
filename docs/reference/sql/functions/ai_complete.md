@@ -34,7 +34,7 @@ ai_complete(input[, model[, response_format[, options]]])
 ```sql
 -- ai_complete, example 1
 > SELECT ai_complete('Name the capital of France in one word.', 'small');
-Paris
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

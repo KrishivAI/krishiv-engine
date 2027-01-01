@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Copy-on-write `DELETE`, `UPDATE` and `MERGE` on an Iceberg table (P3-T027,
+//! Row-level `DELETE`, `UPDATE` and `MERGE` on an Iceberg table (P3-T027,
 //! PR-36b part 2a; design note §8 item 2), as Spark's `SparkWrite`
 //! copy-on-write operation (`table.newOverwrite()`, iceberg-spark 1.12.0
 //! `SparkWrite.java:416-537`): [`IcebergRowLevel`], the
@@ -23,13 +23,20 @@
 //!   their reserved ids; a rewrite without them is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`), never new ids for untouched rows (§8
 //!   item 3).
+//!   A merge-on-read statement (`write.{delete,update,merge}.mode`) commits a
+//!   `RowDelta` through `mor_sink.rs` instead: `DELETE` and `UPDATE` by the
+//!   shape of their rows, `MERGE` ([`RowLevelTable::merge_on_read`]) by the
+//!   request's [`MERGE_ON_READ_OPTION`] mark.
 //! - **Validation** on every rebase (`SparkWrite.java:495-536`, Java's
 //!   `BaseOverwriteFiles.validate` with no row filter, `:136-179`): from S0
 //!   (the snapshot the provider pinned), with the conflict filter the
-//!   statement's read filter ([`RowLevelWrite::read_filter_pushdown`]; none or
-//!   untranslatable: every row); `serializable` (the default of
+//!   statement's condition ([`RowLevelWrite::conflict_filter_pushdown`]; none,
+//!   untranslatable, or the table's current schema changed since planning:
+//!   every row); `serializable` (the default of
 //!   `write.{delete,update,merge}.isolation-level`) checks added data files
-//!   and new deletes for the replaced files, `snapshot` the deletes only. A
+//!   and new deletes for the replaced files, `snapshot` the deletes only. The
+//!   filter narrows the added data files only: new deletes are judged against
+//!   every row of the replaced files (`validate`; Java narrows both). A
 //!   removed file no longer live is "Missing required files to delete"
 //!   (`failMissingDeletePaths`, which Java's `validateNoConflicting*` turn on),
 //!   from the filter on every attempt.
@@ -50,20 +57,25 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use iceberg::spec::FormatVersion;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
-    RowLevelWrite,
+    CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities,
+    RowLevelOperation, RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 
 use krishiv_io::PushdownExpr;
+use krishiv_plan::Expr;
 
-use super::filter::{DeleteKey, Removals};
+use super::filter::{Compaction, DeleteKey, Removals};
+use super::mor_sink::{MergeOnReadSink, RowShape, is_merge_input, is_merge_on_read_input};
 use super::provider::IcebergTableProvider;
 use super::scan::{partition_specs, schema_fields};
 use super::sink::{IcebergWriteSink, Overwrite};
 use super::validate::{Checks, Isolation, Validation};
+use crate::plan::deletes::TaskDeletes;
+use crate::plan::entry::DataFileEntry;
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::strict::{Pred, RowFilter};
 
@@ -164,7 +176,49 @@ impl IcebergRowLevel {
     }
 }
 
+impl IcebergRowLevel {
+    /// The shape of a merge-on-read statement's rows (`mor_sink.rs`); `None`: copy-on-write, or
+    /// an insert-only `MERGE`.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a `MERGE` whose mark and rows disagree, or its rows in another
+    /// statement: taken for the other kind, its deletes would be lost or its kept rows deleted.
+    fn merge_on_read_shape(
+        &self,
+        request: &RowLevelWrite,
+    ) -> Result<Option<RowShape>, KrishivError> {
+        let schema = &request.input_schema;
+        if self.op != RowLevelOperation::Merge && !is_merge_input(schema) {
+            return Ok(is_merge_on_read_input(schema).then_some(
+                if self.op == RowLevelOperation::Delete {
+                    RowShape::Delete
+                } else {
+                    RowShape::Update
+                },
+            ));
+        }
+        let marked = request
+            .options
+            .get(MERGE_ON_READ_OPTION)
+            .is_some_and(|v| v == "true");
+        if self.op != RowLevelOperation::Merge
+            || marked != is_merge_input(schema)
+            || is_merge_on_read_input(schema)
+        {
+            return Err(krishiv_common::error::InternalError {
+                message: "a MERGE whose merge-on-read mark does not match its rows".to_owned(),
+            }
+            .into());
+        }
+        Ok(marked.then_some(RowShape::Merge))
+    }
+}
+
 impl RowLevelTable for IcebergRowLevel {
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        krishiv_exec::planner::TableProvider::identity(&self.provider)
+    }
+
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
         // A mode that cannot be read is the statement's error, raised by `scan` (`check_mode`).
@@ -178,8 +232,37 @@ impl RowLevelTable for IcebergRowLevel {
         c
     }
 
+    /// `MERGE` only: `DELETE` and `UPDATE` take the session's one-query path
+    /// ([`RowLevelCapabilities::merge_on_read`]).
+    fn merge_on_read(&self, _condition: Option<&Expr>, _qualifier: Option<&str>) -> bool {
+        self.op == RowLevelOperation::Merge && self.capabilities().merge_on_read
+    }
+
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        let found = self
+            .provider
+            .write_target()
+            .is_some_and(|t| super::append::records_idempotency_key(&t.base, key, &t.branch));
+        Box::pin(std::future::ready(Ok(found)))
+    }
+
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.check_mode()?;
+        // A v3 merge-on-read UPDATE would need new row ids (design §8 item 3): refuse before the
+        // table is read, not at the rewrite after the scan.
+        if self.lineage && self.op == RowLevelOperation::Update && self.capabilities().merge_on_read
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature:
+                    "UPDATE of an Iceberg format version 3 table in merge-on-read mode, which \
+                          would need new row ids"
+                        .to_owned(),
+            }
+            .into());
+        }
         let inner = self.provider.row_level_scan(self.lineage, None)?;
         Ok(Arc::new(RowIdScan::new(inner)?))
     }
@@ -190,44 +273,57 @@ impl RowLevelTable for IcebergRowLevel {
     }
 
     fn rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
-        // A merge-on-read statement's rows end with the row id (`mor_sink.rs`).
-        if super::mor_sink::is_merge_on_read_input(&request.input_schema) {
+        if let Some(shape) = self.merge_on_read_shape(request)? {
             // Before anything runs, as copy-on-write does: rows without the lineage columns
             // fail only when a batch has some, so an empty UPDATE would commit.
-            if self.op != RowLevelOperation::Delete {
+            if shape != RowShape::Delete {
                 self.require_lineage(request)?;
             }
             let write = super::row_delta::MergeOnReadWrite::new(
                 &self.provider,
                 self.op,
-                request.read_filter_pushdown(),
+                request.conflict_filter_pushdown(),
                 request.write_id.clone(),
                 request.idempotency_key(),
             )?;
-            return Ok(Arc::new(super::mor_sink::MergeOnReadSink::new(
-                write, self.op,
-            )));
+            return Ok(Arc::new(MergeOnReadSink::new(write, shape)));
         }
         let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a row-level Iceberg table without a write target".to_owned(),
             })
         })?);
-        self.cow_sink(request, target, false)
+        // An insert-only `MERGE` is an append, as Spark plans it: it conflicts with no commit.
+        // Only the statement's own mark selects it; any other request is checked.
+        if request.op == RowLevelOperation::Merge
+            && request
+                .options
+                .get(INSERT_ONLY_OPTION)
+                .is_some_and(|v| v == "true")
+        {
+            self.require_lineage(request)?;
+            if !request.touched.is_empty() {
+                return Err(krishiv_common::error::InternalError {
+                    message: "an insert-only MERGE that replaces files".to_owned(),
+                }
+                .into());
+            }
+            let sink = IcebergWriteSink::try_new_append(target, request)?;
+            return Ok(Arc::new(sink));
+        }
+        Ok(Arc::new(self.cow_sink(request, target, false)?))
     }
 
     fn rewrite_order(
         &self,
-        table: &str,
-        strategy: Option<&str>,
-        sort_order: Option<&str>,
+        request: &krishiv_exec::planner::RewriteOrderRequest<'_>,
     ) -> krishiv_exec::Result<krishiv_exec::planner::RewriteOrder> {
         let target = self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
-        super::maintenance::sort_order::resolve(&target.base, table, strategy, sort_order)
+        super::maintenance::sort_order::resolve(&target.base, request)
     }
 
     fn plan_rewrite(
@@ -260,7 +356,7 @@ impl RowLevelTable for IcebergRowLevel {
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
             .map(String::as_str);
-        let opts = RewriteOptions::parse(options, order.sort, table_target, &|id| {
+        let opts = RewriteOptions::parse(options, order.strategy, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;
         // The rewrite writes with the current spec; another one is not silently ignored.
@@ -322,16 +418,69 @@ impl RowLevelTable for IcebergRowLevel {
             .len())
     }
 
+    fn table_stats(
+        &self,
+        snapshot_id: Option<i64>,
+        columns: Option<&[String]>,
+        memory: krishiv_memory::Reservation,
+    ) -> futures::future::BoxFuture<
+        'static,
+        krishiv_exec::Result<Option<Box<dyn krishiv_exec::planner::TableStats>>>,
+    > {
+        let target = self.provider.write_target().cloned();
+        let source = self.provider.snapshot_source().cloned();
+        let columns = columns.map(<[String]>::to_vec);
+        Box::pin(async move {
+            let (Some(target), Some(source)) = (target, source) else {
+                return Err(KrishivError::from(krishiv_common::error::InternalError {
+                    message: "an Iceberg table without a write target".to_owned(),
+                }));
+            };
+            let stats = super::maintenance::table_stats::IcebergTableStats::new(
+                target,
+                &source,
+                snapshot_id,
+                columns.as_deref(),
+                memory,
+            )
+            .await?;
+            Ok(stats.map(|s| Box::new(s) as Box<dyn krishiv_exec::planner::TableStats>))
+        })
+    }
+
+    fn rewrite_batch(
+        &self,
+        options: &std::collections::BTreeMap<String, String>,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::planner::RewriteBatch>> {
+        let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "a rewritten Iceberg table without a write target".to_owned(),
+            })
+        })?);
+        let isolation = self.isolation(target.base.properties())?;
+        let level = Self {
+            provider: self.provider.clone(),
+            op: self.op,
+            lineage: self.lineage,
+        };
+        Ok(Arc::new(super::rewrite_batch::IcebergRewriteBatch::new(
+            level, target, isolation, options,
+        )?))
+    }
+
     /// The sink of one `rewrite_data_files` group (36e-2a): `request.touched` are the group's
     /// files, the rows are theirs unchanged. Validated as Java's `BaseRewriteFiles` (a concurrent
-    /// append is no conflict; a file removed or a delete added for a rewritten file is).
+    /// append is no conflict; a file removed or a delete added for a rewritten file is). Under
+    /// `use-starting-sequence-number` (the default) the new files keep the data sequence number of
+    /// the snapshot the group read, and a concurrent equality delete is no conflict: it still
+    /// applies to them.
     fn group_rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
         let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?);
-        self.cow_sink(request, target, true)
+        Ok(Arc::new(self.cow_sink(request, target, true)?))
     }
 
     /// Whether the table takes a metadata-only `DELETE` (see `can_delete_where`).
@@ -422,63 +571,38 @@ impl RowLevelTable for IcebergRowLevel {
 }
 
 impl IcebergRowLevel {
-    fn cow_sink(
+    /// The data files `request` replaces, each with the deletes that apply to it.
+    pub(super) fn touched(
+        &self,
+        request: &RowLevelWrite,
+    ) -> krishiv_exec::Result<Vec<(Arc<DataFileEntry>, TaskDeletes)>> {
+        self.provider.touched(&request.touched)
+    }
+
+    /// Whether the table keeps row lineage (format version 3).
+    pub(super) fn lineage(&self) -> bool {
+        self.lineage
+    }
+
+    pub(super) fn cow_sink(
         &self,
         request: &RowLevelWrite,
         target: Arc<super::sink::WriteTarget>,
         rewrite: bool,
-    ) -> krishiv_exec::Result<Arc<dyn Sink>> {
+    ) -> krishiv_exec::Result<IcebergWriteSink> {
         self.require_lineage(request)?;
         let isolation = self.isolation(target.base.properties())?;
         let touched = self.provider.touched(&request.touched)?;
-        let data_files: BTreeSet<String> =
-            touched.iter().map(|(e, _)| e.file.path.clone()).collect();
-        let delete_files: BTreeSet<DeleteKey> = touched
-            .iter()
-            .flat_map(|(_, d)| d.deletion_vector.iter())
-            .map(|d| DeleteKey {
-                path: d.entry.file.path.clone(),
-                referenced_data_file: d.entry.file.referenced_data_file.clone(),
-                content_offset: d.entry.file.content_offset,
-                content_size: d.entry.file.content_size_in_bytes,
-            })
-            .collect();
-        let filter = request.read_filter_pushdown();
-        let filter_text = filter
-            .as_ref()
-            .map_or_else(|| "true".to_owned(), |f| format!("{f:?}"));
-        let validation = Validation {
-            checks: Checks {
-                added_data_files: !rewrite,
-                new_deletes_for_replaced: true,
-                removed_data_files: rewrite,
-                ..Checks::default()
-            },
+        // v1 has no sequence numbers (and no delete files).
+        let compaction = rewrite.then(|| compaction_of(&target, &request.options));
+        let overwrite = overwrite_of(
+            &touched,
+            &target,
             isolation,
-            filter,
-            filter_text,
-            // `removes` stays empty: it is `RewriteFiles`' set for the
-            // removed-data-files check, which CoW's `OverwriteFiles` does not
-            // run (notes 36b2 §1 item 3); the removed files' existence is
-            // the filter's missing-files check.
-            removes: if rewrite {
-                data_files.clone()
-            } else {
-                BTreeSet::new()
-            },
-            replaced: touched.iter().map(|(e, _)| (**e).clone()).collect(),
-            max_intervening: target.max_intervening,
-            ..Validation::none()
-        };
-        let overwrite = Overwrite {
-            removals: Removals {
-                data_files,
-                delete_files,
-                ..Removals::default()
-            },
-            validation,
-            lineage: self.lineage,
-        };
+            request.conflict_filter_pushdown(),
+            compaction,
+            self.lineage,
+        );
         let mut sink = IcebergWriteSink::try_rewrite(
             target,
             &request.input_schema,
@@ -503,6 +627,93 @@ impl IcebergRowLevel {
         {
             sink = sink.with_sort_order_id(id);
         }
-        Ok(Arc::new(sink))
+        Ok(sink)
+    }
+}
+
+/// `use-starting-sequence-number` of a group's write: true unless the call gives another value
+/// than "true" in any case (Java's `propertyAsBoolean`).
+fn starting_sequence(options: &std::collections::BTreeMap<String, String>) -> bool {
+    options
+        .get(krishiv_exec::planner::REWRITE_STARTING_SEQUENCE_OPTION)
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// The compaction a rewrite commits as: with `use-starting-sequence-number`, the new files take the sequence number of
+/// the snapshot the rewrite read.
+pub(super) fn compaction_of(
+    target: &super::sink::WriteTarget,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Compaction {
+    let data_sequence_number = target
+        .base
+        .current_snapshot()
+        .filter(|_| target.base.format_version() != FormatVersion::V1 && starting_sequence(options))
+        .map(|s| s.sequence_number());
+    Compaction {
+        data_sequence_number,
+    }
+}
+
+/// The overwrite that removes `touched` data files (and their deletion
+/// vectors) and validates it: a compaction when `compaction` is set, else a
+/// copy-on-write command's.
+pub(super) fn overwrite_of(
+    touched: &[(Arc<DataFileEntry>, TaskDeletes)],
+    target: &super::sink::WriteTarget,
+    isolation: Isolation,
+    filter: Option<PushdownExpr>,
+    compaction: Option<Compaction>,
+    lineage: bool,
+) -> Overwrite {
+    let rewrite = compaction.is_some();
+    let data_files: BTreeSet<String> = touched.iter().map(|(e, _)| e.file.path.clone()).collect();
+    let delete_files: BTreeSet<DeleteKey> = touched
+        .iter()
+        .flat_map(|(_, d)| d.deletion_vector.iter())
+        .map(|d| DeleteKey {
+            path: d.entry.file.path.clone(),
+            referenced_data_file: d.entry.file.referenced_data_file.clone(),
+            content_offset: d.entry.file.content_offset,
+            content_size: d.entry.file.content_size_in_bytes,
+        })
+        .collect();
+    let filter_text = filter
+        .as_ref()
+        .map_or_else(|| "true".to_owned(), |f| format!("{f:?}"));
+    let validation = Validation {
+        checks: Checks {
+            added_data_files: !rewrite,
+            new_deletes_for_replaced: true,
+            removed_data_files: rewrite,
+            ..Checks::default()
+        },
+        isolation,
+        filter,
+        filter_text,
+        planned_schema_id: Some(target.base.current_schema_id()),
+        // `removes` stays empty: it is `RewriteFiles`' set for the
+        // removed-data-files check, which CoW's `OverwriteFiles` does not
+        // run (notes 36b2 §1 item 3); the removed files' existence is
+        // the filter's missing-files check.
+        removes: if rewrite {
+            data_files.clone()
+        } else {
+            BTreeSet::new()
+        },
+        replaced: touched.iter().map(|(e, _)| (**e).clone()).collect(),
+        ignore_equality_deletes: compaction.is_some_and(|c| c.data_sequence_number.is_some()),
+        max_intervening: target.max_intervening,
+        ..Validation::none()
+    };
+    Overwrite {
+        removals: Removals {
+            data_files,
+            delete_files,
+            compaction,
+            ..Removals::default()
+        },
+        validation,
+        lineage,
     }
 }

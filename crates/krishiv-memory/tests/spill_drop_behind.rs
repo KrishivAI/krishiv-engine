@@ -5,6 +5,8 @@
 //! stay cached. Either way the file reads back intact. Page residency is
 //! read with `mincore` on a mapping of the file (Linux, on a disk file
 //! system: the target directory; tmpfs keeps its pages by design).
+//! Run in a container with the target directory on overlayfs, it also checks
+//! that the finish wait there writes the pages (`sync_file_range` does not).
 #![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,

@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use krishiv_common::config::{Config, ConfigValue, METRICS_ENABLED, PARTITION_OVERWRITE_MODE};
 use krishiv_common::error::{
-    AllPartitionColumnsNotAllowed, ErrorQueryContext, InternalError, KrishivError,
+    AllPartitionColumnsNotAllowed, ErrorClass, ErrorQueryContext, InternalError, KrishivError,
     KrishivUnsupportedFeature, PartitionColumnNotFoundInSchema,
 };
 use krishiv_common::names::check_column_name_duplication;
@@ -29,8 +29,7 @@ use krishiv_exec::{
     ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, Scheduler, WorkloadClass,
 };
 use krishiv_io::{
-    DirectoryWrite, IoScheduler, SaveMode, StoreId, StoreRegistry, is_spark_file_source,
-    parse_object_url,
+    DirectoryWrite, IoScheduler, SaveMode, StoreId, is_spark_file_source, parse_object_url,
 };
 use krishiv_memory::{MemoryPool, RelationStore, SpillConfig, SpillManager, SpillScope};
 use krishiv_plan::analyzer::QueryContext as PlanQueryContext;
@@ -62,6 +61,9 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod builtins_only;
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -118,6 +120,9 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
+    /// nothing (a dry run).
+    pub(crate) keep_stored_views: bool,
     /// The queries this handle runs open declared tables as write targets: only the handle a
     /// table rewrite reads through (`CALL ... rewrite_data_files`).
     pub(crate) write_open: bool,
@@ -149,8 +154,14 @@ pub(crate) struct SessionState {
     pub(crate) policy: Arc<dyn AccessPolicy>,
     /// How the session is restricted (read-only, no-paths): `policy` is a [`crate::ReadOnlyPolicy`] of that kind.
     pub(crate) mode: SessionMode,
+    /// Whether the session is data-only ([`Session::is_data_only`]): `policy` holds that wrapper, under
+    /// the mode's own.
+    pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -163,6 +174,7 @@ pub(crate) struct SessionState {
     /// The session's Python UDFs (P2-T059), shared with the registry above:
     /// plans name them by name and version only.
     pub(crate) python_udfs: Arc<crate::python_udfs::PythonUdfLibrary>,
+    pub(crate) wasm_udfs: Arc<crate::wasm_udfs::WasmUdfLibrary>,
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
@@ -193,7 +205,7 @@ pub(crate) struct SessionState {
     /// batches as Arrow IPC, so workers resolve a batch range through it
     /// instead of reading rows from the plan.
     pub(crate) relations: Arc<RelationStore>,
-    cwd: String,
+    pub(crate) cwd: String,
     planner: Arc<dyn PhysicalPlanner>,
     plan_ids: AtomicI64,
     /// The queries `system.queries` lists.
@@ -210,6 +222,9 @@ pub(crate) struct SessionState {
     pub(crate) denials: std::sync::OnceLock<(Arc<crate::auth::DeniedCounts>, crate::auth::Surface)>,
     /// How the latest RPC authenticated and its user token, for delegated catalogs (P3-T067).
     pub(crate) inbound: Mutex<Option<crate::catalog_registry::Inbound>>,
+    /// The session's streaming queries (`stream/`).
+    #[cfg(feature = "streaming")]
+    pub(crate) streams: Arc<crate::stream::SessionStreams>,
 }
 
 /// Builds a [`Session`].
@@ -397,8 +412,16 @@ impl SessionBuilder {
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start.
-    pub fn build(self) -> Result<Session, KrishivError> {
-        let (runtime, config) = match self.runtime {
+    pub fn build(mut self) -> Result<Session, KrishivError> {
+        for (key, value) in &self.pairs {
+            crate::conf::check_message_format(key, value, self.profile)?;
+        }
+        // Kept from the typed config: the profile's Spark may not know the key.
+        let untyped: Vec<(String, String)> = self
+            .pairs
+            .extract_if(.., |(k, _)| crate::conf::unknown_to(k, self.profile))
+            .collect();
+        let (runtime, mut config) = match self.runtime {
             Some(runtime) => {
                 if self.executor.is_some() {
                     return Err(krishiv_common::error::CannotModifyStaticConfig {
@@ -415,6 +438,9 @@ impl SessionBuilder {
                 (runtime, config)
             }
         };
+        for (key, value) in &untyped {
+            config.set_unchecked_text(key, value);
+        }
         if self.grants.is_some() && self.policy.is_none() {
             return Err(krishiv_common::error::KrishivInvalidConfigValue {
                 value: "grants".to_owned(),
@@ -431,9 +457,23 @@ impl SessionBuilder {
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
+            data_only: false,
             managed: None,
+            hides_history: false,
         };
+        // With declared catalogs an unknown default already stopped the runtime.
+        let declared: Vec<String> = runtime
+            .catalogs
+            .declarations()
+            .map(|d| d.name.clone())
+            .collect();
         let session = Session::on_runtime(runtime, config, parts);
+        if let Some(name) = session.conf().get(crate::conf::DEFAULT_CATALOG)
+            && !name.eq_ignore_ascii_case(crate::catalog::CATALOG)
+            && !declared.iter().any(|c| c.eq_ignore_ascii_case(&name))
+        {
+            return Err(crate::conf::default_catalog_not_found(&name));
+        }
         if let Some(source) = self.source.as_deref() {
             session.state.activity.set_client(Some(source), None, None);
         }
@@ -451,7 +491,9 @@ struct SessionParts {
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
+    data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
+    hides_history: bool,
 }
 
 impl Session {
@@ -494,6 +536,13 @@ impl Session {
     #[must_use]
     pub fn memory_reserved(&self) -> usize {
         self.state.memory.reserved()
+    }
+
+    /// The most bytes the session's memory pool has held at once since it was
+    /// built: the high-water mark of [`memory_reserved`](Self::memory_reserved).
+    #[must_use]
+    pub fn memory_peak_reserved(&self) -> usize {
+        self.state.memory.peak_reserved()
     }
 
     /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
@@ -621,6 +670,7 @@ impl Session {
             Statement::CreateNamespace(n) => self.exec_create_namespace(&n, query).await,
             Statement::DropNamespace(n) => self.exec_drop_namespace(&n).await,
             Statement::AlterNamespace(a) => self.exec_alter_namespace(&a, query).await,
+            Statement::AlterPipeline(a) => self.exec_alter_pipeline(&a).await,
             Statement::Repair(r) => self.exec_repair(&r).await,
             Statement::Use(u) => self.exec_use(&u).await,
             Statement::Show(s) => Box::pin(self.exec_show(&s, query)).await,
@@ -655,6 +705,8 @@ impl Session {
                     )
                 }),
             Statement::Truncate(t) => self.exec_truncate(&t, query).await,
+            Statement::Optimize(o) => Box::pin(self.exec_optimize(&o, query)).await,
+            Statement::Reorg(r) => Box::pin(self.exec_reorg(&r, query)).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -680,6 +732,12 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -813,7 +871,7 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), read(parts.collect()))
+                DataFrame::over_temp_views(self.clone(), read(parts.collect()))
             }
             Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
@@ -965,79 +1023,6 @@ impl Session {
         dropped
     }
 
-    /// Drops every cached relation (Spark's `CLEAR CACHE` and
-    /// `spark.catalog.clearCache`): later actions run uncached, and the
-    /// `relation_cache` pool returns to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.clear_cache();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn clear_cache(&self) {
-        self.state.cache.clear();
-        // The key counts' answers (design P2b A5 (d)) are counted again.
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `UNCACHE TABLE`): later actions over it run uncached.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.uncache_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn uncache_table(&self, name: &str) {
-        self.forget_cached_relation(name);
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `REFRESH TABLE`): the next action reads the table again. Unlike
-    /// `CLEAR CACHE`, other tables' entries survive.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_table(&self, name: &str) {
-        self.state.cache.invalidate_table(name);
-        // The key facts are keyed by file version, not by table: every one
-        // is counted again (a file rewritten in place within the store's
-        // modification-time resolution keeps its version).
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading files by path (Spark's
-    /// `REFRESH path`): the next action lists the files again. The engine
-    /// also calls this after its own file writes (`df.write ...`), whose
-    /// target may be a cached path; an external change to a cached path is
-    /// deliberately invisible and drops nothing.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_files();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_files(&self) {
-        self.state.cache.invalidate_files();
-    }
-
-    /// Bytes the relation cache holds now (the `relation_cache` pool's
-    /// reservation): what `unpersist` and the invalidation calls above
-    /// return to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// assert_eq!(session.cache_reserved(), 0);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn cache_reserved(&self) -> usize {
-        self.state.cache.reserved()
-    }
-
     /// A DataFrame of the logical plan `plan` (the Python facade, Spark
     /// Connect and tests build plans themselves).
     ///
@@ -1145,59 +1130,6 @@ impl Session {
         })
     }
 
-    /// Runs `work` on the session's executor, so that it finds the
-    /// runtime its I/O needs whatever runtime (if any) polls the caller;
-    /// dropping the returned future aborts the work.
-    pub(crate) async fn on_executor<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
-    ) -> Result<T, KrishivError> {
-        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
-        self.on_executor_reasoned(Box::pin(work)).await.0
-    }
-
-    /// [`Self::on_executor`], also returning the reason the action was ended
-    /// with before any query of it was reserved, if it was (for the row of a
-    /// statement that ended before its query existed).
-    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
-    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        // Registered from here on: `cancel` and `interrupt_all` reach the
-        // action during analysis and planning too (`action.rs`).
-        let action = self.state.runtime.actions.begin_tagged(
-            self.state.number,
-            self.operation_id().map(crate::QueryId::as_str),
-            self.tagging(),
-        );
-        let reason = action.reason();
-        let work = ran::in_running_command(work);
-        let task = self.state.runtime.executor.spawn(
-            WorkloadClass::Interactive,
-            Box::pin(async move {
-                // The caller may be gone; its result is then not needed.
-                let _ = tx.send(action.run(work).await);
-            }),
-        );
-        let _abort = AbortOnDrop(task);
-        let result = match rx.await {
-            Ok(result) => result,
-            Err(_) => Err(internal("a session task ended without a result".to_owned())),
-        };
-        (result, reason.ended_with())
-    }
-
-    /// A fresh DataFrame plan id.
-    pub(crate) fn next_plan_id(&self) -> PlanId {
-        PlanId(self.state.plan_ids.fetch_add(1, Ordering::Relaxed))
-    }
-
-    /// A fresh SQL source id for a view lowering (see `sql_sources`).
-    pub(crate) fn next_source_id(&self) -> SourceId {
-        SourceId(self.state.sql_sources.fetch_add(1, Ordering::Relaxed))
-    }
-
     /// The block-cache scope of this session's stores: its principal. The session's storage
     /// credentials come from its own configuration, so one principal's queries may share blocks
     /// and no other principal's may (E15).
@@ -1215,14 +1147,6 @@ impl Session {
             .io
             .context()
             .with_principal(Arc::clone(&self.state.principal))
-    }
-
-    /// A store registry reading with this session's credential scope (E15).
-    fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
-        Arc::new(
-            krishiv_io::query_registry(Arc::clone(config), &self.state.io)
-                .with_cache_scope(self.credential_scope()),
-        )
     }
 
     /// The analysis inputs of one query.
@@ -1252,7 +1176,8 @@ impl Session {
                 Arc::clone(&paths),
                 Arc::clone(&config),
             )
-            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3)
+            .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
@@ -1264,6 +1189,8 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
+            #[cfg(feature = "jdbc")]
+            jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),
             // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
@@ -1305,6 +1232,7 @@ impl Session {
             crate::system::Sources {
                 memory: Arc::clone(&self.state.memory),
                 queries: Arc::clone(&self.state.queries),
+                records: Arc::clone(&self.state.runtime.records),
                 io: Arc::clone(&self.state.io),
                 relations: Arc::clone(&self.state.cache),
                 metrics: Arc::clone(&self.state.runtime.metrics),
@@ -1315,6 +1243,7 @@ impl Session {
                     Arc::clone(&self.state.runtime.executor),
                 )),
                 catalogs: declared,
+                mvs: self.state.runtime.mv_store(),
                 information: Some(crate::information_schema::Source {
                     store: Arc::clone(&self.state.catalog.store),
                     principal: Arc::clone(&self.state.principal),
@@ -1364,9 +1293,11 @@ impl Session {
                 }),
             )
             .with_path(catalog.sql_path_snapshot())
-            .outside_session(!catalog.in_session_catalog()),
+            .outside_session(!catalog.in_session_catalog())
+            .in_zone(resolution.session_zone),
         );
-        let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
+        let refused = self.state.mode.builtins_only().then(Arc::default);
+        let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
@@ -1376,14 +1307,18 @@ impl Session {
             policy: Arc::clone(&self.state.policy),
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
-            table_functions: Arc::clone(&udtfs) as _,
+            table_functions: builtins_only::table_functions(
+                refused.as_ref(),
+                Arc::clone(&udtfs) as _,
+            ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
             ))),
             variables: Arc::clone(&variables),
+            wap_branch: crate::table_commands::wap_branch(&config),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
             mode: krishiv_plan::analyzer::AnalysisMode::Execute,
@@ -1401,6 +1336,9 @@ impl Session {
             io,
             config,
             history_hold: None,
+            bad_records: None,
+            memory_target: None,
+            refused,
             parser,
             analysis,
             catalog,
@@ -1412,6 +1350,7 @@ impl Session {
             redacted: None,
             statement_class: None,
             row: Arc::default(),
+            used: Arc::default(),
             identifier_spans: Arc::default(),
             identifier_written: Arc::default(),
             observers: Arc::default(),
@@ -1429,6 +1368,7 @@ impl Session {
             spill_failure: Arc::default(),
             planning: Arc::default(),
             internal: false,
+            command_rows: false,
         }
     }
 
@@ -1460,18 +1400,41 @@ impl Session {
         Box::pin(crate::access::AnalysisStage::scope(async {
             let analyzed = self.analyze_in_stage(plan, env, text).await;
             let version = self.state.policy.version().0;
+            if let Some(refused) = &env.refused {
+                // A function a view's stored plan holds already resolved is never looked up, so an
+                // analysis that passed is searched too.
+                let name = match &analyzed {
+                    Ok((analyzed, _)) => {
+                        krishiv_plan::user_function(analyzed.plan.root()).map(str::to_owned)
+                    }
+                    // The caller may not know what the policy keeps from them: its refusal stands.
+                    Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions => None,
+                    Err(_) => refused.name(),
+                };
+                if let Some(name) = name {
+                    let written = builtins_only::calls(plan, &name);
+                    return Err(self.refuse_user_function(written.as_deref(), env.quiet_denials()));
+                }
+                // A global view another of the caller's sessions made can read a table over a user's
+                // data source; its code runs only from physical planning on.
+                if analyzed.is_ok() && env.catalog.loaded_user_code() {
+                    return Err(self.refuse_user_source(env.quiet_denials()));
+                }
+            }
             analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
         }))
         .await
     }
 
-    /// The body of [`Self::analyze_in_keyed`], inside its stage.
-    async fn analyze_in_stage(
+    /// One round of [`Self::analyze_in_stage`]; `None` when it found a declared metric view.
+    async fn analyze_in_round(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
         text: Option<&RedactedSql>,
-    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+    ) -> Result<Option<(AnalyzedPlan, Vec<crate::catalog::Keep>)>, KrishivError> {
+        let known = env.catalog.declared_loads().views_found();
+        let found = || env.catalog.declared_loads().views_found() > known;
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
@@ -1481,48 +1444,18 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
-        // Temporary views over queries inline as subqueries, so the
-        // analyzer sees one plan however the view was made.
-        let next_source = || self.next_source_id();
-        let mut expansion = crate::catalog::expand_views(
-            &self.state.catalog,
-            plan,
-            env.analysis.conf.case_sensitive,
-            Some(&crate::catalog::StoredViews {
-                parser: env.parser,
-                session_qualifier: self.session_qualifier(),
-                next_source: &next_source,
-                namespace: env
-                    .catalog
-                    .namespace()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| self.state.catalog.current_namespace()),
-                path: env.catalog.sql_path_snapshot(),
-                binding_enabled: crate::view_schema::binding_enabled(&env.config),
-                outside_session: !env.catalog.in_session_catalog(),
-                cte_precedence: env.analysis.conf.cte_precedence,
-                qualify: Some(&|e, namespace, path, rule| {
-                    env.sql_functions
-                        .qualify_calls(e, namespace, path, self.state.profile, rule)
-                }),
-                qualify_table: Some(&|name, namespace, path, rule| {
-                    env.sql_functions.qualify_table_call(
-                        name,
-                        namespace,
-                        path,
-                        self.state.profile,
-                        rule,
-                    )
-                }),
-                stored_body: false,
-            }),
-        )?;
+        // Views inline as subqueries, so the analyzer sees one plan however the view was made.
+        let plan = &crate::read_files_call::rewrite_calls(plan)?;
+        let mut expansion = self.expand_plan(plan, env).await?;
+        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
             .err();
         let mut inlined = std::mem::take(&mut expansion.views);
+        let metrics = std::mem::take(&mut expansion.metrics);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
         let mut keeps = std::mem::take(&mut expansion.keeps);
@@ -1545,6 +1478,8 @@ impl Session {
                 .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
                 .await;
         }
+        // The stored views the bodies of SQL functions read get the same checks; a failure is the call's.
+        Box::pin(self.prepare_function_bodies(&expansion.plan, env)).await;
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
         let definers = std::mem::take(&mut expansion.definers);
@@ -1570,13 +1505,16 @@ impl Session {
             env.withhold_profile
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        // Every permanent view's text, kept by identity: nothing of the reading session resolves in
-        // it (review r5 Z1, Z2).
+        // Every permanent view's text and declared metric view's source, kept by identity: nothing of
+        // the reading session resolves in it (review r5 Z1, Z2).
         let stored_texts = krishiv_plan::analyzer::views::DefinerTexts::new(
             expansion
                 .stored_reads
                 .iter()
-                .map(|r| Arc::clone(&r.query))
+                .map(|r| &r.query)
+                .chain(&expansion.source_texts)
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
+                .cloned()
                 .collect(),
         );
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
@@ -1595,18 +1533,23 @@ impl Session {
         let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
-        let (synced, renames) =
-            match Box::pin(self.check_stored_views(&expansion.stored_reads, env, views_analysis))
-                .await
-            {
-                Ok(checked) => checked,
-                // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
-                Err((e, true)) => return Err(self.definer_failure(env, e)),
-                Err((e, false)) => {
-                    let e = self.view_text_failure(&views, env, e).await;
-                    return crate::access::audit_read(self, env, Err(e));
-                }
-            };
+        let (synced, renames) = match Box::pin(self.check_stored_views(
+            &expansion.stored_reads,
+            &expansion.catalog_reads,
+            env,
+            views_analysis,
+        ))
+        .await
+        {
+            _ if found() => return Ok(None),
+            Ok(checked) => checked,
+            // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
+            Err((e, true)) => return Err(self.definer_failure(env, e)),
+            Err((e, false)) => {
+                let e = self.view_text_failure(&views, env, e).await;
+                return crate::access::audit_read(self, env, Err(e));
+            }
+        };
         // A rename rebuilds the nodes above it: the trusted queries follow their rebuilt nodes.
         let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
             &expansion.plan,
@@ -1636,17 +1579,22 @@ impl Session {
         // a failure inside a view's text) is shown. One boxed future for both
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
-        let (analyzed, body_views, calls) = Box::pin(async {
+        let round = Box::pin(async {
             let analyzed =
                 crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
                     .await;
-            (
+            if found() {
+                return None;
+            }
+            Some((
                 analyzed,
                 self.authorize_body_reads(env).await,
                 self.authorize_function_calls(env).await,
-            )
-        })
-        .await;
+            ))
+        });
+        let Some((analyzed, body_views, calls)) = round.await else {
+            return Ok(None);
+        };
         let analyzed = analyzed.map_err(|e| {
             // An error inside a SQL function's body points into the
             // statement that defined the function.
@@ -1665,14 +1613,19 @@ impl Session {
         };
         // Analysis checks every read: its denials are the reads' denials.
         let mut analyzed = crate::access::audit_read(self, env, analyzed)?;
+        // (Boxed: see `round`.)
+        Box::pin(self.authorize_client_sources(env, &mut analyzed)).await?;
         // Spark's `ViewSyncSchemaToMetaStore`: once the query analyzed, evolved views store their new schema. A
         // concurrent change of the view wins (its entry is no longer the one the read found).
         // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
         // role, admins too) never stores it. Spark syncs in the analysis of every Dataset, `.schema` included;
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
-        // It returns the evolved schema all the same, and the next ordinary query stores it.
-        if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
-            for (found, changed) in synced {
+        // It returns the evolved schema all the same, and the next ordinary query stores it. A dry-run deploy
+        // analyses in `Execute` mode, for that mode's privileges, and does not store it either.
+        if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute
+            && !self.keep_stored_views
+        {
+            for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
                     &found,
@@ -1681,22 +1634,13 @@ impl Session {
             }
         }
         // The view side table: where each view the query and its functions' bodies inlined landed.
-        inlined.extend(env.sql_functions.body_views());
+        view_table::record_views(&mut analyzed, env, inlined, metrics, views);
         keeps.extend(env.sql_functions.body_keeps());
-        analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
-        for view in views {
-            let securable = krishiv_plan::analyzer::Securable::View(view);
-            if !analyzed.securables.iter().any(|s| s.securable == securable) {
-                analyzed
-                    .securables
-                    .push(krishiv_plan::analyzer::SecurableUse {
-                        securable,
-                        privilege: env.analysis.mode.read_privilege(),
-                        columns: std::collections::BTreeSet::new(),
-                    });
-            }
+        // A read-only session makes no view, so an observation one carries is another session's.
+        if self.state.mode.reads_only() {
+            keeps.clear();
         }
-        Ok((analyzed, keeps))
+        Ok(Some((analyzed, keeps)))
     }
 
     /// Runs `physical`; the stream's batches are its result rows.
@@ -1762,7 +1706,7 @@ impl Session {
     /// fails before it has one (closed session, refused admission, failed submit) with its
     /// error, and a run dropped during the setup with the reason it was dropped for (the action's
     /// cancellation, a panic, else the caller giving up: `OPERATION_CANCELED`).
-    async fn run_on_query_logged(
+    pub(crate) async fn run_on_query_logged(
         &self,
         physical: &PhysicalPlan,
         worker: WorkerContext,
@@ -1809,7 +1753,7 @@ impl Session {
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
-            .set_planning_ns(&log_id, env.planning.take());
+            .set_planning(&log_id, env.planning.take(), env.planning.shape());
         self.state.activity.query_started();
         let id = QueryId(self.state.runtime.reserve_tagged(
             self.state.number,
@@ -1824,15 +1768,20 @@ impl Session {
                 .priority()
                 .unwrap_or(krishiv_memory::DEFAULT_PRIORITY),
         );
+        let exec = ExecConfig::from_config(&env.config);
         let query = QueryContext::new(
             id,
             permit.class().unwrap_or(WorkloadClass::Interactive),
             ExecConfig {
                 detailed_metrics: detailed,
-                ..ExecConfig::from_config(&env.config)
+                max_cores: limits.cores(exec.max_cores),
+                ..exec
             },
             pool,
         );
+        if let Some(kept) = &env.bad_records {
+            query.set_bad_records(Arc::clone(kept));
+        }
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
@@ -1841,17 +1790,21 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
-        // A definer's plan the principal may not see stays out of its profile (review M2).
+        // A definer's plan the principal may not see stays out of its profile (review M2), and so
+        // does a read through a row filter or column mask (E14): its counters and totals count
+        // the rows the policy hides.
         let withheld = env
             .withhold_profile
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !physical.guarded().is_empty();
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io, &env.planning),
+                start: QueryStart::capture(&self.state, env, Some(physical)),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),
@@ -1870,14 +1823,17 @@ impl Session {
             }),
             None,
         );
+        if let Some(fold) = &pending.0 {
+            let probe = fold.start.live_probe(&query, withheld);
+            self.state.queries.set_live(&row_id, probe);
+        }
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
-        // A plan the wire format cannot carry fails as a submit failure does:
-        // its row records the error.
+        // A plan the wire format cannot carry fails as a submit failure: its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);
@@ -1899,7 +1855,7 @@ impl Session {
                 drop(
                     self.state.runtime.executor.spawn(
                         WorkloadClass::Interactive,
-                        Box::pin(
+                        krishiv_exec::inherit(Box::pin(
                             async move {
                                 let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
@@ -1910,7 +1866,7 @@ impl Session {
                                 let _ = done_tx.send(started);
                             }
                             .instrument(tracing::Span::current()),
-                        ),
+                        )),
                     ),
                 );
                 stream_rx
@@ -1945,23 +1901,6 @@ impl Session {
             }
         }
     }
-
-    /// The engine's metrics snapshot: the folded series of ended queries
-    /// plus the gauges read now. Query series appear only when
-    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
-    /// that reached execution are counted: statements that fail in parsing,
-    /// analysis or an access check are not.
-    ///
-    /// ```
-    /// let session = krishiv_session::Session::new()?;
-    /// let snapshot = session.metrics();
-    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn metrics(&self) -> MetricsSnapshot {
-        self.state.runtime.metrics.snapshot()
-    }
 }
 
 #[cfg(test)]
@@ -1970,6 +1909,7 @@ mod store_requests_tests;
 mod tests;
 
 mod env;
+mod expansion;
 pub(crate) use env::*;
 
 mod spill;
@@ -1980,7 +1920,6 @@ pub(crate) use writes::partition_overwrite_is_dynamic;
 use writes::*;
 
 mod ops;
-use ops::AbortOnDrop;
 
 mod planning;
 pub(crate) use planning::Planned;
@@ -1988,13 +1927,16 @@ pub(crate) use planning::Planned;
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
 
-// `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+// Metric views of declared catalogs; `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+mod declared_views;
 mod definer;
 
+mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;
+mod view_table;
 pub(crate) use ran::{
-    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
-    command_statement, evaluation_failed,
+    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement, command_row,
+    command_statement, command_uses, evaluation_failed,
 };

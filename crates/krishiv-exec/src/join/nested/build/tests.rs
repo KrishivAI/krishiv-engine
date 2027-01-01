@@ -12,7 +12,7 @@ use krishiv_memory::{
 };
 use krishiv_types::batch::Batch;
 
-use super::{BuildGlobal, Segment};
+use super::{BuildGlobal, Segment, Unoffered};
 use crate::join::JoinType;
 use crate::join::nested::{NestedLoopJoin, NestedLoopSpec};
 use crate::operator::{GlobalState, Sink};
@@ -57,6 +57,44 @@ async fn finalize_keeps_unwritable_memory_rows_on_a_full_pool() {
     // The refused write gave back every byte it lent: the kept rows are
     // reserved in full, neither short of their batch nor over it.
     assert_eq!(after, before, "the kept rows' reservation changed");
+}
+
+/// Build rows are numbered in the order they came, also when the refused
+/// write leaves the later rows in memory after a spilled file: a split join's
+/// unmatched-build half counts them in exchange order.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime via #[tokio::test]; never runs on a compute worker"
+)]
+async fn rows_kept_after_a_spill_are_numbered_after_it() {
+    let rig = Rig::new();
+    let sink = rig.join.build_sink();
+    let ctx = rig.ctx(1);
+    let g = sink.global_state(&ctx).unwrap_or_else(|e| panic!("{e}"));
+    let mut l = sink.local_state(&ctx, &g).unwrap_or_else(|e| panic!("{e}"));
+    assert!(sink.sink(rig.batch(0), &mut l, &g).is_ok());
+    let freed = sink
+        .spill(&mut l, 1, &ctx)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(freed > 0, "the first batch was not spilled");
+    assert!(sink.sink(rig.batch(5_000), &mut l, &g).is_ok());
+    sink.combine(l, &g).unwrap_or_else(|e| panic!("{e}"));
+    let full = fill(&rig.ctx(9), 0);
+    sink.finalize(&g, &ctx)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
+    let file_bases: Vec<u64> = ready.files.iter().map(|(_, base)| *base).collect();
+    assert_eq!(file_bases, [0], "the spilled rows came first");
+    assert_eq!(&ready.memory_bases[..], [5_000]);
+    drop((ready, g, full, ctx, sink));
+    assert_eq!(
+        rig.query.pool().reserved(),
+        0,
+        "the query pool is not empty"
+    );
 }
 
 /// Builds a nested-loop build whose finalizing driver spilled one batch and
@@ -188,6 +226,7 @@ fn fill(holder: &crate::TaskContext, left: usize) -> [Reservation; 2] {
 /// A spilling nested-loop join over one `Int64` column a side, and a query
 /// with a 1 MiB pool.
 struct Rig {
+    root: Arc<TreePool>,
     query: Arc<crate::QueryContext>,
     exec: Arc<dyn crate::Executor>,
     schema: Arc<Schema>,
@@ -212,6 +251,7 @@ impl Rig {
             build_schema: Arc::clone(&schema),
             filter: None,
             spill: Some(scope),
+            publish: None,
         })
         .unwrap_or_else(|e| panic!("{e}"));
         let root = TreePool::new(&MemoryConfig::default());
@@ -225,6 +265,7 @@ impl Rig {
             crate::TokioExecutor::new(&crate::ExecutorConfig::default())
                 .unwrap_or_else(|e| panic!("{e}"));
         Self {
+            root,
             query,
             exec,
             schema,
@@ -391,4 +432,89 @@ async fn finalize_waits_for_the_hooks_write() {
     build.changed.notify();
     finalize.await.unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(ready_rows(&g), (5_000, 0));
+}
+
+/// Another driver's round that finds nothing to spill while a `finalize`
+/// holds rows it is about to write (offered by no hook any more, the write
+/// not begun) waits for that write. Before, it saw memory that nobody would
+/// free and failed the request, or aborted the query
+/// (`KrishivQueryAbortedOutOfMemory` in
+/// `two_tasks_finish_when_their_spill_writes_fill_the_pool`), although the
+/// write freed the bytes a moment later.
+#[test]
+fn a_round_waits_for_the_rows_a_finalize_is_about_to_write() {
+    for moment in [Unoffered::Combined, Unoffered::Merged] {
+        round_during_finalize(moment);
+    }
+}
+
+/// Asks for memory from another driver while `finalize` stands at `moment`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime and threads; never runs on a compute worker"
+)]
+fn round_during_finalize(moment: Unoffered) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rig = Rig::new();
+    let sink = rig.join.build_sink();
+    let finalizer = rig.ctx(1);
+    let g = sink
+        .global_state(&finalizer)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut own = sink
+        .local_state(&finalizer, &g)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(sink.sink(rig.batch(0), &mut own, &g).is_ok());
+    let freed = runtime
+        .block_on(sink.spill(&mut own, 1, &finalizer))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(freed > 0, "the first batch was not spilled");
+    sink.combine(own, &g).unwrap_or_else(|e| panic!("{e}"));
+    // Seven batches in memory fund their own write (with 16 KiB more).
+    rig.combined(&*sink, &g, 7);
+    let full = fill(&rig.ctx(9), 16 << 10);
+
+    let mut other = Some(rig.ctx(2));
+    let (root, before) = (Arc::clone(&rig.root), rig.root.release_waits());
+    let (done, asked) = std::sync::mpsc::channel();
+    let handle = runtime.handle().clone();
+    let build = global_ref::<BuildGlobal>(&g, "test").unwrap_or_else(|e| panic!("{e}"));
+    *lock(&build.at) = Some(Box::new(move |at| {
+        if at != moment {
+            return;
+        }
+        let Some(other) = other.take() else { return };
+        let done = done.clone();
+        let request = handle.spawn(async move {
+            let mut wanted = other.consumer().reservation();
+            let outcome = wanted.grow_without_abort(100 << 10).await;
+            drop(wanted);
+            let _ = done.send(outcome);
+        });
+        // Nothing is freed before this thread goes on, so the request either
+        // fails or its round waits for the rows: go on once one is certain.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !request.is_finished() && root.release_waits() == before {
+            assert!(
+                std::time::Instant::now() < until,
+                "{moment:?}: the request neither failed nor waited"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }));
+    runtime
+        .block_on(sink.finalize(&g, &finalizer))
+        .unwrap_or_else(|e| panic!("{e}"));
+    asked
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("{moment:?}: no request ended: {e}"))
+        .unwrap_or_else(|e| panic!("{moment:?}: refused while the rows were being written: {e}"));
+    assert_eq!(ready_rows(&g), (0, 40_000));
+    *lock(&build.at) = None;
+    drop((g, full, finalizer, sink));
+    assert_eq!(rig.query.pool().reserved(), 0);
 }

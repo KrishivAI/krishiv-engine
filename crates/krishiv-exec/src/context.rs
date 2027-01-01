@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,10 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{
     ConsumerHandle, ConsumerId, MemoryPool, Reservation, Seat, SpillOwner, SpillSignal, SpillStats,
 };
+use krishiv_types::bad_record::{BadRecordMemory, BadRecords};
 
 use crate::cancel::CancellationToken;
+use crate::cores::{CoreBudget, ExtraCore};
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
@@ -103,6 +106,10 @@ pub struct ExecConfig {
     /// A pipeline group starts once every pipeline it depends on has ended,
     /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
     pub dataflow_scheduling: bool,
+    /// The most cores the query uses at once in one process
+    /// (`krishiv.query.maxCores`; `None`: no limit). See
+    /// [`CoreBudget`](crate::CoreBudget).
+    pub max_cores: Option<usize>,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -133,6 +140,7 @@ impl Default for ExecConfig {
             union_output_partitioning: true,
             coalesce_input: true,
             dataflow_scheduling: true,
+            max_cores: None,
         }
     }
 }
@@ -201,6 +209,11 @@ impl ExecConfig {
             .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(false);
+        let max_cores = config
+            .get(&krishiv_common::config::QUERY_MAX_CORES)
+            .and_then(krishiv_common::config::ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -226,6 +239,7 @@ impl ExecConfig {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            max_cores,
             ..Self::default()
         }
     }
@@ -256,6 +270,9 @@ pub struct QueryContext {
     /// a dropped stream or a failure is not a cancellation to time.
     cancelled_at: OnceLock<Instant>,
     metrics: Mutex<QueryMetrics>,
+    /// The drivers' busy time so far, in nanoseconds: `metrics` gets a driver's share only when
+    /// it ends.
+    busy_ns: AtomicU64,
     /// When execution started (the runner sets it): pipeline times are
     /// offsets from it.
     epoch: OnceLock<Instant>,
@@ -271,6 +288,10 @@ pub struct QueryContext {
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
+    /// The query's budget of cores (`krishiv.query.maxCores`), when it has one: made from
+    /// [`ExecConfig::max_cores`] on first use, unless it was given one.
+    core_budget: OnceLock<Arc<CoreBudget>>,
+    bad_records: OnceLock<Arc<BadRecords>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
     observed: Mutex<BTreeMap<(String, u32), Observed>>,
@@ -282,6 +303,21 @@ pub struct QueryContext {
     /// Blocking closures in flight; the query ends only once they have.
     blocking: AtomicUsize,
     blocking_idle: Event,
+}
+
+/// A running query's usage counters ([`QueryContext::live_counters`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveCounters {
+    /// Time since execution started, `None` before it did.
+    pub elapsed: Option<Duration>,
+    /// Time the drivers have spent running.
+    pub busy: Duration,
+    /// Spill files written.
+    pub spill_files: u64,
+    /// Bytes written to spill files.
+    pub spill_bytes: u64,
+    /// The most memory the query has reserved.
+    pub peak_memory: u64,
 }
 
 /// One instance of an observation's node and the partial states of its
@@ -308,6 +344,65 @@ fn insert_in_order<T>(
     items.insert(at, item);
 }
 
+/// Runs blocking closures for a query, as [`TaskContext::run_blocking`] does: a
+/// part of a task that owns its state, such as a sink's writer, keeps one.
+#[derive(Clone)]
+pub struct Blocking {
+    query: Arc<QueryContext>,
+    executor: Arc<dyn Executor>,
+    blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl fmt::Debug for Blocking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Blocking")
+            .field("query", &self.query.id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Blocking {
+    /// A handle outside any task; its time counts for no task.
+    #[must_use]
+    pub fn new(query: Arc<QueryContext>, executor: Arc<dyn Executor>) -> Self {
+        Self {
+            query,
+            executor,
+            blocking_ns: Arc::default(),
+        }
+    }
+
+    /// Runs `f` on the blocking pool.
+    ///
+    /// # Errors
+    /// The error of `f`, or the pool's when it did not run `f`.
+    pub async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
+    {
+        let guard = self.query.blocking_started();
+        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
+        // The guard travels with the result, so a result that holds memory
+        // (a reservation) and is dropped because the caller went away (a
+        // cancelled query) is dropped before the query can count the
+        // closure as done (a tuple drops its fields in order).
+        let (out, guard) = run_blocking(&*self.executor, move || {
+            let start = executor.now();
+            let out = f();
+            let ns = executor.now().saturating_duration_since(start).as_nanos();
+            ran.fetch_add(
+                u64::try_from(ns).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            out.map(|v| (v, guard))
+        })
+        .await?;
+        drop(guard);
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod forward_observed_tests {
     use std::sync::Arc;
@@ -316,6 +411,7 @@ mod forward_observed_tests {
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_types::bad_record::{BadRecord, BadRecords};
 
     use crate::aggregate::Finalizer;
     use crate::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -363,6 +459,33 @@ mod forward_observed_tests {
         task.forward_observed_to(&parent).unwrap();
         assert_eq!(task.pool().reserved(), 0);
         assert_eq!(parent.pool().reserved(), once);
+    }
+
+    /// Bad records waiting for their writer are pool memory, whichever context they were
+    /// given to, and a pool without room fails the add.
+    #[test]
+    fn held_bad_records_are_charged_to_the_pool() {
+        let error =
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: "boom".to_owned(),
+            });
+        let record = || BadRecord::new(*b"raw", &error);
+        // What one record takes, read from a pool without a limit.
+        let free = query(1, root().child("q", None));
+        let kept = Arc::new(BadRecords::default());
+        free.set_bad_records(Arc::clone(&kept));
+        kept.push(record()).unwrap();
+        let one = free.pool().reserved();
+        assert!(one > 0);
+        let ctx = query(1, root().child("q", Some(one)));
+        let kept = Arc::new(BadRecords::default());
+        assert!(ctx.set_bad_records(Arc::clone(&kept)));
+        kept.push(record()).unwrap();
+        assert_eq!(ctx.pool().reserved(), one);
+        let e = kept.push(record()).unwrap_err();
+        assert_eq!(e.error_class().name(), "UNABLE_TO_ACQUIRE_MEMORY", "{e}");
+        assert_eq!(kept.take().len(), 1);
+        assert_eq!(ctx.pool().reserved(), 0);
     }
 
     /// A parent that cannot hold the partials fails the forward and leaves nothing charged to
@@ -484,11 +607,14 @@ impl QueryContext {
             cancel_error: OnceLock::new(),
             cancelled_at: OnceLock::new(),
             metrics: Mutex::new(QueryMetrics::default()),
+            busy_ns: AtomicU64::new(0),
             epoch: OnceLock::new(),
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
             read_budget: OnceLock::new(),
+            core_budget: OnceLock::new(),
+            bad_records: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -508,6 +634,43 @@ impl QueryContext {
     #[must_use]
     pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
         self.read_budget.get()
+    }
+
+    /// Gives the context another one's core budget: a part of a query that runs in a context of
+    /// its own (a stage's task, a recursive round, a shared broadcast build) stays within the one
+    /// limit of the whole query. Before anything runs in it; `false` if it had a budget.
+    pub fn set_core_budget(&self, budget: Arc<CoreBudget>) -> bool {
+        self.core_budget.set(budget).is_ok()
+    }
+
+    /// The query's core budget, when it has a limit ([`ExecConfig::max_cores`]).
+    #[must_use]
+    pub fn core_budget(&self) -> Option<&Arc<CoreBudget>> {
+        match self.config.max_cores {
+            Some(limit) => Some(self.core_budget.get_or_init(|| CoreBudget::new(limit))),
+            None => self.core_budget.get(),
+        }
+    }
+
+    /// A core for one more thread that the query starts itself, outside the executor; hold it
+    /// while the thread runs. `None` when the query's limit leaves none free now: do the work on
+    /// the threads there are.
+    pub(crate) fn try_extra_core(&self) -> Option<ExtraCore> {
+        ExtraCore::try_take(self.core_budget())
+    }
+
+    /// Sets where the query's tasks keep the records `onBadRecord=dead_letter`
+    /// leaves out: a write sets it before its tasks start and stores what they
+    /// kept. Whether it was set by this call (it is set once).
+    pub fn set_bad_records(&self, kept: Arc<BadRecords>) -> bool {
+        charge_bad_records(&self.pool, &kept);
+        self.bad_records.set(kept).is_ok()
+    }
+
+    /// Where the query keeps its bad records, if it stores them.
+    #[must_use]
+    pub fn bad_records(&self) -> Option<&Arc<BadRecords>> {
+        self.bad_records.get()
     }
 
     /// A driver's partial states of an observation: its task metric, sent
@@ -563,6 +726,21 @@ impl QueryContext {
             }
         }
         Ok(())
+    }
+
+    /// Moves the bad records this query kept, and its count of them, to `parent`: a task that
+    /// succeeded hands over what it skipped, so an attempt that failed counts for nothing. Does
+    /// nothing when either query keeps none.
+    ///
+    /// # Errors
+    /// `parent` already keeps as many bytes of bad records as one query may.
+    #[doc(hidden)]
+    pub fn forward_bad_records_to(&self, parent: &Self) -> Result<()> {
+        let (Some(own), Some(kept)) = (self.bad_records(), parent.bad_records()) else {
+            return Ok(());
+        };
+        kept.count(own.take_count());
+        kept.extend(own.take())
     }
 
     fn observed_consumer(&self) -> Arc<ConsumerHandle> {
@@ -671,9 +849,15 @@ impl QueryContext {
     /// result stream ends with it. Returns whether this call cancelled it
     /// (the first cancellation wins; later ones are no-ops).
     pub fn cancel_with(&self, error: KrishivError) -> bool {
-        if self.is_finished() {
-            return false;
-        }
+        !self.is_finished() && self.fail_delivery(error)
+    }
+
+    /// [`Self::cancel_with`] for a cancellation raised by the delivery of the
+    /// result, which also holds once the query finished: the engine may have
+    /// produced every row before the caller read the one that is refused, and
+    /// a result cut short is not a finished query. Returns whether `error`
+    /// became the query's error (an earlier one wins).
+    pub fn fail_delivery(&self, error: KrishivError) -> bool {
         let first = {
             let mut slot = lock(&self.error);
             if slot.is_none() {
@@ -758,10 +942,16 @@ impl QueryContext {
         listener.await;
     }
 
+    /// Whether the query finished and nothing counted by
+    /// [`blocking_started`](Self::blocking_started) is still running.
+    pub fn is_ended(&self) -> bool {
+        self.is_finished() && self.blocking.load(Ordering::Acquire) == 0
+    }
+
     /// Completes once no blocking closure of the query is running (they
     /// may hold memory; a cancelled query's closures stop at their next
     /// cancellation check).
-    pub(crate) async fn blocking_done(&self) {
+    pub async fn blocking_done(&self) {
         loop {
             let listener = self.blocking_idle.listen();
             if self.blocking.load(Ordering::Acquire) == 0 {
@@ -771,8 +961,11 @@ impl QueryContext {
         }
     }
 
-    /// Counts a blocking closure until the returned guard drops.
-    pub(crate) fn blocking_started(self: &Arc<Self>) -> InFlight {
+    /// Counts a blocking closure, or a task that can still change data after
+    /// its caller went away, until the returned guard drops.
+    /// [`blocking_done`](Self::blocking_done) waits for it.
+    #[must_use]
+    pub fn blocking_started(self: &Arc<Self>) -> InFlight {
         self.blocking.fetch_add(1, Ordering::AcqRel);
         InFlight(Arc::clone(self))
     }
@@ -820,6 +1013,35 @@ impl QueryContext {
     /// Where `op`'s consumers count their spill files.
     pub(crate) fn spill_stats(&self, op: OperatorId) -> Arc<SpillStats> {
         Arc::clone(lock(&self.spills).entry(op).or_default())
+    }
+
+    /// The counters that are current while the query runs. Once it has finished, `elapsed` is its
+    /// recorded wall time, so a reading is never above the final figure while the client is still
+    /// reading the result.
+    #[must_use]
+    pub fn live_counters(&self) -> LiveCounters {
+        let (spill_files, spill_bytes) = lock(&self.spills)
+            .values()
+            .fold((0_u64, 0_u64), |(f, b), s| {
+                (f.saturating_add(s.files()), b.saturating_add(s.bytes()))
+            });
+        let ended = lock(&self.metrics).wall_time;
+        LiveCounters {
+            elapsed: self
+                .epoch
+                .get()
+                .map(|e| if ended.is_zero() { e.elapsed() } else { ended }),
+            busy: Duration::from_nanos(self.busy_ns.load(Ordering::Relaxed)),
+            spill_files,
+            spill_bytes,
+            peak_memory: self.pool.peak_reserved() as u64,
+        }
+    }
+
+    /// Adds one scheduling quantum of a driver to the live busy time.
+    pub(crate) fn add_busy(&self, slice: Duration) {
+        let ns = u64::try_from(slice.as_nanos()).unwrap_or(u64::MAX);
+        self.busy_ns.fetch_add(ns, Ordering::Relaxed);
     }
 
     pub(crate) fn merge_metrics(&self, f: impl FnOnce(&mut QueryMetrics)) {
@@ -887,6 +1109,28 @@ impl QueryContext {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct OperatorId(pub u32);
 
+/// The pool consumer that holds the bad records not yet written.
+#[derive(Debug)]
+struct ReservedBadRecords(Reservation);
+
+impl BadRecordMemory for ReservedBadRecords {
+    fn charge(&mut self, bytes: usize) -> std::result::Result<(), KrishivError> {
+        self.0.try_grow(bytes).map_err(KrishivError::from)
+    }
+
+    fn release(&mut self) {
+        self.0.shrink(self.0.size());
+    }
+}
+
+/// Charges what `kept` holds to `pool` until its writer takes it.
+fn charge_bad_records(pool: &Arc<dyn MemoryPool>, kept: &BadRecords) {
+    if kept.keeps() {
+        let consumer = ConsumerHandle::register(Arc::clone(pool), "bad-records", None);
+        kept.charge_to(Box::new(ReservedBadRecords(consumer.reservation())));
+    }
+}
+
 /// What one driver passes to one operator: the query, the executor (for
 /// `spawn_blocking` and the I/O runtime) and the operator's memory
 /// consumer.
@@ -928,6 +1172,12 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// The epoch's batch time in microseconds since 1970 (UTC), for a
+    /// streaming task's operator: what `current_timestamp()` answers for
+    /// every row of the epoch. `None` in a batch query.
+    epoch_micros: Option<i64>,
+    /// This task's own bad records, in place of the query's.
+    bad_records: Option<Arc<BadRecords>>,
 }
 
 impl fmt::Debug for TaskContext {
@@ -963,7 +1213,57 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            epoch_micros: None,
+            bad_records: None,
         }
+    }
+
+    /// A context for operator `op` run outside the pipeline driver: a
+    /// streaming task (krishiv-stream's barrier step) builds one per epoch to
+    /// drive stream-safe operators itself. It has its own spill owner, so the
+    /// operator's memory consumer is not shared with any driver; partition,
+    /// lane and numbering bases are 0 and there are no pipeline dependencies.
+    #[must_use]
+    pub fn for_stream(
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+        op: OperatorId,
+        name: &'static str,
+    ) -> Self {
+        Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context for the epoch whose batch time is `micros` (since
+    /// 1970, UTC): the clock of the epoch's expressions.
+    #[must_use]
+    pub fn with_epoch_time(mut self, micros: i64) -> Self {
+        self.epoch_micros = Some(micros);
+        self
+    }
+
+    /// The epoch's batch time (see [`with_epoch_time`](Self::with_epoch_time));
+    /// `None` outside a streaming epoch.
+    #[must_use]
+    pub fn epoch_time(&self) -> Option<i64> {
+        self.epoch_micros
+    }
+
+    /// The same context, keeping the task's bad records in `kept` instead of
+    /// the query's: a streaming task stores its own with each epoch.
+    #[must_use]
+    pub fn with_bad_records(mut self, kept: Arc<BadRecords>) -> Self {
+        charge_bad_records(&self.query.pool, &kept);
+        self.bad_records = Some(kept);
+        self
+    }
+
+    /// Where the task keeps the records `onBadRecord=dead_letter` leaves out;
+    /// `None` when nothing stores them.
+    #[must_use]
+    pub fn bad_records(&self) -> Option<&Arc<BadRecords>> {
+        self.bad_records
+            .as_ref()
+            .or_else(|| self.query.bad_records())
     }
 
     /// The same context for the driver of lane `lane` out of `lanes`.
@@ -1100,25 +1400,17 @@ impl TaskContext {
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        let guard = self.query.blocking_started();
-        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
-        // The guard travels with the result, so a result that holds memory
-        // (a reservation) and is dropped because the caller went away (a
-        // cancelled query) is dropped before the query can count the
-        // closure as done (a tuple drops its fields in order).
-        let (out, guard) = run_blocking(&*self.executor, move || {
-            let start = executor.now();
-            let out = f();
-            let ns = executor.now().saturating_duration_since(start).as_nanos();
-            ran.fetch_add(
-                u64::try_from(ns).unwrap_or(u64::MAX),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            out.map(|v| (v, guard))
-        })
-        .await?;
-        drop(guard);
-        Ok(out)
+        self.blocking().run(f).await
+    }
+
+    /// The task's blocking pool as a handle that can outlive this context.
+    #[must_use]
+    pub fn blocking(&self) -> Blocking {
+        Blocking {
+            query: Arc::clone(&self.query),
+            executor: Arc::clone(&self.executor),
+            blocking_ns: Arc::clone(&self.blocking_ns),
+        }
     }
 
     /// How long this context's [`run_blocking`](Self::run_blocking)
@@ -1178,9 +1470,10 @@ impl TaskContext {
     }
 }
 
-/// One blocking closure in flight (dropped with the closure, or with the
-/// waiting future if the closure never started).
-pub(crate) struct InFlight(Arc<QueryContext>);
+/// One blocking closure or outliving task in flight (dropped with the
+/// closure, or with the waiting future if the closure never started).
+#[derive(Debug)]
+pub struct InFlight(Arc<QueryContext>);
 
 impl Drop for InFlight {
     fn drop(&mut self) {
@@ -1223,6 +1516,12 @@ impl MemoryHandle {
     #[must_use]
     pub fn join_cohort(&self, name: &'static str) -> Option<Seat> {
         self.consumer.join_cohort(name)
+    }
+
+    /// The retry a grant was for has ended (a stream task's barrier step, as the batch driver
+    /// does): unused credit goes back to the pool.
+    pub fn settle_grant(&self) {
+        self.consumer.settle_grant();
     }
 
     pub(crate) fn consumer(&self) -> &Arc<ConsumerHandle> {

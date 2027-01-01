@@ -13,8 +13,11 @@
 pub mod datum;
 mod decode;
 mod encode;
+mod iceberg;
+mod iceberg_write;
 mod intervals;
 mod options;
+mod row_width;
 mod schema;
 
 #[cfg(test)]
@@ -28,10 +31,13 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::CodecNotAvailableWithAvailableCodecsSuggestion;
 
-use self::decode::{AvroDecoder, Parsed, parse_header, parse_long};
+pub(crate) use self::decode::AvroDecoder;
+use self::decode::{Parsed, parse_header, parse_long};
+pub use self::iceberg_write::{IcebergAvroCodec, iceberg_avro_encoder};
 use self::intervals::typed_fields;
-use self::options::{AvroOptions, OPTIONS, Rebase};
-use self::schema::{fields_of_record, schema_kind};
+pub(crate) use self::options::AvroOptions;
+use self::options::{OPTIONS, Rebase};
+use self::schema::{fields_of_record, refuse_recursive, schema_kind};
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
@@ -86,6 +92,40 @@ fn block_codec(codec: Codec) -> FormatResult<apache_avro::Codec> {
             codec.header_name()
         )))),
     }
+}
+
+/// The most bytes a zstandard block may decompress to, `apache_avro`'s limit
+/// for the other codecs.
+const MAX_BLOCK_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Decompresses the block `data` in place.
+///
+/// Zstandard is ours: `apache_avro` has it behind a feature. [`read_meta`]
+/// refuses it for a plain read.
+///
+/// # Errors
+/// [`FormatError::Corrupt`] for a block that does not decompress; those of
+/// [`block_codec`].
+fn decompress(codec: Codec, data: &mut Vec<u8>) -> FormatResult<()> {
+    let undecodable =
+        |e: &dyn std::fmt::Display| FormatError::Corrupt(format!("an undecodable block: {e}"));
+    if codec != Codec::Zstandard {
+        return block_codec(codec)?
+            .decompress(data)
+            .map_err(|e| undecodable(&e));
+    }
+    let reader = zstd::Decoder::new(data.as_slice()).map_err(|e| undecodable(&e))?;
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(reader, MAX_BLOCK_BYTES + 1),
+        &mut out,
+    )
+    .map_err(|e| undecodable(&e))?;
+    if out.len() as u64 > MAX_BLOCK_BYTES {
+        return Err(undecodable(&format!("more than {MAX_BLOCK_BYTES} bytes")));
+    }
+    *data = out;
+    Ok(())
 }
 
 /// The parsed metadata of one Avro file.
@@ -213,7 +253,11 @@ async fn fetch(io: &IoContext, file: &FileRef, start: u64, end: u64) -> FormatRe
 /// `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` for a truncated or invalid
 /// header or block; `KRISHIV_UNSUPPORTED_FEATURE` for a codec this build
 /// cannot read.
-async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatResult<AvroMetadata> {
+pub(crate) async fn read_meta(
+    io: &IoContext,
+    file: &FileRef,
+    o: &AvroOptions,
+) -> FormatResult<AvroMetadata> {
     if file.size == 0 {
         return Err(corrupt_footer("an empty file"));
     }
@@ -239,7 +283,13 @@ async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatRes
         .ok_or_else(|| corrupt_footer("a header without avro.schema"))?;
     let schema_json = std::str::from_utf8(schema_json)
         .map_err(|_| corrupt_footer("an avro.schema that is not UTF-8"))?;
-    let writer = AvroSchema::parse_str(schema_json)
+    let iceberg = o
+        .iceberg
+        .then(|| iceberg::normalised(schema_json))
+        .transpose()?;
+    let writer = iceberg
+        .as_ref()
+        .map_or_else(|| AvroSchema::parse_str(schema_json), AvroSchema::parse)
         .map_err(|e| corrupt_footer(format!("an unreadable avro.schema: {e}")))?;
     if !matches!(writer, AvroSchema::Record(_)) {
         return Err(corrupt_footer(format!(
@@ -248,9 +298,17 @@ async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatRes
         )));
     }
     let (reader, arrow) = match &o.avro_schema {
-        Some(json) => reader_of(json)?,
+        // The records are decoded by the file's schema whatever `avroSchema` selects.
+        Some(json) => {
+            refuse_recursive(&writer)?;
+            reader_of(json)?
+        }
         None => {
-            let fields = typed_fields(fields_of_record(&writer)?, &writer, schema_json)?;
+            let fields = fields_of_record(&writer)?;
+            let fields = match &iceberg {
+                Some(json) => iceberg::typed_fields(fields, json)?,
+                None => typed_fields(fields, &writer, schema_json)?,
+            };
             (writer.clone(), Arc::new(arrow_schema::Schema::new(fields)))
         }
     };
@@ -270,7 +328,9 @@ async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatRes
         "xz" => Codec::Xz,
         other => return Err(corrupt_footer(format!("the unknown codec {other}"))),
     };
-    block_codec(codec)?;
+    if !(o.iceberg && codec == Codec::Zstandard) {
+        block_codec(codec)?;
+    }
     if buf.len() < header_len + 16 {
         return Err(corrupt_footer("a truncated header (no sync marker)"));
     }

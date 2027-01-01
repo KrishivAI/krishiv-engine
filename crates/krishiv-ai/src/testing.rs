@@ -23,8 +23,13 @@ const MAX_REQUEST_BYTES: usize = 64 << 20;
 /// How long the server waits for the bytes of a request.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// One request as the server saw it.
-#[derive(Debug, Clone)]
+/// The most connections served at once: far above any test, so a client that opens connections without end fails
+/// with an answer that says so and does not use up the machine's threads.
+const MAX_CONNECTIONS: usize = 1024;
+
+/// One request as the server saw it. Its `Debug` text has no header value and no body: a failed assertion must not
+/// print a credential or a prompt.
+#[derive(Clone)]
 pub struct ModelRequest {
     /// The HTTP method.
     pub method: String,
@@ -34,6 +39,18 @@ pub struct ModelRequest {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: String,
+}
+
+impl fmt::Debug for ModelRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("ModelRequest")
+            .field("method", &self.method)
+            .field("target", &self.target)
+            .field("headers", &headers)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
 }
 
 impl ModelRequest {
@@ -131,6 +148,9 @@ struct State {
     seen: Vec<ModelRequest>,
     in_flight: usize,
     max_in_flight: usize,
+    connections: usize,
+    /// The test's own limit on open connections, in place of [`MAX_CONNECTIONS`].
+    max_connections: Option<usize>,
     stopped: bool,
 }
 
@@ -220,13 +240,24 @@ impl FakeModelServer {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
-                let shared = Arc::clone(&threads);
+                let Some(connection) = Connection::new(&threads) else {
+                    // The client may be gone already.
+                    let max = threads.lock().max_connections.unwrap_or(MAX_CONNECTIONS);
+                    drop(refuse(stream, max));
+                    continue;
+                };
                 let script = Arc::clone(&script);
                 // A client that hangs up early is part of the tests, so the result does not matter.
-                thread::spawn(move || drop(serve(stream, &shared, &*script)));
+                thread::spawn(move || drop(serve(stream, &connection.0, &*script)));
             }
         });
         Ok(Self { address, shared })
+    }
+
+    /// Serves at most `max` connections at once from now on and answers each one above that with a 503, so a test can
+    /// see that its client opens no more than it should.
+    pub fn limit_connections(&self, max: usize) {
+        self.shared.lock().max_connections = Some(max);
     }
 
     /// The base address of the API, `http://127.0.0.1:<port>/v1`.
@@ -262,6 +293,47 @@ impl Drop for FakeModelServer {
         // Wakes the accept loop, which then sees the flag. A failure leaves one idle thread until the test ends.
         drop(TcpStream::connect(self.address));
     }
+}
+
+/// One open connection of at most the server's limit; it stops counting when it is dropped, a panic included.
+struct Connection(Arc<Shared>);
+
+impl Connection {
+    fn new(shared: &Arc<Shared>) -> Option<Self> {
+        let mut state = shared.lock();
+        if state.connections >= state.max_connections.unwrap_or(MAX_CONNECTIONS) {
+            return None;
+        }
+        state.connections += 1;
+        drop(state);
+        Some(Self(Arc::clone(shared)))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.lock().connections -= 1;
+    }
+}
+
+/// Answers a connection above the limit without reading its request.
+fn refuse(mut stream: TcpStream, max: usize) -> io::Result<()> {
+    let body = error_body(&format!(
+        "the fake model server serves at most {max} connections at once"
+    ));
+    let head = head(503, &format!("Content-Length: {}\r\n", body.len()));
+    stream.write_all(format!("{head}{body}").as_bytes())
+}
+
+/// Sends `bytes` and stops counting the request as open just before the last one.
+fn finish(mut stream: &TcpStream, bytes: &[u8], open: Open<'_>) -> io::Result<()> {
+    let (last, rest) = match bytes.split_last() {
+        Some((last, rest)) => (std::slice::from_ref(last), rest),
+        None => (bytes, bytes),
+    };
+    stream.write_all(rest)?;
+    drop(open);
+    stream.write_all(last)
 }
 
 fn serve(
@@ -304,9 +376,12 @@ fn serve(
             } else {
                 head(200, "")
             };
-            drop(open);
+            if bytes == 0 {
+                return finish(&stream, head.as_bytes(), open);
+            }
             stream.write_all(head.as_bytes())?;
-            return io::copy(&mut io::repeat(b' ').take(bytes as u64), &mut stream).map(drop);
+            io::copy(&mut io::repeat(b' ').take(bytes as u64 - 1), &mut stream)?;
+            return finish(&stream, b" ", open);
         }
         Reply::Trickle(body, pause) => {
             let length = format!("Content-Length: {}\r\n", body.len());
@@ -333,8 +408,7 @@ fn serve(
         status,
         &format!("{extra}Content-Length: {}\r\n", body.len()),
     );
-    drop(open);
-    stream.write_all(format!("{head}{body}").as_bytes())
+    finish(&stream, format!("{head}{body}").as_bytes(), open)
 }
 
 /// The status line and headers, with the blank line that ends them.
@@ -624,6 +698,42 @@ mod tests {
             }
         });
         assert_eq!(server.max_in_flight(), 3);
+    }
+
+    #[test]
+    fn a_connection_above_the_limit_is_refused() {
+        let shared = Arc::new(Shared::default());
+        shared.lock().connections = MAX_CONNECTIONS - 1;
+        let last = Connection::new(&shared).unwrap();
+        assert!(Connection::new(&shared).is_none());
+        drop(last);
+        assert!(Connection::new(&shared).is_some());
+        assert_eq!(shared.lock().connections, MAX_CONNECTIONS - 1);
+    }
+
+    #[test]
+    fn a_lower_connection_limit_can_be_set() {
+        let shared = Arc::new(Shared::default());
+        shared.lock().max_connections = Some(1);
+        let held = Connection::new(&shared);
+        assert!(held.is_some());
+        assert!(Connection::new(&shared).is_none());
+    }
+
+    #[test]
+    fn a_request_does_not_print_its_credential_or_its_prompt() {
+        let request = ModelRequest {
+            method: "POST".to_owned(),
+            target: "/v1/chat/completions".to_owned(),
+            headers: vec![("authorization".to_owned(), "Bearer hidden-key".to_owned())],
+            body: "hidden prompt".to_owned(),
+        };
+        let text = format!("{request:?}");
+        assert!(!text.contains("hidden"), "{text}");
+        assert!(
+            text.contains("authorization") && text.contains("13"),
+            "{text}"
+        );
     }
 
     #[test]

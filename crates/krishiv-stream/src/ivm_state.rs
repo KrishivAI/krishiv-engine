@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What the incremental-view operators share: one state of a task's operator with the writes held since the last
+//! checkpoint, entries whose value is a weight, and the Δ of an epoch as one set of columns.
+
+use std::ops::Range;
+
+use arrow_array::{Array, ArrayRef};
+use arrow_schema::{ArrowError, SchemaRef};
+use bytes::Bytes;
+use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_exec::Result;
+use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
+use krishiv_exec::rows::norm_key::prefix_successor;
+use krishiv_memory::Reservation;
+use krishiv_state::key::encode_key;
+use krishiv_state::{KeyGroup, StateHandle};
+use krishiv_types::batch::{Batch, Weights};
+use krishiv_types::stream::EpochId;
+
+use crate::join::overlay::{Overlay, Span};
+use crate::state_layout::StatePlace;
+
+/// Reads see the last committed state.
+pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
+
+/// The bytes of one slice of a key's stored entries.
+pub(crate) const LOAD_SLICE_BYTES: usize = 64 * 1024;
+
+/// What evaluating an epoch's Δ did.
+pub(crate) enum Evaluated {
+    /// The Δ is in the overlay; its output, if any row changed.
+    Done(Option<Batch>),
+    /// The pool refused these bytes and nothing changed, so the barrier can be tried again.
+    NeedMemory(usize),
+}
+
+/// Gives back all of `memory` but `held` after the pool refused `missing` bytes. The retry asks for all of it again,
+/// so what was given back is part of what it needs.
+pub(crate) fn refused(memory: &mut Reservation, held: usize, missing: usize) -> Evaluated {
+    let released = memory.size().saturating_sub(held);
+    memory.shrink(released);
+    Evaluated::NeedMemory(released.saturating_add(missing))
+}
+
+/// Makes `memory` hold `bytes`; returns the bytes that are missing when the pool refuses them.
+pub(crate) fn resize(memory: &mut Reservation, bytes: usize) -> Option<usize> {
+    let size = memory.size();
+    if bytes <= size {
+        memory.shrink(size - bytes);
+        return None;
+    }
+    let missing = bytes - size;
+    memory.try_grow(missing).is_err().then_some(missing)
+}
+
+/// What an epoch's Δ of `rows` rows in `pending_bytes` of batches needs before any state is read: its columns joined,
+/// its encoded keys, and its rows consolidated.
+pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
+    3 * pending_bytes + rows * 128
+}
+
+/// One state of a task's operator: its place in the operator's handle, and the writes since the last commit.
+pub(crate) struct Table {
+    pub(crate) place: StatePlace,
+    pub(crate) overlay: Overlay,
+}
+
+impl Table {
+    pub(crate) fn new(place: StatePlace) -> Self {
+        Self {
+            place,
+            overlay: Overlay::default(),
+        }
+    }
+
+    /// Every entry whose state key starts with `norm_key`, without its key group and slot, and its weight; not charged.
+    #[cfg(test)]
+    pub(crate) async fn entries(
+        &self,
+        handle: &dyn StateHandle,
+        norm_key: &[u8],
+        group: KeyGroup,
+    ) -> Result<Vec<(Vec<u8>, i64)>> {
+        let prefix = encode_key(group, self.place.slot, norm_key);
+        let to =
+            prefix_successor(&prefix).ok_or_else(|| internal("a state key without a successor"))?;
+        let skip = prefix.len() - norm_key.len();
+        let span = Span {
+            from: &prefix,
+            to: &to,
+            committed_from: &prefix,
+        };
+        let chunk = self
+            .overlay
+            .read(handle, LAST_COMMIT, span, usize::MAX)
+            .await?;
+        if chunk.next.is_some() {
+            return Err(internal("the entries of a key were not read whole"));
+        }
+        chunk
+            .entries
+            .into_iter()
+            .map(|(key, value)| {
+                Ok((
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group and slot, and its
+    /// weight. The entries are read in slices, and each slice is charged to `memory` before it is copied; returns the
+    /// bytes that are missing when the pool refuses one.
+    pub(crate) async fn load_entries(
+        &self,
+        handle: &dyn StateHandle,
+        norm_key: &[u8],
+        group: KeyGroup,
+        memory: &mut Reservation,
+        mut each: impl FnMut(Vec<u8>, i64) + Send,
+    ) -> Result<Option<usize>> {
+        let mut from = encode_key(group, self.place.slot, norm_key);
+        let to =
+            prefix_successor(&from).ok_or_else(|| internal("a state key without a successor"))?;
+        let skip = from.len() - norm_key.len();
+        loop {
+            let span = Span {
+                from: &from,
+                to: &to,
+                committed_from: &from,
+            };
+            let chunk = self
+                .overlay
+                .read(handle, LAST_COMMIT, span, LOAD_SLICE_BYTES)
+                .await?;
+            let bytes = chunk
+                .entries
+                .iter()
+                .map(|(key, value)| Overlay::entry_bytes(key, value))
+                .sum();
+            if memory.try_grow(bytes).is_err() {
+                return Ok(Some(bytes));
+            }
+            for (key, value) in chunk.entries {
+                each(
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                );
+            }
+            match chunk.next {
+                Some(next) => from = next,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Holds the entry's new weight until the next checkpoint; a weight of zero deletes it.
+    pub(crate) fn set_weight(&mut self, key: Bytes, weight: i64) {
+        if weight == 0 {
+            self.overlay.delete(key);
+        } else {
+            self.overlay.put(key, weight_value(self.place, weight));
+        }
+    }
+
+    /// Writes what is held to `handle`; the task commits it once, after its last table.
+    pub(crate) fn stage(&mut self, handle: &mut dyn StateHandle) {
+        self.overlay.drain_into(handle);
+    }
+}
+
+/// The output schema of an aggregate node a stream evaluates whole.
+///
+/// # Errors
+/// An internal error for a partial aggregate; the errors of [`AggregateSpec::output_schema`].
+pub(crate) fn final_schema(aggregate: &AggregateSpec) -> Result<SchemaRef> {
+    if aggregate.output != AggregateOutput::Final {
+        return Err(internal("a stream aggregate must return final values"));
+    }
+    aggregate.output_schema()
+}
+
+pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
+    InternalError {
+        message: message.into(),
+    }
+    .into()
+}
+
+pub(crate) fn corrupt(message: impl Into<String>) -> KrishivError {
+    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
+}
+
+/// An Arrow kernel's failure on columns the operator built itself.
+pub(crate) fn arrow_error(e: &ArrowError) -> KrishivError {
+    internal(format!(
+        "a stream operator could not build its columns: {e}"
+    ))
+}
+
+/// The stored value of the bytes `body` of a state at `place`.
+pub(crate) fn value_of(place: StatePlace, body: &[u8]) -> Bytes {
+    let mut value = place.start_value(body.len());
+    value.extend_from_slice(body);
+    value.freeze()
+}
+
+pub(crate) fn weight_value(place: StatePlace, weight: i64) -> Bytes {
+    value_of(place, &weight.to_be_bytes())
+}
+
+pub(crate) fn weight_of(place: StatePlace, value: &[u8]) -> Result<i64> {
+    <[u8; 8]>::try_from(place.read_value(value)?)
+        .ok()
+        .map(i64::from_be_bytes)
+        // An entry of weight 0 is deleted, so a stored weight is positive.
+        .filter(|&weight| weight > 0)
+        .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
+}
+
+/// The key group of a row, refused when another task owns it.
+pub(crate) fn own_group(group: u16, groups: &Range<u32>) -> Result<KeyGroup> {
+    KeyGroup::new(u32::from(group))
+        .filter(|_| groups.contains(&u32::from(group)))
+        .ok_or_else(|| internal(format!("a row of key group {group} reached the wrong task")))
+}
+
+/// The columns of the Δ's batches joined, and one weight per row. `batches` is not empty.
+pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>, Vec<i64>)> {
+    let joined = (0..columns)
+        .map(|column| {
+            let parts: Vec<&dyn Array> = batches
+                .iter()
+                .map(|batch| batch.data().column(column).as_ref())
+                .collect();
+            arrow_select::concat::concat(&parts)
+                .map_err(|e| internal(format!("a stream operator could not join its input: {e}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut weights = Vec::new();
+    for batch in batches {
+        let rows = batch.data().num_rows();
+        match batch.weights() {
+            Weights::Const(weight) => weights.extend(std::iter::repeat_n(*weight, rows)),
+            Weights::Column(column) => weights.extend_from_slice(column.values()),
+        }
+    }
+    Ok((joined, weights))
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_state::{StateSlot, ValueSchemaId};
+
+    use super::*;
+
+    #[test]
+    fn only_a_positive_stored_weight_is_read() {
+        let place = StatePlace {
+            slot: StateSlot(6),
+            value_schema: ValueSchemaId(0),
+        };
+        let value = weight_value(place, 3);
+        assert_eq!(weight_of(place, &value).expect("a weight"), 3);
+        for bad in [0, -1, i64::MIN] {
+            weight_of(place, &weight_value(place, bad)).expect_err("no entry has this weight");
+        }
+        weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
+        weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
+    }
+}

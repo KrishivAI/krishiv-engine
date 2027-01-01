@@ -41,6 +41,7 @@ use futures::future::BoxFuture;
 use krishiv_common::config::{Config, ConfigValue, IO_PREFETCH_BYTES};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::Reservation;
+use krishiv_types::bad_record::BadRecord;
 
 use crate::error::{Result, internal};
 use crate::format::{Decoder, FileFormat, MetadataNeeds, ScanUnitMetrics, Step};
@@ -240,6 +241,8 @@ pub struct ScanStream {
     /// The decoder's counters when it was dropped (the split ended).
     final_metrics: ScanUnitMetrics,
     final_row_filter: Option<bool>,
+    /// The bad records of the finished decoder that nobody took yet.
+    final_bad_records: Vec<BadRecord>,
     mapper: Option<SchemaMapper>,
     io: IoContext,
     file: FileRef,
@@ -340,6 +343,7 @@ impl ScanStream {
             decoder: None,
             final_metrics: ScanUnitMetrics::default(),
             final_row_filter: None,
+            final_bad_records: Vec::new(),
             mapper: None,
             io: io.clone(),
             path: file.display_path(),
@@ -393,17 +397,23 @@ impl ScanStream {
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
         self.whole = meta.whole_file().cloned();
-        let file_schema = if format.capabilities(o).self_describing {
-            meta.schema()
-        } else {
-            std::sync::Arc::clone(&req.table_schema)
-        };
+        let capabilities = format.capabilities(o);
         // Before the mapper's own type checks, as Spark converts the schema
         // before it compares column types.
         format
             .check_read(meta.as_ref(), req, o)
             .map_err(|e| e.into_error(&path))?;
-        let mapper = SchemaMapper::new(req, file_schema, &path)?;
+        if o.unknown_fields_error() && capabilities.self_describing {
+            crate::unknown_columns::check(req, &meta.schema())?;
+        }
+        let (decoded, typed) = if capabilities.self_describing {
+            (meta.schema(), meta.mapping_schema())
+        } else {
+            let table = std::sync::Arc::clone(&req.table_schema);
+            (std::sync::Arc::clone(&table), table)
+        };
+        let mapper =
+            SchemaMapper::typed(req, decoded, typed, &path, capabilities.dates_as_numbers)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;
@@ -433,9 +443,19 @@ impl ScanStream {
         if self.pinned > 0 {
             self.pinned = 0;
             self.account();
+            if let Some((gate, id)) = &self.gate {
+                gate.working(*id);
+            }
         }
         match self.next_inner().await {
-            Ok(Some(b)) => Ok(Some(b)),
+            Ok(Some(b)) => {
+                if self.pinned > 0
+                    && let Some((gate, id)) = &self.gate
+                {
+                    gate.delivered(*id);
+                }
+                Ok(Some(b))
+            }
             Ok(None) => {
                 self.finish();
                 Ok(None)
@@ -574,6 +594,25 @@ impl ScanStream {
         Ok(())
     }
 
+    /// Whether the decoder gave its bytes back ([`Decoder::give_back`]) because what it will build on
+    /// them does not fit beside the other streams' shares now. The stream then holds nothing while it
+    /// waits for room for both.
+    fn gave_back(&mut self) -> bool {
+        let (Some((gate, id)), Some(decoder)) = (&self.gate, self.decoder.as_mut()) else {
+            return false;
+        };
+        let more = decoder.buffered_bytes().saturating_sub(gate.share(*id));
+        if !decoder.holds_batches() || more == 0 || gate.try_acquire_held(*id, more) {
+            return false;
+        }
+        if !decoder.give_back() {
+            return false;
+        }
+        gate.shrink(*id, 0);
+        self.pinned = 0;
+        true
+    }
+
     /// Ends the open unit once its reader has, and shrinks the gate share
     /// to what the decoder holds.
     fn settle_share(&mut self) {
@@ -612,6 +651,7 @@ impl ScanStream {
         if let Some(d) = self.decoder.take() {
             self.final_metrics = d.metrics();
             self.final_row_filter = d.row_filter_measured();
+            self.final_bad_records = d.take_bad_records();
         }
         self.ready.clear();
         self.in_flight = None;
@@ -648,6 +688,9 @@ impl ScanStream {
                     self.account();
                     if !self.reading {
                         self.unit_open = true;
+                    }
+                    if ranges.is_empty() && self.gave_back() {
+                        continue;
                     }
                     let data = self.gather(ranges).await?;
                     self.decoder
@@ -695,9 +738,20 @@ impl ScanStream {
         }
         // With a gate, everything pushed into the decoder is the share's,
         // asked for before anything is fetched.
-        let incoming = ranges.iter().map(|r| r.end - r.start).sum();
+        let incoming: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
         if holds {
+            // A step without ranges announces what the decoder will build on top of the bytes it
+            // holds (`Decoder::buffered_bytes`, as for a decoder that does not hold batches).
+            // With ranges it is both: a file asked for again (`Decoder::give_back`) comes with what will
+            // be built on it.
+            let buffered = self.decoder.as_ref().map_or(0, |d| d.buffered_bytes());
+            let buffered = u64::try_from(buffered).unwrap_or(u64::MAX);
+            let incoming = if ranges.is_empty() {
+                buffered
+            } else {
+                incoming.saturating_add(buffered)
+            };
             self.hold(incoming).await?;
         } else {
             self.grow_share(incoming).await?;
@@ -909,6 +963,16 @@ impl ScanStream {
         self.decoder
             .as_ref()
             .map_or(self.final_row_filter, |d| d.row_filter_measured())
+    }
+
+    /// The records the decoder dropped since the last call under
+    /// `onBadRecord=dead_letter` ([`Decoder::take_bad_records`]). Call it
+    /// after every [`Self::next_batch`], the last one included.
+    pub fn take_bad_records(&mut self) -> Vec<BadRecord> {
+        match &self.decoder {
+            Some(d) => d.take_bad_records(),
+            None => std::mem::take(&mut self.final_bad_records),
+        }
     }
 
     /// The mapper of this file (`None` when the file was skipped).

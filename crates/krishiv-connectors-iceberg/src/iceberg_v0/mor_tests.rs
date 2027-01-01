@@ -164,7 +164,10 @@ impl<'a> Mor<'a> {
     pub(super) fn run(&self, tasks: Vec<Task>) -> Result<TableMetadata, KrishivError> {
         let w = self.writer();
         let outputs = self.write(&w, tasks)?;
-        self.env.rt.block_on(w.commit(outputs, Some("q")))
+        self.env
+            .rt
+            .block_on(w.commit(outputs, Some("q")))
+            .map(|d| d.table)
     }
 
     /// Runs `tasks` up to their outputs.
@@ -585,6 +588,92 @@ fn an_update_deletes_and_inserts_in_one_snapshot() {
             assert!(rows.contains(&"4|4|2".to_owned()), "{rows:?}");
         }
         live(&env, &m);
+    }
+}
+
+/// A table whose `write.format.default` is Avro or ORC: data files, and on v2 its
+/// position delete files, are of that format; v3 keeps DVs and row ids. An Avro entry
+/// has the row count alone (Java's Avro writer records no bounds, so a later delete adds
+/// a file and absorbs none); an ORC one has bounds, so it is of one data file.
+#[test]
+fn avro_and_orc_tables_are_appended_updated_and_deleted_from() {
+    appended_updated_and_deleted_from("avro", DataFileFormat::Avro);
+    appended_updated_and_deleted_from("orc", DataFileFormat::Orc);
+}
+
+fn appended_updated_and_deleted_from(name: &str, format: DataFileFormat) {
+    for (version, partitioned) in [(2_u8, false), (2, true), (3, false), (3, true)] {
+        let what = format!("{name} v{version}, partitioned: {partitioned}");
+        let env = env();
+        let t = create(
+            &env,
+            version,
+            partitioned,
+            &[("write.format.default", name)],
+        );
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 9));
+        Mor::open(&env, &catalog, RowLevelOperation::Update)
+            .update("id = 4", "'u'")
+            .unwrap();
+        let m = Mor::open(&env, &catalog, RowLevelOperation::Delete)
+            .delete("id IN (1, 7)")
+            .unwrap();
+        let mut want = expected(0..9);
+        want[4] = "4|1|u".to_owned();
+        want.retain(|r| !r.starts_with("1|") && !r.starts_with("7|"));
+        assert_eq!(read_back(&env, &catalog), want, "{what}");
+        assert_eq!(files_ending(&env, ".parquet"), Vec::<String>::new());
+        let files = data_files(&env, &catalog);
+        let suffix = format!(".{name}");
+        assert!(files.iter().all(|f| f.ends_with(&suffix)), "{files:?}");
+        let deletes = delete_entries(&env, &m);
+        assert!(!deletes.is_empty(), "{what}");
+        for d in &deletes {
+            if version == 3 {
+                assert_eq!(d.format, DataFileFormat::Puffin, "{what}");
+                continue;
+            }
+            assert_eq!(d.format, format, "{what}");
+            assert!(d.name.ends_with(&format!("-deletes{suffix}")), "{}", d.name);
+            assert_eq!(d.bounds.is_some(), name == "orc", "{what}");
+            assert_eq!(d.referenced, None, "{what}");
+        }
+        let records: u64 = deletes.iter().map(|d| d.records).sum();
+        assert_eq!(records, 3, "{what}");
+        if version == 3 {
+            let rows = super::cow_tests::lineage_rows(&env, &catalog);
+            assert!(rows.contains(&"4|4|2".to_owned()), "{rows:?}");
+        }
+        live(&env, &m);
+    }
+}
+
+/// `write.delete.format.default` alone: position delete files of another
+/// format than the data files.
+#[test]
+fn delete_files_have_a_format_of_their_own() {
+    for (data, delete) in [
+        ("parquet", "avro"),
+        ("avro", "parquet"),
+        ("parquet", "orc"),
+        ("orc", "avro"),
+    ] {
+        let env = env();
+        let props = [
+            ("write.format.default", data),
+            ("write.delete.format.default", delete),
+        ];
+        let t = create(&env, 2, false, &props);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 9));
+        Mor::open(&env, &catalog, RowLevelOperation::Delete)
+            .delete("id IN (1, 7)")
+            .unwrap();
+        assert_eq!(read_back(&env, &catalog), without(0..9, &[1, 7]));
+        assert!(only_data_file(&env, &catalog).ends_with(data));
+        let deletes = files_ending(&env, &format!("-deletes.{delete}"));
+        assert_eq!(deletes.len(), 1, "{deletes:?}");
     }
 }
 
@@ -1220,6 +1309,74 @@ fn a_rebase_onto_v3_refuses_position_delete_files() {
         "{err}"
     );
     assert!(files_ending(&env, "-deletes.parquet").is_empty());
+}
+
+/// The upgrade alone, between the read and the first attempt: the table is
+/// loaded once before that attempt, so the statement fails as a retry would
+/// and leaves no file or snapshot.
+#[test]
+fn an_upgrade_before_the_first_attempt_refuses_position_delete_files() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let mor = Mor::open(&env, &catalog, RowLevelOperation::Delete);
+    let ids = mor.ids("id = 2");
+    upgrade(&env, &catalog);
+    let snapshots = catalog.metadata().snapshots().count();
+    let err = mor
+        .run(vec![Task {
+            deletes: ids,
+            ..Task::default()
+        }])
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("Must use DVs for position deletes in V3"),
+        "{err}"
+    );
+    assert!(files_ending(&env, "-deletes.parquet").is_empty());
+    assert_eq!(catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
+}
+
+/// A `MERGE` that only inserts writes no delete file for the version check to
+/// refuse: the changed format version itself refuses it.
+#[test]
+fn an_upgrade_before_the_first_attempt_refuses_an_insert_only_merge() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let mor = Mor::open(&env, &catalog, RowLevelOperation::Merge);
+    let inserts = vec![mor.new_rows(10, 12)];
+    upgrade(&env, &catalog);
+    let snapshots = catalog.metadata().snapshots().count();
+    let data = sorted(files_ending(&env, ".parquet"));
+    let err = mor
+        .run(vec![Task {
+            inserts,
+            ..Task::default()
+        }])
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("the table's format version changed from 2 to 3"),
+        "{err}"
+    );
+    assert_eq!(sorted(files_ending(&env, ".parquet")), data);
+    assert_eq!(catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
 }
 
 /// On v3 an `UPDATE`'s rows must carry the lineage columns.

@@ -25,17 +25,20 @@
 //! - **`UNION`.** See [`union`] for how `UNION ALL` fan-in and the `UNION`
 //!   (distinct) breaker are split between tasks.
 
+mod bad_rows;
 mod expand;
 mod expr;
-mod file_scan;
+pub(crate) mod file_scan;
 mod file_write;
 mod filter;
 mod generate;
 mod late_fetch;
 mod limit;
 mod partition_prune;
+mod partitioned_scan;
 mod project;
 mod range;
+mod repartition;
 mod replicate;
 mod runtime_filter;
 mod sample;
@@ -49,6 +52,7 @@ pub(crate) mod table_write;
 mod tail;
 pub(crate) mod union;
 
+pub(crate) use bad_rows::{BadRows, dead_letters, is_row_failure};
 pub use expand::{Expand, NullOf};
 pub use expr::{FnPredicate, Predicate, ScalarExpr};
 pub(crate) use file_scan::spark_dir_text;
@@ -62,8 +66,10 @@ pub(crate) use filter::compact_sparse_views;
 pub use generate::Generate;
 pub use late_fetch::{FetchSlot, LateFetch};
 pub use limit::Limit;
+pub use partitioned_scan::{PartitionedRead, PartitionedScan};
 pub use project::{Project, ProjectItem};
 pub(crate) use range::Range;
+pub(crate) use repartition::Repartition;
 pub use replicate::ReplicateRows;
 #[cfg(test)]
 pub(crate) use runtime_filter::RowStage;
@@ -81,7 +87,9 @@ pub use scan_decide::{
     SourceConjunct, SourceFilter,
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
-pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
+pub(crate) use sort::{
+    KeyEncoder, TopBound, counted, data_bytes, owned_rows, sort_estimate, topn_estimate,
+};
 pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;
@@ -140,6 +148,30 @@ impl PartitionState {
     /// their own partitions).
     pub(crate) fn index(&self, split: Option<u32>) -> u32 {
         split.unwrap_or(self.partition).wrapping_sub(self.base)
+    }
+}
+
+/// Per-driver local state of `Filter` and `Project`: the partition, and where
+/// the rows their expressions fail on are kept.
+pub(crate) struct RowState {
+    pub(crate) partition: PartitionState,
+    /// Where they are counted or kept; `None` when the query has no collector.
+    pub(crate) kept: Option<std::sync::Arc<krishiv_types::bad_record::BadRecords>>,
+}
+
+impl RowState {
+    /// The state of the operator `ctx` belongs to, which leaves out `bad`.
+    ///
+    /// # Errors
+    /// As [`BadRows::collector`].
+    pub(crate) fn of(
+        ctx: &crate::context::TaskContext,
+        bad: Option<&BadRows>,
+    ) -> crate::error::Result<Self> {
+        Ok(Self {
+            partition: PartitionState::of(ctx),
+            kept: bad.map(|b| b.collector(ctx)).transpose()?.flatten(),
+        })
     }
 }
 

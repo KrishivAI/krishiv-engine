@@ -85,7 +85,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
     } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
         let (id, field) = split(key, rest, provider_fields(rest))?;
         if !PROVIDERS.contains(&id) {
-            return Err(unknown_provider(key, id));
+            return Err(unknown_provider(key));
         }
         field
     } else {
@@ -93,7 +93,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
     };
     set(&mut None, key, value)?;
     match field {
-        "provider" if !PROVIDERS.contains(&value) => Err(unknown_provider(key, value)),
+        "provider" if !PROVIDERS.contains(&value) => Err(unknown_provider(key)),
         "dimension" => dimension(key, value).map(drop),
         "price.input" | "price.output" => amount(key, value).map(drop),
         "url" | "exchange_url" => address(key, value).map(drop),
@@ -158,7 +158,7 @@ impl AiDeclarations {
             } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
                 let (id, field) = split(key, rest, provider_fields(rest))?;
                 if !PROVIDERS.contains(&id) {
-                    return Err(unknown_provider(key, id));
+                    return Err(unknown_provider(key));
                 }
                 providers.entry(id).or_default().set(field, key, value)?;
             }
@@ -174,7 +174,11 @@ impl AiDeclarations {
         if let Some((key, name)) = default
             && !models.contains_key(name)
         {
-            return Err(invalid(key, name, "no model with this name is declared"));
+            return Err(invalid(
+                key,
+                REDACTED,
+                "no model with this name is declared",
+            ));
         }
         Ok(Self {
             models,
@@ -268,7 +272,7 @@ fn model(
     providers: &BTreeMap<String, ProviderDecl>,
 ) -> Result<ModelDecl, KrishivError> {
     let (key, provider) = match fields.get("provider") {
-        Some((key, id)) if !PROVIDERS.contains(&id) => return Err(unknown_provider(key, id)),
+        Some((key, id)) if !PROVIDERS.contains(&id) => return Err(unknown_provider(key)),
         Some((key, id)) => (key.to_owned(), id),
         None => (format!("{MODELS_PREFIX}{name}.provider"), LOCAL),
     };
@@ -334,7 +338,7 @@ fn dimension(key: &str, value: &str) -> Result<usize, KrishivError> {
         .ok_or_else(|| {
             invalid(
                 key,
-                value,
+                REDACTED,
                 &format!("a whole number from 1 to {MAX_DIMENSION} is required"),
             )
         })
@@ -421,10 +425,11 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-fn unknown_provider(key: &str, id: &str) -> KrishivError {
+/// The value is not shown: a key pasted into the wrong setting must not reach a log.
+fn unknown_provider(key: &str) -> KrishivError {
     invalid(
         key,
-        id,
+        REDACTED,
         &format!("the provider must be one of {}", PROVIDERS.join(", ")),
     )
 }
@@ -444,6 +449,56 @@ mod tests {
         AiDeclarations::parse(settings.iter().copied())
             .unwrap_err()
             .to_string()
+    }
+
+    #[test]
+    fn the_gateway_has_two_addresses_and_no_credential() {
+        let url = ("krishiv.ai.provider.gateway.url", "https://gw.example/v1");
+        let d = AiDeclarations::parse([
+            url,
+            (
+                "krishiv.ai.provider.gateway.exchange_url",
+                "https://p.example",
+            ),
+            ("krishiv.ai.models.fast.provider", GATEWAY),
+        ])
+        .unwrap();
+        assert_eq!(d.model("fast").unwrap().provider, GATEWAY);
+        let gateway = d.provider(GATEWAY).unwrap();
+        assert_eq!(gateway.credential, None);
+        assert_eq!(
+            gateway.exchange_url.as_ref().unwrap().as_str(),
+            "https://p.example/"
+        );
+        let e = error(&[url, ("krishiv.ai.provider.gateway.credential", "env:KEY")]);
+        assert!(e.contains(GATEWAY_FIELDS), "{e}");
+        let e = error(&[
+            LOCAL_URL,
+            (
+                "krishiv.ai.provider.local.exchange_url",
+                "https://p.example",
+            ),
+        ]);
+        assert!(e.contains(PROVIDER_FIELDS), "{e}");
+        for settings in [
+            vec![("krishiv.ai.provider.gateway.url", "http://gw.example/v1")],
+            vec![
+                url,
+                (
+                    "krishiv.ai.provider.gateway.exchange_url",
+                    "http://p.example",
+                ),
+            ],
+        ] {
+            let e = error(&settings);
+            assert!(e.contains("only over https"), "{e}");
+            assert!(!e.contains(".example"), "{e}");
+        }
+        AiDeclarations::parse([("krishiv.ai.provider.gateway.url", "http://127.0.0.1:9/v1")])
+            .unwrap();
+        assert!(is_server_only_key(
+            "krishiv.ai.provider.gateway.exchange_url"
+        ));
     }
 
     #[test]
@@ -527,56 +582,6 @@ mod tests {
         assert_eq!(price("free"), None);
         let text = error(&[LOCAL_URL, ("krishiv.ai.models.m.price.output", "1")]);
         assert!(text.contains("price.input"), "{text}");
-    }
-
-    #[test]
-    fn the_gateway_has_two_addresses_and_no_credential() {
-        let url = ("krishiv.ai.provider.gateway.url", "https://gw.example/v1");
-        let d = AiDeclarations::parse([
-            url,
-            (
-                "krishiv.ai.provider.gateway.exchange_url",
-                "https://p.example",
-            ),
-            ("krishiv.ai.models.fast.provider", GATEWAY),
-        ])
-        .unwrap();
-        assert_eq!(d.model("fast").unwrap().provider, GATEWAY);
-        let gateway = d.provider(GATEWAY).unwrap();
-        assert_eq!(gateway.credential, None);
-        assert_eq!(
-            gateway.exchange_url.as_ref().unwrap().as_str(),
-            "https://p.example/"
-        );
-        let e = error(&[url, ("krishiv.ai.provider.gateway.credential", "env:KEY")]);
-        assert!(e.contains(GATEWAY_FIELDS), "{e}");
-        let e = error(&[
-            LOCAL_URL,
-            (
-                "krishiv.ai.provider.local.exchange_url",
-                "https://p.example",
-            ),
-        ]);
-        assert!(e.contains(PROVIDER_FIELDS), "{e}");
-        for settings in [
-            vec![("krishiv.ai.provider.gateway.url", "http://gw.example/v1")],
-            vec![
-                url,
-                (
-                    "krishiv.ai.provider.gateway.exchange_url",
-                    "http://p.example",
-                ),
-            ],
-        ] {
-            let e = error(&settings);
-            assert!(e.contains("only over https"), "{e}");
-            assert!(!e.contains(".example"), "{e}");
-        }
-        AiDeclarations::parse([("krishiv.ai.provider.gateway.url", "http://127.0.0.1:9/v1")])
-            .unwrap();
-        assert!(is_server_only_key(
-            "krishiv.ai.provider.gateway.exchange_url"
-        ));
     }
 
     #[test]
@@ -674,9 +679,19 @@ mod tests {
                 "http://localhost/?key=hunter2",
             ),
             ("krishiv.ai.provider.local.token", "hunter2"),
+            (DEFAULT_MODEL_KEY, "hunter2"),
+            ("krishiv.ai.models.m.provider", "hunter2"),
+            ("krishiv.ai.models.m.dimension", "hunter2"),
         ] {
-            let e = error(&[(key, value)]);
+            // A valid address first, so the model's fields are read; a case for the same key replaces it.
+            let e = error(&[
+                ("krishiv.ai.provider.local.url", "http://localhost"),
+                (key, value),
+            ]);
             assert!(!e.contains("hunter2"), "{e}");
+            if key.ends_with(".dimension") {
+                assert!(e.contains("a whole number"), "{e}");
+            }
         }
     }
 

@@ -10,7 +10,6 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, new_null_array};
 use arrow_schema::{DataType as ArrowType, IntervalUnit, TimeUnit};
-use krishiv_common::error::KrishivError;
 use krishiv_kernels::datetime::{
     ZoneRef, date_add_months, timestamp_add_day_time, timestamp_add_months,
 };
@@ -491,7 +490,7 @@ impl PhysExpr for TryEval {
         if self.deterministic {
             match self.e.eval(batch, partition) {
                 Ok(v) => return Ok(v),
-                Err(e) if !is_row_failure(&e) => return Err(e),
+                Err(e) if !crate::operators::is_row_failure(&e) => return Err(e),
                 Err(_) => {}
             }
             if self.e.is_constant() {
@@ -506,7 +505,7 @@ impl PhysExpr for TryEval {
         for row in 0..batch.num_rows() {
             rows.push(match self.e.eval(&batch.slice(row, 1), partition) {
                 Ok(v) => Arc::clone(v.array()),
-                Err(e) if !is_row_failure(&e) => return Err(e),
+                Err(e) if !crate::operators::is_row_failure(&e) => return Err(e),
                 Err(_) => null(),
             });
         }
@@ -517,23 +516,13 @@ impl PhysExpr for TryEval {
     }
 }
 
-/// Whether `e` is what a row's value raised, which `TryEval` turns into NULL,
-/// and not a failure of the query: out of memory, cancelled, a bug, or
-/// something Krishiv has not built.
-fn is_row_failure(e: &KrishivError) -> bool {
-    let class = e.error_class().name();
-    !(class.starts_with("KRISHIV_")
-        || class.starts_with("INTERNAL_ERROR")
-        || class.starts_with("UNABLE_TO_ACQUIRE_MEMORY"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow_array::{Int32Array, IntervalYearMonthArray};
     use arrow_schema::{Field, Schema};
-    use krishiv_common::error::{IntervalDividedByZero, KrishivUnsupportedFeature};
+    use krishiv_common::error::{IntervalDividedByZero, KrishivError, KrishivUnsupportedFeature};
 
     use super::*;
 

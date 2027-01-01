@@ -25,14 +25,14 @@ use krishiv_plan::analyzer::SparkProfile;
 use krishiv_sql::ast::{ColumnName, CreateMetricView, ExprKind};
 
 use super::{check_new_name, now_ms, options_of, unsupported};
-use crate::dataframe::DataFrame;
+use crate::dataframe::{Analysis, DataFrame};
 use crate::metric_view::{
-    MetricViewSource, MetricViewSpec, bare_expressions, parse_metric_view_yaml,
+    MetricViewColumn, MetricViewSource, MetricViewSpec, bare_expressions, parse_metric_view_yaml,
 };
-use crate::session::Session;
+use crate::session::{QueryEnv, Session};
 use crate::store::{
     CatalogStore, CatalogTable, CreateMode, MetricColumn, MetricColumnKind, MetricViewDef,
-    TableLayout, ViewDef, ViewKind,
+    StoreColumn, TableLayout, ViewDef, ViewKind,
 };
 
 /// Spark keeps at most this many UTF-16 units of `metric_view.from.sql` and `metric_view.where`
@@ -116,7 +116,7 @@ impl Aggregate {
 }
 
 /// `e` with the whole statement as its context, as Spark gives errors of a metric view's plan.
-fn whole_statement(e: KrishivError, statement: &str) -> KrishivError {
+pub(super) fn whole_statement(e: KrishivError, statement: &str) -> KrishivError {
     let shown = krishiv_sql::redact_sql(statement);
     e.with_query_context(ErrorQueryContext::sql(
         shown.fragment(0..statement.len()),
@@ -221,13 +221,120 @@ impl Session {
         })
     }
 
-    /// `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` in the session catalog.
+    /// `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` in the session catalog or a declared one.
     pub(crate) async fn exec_create_metric_view(
         &self,
         v: &CreateMetricView,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let statement = original.get(v.span.start..v.span.end).unwrap_or(original);
+        let env = self.query_env();
+        let parts = self.metric_view_parts(v, statement, &env)?;
+        if let Some(name) = self.declared_write_parts(&v.name, &env)? {
+            return self
+                .create_declared_metric_view(v, original, &name, parts, &env)
+                .await;
+        }
+        let name = self.table_name(&v.name, &env)?;
+        self.refuse_collated_namespace(&name)?;
+        check_new_name(&name.namespace)?;
+        check_new_name(&name.name)?;
+        // Spark names the view as its `TableIdentifier` prints: database and name.
+        let shown = format!(
+            "`{}`.`{}`",
+            name.namespace.replace('`', "``"),
+            name.name.replace('`', "``")
+        );
+        if !self.state.catalog.store.has_namespace(&name.namespace) {
+            return Err(crate::catalog::schema_not_found(&name.namespace));
+        }
+        let PreparedMetricView {
+            columns,
+            properties,
+            ..
+        } = self
+            .prepare_metric_view(v, original, &shown, &parts, &env)
+            .await?;
+        let namespace = env
+            .catalog
+            .namespace()
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.state.catalog.current_namespace());
+        let view = CatalogTable {
+            namespace: name.namespace.clone(),
+            name: name.name.clone(),
+            managed: false,
+            provider: String::new(),
+            provider_written: String::new(),
+            location: PathBuf::new(),
+            columns,
+            options: BTreeMap::new(),
+            properties,
+            comment: v.comment.clone(),
+            created_ms: now_ms(),
+            root: PathBuf::new(),
+            view: Some(ViewDef {
+                sql: v.body.clone(),
+                namespace,
+                path: env.catalog.sql_path_snapshot(),
+                query_columns: Vec::new(),
+                identifier_spans: Vec::new(),
+                written: v.body.clone(),
+                schema_mode: None,
+                definer: None,
+                cte_precedence: None,
+                timestamp_ntz: None,
+                relation_precedence: None,
+                functions: None,
+                revision: 0,
+                author: self.state.principal.name.clone(),
+                kind: ViewKind::Metric(MetricViewDef {
+                    parser: env.parser,
+                    ansi: env.analysis.conf.ansi,
+                }),
+                collation: krishiv_types::Collation::UTF8_BINARY,
+            }),
+            layout: TableLayout::default(),
+            column_stats: BTreeMap::new(),
+            collation: None,
+            created_with_path: None,
+            incarnation: 0,
+            data_version: 0,
+            stamp: 0,
+        };
+        // Spark's v1 command passes only `IF NOT EXISTS` on (`ignoreIfExists = allowExisting`):
+        // `OR REPLACE` over an existing view is `TABLE_OR_VIEW_ALREADY_EXISTS` (golden).
+        if !v.if_not_exists
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some()
+        {
+            return Err(TableOrViewAlreadyExists {
+                relation_name: shown,
+            }
+            .into());
+        }
+        let mode = if v.if_not_exists {
+            CreateMode::IfNotExists
+        } else {
+            CreateMode::ErrorIfExists
+        };
+        self.state.catalog.store.create_table(view, mode)?;
+        self.empty_frame().await
+    }
+
+    /// The YAML of the statement, each expression parsed alone, as Spark does before anything
+    /// resolves.
+    fn metric_view_parts(
+        &self,
+        v: &CreateMetricView,
+        statement: &str,
+        env: &QueryEnv,
+    ) -> Result<MetricViewParts, KrishivError> {
         // `SparkSqlParser.visitCreateMetricView` asks for `WITH METRICS` first, then `LANGUAGE`.
         let missing = match (&v.with_metrics, &v.language) {
             (None, _) => Some("WITH METRICS"),
@@ -255,7 +362,6 @@ impl Session {
                 .reproducing_spark_internal()
             });
         }
-        let env = self.query_env();
         let mut spec = parse_metric_view_yaml(&v.body, &env.parser)?;
         let at_statement = |e: KrishivError| whole_statement(e, statement);
         // Spark parses each expression alone (`MetricViewPlanner.buildInputColumns`) before
@@ -288,26 +394,28 @@ impl Session {
         }
         let constant = constant.cloned();
         bare_expressions(&mut spec, &env.parser);
-        let name = self.table_name(&v.name, &env)?;
-        self.refuse_collated_namespace(&name)?;
-        check_new_name(&name.namespace)?;
-        check_new_name(&name.name)?;
-        // Spark names the view as its `TableIdentifier` prints: database and name.
-        let shown = format!(
-            "`{}`.`{}`",
-            name.namespace.replace('`', "``"),
-            name.name.replace('`', "``")
-        );
-        if !self.state.catalog.store.has_namespace(&name.namespace) {
-            return Err(crate::catalog::schema_not_found(&name.namespace));
-        }
+        Ok(MetricViewParts { spec, constant })
+    }
 
+    /// Analyzes the view's create aggregate and gives what is stored: columns and properties.
+    /// `shown` is the view's name as Spark's errors print it. Nothing is written.
+    pub(super) async fn prepare_metric_view(
+        &self,
+        v: &CreateMetricView,
+        original: &str,
+        shown: &str,
+        parts: &MetricViewParts,
+        env: &QueryEnv,
+    ) -> Result<PreparedMetricView, KrishivError> {
+        let statement = original.get(v.span.start..v.span.end).unwrap_or(original);
+        let at_statement = |e: KrishivError| whole_statement(e, statement);
+        let MetricViewParts { spec, constant } = parts;
         // The create aggregate groups by ordinals, whatever `spark.sql.groupByOrdinal` says.
         let mut grouping = env.clone();
         grouping.analysis.conf.group_by_ordinal = true;
         let mut ungrouped = Vec::new();
         let (plan, analysis) = loop {
-            let aggregate = Aggregate::build(&spec, &ungrouped);
+            let aggregate = Aggregate::build(spec, &ungrouped);
             let query = krishiv_sql::parse_query(&aggregate.text, &env.parser)
                 .map_err(|e| at_statement(e.error))?;
             let plan = krishiv_sql::lower_identified(
@@ -339,7 +447,7 @@ impl Session {
             // Spark groups by the dimensions' attributes, and a literal's never reaches the
             // aggregate's input (a Spark bug, reproduced by class, design note "Golden results" 5).
             return Err(at_statement(
-                self.constant_dimension(&spec, &c.name, &env).await?,
+                self.constant_dimension(spec, &c.name, env).await?,
             ));
         }
         // Then the temporary objects (`ViewHelper.verifyTemporaryObjectsNotExists`).
@@ -350,7 +458,7 @@ impl Session {
             self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
-                &shown,
+                shown,
                 temp.in_view(),
                 "VIEW",
             ));
@@ -358,7 +466,7 @@ impl Session {
         // A temporary function or session UDF is no refusal here: Spark 4.2.0 and 4.3.0 create a
         // metric view over one and read it (`measure(m)`); the read refuses it until session
         // functions bind at read. Only a session variable is refused.
-        self.refuse_session_variable_refs(&shown, plan.root(), &env)
+        self.refuse_session_variable_refs(shown, plan.root(), env)
             .await?;
 
         let kinds = spec
@@ -393,7 +501,7 @@ impl Session {
             match declared.len().cmp(&columns.len()) {
                 std::cmp::Ordering::Greater => {
                     return Err(CreateViewColumnArityMismatchNotEnoughDataColumns {
-                        view_name: shown.clone(),
+                        view_name: shown.to_owned(),
                         view_columns: list(&mut declared.iter()),
                         data_columns: list(&mut data.iter()),
                     }
@@ -401,7 +509,7 @@ impl Session {
                 }
                 std::cmp::Ordering::Less => {
                     return Err(CreateViewColumnArityMismatchTooManyDataColumns {
-                        view_name: shown.clone(),
+                        view_name: shown.to_owned(),
                         view_columns: list(&mut declared.iter()),
                         data_columns: list(&mut data.iter()),
                     }
@@ -423,82 +531,33 @@ impl Session {
 
         // `properties ++ metricView.getProperties`: the view's own keys win.
         let mut properties = options_of(&v.tblproperties, original);
-        properties.extend(view_properties(&spec));
+        properties.extend(view_properties(spec));
         if let Some(filter) = &spec.filter {
             properties.insert(
                 "metric_view.where".to_owned(),
                 take_utf16(filter, PROPERTY_LIMIT),
             );
         }
-        let namespace = env
-            .catalog
-            .namespace()
-            .first()
-            .cloned()
-            .unwrap_or_else(|| self.state.catalog.current_namespace());
-        let view = CatalogTable {
-            namespace: name.namespace.clone(),
-            name: name.name.clone(),
-            managed: false,
-            provider: String::new(),
-            provider_written: String::new(),
-            location: PathBuf::new(),
+        Ok(PreparedMetricView {
             columns,
-            options: BTreeMap::new(),
             properties,
-            comment: v.comment.clone(),
-            created_ms: now_ms(),
-            root: PathBuf::new(),
-            view: Some(ViewDef {
-                sql: v.body.clone(),
-                namespace,
-                path: env.catalog.sql_path_snapshot(),
-                query_columns: Vec::new(),
-                identifier_spans: Vec::new(),
-                written: v.body.clone(),
-                schema_mode: None,
-                definer: None,
-                cte_precedence: None,
-                timestamp_ntz: None,
-                functions: None,
-                revision: 0,
-                author: self.state.principal.name.clone(),
-                kind: ViewKind::Metric(MetricViewDef {
-                    parser: env.parser,
-                    ansi: env.analysis.conf.ansi,
-                }),
-                collation: krishiv_types::Collation::UTF8_BINARY,
-            }),
-            layout: TableLayout::default(),
-            column_stats: BTreeMap::new(),
-            collation: None,
-            incarnation: 0,
-            data_version: 0,
-            stamp: 0,
-        };
-        // Spark's v1 command passes only `IF NOT EXISTS` on (`ignoreIfExists = allowExisting`):
-        // `OR REPLACE` over an existing view is `TABLE_OR_VIEW_ALREADY_EXISTS` (golden).
-        if !v.if_not_exists
-            && self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
-                .is_some()
-        {
-            return Err(TableOrViewAlreadyExists {
-                relation_name: shown,
-            }
-            .into());
-        }
-        let mode = if v.if_not_exists {
-            CreateMode::IfNotExists
-        } else {
-            CreateMode::ErrorIfExists
-        };
-        self.state.catalog.store.create_table(view, mode)?;
-        self.empty_frame().await
+            analysis,
+        })
     }
+}
+
+/// A `CREATE METRIC VIEW` whose YAML and expressions parsed.
+pub(super) struct MetricViewParts {
+    pub(super) spec: MetricViewSpec,
+    /// The first dimension that is a literal, which Spark's create fails on after its analysis.
+    constant: Option<MetricViewColumn>,
+}
+
+/// What an analyzed metric view stores.
+pub(super) struct PreparedMetricView {
+    pub(super) columns: Vec<StoreColumn>,
+    pub(super) properties: BTreeMap<String, String>,
+    pub(super) analysis: Arc<Analysis>,
 }
 
 #[cfg(test)]

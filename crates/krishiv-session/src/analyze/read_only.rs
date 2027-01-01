@@ -11,7 +11,8 @@ use crate::READ_ONLY_PRIVILEGES;
 
 impl Analysis {
     /// Allows the analyzed statement only when it is a complete read: class `READ`, not
-    /// [`Self::partial`], needing no privilege outside [`READ_ONLY_PRIVILEGES`], and no user code ran
+    /// [`Self::partial`], calling no model (ADR 0071: it spends money and
+    /// sends data), needing no privilege outside [`READ_ONLY_PRIVILEGES`], and no user code ran
     /// at analysis ([`AnalysisWarning::UserCodeRanAtAnalysis`]; post hoc, the code has run).
     ///
     /// ```
@@ -27,6 +28,13 @@ impl Analysis {
     /// # Errors
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming why it is not a complete read.
     pub fn check_read_only(&self) -> Result<(), KrishivError> {
+        // A statement of another class is refused below, by the name of its class.
+        if self.calls_a_model && self.info.class == StatementClass::Read {
+            return Err(KrishivMcpStatementNotAllowed {
+                statement_class: "READ, but it calls a model (an ai_* function)".to_owned(),
+            }
+            .into());
+        }
         read_only_parts(
             self.info.class,
             self.partial,
@@ -75,6 +83,18 @@ mod tests {
     use krishiv_sql::StatementClass;
 
     use super::read_only_parts;
+
+    /// A write that calls a model is refused as a write, not as a read.
+    #[test]
+    fn a_write_that_calls_a_model_is_refused_by_its_class() {
+        let s = crate::Session::new().unwrap();
+        futures::executor::block_on(s.sql("CREATE TABLE t (a STRING) USING parquet")).unwrap();
+        let sql = "INSERT INTO t SELECT ai_complete('hello', 'm')";
+        let analysis = futures::executor::block_on(s.analyze(sql)).unwrap();
+        assert!(analysis.calls_a_model);
+        let e = analysis.check_read_only().unwrap_err().to_string();
+        assert!(e.contains("WRITE") && !e.contains("calls a model"), "{e}");
+    }
 
     /// Refuses `Monitor` and `Usage` (others' `system.*` rows, sending code the server runs), and
     /// anything that is not a complete read; allows `Select` and `Browse`. A unit test: no SQL

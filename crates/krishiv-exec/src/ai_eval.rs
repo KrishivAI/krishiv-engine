@@ -21,17 +21,21 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::builder::{Float32Builder, Int32Builder, ListBuilder, StringViewBuilder};
+use arrow_array::builder::{
+    BooleanBuilder, Float32Builder, Int32Builder, ListBuilder, StringViewBuilder,
+};
 use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, RecordBatch, RecordBatchOptions, StringArray, StructArray,
 };
+use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
 use hashbrown::HashMap;
 use krishiv_ai_sdk::CompleteParams;
 use krishiv_common::error::KrishivError;
+use krishiv_functions::ai_tasks;
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_plan::AiFunction;
 use krishiv_types::batch::Batch;
@@ -58,6 +62,13 @@ const NAME: &str = "AiEval";
 /// input pile up.
 const SLICES_PER_REQUEST: usize = 4;
 
+/// The largest block of a text column, unless one text is longer.
+const MAX_TEXT_BLOCK: u32 = 2 << 20;
+
+/// What a row of an output column takes besides its answer: views, offsets,
+/// null bits and the class of a `try_` error.
+const ROW_BYTES: usize = 64;
+
 /// One call of the operator.
 pub(crate) struct AiEvalCall {
     pub(crate) function: AiFunction,
@@ -72,6 +83,8 @@ pub(crate) struct AiEvalCall {
     pub(crate) params: CompleteParams,
     /// The type a completion's answers must have, when it has a `response_format`.
     pub(crate) typed: Option<TypedAnswer>,
+    /// The labels an answer may be; any other answer is NULL.
+    pub(crate) labels: Option<Vec<String>>,
     /// Rows for which this is not true are not sent.
     pub(crate) guard: Option<Arc<dyn ScalarExpr>>,
     pub(crate) input: Arc<dyn ScalarExpr>,
@@ -104,6 +117,29 @@ impl fmt::Debug for AiEvalSink {
 }
 
 impl AiEvalSink {
+    /// Adds `batch` to `driver`'s partition of the output, spilling it when
+    /// the pool has no memory for it.
+    async fn store_part(
+        &self,
+        global: &GlobalState,
+        driver: u32,
+        batch: Batch,
+        ctx: &TaskContext,
+    ) -> Result<()> {
+        let mut reservation = ctx.consumer().reservation();
+        if reservation
+            .try_grow(batch.data().get_array_memory_size())
+            .is_ok()
+        {
+            self.store
+                .add_part(global, driver, vec![batch], reservation)
+        } else {
+            self.store
+                .add_spilled_part(global, driver, vec![batch], ctx)
+                .await
+        }
+    }
+
     /// A sink over input of `schema` that appends one column per call.
     pub(crate) fn new(
         schema: &Schema,
@@ -129,6 +165,7 @@ impl AiEvalSink {
                     resolved: c.resolved,
                     params: c.params,
                     typed: c.typed,
+                    labels: c.labels,
                 };
                 if limited {
                     spec.limit_output();
@@ -154,12 +191,24 @@ impl AiEvalSink {
         Arc::clone(&self.schema)
     }
 
-    /// Starts the calls over `input`, whose bytes `reservation` covers.
-    fn submit(&self, l: &EvalLocal, input: Batch, reservation: Reservation) -> Result<Slice> {
+    /// Starts the calls over `input`, whose bytes `reservation` covers, or
+    /// none of them when there is no memory for the texts to send.
+    fn submit(
+        &self,
+        l: &EvalLocal,
+        input: Batch,
+        mut reservation: Reservation,
+    ) -> Result<Option<Slice>> {
+        let mut sent = Vec::with_capacity(self.calls.len());
+        for call in &self.calls {
+            match call.inputs(input.data(), l.partition, &mut reservation)? {
+                Some(found) => sent.push(found),
+                None => return Ok(None),
+            }
+        }
         let queue = Arc::new(Queue::new(self.calls.len()));
         let mut slots = Vec::with_capacity(self.calls.len());
-        for call in &self.calls {
-            let (inputs, entries) = call.inputs(input.data(), l.partition)?;
+        for (call, (inputs, rows)) in self.calls.iter().zip(sent) {
             let task = answer_all(
                 Arc::clone(&call.spec),
                 Arc::clone(&l.env),
@@ -167,16 +216,16 @@ impl AiEvalSink {
                 inputs,
             );
             slots.push(Slot {
-                entries,
+                rows,
                 state: SlotState::Pending(Task(l.io.spawn(task))),
             });
         }
-        Ok(Slice {
+        Ok(Some(Slice {
             input,
             slots,
             queue,
-            _reservation: reservation,
-        })
+            reservation,
+        }))
     }
 
     /// Stores `batch`, or keeps it for the next call and says what is missing.
@@ -199,13 +248,24 @@ impl AiEvalSink {
     }
 }
 
-/// The distinct inputs of a batch, and for each row the one that answers it.
-type Inputs = (Vec<Arc<str>>, Vec<Option<usize>>);
+/// The rows of a batch as one call sees them.
+struct Rows {
+    /// The rows the guard lets through; `None` without a guard.
+    called: Option<BooleanArray>,
+    /// For each row, the input that answers it: `None` for a row outside the
+    /// guard and for a NULL input.
+    entries: Vec<Option<usize>>,
+}
 
 impl Call {
-    /// The distinct inputs to send, and for each row the one that answers it:
-    /// `None` for a row outside the guard and for a NULL input.
-    fn inputs(&self, batch: &RecordBatch, partition: u32) -> Result<Inputs> {
+    /// The distinct inputs to send, and the rows they answer; `None` when
+    /// `reservation` cannot grow by their copies.
+    fn inputs(
+        &self,
+        batch: &RecordBatch,
+        partition: u32,
+        reservation: &mut Reservation,
+    ) -> Result<Option<(Vec<Arc<str>>, Rows)>> {
         let mask = match &self.guard {
             Some(guard) => Some(true_rows(&guard.evaluate_in(batch, partition)?)?),
             None => None,
@@ -227,22 +287,33 @@ impl Call {
         for row in 0..batch.num_rows() {
             let sent = mask.as_ref().is_none_or(|m| m.value(row));
             let text = if sent { texts.next().flatten() } else { None };
-            entries.push(text.map(|text| {
-                if let Some(entry) = seen.get(text) {
-                    return *entry;
-                }
-                let text: Arc<str> = text.into();
-                inputs.push(Arc::clone(&text));
-                seen.insert(text, inputs.len() - 1);
-                inputs.len() - 1
-            }));
+            let entry = match text {
+                None => None,
+                Some(text) => Some(match seen.get(text) {
+                    Some(entry) => *entry,
+                    None => {
+                        let bytes = text.len() + size_of::<Arc<str>>();
+                        if reservation.try_grow(bytes).is_err() {
+                            return Ok(None);
+                        }
+                        let text: Arc<str> = text.into();
+                        inputs.push(Arc::clone(&text));
+                        seen.insert(text, inputs.len() - 1);
+                        inputs.len() - 1
+                    }
+                }),
+            };
+            entries.push(entry);
         }
-        Ok((inputs, entries))
+        let called = mask;
+        Ok(Some((inputs, Rows { called, entries })))
     }
 
-    /// The output column: for each row the answer its entry names.
-    fn column(&self, answers: &[Result<Answer>], entries: &[Option<usize>]) -> Result<ArrayRef> {
-        let rows: Vec<Option<&Result<Answer>>> = entries
+    /// The output column: for each row the answer its entry names. A row
+    /// outside the guard is NULL.
+    fn column(&self, answers: &[Result<Answer>], of: &Rows) -> Result<ArrayRef> {
+        let rows: Vec<Option<&Result<Answer>>> = of
+            .entries
             .iter()
             .map(|entry| match entry {
                 Some(i) => answers
@@ -292,23 +363,60 @@ impl Call {
         let errors = StructArray::try_new(error_fields.clone(), parts, Some(failed.into()))
             .map_err(|e| internal(format!("the errors of a try_ AI call: {e}")))?;
         let columns = vec![self.values(&rows, result.data_type())?, Arc::new(errors)];
-        let out = StructArray::try_new(fields.clone(), columns, None)
+        // No call was made outside the guard, so there is no result there. A
+        // NULL input inside it is a call, with a NULL result.
+        let called = of
+            .called
+            .as_ref()
+            .map(|mask| NullBuffer::new(mask.values().clone()));
+        let out = StructArray::try_new(fields.clone(), columns, called)
             .map_err(|e| internal(format!("the column of a try_ AI call: {e}")))?;
         Ok(Arc::new(out))
     }
 
     /// The answers as a column of `to`; NULL without one.
     fn values(&self, rows: &[Option<&Result<Answer>>], to: &ArrowType) -> Result<ArrayRef> {
+        // The builders get their size at once: one that doubles may take twice
+        // the bytes reserved for the column.
         let answers = rows.iter().map(|r| r.and_then(|r| r.as_ref().ok()));
         let mismatch = || internal("an AI provider answered another function".to_owned());
         let array: ArrayRef = match self.spec.function {
-            AiFunction::Complete => {
-                let mut out = StringViewBuilder::with_capacity(rows.len());
+            AiFunction::Filter => {
+                let mut out = BooleanBuilder::with_capacity(rows.len());
                 for answer in answers {
                     match answer {
-                        Some(Answer::Text(c)) => out
-                            .try_append_value(&c.text)
-                            .map_err(|e| internal(format!("an AI answer: {e}")))?,
+                        Some(Answer::Text(c)) => out.append_option(ai_tasks::read_boolean(&c.text)),
+                        None => out.append_null(),
+                        Some(_) => return Err(mismatch()),
+                    }
+                }
+                Arc::new(out.finish())
+            }
+            f if f.is_completion() => {
+                let text: usize = answers
+                    .clone()
+                    .map(|a| match a {
+                        Some(Answer::Text(c)) => c.text.len(),
+                        _ => 0,
+                    })
+                    .fold(0, usize::saturating_add);
+                let block = u32::try_from(text).unwrap_or(u32::MAX);
+                let mut out = StringViewBuilder::with_capacity(rows.len())
+                    .with_fixed_block_size(block.clamp(1, MAX_TEXT_BLOCK));
+                for answer in answers {
+                    match answer {
+                        Some(Answer::Text(c)) => {
+                            let value = match &self.spec.labels {
+                                Some(labels) => ai_tasks::read_label(&c.text, labels),
+                                None => Some(c.text.as_str()),
+                            };
+                            match value {
+                                Some(v) => out
+                                    .try_append_value(v)
+                                    .map_err(|e| internal(format!("an AI answer: {e}")))?,
+                                None => out.append_null(),
+                            }
+                        }
                         None => out.append_null(),
                         Some(_) => return Err(mismatch()),
                     }
@@ -320,7 +428,15 @@ impl Call {
                 }
             }
             AiFunction::Embed => {
-                let mut out = ListBuilder::new(Float32Builder::new());
+                let values: usize = answers
+                    .clone()
+                    .map(|a| match a {
+                        Some(Answer::Embedding(e)) => e.values.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                let values = Float32Builder::with_capacity(values);
+                let mut out = ListBuilder::with_capacity(values, rows.len());
                 if let ArrowType::List(item) = to {
                     out = out.with_field(Arc::clone(item));
                 }
@@ -382,8 +498,7 @@ impl Drop for Task {
 
 /// One call over one slice.
 struct Slot {
-    /// For each row, the input that answers it.
-    entries: Vec<Option<usize>>,
+    rows: Rows,
     state: SlotState,
 }
 
@@ -398,8 +513,8 @@ struct Slice {
     input: Batch,
     slots: Vec<Slot>,
     queue: Arc<Queue>,
-    /// Covers `input`.
-    _reservation: Reservation,
+    /// Covers `input`, and the output while it is built.
+    reservation: Reservation,
 }
 
 impl Slice {
@@ -437,16 +552,36 @@ impl Slice {
         })
     }
 
-    /// The input with the calls' columns. Every call is done.
-    fn finish(self, calls: &[Call], schema: &SchemaRef) -> Result<Batch> {
+    /// The most the columns of the calls take. Rows with equal inputs share an
+    /// answer, but each row gets its own copy in the column.
+    fn output_bytes(&self) -> usize {
+        let mut bytes = 0_usize;
+        for slot in &self.slots {
+            let SlotState::Done(answers) = &slot.state else {
+                continue;
+            };
+            for entry in &slot.rows.entries {
+                let answer = match entry.and_then(|i| answers.rows.get(i)) {
+                    Some(Ok(answer)) => answer.bytes(),
+                    Some(Err(e)) => e.message().len(),
+                    None => 0,
+                };
+                bytes = bytes.saturating_add(answer).saturating_add(ROW_BYTES);
+            }
+        }
+        bytes
+    }
+
+    /// The input with the calls' columns, and the reservation that covers it.
+    /// Every call is done, and `output_bytes` are reserved.
+    fn finish(self, calls: &[Call], schema: &SchemaRef) -> Result<(Batch, Reservation)> {
         let (data, weights) = self.input.into_parts();
         let rows = data.num_rows();
         let mut columns = data.columns().to_vec();
         for (call, slot) in calls.iter().zip(self.slots) {
             match slot.state {
                 SlotState::Done(answers) => {
-                    columns.push(call.column(&answers.rows, &slot.entries)?);
-                    // The store reserves the column.
+                    columns.push(call.column(&answers.rows, &slot.rows)?);
                     drop(answers.reservation);
                 }
                 SlotState::Failed(e) => return Err(e),
@@ -459,7 +594,7 @@ impl Slice {
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(|e| internal(format!("the output of an AI call: {e}")))?;
-        Batch::with_weights(out, weights)
+        Ok((Batch::with_weights(out, weights)?, self.reservation))
     }
 }
 
@@ -589,20 +724,35 @@ impl Sink for AiEvalSink {
         }
         loop {
             let next = lock(&l.pending).take_ready();
-            let Some(done) = next else { break };
-            let batch = done.finish(&self.calls, &self.schema)?;
+            let Some(mut done) = next else { break };
+            let bytes = done.output_bytes();
+            if done.reservation.try_grow(bytes).is_err() {
+                lock(&l.pending).slices.push_front(done);
+                return Ok(SinkStatus::NeedMemory { bytes });
+            }
+            let (batch, reservation) = done.finish(&self.calls, &self.schema)?;
+            // The store reserves the batch itself.
+            drop(reservation);
             if let Some(status) = self.store(l, batch, g)? {
                 return Ok(status);
             }
         }
         if input.num_rows() > 0 {
             let input = crate::operators::owned_rows(input)?;
-            let bytes = input.data().get_array_memory_size();
+            // Beside its input a slice keeps, per call, one entry per row and a
+            // copy of each distinct text.
+            let held = input.data().get_array_memory_size();
+            let entries = input.num_rows() * size_of::<Option<usize>>();
+            let bytes = held.saturating_add(self.calls.len() * entries);
             let mut reservation = l.env.memory.reservation();
             if reservation.try_grow(bytes).is_err() {
                 return Ok(SinkStatus::NeedMemory { bytes });
             }
-            let slice = self.submit(l, input, reservation)?;
+            let Some(slice) = self.submit(l, input, reservation)? else {
+                // The most the copies can take.
+                let bytes = bytes.saturating_add(self.calls.len() * held);
+                return Ok(SinkStatus::NeedMemory { bytes });
+            };
             lock(&l.pending).slices.push_back(slice);
         }
         let most = l.env.limits.per_task.max(1) * SLICES_PER_REQUEST;
@@ -664,22 +814,22 @@ impl Sink for AiEvalSink {
             .await?;
             for (driver, ready, slices) in leftover {
                 ctx.query().check_cancelled()?;
-                let mut batches: Vec<Batch> = ready.into_iter().collect();
-                for slice in slices {
-                    batches.push(slice.finish(&self.calls, &self.schema)?);
+                if let Some(ready) = ready {
+                    let batch = crate::operators::owned_rows(ready)?;
+                    self.store_part(&g.store, driver, batch, ctx).await?;
                 }
-                let batches = batches
-                    .into_iter()
-                    .map(crate::operators::owned_rows)
-                    .collect::<Result<Vec<_>>>()?;
-                let bytes = batches
-                    .iter()
-                    .map(|b| b.data().get_array_memory_size())
-                    .sum();
-                let mut reservation = ctx.consumer().reservation();
-                reservation.grow(bytes).await.map_err(KrishivError::from)?;
-                self.store
-                    .add_part(&g.store, driver, batches, reservation)?;
+                // One part per slice, so the next slice is built with the
+                // finished ones already in the store (or spilled).
+                for mut slice in slices {
+                    let bytes = slice.output_bytes();
+                    let grown = slice.reservation.grow(bytes).await;
+                    grown.map_err(KrishivError::from)?;
+                    let (batch, built) = slice.finish(&self.calls, &self.schema)?;
+                    let batch = crate::operators::owned_rows(batch)?;
+                    // The part has its own reservation, so the batch moves to it.
+                    drop(built);
+                    self.store_part(&g.store, driver, batch, ctx).await?;
+                }
             }
             self.store.finalize(&g.store, ctx).await
         })

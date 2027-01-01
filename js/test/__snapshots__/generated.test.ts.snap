@@ -7,6 +7,17 @@ acosh: acosh(\`c0\`)
 addMonths: add_months(\`c0\`, \`c1\`)
 aesDecrypt: aes_decrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
 aesEncrypt: aes_encrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`)
+aiClassify: ai_classify(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+aiComplete: ai_complete(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+aiCountTokens: ai_count_tokens(\`c0\`, \`c1\`)
+aiEmbed: ai_embed(\`c0\`, \`c1\`)
+aiExtract: ai_extract(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+aiFilter: ai_filter(\`c0\`, \`c1\`)
+aiRedact: ai_redact(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+aiSentiment: ai_sentiment(\`c0\`, \`c1\`, \`c2\`)
+aiSimilarity: ai_similarity(\`c0\`, \`c1\`, \`c2\`)
+aiSummarize: ai_summarize(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+aiTranslate: ai_translate(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
 anyValue: any_value(\`c0\`, \`c1\`)
 approxCountDistinct: approx_count_distinct(\`c0\`, \`c1\`)
 approxPercentile: approx_percentile(\`c0\`, \`c1\`, \`c2\`)
@@ -64,6 +75,7 @@ char: char(\`c0\`)
 charLength: char_length(\`c0\`)
 characterLength: character_length(\`c0\`)
 chr: chr(\`c0\`)
+chunkText: chunk_text(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
 coalesce: coalesce(\`c0\`)
 collation: collation(\`c0\`)
 collectList: collect_list(\`c0\`)
@@ -400,6 +412,14 @@ trim: trim(\`c1\`, \`c0\`)
 trunc: trunc(\`c0\`, \`c1\`)
 tryAdd: try_add(\`c0\`, \`c1\`)
 tryAesDecrypt: try_aes_decrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
+tryAiClassify: try_ai_classify(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tryAiComplete: try_ai_complete(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tryAiExtract: try_ai_extract(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tryAiFilter: try_ai_filter(\`c0\`, \`c1\`)
+tryAiRedact: try_ai_redact(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tryAiSentiment: try_ai_sentiment(\`c0\`, \`c1\`, \`c2\`)
+tryAiSummarize: try_ai_summarize(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tryAiTranslate: try_ai_translate(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
 tryAvg: try_avg(\`c0\`)
 tryDivide: try_divide(\`c0\`, \`c1\`)
 tryElementAt: try_element_at(\`c0\`, \`c1\`)
@@ -500,6 +520,17 @@ zeroifnull: zeroifnull(\`c0\`)"
 
 exports[`generated builders against Spark's examples (real addon) > a builder call answers as the example's SQL 1`] = `
 "aesEncrypt
+aiClassify
+aiComplete
+aiCountTokens
+aiEmbed
+aiExtract
+aiFilter
+aiRedact
+aiSentiment
+aiSimilarity
+aiSummarize
+aiTranslate
 anyValue
 approxCountDistinct
 approxPercentile
@@ -513,6 +544,7 @@ bitmapOrAgg
 bitwiseNot
 boolAnd
 boolOr
+chunkText
 collectList
 collectSet
 collectUnion
@@ -613,6 +645,14 @@ timestampAdd
 timestampDiff
 timestampNanos
 toBase32
+tryAiClassify
+tryAiComplete
+tryAiExtract
+tryAiFilter
+tryAiRedact
+tryAiSentiment
+tryAiSummarize
+tryAiTranslate
 tryAvg
 trySum
 tryVariantArrayAppend

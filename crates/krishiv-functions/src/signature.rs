@@ -151,6 +151,8 @@ pub enum Constant {
     /// A `MAP<STRING, STRING>` with its entries in order, `None` for a NULL
     /// value (an options map); `map()` is the empty list.
     StringMap(Vec<(String, Option<String>)>),
+    /// An array of strings, its elements in order.
+    StringArray(Vec<Option<String>>),
 }
 
 /// The type of a value, as function signatures see it.
@@ -187,6 +189,7 @@ pub struct CallTypes<'a> {
     decimal_loss: bool,
     case_sensitive: bool,
     concat_binary_as_string: bool,
+    elt_output_as_string: bool,
     profile: SparkProfile,
     nanos_types: bool,
     allow_hash_on_map: bool,
@@ -221,6 +224,7 @@ impl<'a> CallTypes<'a> {
             decimal_loss: true,
             case_sensitive: false,
             concat_binary_as_string: false,
+            elt_output_as_string: false,
             profile: SparkProfile::V4_3,
             nanos_types: false,
             allow_hash_on_map: false,
@@ -331,6 +335,20 @@ impl<'a> CallTypes<'a> {
     #[must_use]
     pub const fn concat_binary_as_string(&self) -> bool {
         self.concat_binary_as_string
+    }
+
+    /// With `spark.sql.function.eltOutputAsString` (default off): `elt` of
+    /// binaries returns a string.
+    #[must_use]
+    pub const fn with_elt_output_as_string(mut self, on: bool) -> Self {
+        self.elt_output_as_string = on;
+        self
+    }
+
+    /// `spark.sql.function.eltOutputAsString`.
+    #[must_use]
+    pub const fn elt_output_as_string(&self) -> bool {
+        self.elt_output_as_string
     }
 
     /// With `spark.sql.legacy.allowHashOnMapType` (default off): `hash` and

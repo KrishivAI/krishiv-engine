@@ -25,11 +25,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/statement.rs` `GetFlightInfo(CommandStatementQuery)`, `DoGet(TicketStatementQuery)`, `described`, `CancelFlightInfo`
 - `src/update.rs` `DoPut(CommandStatementUpdate)`
 - `src/ingest.rs` `DoPut(CommandStatementIngest)`, bulk loads
+- `src/push_ingest.rs` `DoPut(krishiv.ingest.v1.OpenStream)`, push streams; `src/ingest_proto.rs` its messages
+- `src/ingest_client.rs` (feature `client`) `IngestStream`, the Rust client of a push stream
 - `src/prepared.rs` prepared statements: `CreatePreparedStatement` classifies with `sql_query_with`
 - `src/metadata.rs` catalog metadata: `GetCatalogs`, `GetDbSchemas`, `GetTables`, `GetTableTypes` and the key commands
 - `src/gate.rs` `FlightGate`: the tonic `FlightService` in front of the arrow-rs dispatch
 - `src/service.rs` the arrow-rs `FlightSqlService` impl
 - Read-only sessions: Connect's `AuthLayer` reads `x-krishiv-read-only: true` for Flight SQL too, and the flag is part of `SessionOwner` (`tests/service/read_only.rs`, `tests/access_audit.rs`, `tests/read_only.rs`)
+- Data-only sessions a service opens for a user (`impersonationDataOnly`): `tests/service/data_only.rs`
 - `tests/service.rs` end to end over a Connect listener with token auth
 - `src/session_options.rs` Flight's session options
 - `src/xdbc_info.rs` `xdbc_type_info_data()`: the `GetXdbcTypeInfo` table, built once in `Inner`, one row per Spark type a column can have

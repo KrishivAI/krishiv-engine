@@ -15,6 +15,7 @@ use std::sync::Arc;
 use super::bind::{BoundTable, addr};
 use super::catalog::TableMeta;
 use super::resolve::{Env, Rel, Resolver};
+use super::selected::Selected;
 use super::{ContextFingerprint, Privilege, Securable};
 use crate::{AttrId, LogicalPlan, PlanNode};
 
@@ -39,6 +40,7 @@ pub(super) struct PrefixEntry {
     end_id: u64,
     declared: HashMap<AttrId, Arc<str>>,
     comments: HashMap<AttrId, Arc<str>>,
+    field_metadata: HashMap<AttrId, Arc<krishiv_types::Metadata>>,
     session_ranges: std::collections::HashSet<AttrId>,
     window_columns: std::collections::HashSet<AttrId>,
     pass_exprs: HashMap<AttrId, Arc<crate::Expr>>,
@@ -48,14 +50,15 @@ pub(super) struct PrefixEntry {
     /// The securables Bind found, in order, and the columns the root read of each.
     securables: Vec<(Securable, Privilege)>,
     columns: Vec<BTreeSet<String>>,
-    /// The tables the root reads: as written, the metadata resolved, and the securable index.
-    tables: Vec<(Vec<String>, Arc<TableMeta>, usize)>,
+    /// The tables the root reads: as written, the version, the metadata resolved, and the securable index.
+    tables: Vec<(Vec<String>, Selected, Arc<TableMeta>, usize)>,
     sql_calls: usize,
     /// The observation names the root registered (`Dataset.observe`), with the identity key of the
     /// relation that holds each: a warm run must still refuse a second relation using the name.
     observed: Vec<(String, u128)>,
     /// A `Hint` relation was resolved under the root.
     saw_hint: bool,
+    saw_stream: bool,
     /// What the passes over the final plan found fine, for the next analysis that starts from this one.
     pub(super) verified: Option<Verified>,
 }
@@ -130,14 +133,15 @@ impl Resolver<'_> {
         let closed = by_key(&self.closed, env.ctes_id);
         let mut tables = Vec::new();
         let mut seen = HashSet::new();
-        for name in &self.read_tables {
-            if !seen.insert(name) {
+        for (name, selected) in &self.read_tables {
+            if !seen.insert((name, selected)) {
                 continue;
             }
-            let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+            let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name, selected)
+            else {
                 return None;
             };
-            tables.push((name.clone(), Arc::clone(meta), *securable));
+            tables.push((name.clone(), selected.clone(), Arc::clone(meta), *securable));
         }
         Some(PrefixEntry {
             fingerprint: None,
@@ -149,6 +153,7 @@ impl Resolver<'_> {
             end_id: self.next_id,
             declared: self.declared.clone(),
             comments: self.comments.clone(),
+            field_metadata: self.field_metadata.clone(),
             session_ranges: self.session_ranges.clone(),
             window_columns: self.window_columns.clone(),
             pass_exprs: self.pass_exprs.clone(),
@@ -158,6 +163,7 @@ impl Resolver<'_> {
             tables,
             sql_calls: self.sql_calls,
             saw_hint: self.saw_hint,
+            saw_stream: self.saw_stream,
             verified: None,
             observed: self
                 .observed
@@ -179,8 +185,8 @@ impl Resolver<'_> {
             return;
         };
         let b = self.b;
-        let same_tables = entry.tables.iter().all(|(name, meta, index)| {
-            matches!(b.tables.get(name),
+        let same_tables = entry.tables.iter().all(|(name, selected, meta, index)| {
+            matches!(b.tables.get(name, selected),
                 Some(BoundTable::Found { meta: m, securable }) if securable == index && **m == **meta)
         });
         let n = entry.securables.len();
@@ -238,12 +244,14 @@ impl Resolver<'_> {
         self.next_id = entry.end_id;
         self.declared = entry.declared.clone();
         self.comments = entry.comments.clone();
+        self.field_metadata = entry.field_metadata.clone();
         self.session_ranges = entry.session_ranges.clone();
         self.window_columns = entry.window_columns.clone();
         self.pass_exprs = entry.pass_exprs.clone();
         self.built_ids = entry.built_ids.clone();
         self.sql_calls += entry.sql_calls;
         self.saw_hint |= entry.saw_hint;
+        self.saw_stream |= entry.saw_stream;
         for (mine, theirs) in self.columns.iter_mut().zip(&entry.columns) {
             mine.clone_from(theirs);
         }

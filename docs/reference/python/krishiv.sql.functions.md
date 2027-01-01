@@ -77,6 +77,14 @@ def aggregate(col: ColumnOrName, initialValue: ColumnOrName, merge: Callable[[Co
 
 Folds the array `col` from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
 
+### `ai_classify`
+
+```python
+def ai_classify(input: ColumnOrName, labels: Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_classify`.
+
 ### `ai_complete`
 
 ```python
@@ -100,6 +108,62 @@ def ai_embed(input: ColumnOrName, model: str | Column | None=None) -> Column
 ```
 
 Calls the registry function `ai_embed`.
+
+### `ai_extract`
+
+```python
+def ai_extract(input: ColumnOrName, fields: str | Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_extract`.
+
+### `ai_filter`
+
+```python
+def ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column
+```
+
+Calls the registry function `ai_filter`.
+
+### `ai_redact`
+
+```python
+def ai_redact(input: ColumnOrName, categories: Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_redact`.
+
+### `ai_sentiment`
+
+```python
+def ai_sentiment(input: ColumnOrName, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_sentiment`.
+
+### `ai_similarity`
+
+```python
+def ai_similarity(a: ColumnOrName, b: ColumnOrName, model: str | Column | None=None) -> Column
+```
+
+Calls the registry function `ai_similarity`.
+
+### `ai_summarize`
+
+```python
+def ai_summarize(input: ColumnOrName, max_words: int | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_summarize`.
+
+### `ai_translate`
+
+```python
+def ai_translate(input: ColumnOrName, to_lang: str | Column, from_lang: str | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_translate`.
 
 ### `any_value`
 
@@ -128,7 +192,7 @@ Calls the registry function `approx_count_distinct`.
 ### `approx_percentile`
 
 ```python
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def approx_percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `approx_percentile`.
@@ -136,7 +200,7 @@ Calls the registry function `approx_percentile`.
 ### `array`
 
 ```python
-def array(*cols: ColumnOrName) -> Column
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `array`.
@@ -859,7 +923,7 @@ Calls the registry function `crc32`.
 ### `create_map`
 
 ```python
-def create_map(*cols: ColumnOrName) -> Column
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map`.
@@ -1349,7 +1413,7 @@ Calls the registry function `from_csv`.
 ### `from_json`
 
 ```python
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_json`.
@@ -1373,7 +1437,7 @@ Calls the registry function `from_utc_timestamp`.
 ### `from_xml`
 
 ```python
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_xml`.
@@ -1949,10 +2013,10 @@ Calls the registry function `listagg`.
 ### `listagg_distinct`
 
 ```python
-def listagg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def listagg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `lit`
 
@@ -2119,7 +2183,7 @@ A year-month interval; an omitted field is zero.
 ### `map_concat`
 
 ```python
-def map_concat(*cols: ColumnOrName) -> Column
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map_concat`.
@@ -2447,7 +2511,7 @@ Calls the registry function `percent_rank`.
 ### `percentile`
 
 ```python
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int=1) -> Column
+def percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int=1) -> Column
 ```
 
 Calls the registry function `percentile`.
@@ -2455,7 +2519,7 @@ Calls the registry function `percentile`.
 ### `percentile_approx`
 
 ```python
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def percentile_approx(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `percentile_approx`.
@@ -2538,7 +2602,9 @@ Calls the registry function `printf`.
 def product(col: ColumnOrName) -> Column
 ```
 
-Not available: the engine has no `product` aggregate.
+The product of the non-NULL values of `col` as a double, as `pyspark.sql.functions.product`.
+
+SQL has no `product`: the DataFrame call takes the engine's internal name.
 
 ### `quarter`
 
@@ -3231,15 +3297,15 @@ Calls the registry function `string_agg`.
 ### `string_agg_distinct`
 
 ```python
-def string_agg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def string_agg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `struct`
 
 ```python
-def struct(*cols: ColumnOrName) -> Column
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `struct`.
@@ -3282,7 +3348,7 @@ Calls the registry function `sum`.
 def sumDistinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+Deprecated alias of `sum_distinct`.
 
 ### `sum_distinct`
 
@@ -3290,7 +3356,7 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def sum_distinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The sum of the distinct non-NULL values of `col`.
 
 ### `tan`
 
@@ -3692,6 +3758,14 @@ def try_aes_decrypt(input: ColumnOrName, key: ColumnOrName, mode: ColumnOrName |
 
 Calls the registry function `try_aes_decrypt`.
 
+### `try_ai_classify`
+
+```python
+def try_ai_classify(input: ColumnOrName, labels: Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_classify`.
+
 ### `try_ai_complete`
 
 ```python
@@ -3699,6 +3773,54 @@ def try_ai_complete(input: ColumnOrName, model: str | Column | None=None, respon
 ```
 
 Calls the registry function `try_ai_complete`.
+
+### `try_ai_extract`
+
+```python
+def try_ai_extract(input: ColumnOrName, fields: str | Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_extract`.
+
+### `try_ai_filter`
+
+```python
+def try_ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column
+```
+
+Calls the registry function `try_ai_filter`.
+
+### `try_ai_redact`
+
+```python
+def try_ai_redact(input: ColumnOrName, categories: Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_redact`.
+
+### `try_ai_sentiment`
+
+```python
+def try_ai_sentiment(input: ColumnOrName, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_sentiment`.
+
+### `try_ai_summarize`
+
+```python
+def try_ai_summarize(input: ColumnOrName, max_words: int | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_summarize`.
+
+### `try_ai_translate`
+
+```python
+def try_ai_translate(input: ColumnOrName, to_lang: str | Column, from_lang: str | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_translate`.
 
 ### `try_avg`
 

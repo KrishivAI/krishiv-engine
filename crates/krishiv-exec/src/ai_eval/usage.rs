@@ -287,7 +287,7 @@ impl InFlight {
         record.tokens_out = tokens.output;
         // An embedding has no output tokens to report.
         let output = match self.caller.function {
-            AiFunction::Complete => tokens.output,
+            f if f.is_completion() => tokens.output,
             _ => Some(tokens.output.unwrap_or(0)),
         };
         let mut used = None;

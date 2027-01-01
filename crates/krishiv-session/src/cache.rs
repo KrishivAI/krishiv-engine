@@ -65,11 +65,9 @@ use krishiv_common::config::{CACHE_MAX_BYTES, Config, ConfigValue};
 use krishiv_exec::planner::{MemoryTable, SpilledTable, TableProvider};
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation, Spillable};
 use krishiv_plan::analyzer::AnalyzedPlan;
-use krishiv_plan::analyzer::TableIdent;
+use krishiv_plan::analyzer::PinKey;
 use krishiv_plan::cache::{CacheKey, unversioned_subtree_hash};
-use krishiv_plan::{
-    BoundColumn, Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion,
-};
+use krishiv_plan::{BoundColumn, Expr, ExprNode, LogicalPlan, Pin, PlanNode, ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
@@ -82,7 +80,9 @@ mod tier;
 
 mod checkpoint_stats;
 mod level;
+mod reads;
 pub(crate) use checkpoint_stats::CheckpointStats;
+pub(crate) use reads::{reads_pinned, unresolved_tables};
 pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
@@ -204,7 +204,7 @@ impl Forgotten {
     }
 
     fn table(name: &str) -> Self {
-        Self::new(name.to_lowercase(), false)
+        Self::new(krishiv_types::fold_name(name), false)
     }
 
     fn view(name: &str, case_sensitive: bool) -> Self {
@@ -216,7 +216,7 @@ impl Forgotten {
         let table = if self.exact {
             Cow::Borrowed(table)
         } else {
-            Cow::Owned(table.to_lowercase())
+            Cow::Owned(krishiv_types::fold_name(table))
         };
         *table == self.full || *table == self.short
     }
@@ -310,7 +310,9 @@ pub(crate) struct CacheEntry {
     pub(crate) tables: Vec<String>,
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
-    pins: BTreeMap<TableIdent, TableVersion>,
+    pins: BTreeMap<PinKey, Pin>,
+    /// Which version of which table its rows came from, for the events of the queries that read it.
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 impl CacheEntry {
@@ -343,7 +345,11 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         analyzed
             .pins
             .iter()
-            .filter(|(id, _)| tables.binary_search(&id.name.to_lowercase()).is_ok())
+            .filter(|(key, _)| {
+                tables
+                    .binary_search(&krishiv_types::fold_name(&key.table.name))
+                    .is_ok()
+            })
             .map(|(id, v)| (id.clone(), *v))
             .collect()
     };
@@ -414,6 +420,8 @@ pub(crate) struct Snapshot {
     pub(crate) reads_files: bool,
     /// The table names (lower-case last parts) the cached plan reads.
     pub(crate) tables: Vec<String>,
+    /// Which version of which table the rows came from.
+    pub(crate) reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// An entry about to be installed.
@@ -424,6 +432,7 @@ struct Placed {
     disk_bytes: u64,
     reads_files: bool,
     tables: Vec<String>,
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// Bytes a running fill holds in the `relation_cache` pool consumer, so the
@@ -668,6 +677,16 @@ impl RelationCache {
         state.entries.get(key).map(|e| e.tier.provider())
     }
 
+    /// What the snapshot the hidden table `name` reads was filled from; empty if it is not cached.
+    pub(crate) fn reads_of(&self, name: &str) -> Arc<[crate::events::ReadIdentity]> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .names
+            .get(name)
+            .and_then(|key| state.entries.get(key))
+            .map_or_else(|| Arc::from([]), |e| Arc::clone(&e.reads))
+    }
+
     /// Whether the hidden table `name` is a snapshot in a spill file (a driver-local file).
     pub(crate) fn is_on_disk(&self, name: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -852,6 +871,7 @@ impl RelationCache {
             batches,
             reads_files,
             tables,
+            reads,
         } = snapshot;
         let mut names = std::collections::HashSet::new();
         if !schema.fields().iter().all(|f| names.insert(f.name())) {
@@ -893,6 +913,7 @@ impl RelationCache {
                     disk_bytes: 0,
                     reads_files,
                     tables,
+                    reads,
                 };
                 return Some(self.install(&mut state, &key, entry));
             }
@@ -920,6 +941,7 @@ impl RelationCache {
             bytes: 0,
             reads_files,
             tables,
+            reads,
         };
         Some(self.install(&mut state, &key, entry))
     }
@@ -960,6 +982,7 @@ impl RelationCache {
                 reads_files: entry.reads_files,
                 tables: entry.tables,
                 pins,
+                reads: entry.reads,
             }),
         );
         self.publish_spillable(state);
@@ -1029,6 +1052,7 @@ impl RelationCache {
                         reads_files: entry.reads_files,
                         tables: entry.tables.clone(),
                         pins: entry.pins.clone(),
+                        reads: Arc::clone(&entry.reads),
                     });
                     state.entries.insert(key, disk);
                 }
@@ -1107,15 +1131,21 @@ impl RelationCache {
     fn invalidate_local(&self, name: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered);
         let matches = |table: &str| table == lowered || table == short;
         let stale: Vec<CacheKey> = state
             .entries
             .iter()
             .filter(|(_, entry)| {
-                entry.tables.iter().any(|t| matches(&t.to_lowercase()))
-                    || entry.pins.keys().any(|id| matches(&id.name.to_lowercase()))
+                entry
+                    .tables
+                    .iter()
+                    .any(|t| matches(&krishiv_types::fold_name(t)))
+                    || entry
+                        .pins
+                        .keys()
+                        .any(|key| matches(&krishiv_types::fold_name(&key.table.name)))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1295,7 +1325,7 @@ impl RelationCache {
             }
         }
         let root = Arc::clone(analyzed.plan.root());
-        let mut tables: Vec<(String, Arc<dyn TableProvider>)> = Vec::new();
+        let mut tables: Vec<SubstitutedTable> = Vec::new();
         let mut scans = Vec::new();
         let out: Arc<LogicalPlan> = Arc::clone(&root)
             .transform_down(&mut |node| {
@@ -1314,7 +1344,7 @@ impl RelationCache {
                                 .registrations
                                 .get(&reg_key)
                                 .and_then(|r| r.label.clone());
-                            let held = (e.name.clone(), e.tier.provider());
+                            let held = (e.name.clone(), e.tier.provider(), Arc::clone(&e.reads));
                             (Some(held), e.level, label)
                         })
                         .or_else(|| {
@@ -1347,12 +1377,16 @@ impl RelationCache {
                     });
                     let table = tier::UnfilledTable::over(&output, rows)?;
                     let n = self.hidden.fetch_add(1, Ordering::AcqRel);
-                    Some((format!("{CACHE_PREFIX}{n}"), table))
+                    Some((format!("{CACHE_PREFIX}{n}"), table, Arc::from([])))
                 });
-                let Some((name, table)) = held else {
+                let Some((name, table, reads)) = held else {
                     return Ok::<_, Infallible>(node);
                 };
-                tables.push((name.clone(), table));
+                tables.push(SubstitutedTable {
+                    name: name.clone(),
+                    table,
+                    reads,
+                });
                 scans.push(CacheScan {
                     name: name.clone(),
                     label,
@@ -1397,8 +1431,17 @@ impl RelationCache {
 /// scans read.
 pub(crate) struct Substituted {
     pub(crate) plan: Arc<LogicalPlan>,
-    pub(crate) tables: Vec<(String, Arc<dyn TableProvider>)>,
+    pub(crate) tables: Vec<SubstitutedTable>,
     pub(crate) scans: Vec<CacheScan>,
+}
+
+/// A snapshot a substituted plan scans.
+pub(crate) struct SubstitutedTable {
+    /// The hidden name of its scans.
+    name: String,
+    table: Arc<dyn TableProvider>,
+    /// What it was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// One cached subplan a substitution replaced, as `EXPLAIN` shows it.
@@ -1435,7 +1478,7 @@ impl SnapshotLease {
     pub(crate) fn pin(
         catalog: &Arc<crate::catalog::QueryCatalog>,
         cache: &Arc<RelationCache>,
-        tables: Vec<(String, Arc<dyn TableProvider>)>,
+        tables: Vec<SubstitutedTable>,
     ) -> Self {
         let mut lease = Self {
             catalog: Some(Arc::clone(catalog)),
@@ -1444,8 +1487,8 @@ impl SnapshotLease {
             scans: Vec::new(),
             cache: Arc::downgrade(cache),
         };
-        for (name, table) in tables {
-            catalog.pin_cached(name.clone(), Arc::clone(&table));
+        for SubstitutedTable { name, table, reads } in tables {
+            catalog.pin_cached(name.clone(), Arc::clone(&table), reads);
             lease.names.push(name);
             lease.tables.push(table);
         }
@@ -1485,7 +1528,8 @@ pub(crate) fn batch_bytes(batch: &RecordBatch) -> usize {
 
 /// The table names (last parts, as [`name_key`] gives them) the resolved `plan` reads, for
 /// [`RelationCache::invalidate_table`] and [`RelationCache::forget_view`]: every scan's
-/// table, subquery plans included.
+/// table, subquery plans included. A branch read (`t.branch_b`) is a read of `t` too, so
+/// that its pin stays in the cache key and writes to `t` clear it.
 pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
@@ -1503,41 +1547,11 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<
                     && let Some(last) = name.last()
                 {
                     out.push(name_key(last, case_sensitive).into_owned());
-                }
-                p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
-                p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
-            }
-            Step::Expr(e) => {
-                if let ExprNode::Subquery { plan, .. } = &e.node {
-                    stack.push(Step::Plan(plan));
-                }
-                e.for_each_child(&mut |c| stack.push(Step::Expr(c)));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// The table names (last parts, as [`name_key`] gives them) the unresolved `plan` reads:
-/// what `REFRESH TABLE` / `UNCACHE TABLE` name. A view reads as its own
-/// name here while resolving to its snapshot pin, so entries over views
-/// clear by the view's name too.
-pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
-    enum Step<'a> {
-        Plan(&'a Arc<LogicalPlan>),
-        Expr(&'a Arc<Expr>),
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![Step::Plan(plan)];
-    while let Some(step) = stack.pop() {
-        match step {
-            Step::Plan(p) => {
-                if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
-                    && let Some(last) = name.last()
-                {
-                    out.push(name_key(last, case_sensitive).into_owned());
+                    if last.to_ascii_lowercase().starts_with("branch_")
+                        && let Some(table) = name.iter().rev().nth(1)
+                    {
+                        out.push(name_key(table, case_sensitive).into_owned());
+                    }
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1566,7 +1580,13 @@ impl Session {
     /// registered, which is off the queue and not yet counted in flight). A reader that finds
     /// the queue empty while another analyzes an item waits for that item. Dropping the future
     /// puts the item it holds back at the front of the queue.
+    ///
+    /// A query at recorded table versions ([`reads_pinned`]) leaves the queue alone: an item
+    /// analyzed there would be registered at those versions.
     pub(crate) async fn register_pending_caches(&self) {
+        if reads_pinned() {
+            return;
+        }
         let cache = &self.state.cache;
         // Items standing on a lazy checkpoint that is taking its rows (this drain runs inside that
         // query): registering them would wait for the rows. They go back to the queue when the
@@ -1665,12 +1685,15 @@ impl Session {
     /// Runs, as queries of their own, the registered proper subtrees of `analyzed` that hold no
     /// data, so the plan reads their snapshots (Spark's "first use materializes"). A subtree whose
     /// fill is refused stays registered and runs inside the plan; one that fails is left to fail
-    /// there.
+    /// there. A query at recorded table versions ([`reads_pinned`]) fills nothing.
     pub(crate) fn fill_registered_subtrees<'a>(
         &'a self,
         analyzed: &'a AnalyzedPlan,
     ) -> futures::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if reads_pinned() {
+                return;
+            }
             for key in self.state.cache.unfilled_subtrees(analyzed) {
                 // Re-checked: an earlier fill (a registered subtree inside this one) may have
                 // filled it, or another action is filling it now.
@@ -1688,264 +1711,4 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use arrow_array::{Int32Array, RecordBatch};
-    use arrow_schema::{DataType, Field, Schema};
-    use futures::FutureExt as _;
-    use futures::executor::block_on;
-    use krishiv_plan::TableVersion;
-    use krishiv_plan::analyzer::{PolicyVersion, ResolutionConf, TableIdent};
-
-    use super::{CacheKey, FillLimits, Registration, RelationCache, Snapshot};
-    use crate::StorageLevel;
-    use crate::session::Session;
-
-    fn session() -> Session {
-        let s = Session::new().unwrap();
-        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
-        let batch = RecordBatch::try_new(
-            Arc::clone(&schema),
-            vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
-        )
-        .unwrap();
-        s.register_batches("t", schema, vec![batch]).unwrap();
-        s
-    }
-
-    /// A key of the plan 7 over `default.src` at `version`.
-    fn pinned(version: i64) -> CacheKey {
-        CacheKey {
-            plan: 7,
-            pins: std::collections::BTreeMap::from([(
-                TableIdent {
-                    catalog: "spark_catalog".to_owned(),
-                    namespace: vec!["default".to_owned()],
-                    name: "src".to_owned(),
-                },
-                TableVersion(version),
-            )]),
-            principal: "p".to_owned(),
-            policy: PolicyVersion(0),
-            conf: ResolutionConf::default(),
-        }
-    }
-
-    /// Fills `key` with one row, as an action's fill does.
-    fn fill(cache: &Arc<RelationCache>, key: &CacheKey) -> Option<String> {
-        let claim = cache.claim_fill(key)?;
-        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
-        let batch = RecordBatch::try_new(
-            Arc::clone(&schema),
-            vec![Arc::new(Int32Array::from(vec![1]))],
-        )
-        .unwrap();
-        let stored = block_on(Arc::clone(cache).store(
-            Snapshot {
-                key: key.clone(),
-                schema,
-                batches: vec![batch],
-                reads_files: false,
-                tables: vec!["src".to_owned()],
-            },
-            FillLimits {
-                generation: cache.generation(),
-                cap: usize::MAX,
-                reservation: cache.reserve_fill(),
-            },
-        ));
-        drop(claim);
-        stored
-    }
-
-    /// What `EXPLAIN` plans over for an unfilled cache: rows only when every table its plan reads
-    /// has statistics (Spark's `statsOfPlanToCache` has no `rowCount` otherwise). `EXPLAIN COST`
-    /// prints the default guess either way, so the provider's statistics are what is asserted.
-    #[test]
-    fn an_unfilled_cache_has_statistics_only_over_tables_that_have_them() {
-        let s = session();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("f.csv");
-        std::fs::write(&path, "id\n1\n2\n3\n").unwrap();
-        let run =
-            |sql: &str| block_on(async { s.sql(sql).await.unwrap().collect().await }).unwrap();
-        run(&format!(
-            "CREATE TEMPORARY VIEW f USING csv OPTIONS (path '{}', header 'true', inferSchema 'true')",
-            path.display()
-        ));
-        run("CACHE LAZY TABLE with_stats AS SELECT * FROM t");
-        run("CACHE LAZY TABLE without_stats AS SELECT * FROM f");
-        let rows_of = |name: &str| {
-            let df = block_on(s.sql(&format!("SELECT * FROM {name}"))).unwrap();
-            let a = block_on(df.analysis()).unwrap();
-            let stats =
-                krishiv_exec::planner::ProviderStatistics(Arc::clone(&a.env.catalog)
-                    as Arc<dyn krishiv_exec::planner::TableProviderResolver>);
-            let sub = s
-                .state
-                .cache
-                .substitute_shown(&a.analyzed, &stats)
-                .expect("the lazy cache is substituted");
-            assert_eq!(sub.tables.len(), 1);
-            sub.tables[0].1.statistics().map(|st| st.rows)
-        };
-        assert_eq!(rows_of("with_stats"), Some(3));
-        assert_eq!(rows_of("without_stats"), None);
-    }
-
-    /// Spark's `recacheByPlan` (design §3.1): a registration is not tied to the table versions
-    /// it was filled under. After a write to its table the level stays, the next action
-    /// refills it under the new versions, and no registration is left pending (review B2).
-    #[test]
-    fn a_registration_outlives_the_table_versions_it_was_filled_under() {
-        let s = session();
-        let cache = &s.state.cache;
-        let reg = Registration {
-            label: None,
-            level: StorageLevel::MEMORY_ONLY,
-            plan: Arc::clone(&s.table("t").plan),
-            keep: Vec::new(),
-            tables: vec!["src".to_owned()],
-            filling: false,
-            epoch: 0,
-        };
-        assert!(cache.register(&pinned(1), reg, 0));
-        assert!(fill(cache, &pinned(1)).is_some());
-        assert!(cache.lookup(&pinned(1)).is_some());
-        // A write to `src`: its version moves to 2.
-        cache.invalidate_table("src");
-        assert_eq!(cache.level_of(&pinned(2)), Some(StorageLevel::MEMORY_ONLY));
-        assert!(cache.lookup(&pinned(2)).is_none());
-        let stats = cache.stats();
-        assert_eq!((stats.entries, stats.entries_pending), (0, 1));
-        assert!(
-            fill(cache, &pinned(2)).is_some(),
-            "the next action refills it"
-        );
-        assert!(cache.lookup(&pinned(2)).is_some());
-        assert!(
-            cache.lookup(&pinned(1)).is_none(),
-            "an entry of other versions does not match"
-        );
-        let stats = cache.stats();
-        assert_eq!((stats.entries, stats.entries_pending), (1, 0));
-        // An entry of other versions (an external change) is no hit and is refilled.
-        assert!(fill(cache, &pinned(3)).is_some());
-        assert!(cache.lookup(&pinned(2)).is_none());
-        assert!(cache.remove(&pinned(3)));
-        let stats = cache.stats();
-        assert_eq!((stats.entries, stats.entries_pending), (0, 0));
-    }
-
-    /// A `persist` taken off the queue before a `CLEAR CACHE` or a close registers nothing when
-    /// its analysis ends, and is not put back when its reader is dropped (review, Codex P2).
-    #[test]
-    fn a_persist_taken_before_a_clear_is_forgotten() {
-        let queued = |c: &RelationCache| c.state.lock().unwrap().pending.len();
-        let s = session();
-        let cache = &s.state.cache;
-        let reg = || Registration {
-            label: None,
-            level: StorageLevel::MEMORY_ONLY,
-            plan: Arc::clone(&s.table("t").plan),
-            keep: Vec::new(),
-            tables: vec!["t".to_owned()],
-            filling: false,
-            epoch: 0,
-        };
-        cache.close();
-        assert!(
-            cache.register(&pinned(1), reg(), 0),
-            "a stale request is dropped"
-        );
-        assert_eq!(queued(cache), 0);
-        assert!(cache.level_of(&pinned(1)).is_none());
-        // A taken item from before the clear is not requeued by its reader's drop.
-        let df = s.table("t");
-        cache.request(
-            Arc::clone(&df.plan),
-            Vec::new(),
-            StorageLevel::MEMORY_ONLY,
-            false,
-            None,
-        );
-        let item = cache.state.lock().unwrap().pending.pop_front().unwrap();
-        cache.close();
-        drop(super::TakenReg {
-            cache,
-            item: Some(item),
-            counted: false,
-        });
-        assert_eq!(queued(cache), 0);
-        // The same for a taken item whose table was forgotten (`UNCACHE TABLE t`).
-        cache.request(
-            Arc::clone(&df.plan),
-            Vec::new(),
-            StorageLevel::MEMORY_ONLY,
-            false,
-            None,
-        );
-        cache.request(
-            Arc::clone(&s.table("other").plan),
-            Vec::new(),
-            StorageLevel::MEMORY_ONLY,
-            false,
-            None,
-        );
-        let taken = cache.state.lock().unwrap().pending.pop_front().unwrap();
-        cache.forget_local(&super::Forgotten::table("t"));
-        drop(super::TakenReg {
-            cache,
-            item: Some(taken),
-            counted: false,
-        });
-        assert_eq!(queued(cache), 1, "only the unrelated request is left");
-    }
-
-    /// A fill claim of a registration that was dropped and made again does not free the slot of
-    /// the new registration's fill (review L3): one fill per key.
-    #[test]
-    fn an_old_fill_claim_does_not_free_a_new_registrations_slot() {
-        let s = session();
-        let cache = &s.state.cache;
-        let reg = || Registration {
-            label: None,
-            level: StorageLevel::MEMORY_ONLY,
-            plan: Arc::clone(&s.table("t").plan),
-            keep: Vec::new(),
-            tables: vec!["src".to_owned()],
-            filling: false,
-            epoch: 0,
-        };
-        assert!(cache.register(&pinned(1), reg(), 0));
-        let old = cache.claim_fill(&pinned(1)).unwrap();
-        assert!(cache.remove(&pinned(1)));
-        assert!(cache.register(&pinned(1), reg(), 0));
-        let new = cache.claim_fill(&pinned(1)).unwrap();
-        drop(old);
-        assert!(
-            cache.claim_fill(&pinned(1)).is_none(),
-            "the new registration's fill still runs"
-        );
-        drop(new);
-        assert!(cache.claim_fill(&pinned(1)).is_some());
-    }
-
-    /// A registry read dropped while it registers a queued `persist` (here: while the frame's
-    /// lazy checkpoint takes its rows) leaves that `persist` queued for the next read (review B3).
-    #[test]
-    fn a_dropped_registry_read_keeps_the_queued_persist() {
-        let s = session();
-        let cp = block_on(s.table("t").local_checkpoint(false, None)).unwrap();
-        let cached = cp.cache();
-        let reader = s.register_pending_caches();
-        let mut reader = Box::pin(reader);
-        assert!(
-            (&mut reader).now_or_never().is_none(),
-            "the read stops in the checkpoint's query"
-        );
-        drop(reader);
-        assert!(block_on(cached.is_cached()).unwrap());
-    }
-}
+mod tests;

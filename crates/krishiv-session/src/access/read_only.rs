@@ -37,11 +37,16 @@ pub struct ReadOnlyPolicy {
     /// no-paths session ([`Self::for_no_paths_session`]), which writes under `inner`'s grants and is
     /// refused only [`WATCHES_OTHERS`](super::no_paths::WATCHES_OTHERS) of them.
     pub(super) reads_only: bool,
-    /// A no-paths session also refuses client code: any privilege on `System("udf")`.
+    /// A no-paths and a data-only session also refuse client code: any privilege on `System("udf")`.
     pub(super) refuse_client_code: bool,
+    /// A data-only session's wrapper ([`Self::for_data_only_session`]): `Manage` is refused too.
+    pub(super) data_only: bool,
     /// A no-paths session's managed table directories, which it still lets its inner policy decide
     /// (the engine asks about them for every table it creates, writes or drops).
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// A session of [`Session::clone_read_only`](crate::Session::clone_read_only) also refuses every
+    /// question about the query history ([`is_query_history`]).
+    pub(super) refuse_history: bool,
     /// Its own read-only refusals: never told to `inner`, labelled `roles` (G6 review of 7f535d472).
     pub(super) own: OwnRefusals,
 }
@@ -61,7 +66,9 @@ impl ReadOnlyPolicy {
             refuse_paths: false,
             reads_only: true,
             refuse_client_code: false,
+            data_only: false,
             managed: None,
+            refuse_history: false,
             own: OwnRefusals::default(),
         }
     }
@@ -77,6 +84,47 @@ impl ReadOnlyPolicy {
             ..Self::new(inner)
         }
     }
+
+    /// The policy of a read-only copy ([`crate::Session::clone_read_only`]): [`Self::for_session`] that
+    /// also refuses the query history, whose statement texts are the user's and not the copy's to read.
+    #[must_use]
+    pub(crate) fn for_copy(inner: Arc<dyn AccessPolicy>) -> Self {
+        Self {
+            refuse_history: true,
+            ..Self::for_session(inner)
+        }
+    }
+
+    /// The policy of a data-only session (`krishiv.auth.principals.<name>.impersonationDataOnly`):
+    /// `inner` decides everything, paths included, except that client code (`System("udf")`) and the
+    /// privileges `Monitor`, `Operate` and `Manage` are refused whatever the role gives. The wrappers of
+    /// the session modes go on top of this one and only take more away.
+    #[must_use]
+    pub(crate) fn for_data_only_session(inner: Arc<dyn AccessPolicy>) -> Self {
+        Self {
+            reads_only: false,
+            refuse_client_code: true,
+            data_only: true,
+            ..Self::new(inner)
+        }
+    }
+}
+
+/// The `system` tables that hold statement texts.
+pub(super) const HISTORY_TABLES: [&str; 2] = ["queries", "query_history"];
+
+/// Whether `securable` is the query history: `system.queries`, `system.query_history` or a column of
+/// one, in any letter case. They are the `system` tables that hold statement texts: a stream's `error`
+/// holds none, by the contract of [`crate::streams::StreamInfo::error`].
+pub(super) fn is_query_history(securable: &Securable) -> bool {
+    matches!(
+        securable,
+        Securable::Table(t) | Securable::View(t) | Securable::Column { table: t, .. }
+            if crate::system::is_system(&t.catalog)
+                && HISTORY_TABLES
+                    .iter()
+                    .any(|name| t.name.eq_ignore_ascii_case(name))
+    )
 }
 
 impl AccessPolicy for ReadOnlyPolicy {
@@ -94,8 +142,12 @@ impl AccessPolicy for ReadOnlyPolicy {
         if self.refuses(securable, privilege) {
             self.own.refused(securable, privilege);
             return Box::pin(std::future::ready(Ok(AccessDecision::Deny {
-                reason: if self.reads_only {
+                reason: if self.refuse_history && is_query_history(securable) {
+                    "the session may not read the query history"
+                } else if self.reads_only {
                     "the session is read-only"
+                } else if self.data_only {
+                    "impersonationDataOnly: the session may not run client code, or monitor, operate or manage"
                 } else {
                     "the session may not use paths or client code, or see or stop other principals' work"
                 }

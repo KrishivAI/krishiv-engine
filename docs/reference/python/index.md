@@ -9,9 +9,13 @@ description: "Every public module of the krishiv Python package: classes, functi
 | Module | Summary |
 |---|---|
 | [`krishiv`](krishiv.md) | Krishiv: a Rust-native, Spark-compatible batch and streaming engine. |
+| [`krishiv.dbapi`](krishiv.dbapi.md) | A PEP 249 (DB-API 2.0) driver for Krishiv, embedded (`krishiv:///`) or against a server |
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
+| [`krishiv.ingest`](krishiv.ingest.md) | Push rows into a Delta or Iceberg table of a running Krishiv server, each row once. |
 | [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
+| [`krishiv.pipelines`](krishiv.pipelines.md) | Declarative pipelines: `pyspark.pipelines`'s decorators, and the calls that run a pipeline in this process. |
+| [`krishiv.spark_connect`](krishiv.spark_connect.md) | A PySpark Connect channel builder that takes its token from a file. |
 | [`krishiv.sql`](krishiv.sql.md) | The PySpark-shaped API: `from krishiv.sql import functions as F`. |
 | [`krishiv.sql.catalog`](krishiv.sql.catalog.md) | The records `spark.catalog` returns, as `pyspark.sql.catalog` defines them (named tuples). |
 | [`krishiv.sql.column`](krishiv.sql.column.md) | `Column`: a column expression, as `pyspark.sql.Column` (a thin wrapper on the native handle). |
@@ -20,16 +24,25 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.sql.datasource`](krishiv.sql.datasource.md) | The Python Data Source API (batch), shaped like `pyspark.sql.datasource` of Spark 4.3.0. |
 | [`krishiv.sql.functions`](krishiv.sql.functions.md) | `pyspark.sql.functions`: column builders. A function resolves by name in the engine's |
 | [`krishiv.sql.group`](krishiv.sql.group.md) | `GroupedData`: a DataFrame grouped by key columns, as `pyspark.sql.GroupedData`. |
+| [`krishiv.sql.merge`](krishiv.sql.merge.md) | `MergeIntoWriter`: a `MERGE INTO` whose source is a DataFrame, as `pyspark.sql.merge`. |
 | [`krishiv.sql.na`](krishiv.sql.na.md) | `DataFrameNaFunctions` (`DataFrame.na`): handling of missing data, as `pyspark.sql.DataFrameNaFunctions`. |
 | [`krishiv.sql.observation`](krishiv.sql.observation.md) | `Observation`: named metrics of a DataFrame, collected as an action runs (`pyspark.sql.Observation`, 4.2). |
 | [`krishiv.sql.pandas`](krishiv.sql.pandas.md) | `pyspark.sql.pandas`: the pandas and Arrow vectorized UDFs (`krishiv.sql.pandas.functions`). |
 | [`krishiv.sql.pandas.functions`](krishiv.sql.pandas.functions.md) | `pyspark.sql.pandas.functions`: `pandas_udf` and `arrow_udf`. |
 | [`krishiv.sql.pandas.utils`](krishiv.sql.pandas.utils.md) | `pyspark.sql.pandas.utils`: the version checks Spark's example scripts import. |
+| [`krishiv.sql.plot`](krishiv.sql.plot.md) | This package includes the plotting APIs for PySpark DataFrame. |
+| [`krishiv.sql.plot.core`](krishiv.sql.plot.core.md) |  |
+| [`krishiv.sql.plot.plotly`](krishiv.sql.plot.plotly.md) |  |
 | [`krishiv.sql.profile_view`](krishiv.sql.profile_view.md) | An offline viewer for `krishiv.query-profile` documents. |
 | [`krishiv.sql.readwriter`](krishiv.sql.readwriter.md) | `DataFrameReader` (`spark.read`), `DataFrameWriter` (`df.write`) |
 | [`krishiv.sql.row`](krishiv.sql.row.md) | `Row`: a result row, as `pyspark.sql.Row` (a tuple with field names). |
 | [`krishiv.sql.session`](krishiv.sql.session.md) | `SparkSession`: the entry point, as `pyspark.sql.SparkSession` (embedded: no server). |
 | [`krishiv.sql.stat`](krishiv.sql.stat.md) | `DataFrameStatFunctions` (`DataFrame.stat`), as `pyspark.sql.DataFrameStatFunctions`. |
+| [`krishiv.sql.streaming`](krishiv.sql.streaming.md) | Structured streaming, as `pyspark.sql.streaming`: `spark.readStream`, `df.writeStream`, |
+| [`krishiv.sql.streaming.listener`](krishiv.sql.streaming.listener.md) | `StreamingQueryListener` and `StreamingQueryProgress`, as `pyspark.sql.streaming.listener`. |
+| [`krishiv.sql.streaming.query`](krishiv.sql.streaming.query.md) | `StreamingQuery` and `StreamingQueryManager` (`spark.streams`). |
+| [`krishiv.sql.streaming.readwriter`](krishiv.sql.streaming.readwriter.md) | `DataStreamReader` (`spark.readStream`) and `DataStreamWriter` (`df.writeStream`). |
+| [`krishiv.sql.tvf`](krishiv.sql.tvf.md) | `spark.tvf`: the table-valued functions as methods, as `pyspark.sql.tvf.TableValuedFunction`. |
 | [`krishiv.sql.types`](krishiv.sql.types.md) | Spark data types, as `pyspark.sql.types`. |
 | [`krishiv.sql.udf`](krishiv.sql.udf.md) | `pyspark.sql.udf`: `UserDefinedFunction` and `UDFRegistration`. |
 | [`krishiv.sql.variant`](krishiv.sql.variant.md) | `VariantVal`: a `VARIANT` value as PySpark hands it out (`pyspark.sql.types.VariantVal`). |

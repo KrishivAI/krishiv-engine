@@ -608,6 +608,7 @@ impl Planner<'_> {
     /// ordering and arguments run below (Spark's `ExtractPythonUDFs`).
     pub(crate) fn python_window(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         exprs: &[Arc<Expr>],
         partition_by: &[Arc<Expr>],
@@ -737,7 +738,7 @@ impl Planner<'_> {
             };
             bounds.push(Some((end, width)));
         }
-        let sorted = self.window_with(planned, &[], &partition, &order, None, &counts)?;
+        let sorted = self.window_with(logical, planned, &[], &partition, &order, None, &counts)?;
         let keys: Vec<usize> = partition_attrs
             .iter()
             .map(|&a| sorted.column(a))
@@ -793,10 +794,20 @@ impl Planner<'_> {
                 name,
                 version,
                 thread_safe,
+                arg_names,
                 ..
             } = &c.f.id
             else {
                 return Err(internal("a Python window call is not a Python UDF"));
+            };
+            // One name per argument of the call that runs: the frame bounds
+            // put before the UDF's own arguments have none.
+            let arg_names = if arg_names.is_empty() {
+                Vec::new()
+            } else {
+                let mut names = vec![None; run_args.len().saturating_sub(args.len())];
+                names.extend(arg_names.iter().cloned());
+                names
             };
             let run = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
                 ResolvedFunction {
@@ -805,6 +816,7 @@ impl Planner<'_> {
                         version: *version,
                         eval_type: *window_type,
                         thread_safe: *thread_safe,
+                        arg_names,
                     },
                     args: run_args,
                     ..c.f.clone()

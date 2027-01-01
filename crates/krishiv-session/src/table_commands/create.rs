@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use super::column_mapping::{self, Assigned, write_lineage};
+use krishiv_plan::analyzer::SparkProfile;
+
 use super::*;
 
 /// How many times `DROP TABLE` runs again when the name changes under it.
 const DROP_ATTEMPTS: usize = 8;
+
+/// Whether `t` declares a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY`, on a column or the table.
+pub(super) fn has_constraint(t: &CreateTable) -> bool {
+    t.elements.iter().any(|e| match e {
+        TableElement::Column(def) => !def.constraints.is_empty(),
+        _ => true,
+    })
+}
 
 impl Session {
     /// `CREATE [OR REPLACE] [EXTERNAL] TABLE ...`, with or without columns
@@ -76,6 +87,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: table_collation(t)?,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -126,6 +138,7 @@ impl Session {
         let layout = LayoutRequest {
             partition_by: &partition_names,
             bucket: t.bucket.as_ref(),
+            cluster_by: &cluster_columns(t),
         };
         match &t.as_query {
             Some(query) => {
@@ -210,9 +223,10 @@ impl Session {
             }
             .into());
         }
-        if t.skew.is_some() || !t.cluster_by.is_empty() {
+        if t.skew.is_some() {
             return Err(unsupported("skewed or clustered tables"));
         }
+        refuse_partitioned_clustering(t)?;
         let (partition_names, typed_partitions) = partition_fields(&t.partitioned_by)?;
         if t.as_query.is_some() && !typed_partitions.is_empty() {
             return Err(unsupported(
@@ -228,6 +242,9 @@ impl Session {
         });
         let provider_written = self.written_provider(using.clone());
         let provider = self.provider_of(using)?;
+        if !t.cluster_by.is_empty() && !takes_cluster_by(&provider) {
+            return Err(unsupported("skewed or clustered tables"));
+        }
         let name = self.table_name(&t.name, env)?;
         self.refuse_collated_namespace(&name)?;
         // DeltaCatalog asks for the namespace before the session catalog checks the name
@@ -256,6 +273,18 @@ impl Session {
                 t.replace_only,
                 operation,
             )?;
+        }
+        // Spark 4.2 refuses a constraint before it asks whether the table exists. Spark 4.1 only asks whether the
+        // table exists, so there an existing table decides the result. A Delta table's constraint is refused with
+        // the rest of its declaration (`check_delta_create`).
+        #[cfg(feature = "delta")]
+        let delta = provider.eq_ignore_ascii_case(crate::delta::DELTA);
+        #[cfg(not(feature = "delta"))]
+        let delta = false;
+        let exists_first =
+            self.state.profile < SparkProfile::V4_2 && replacing.is_none() && existing.is_some();
+        if !delta && !exists_first && has_constraint(t) {
+            return Err(table_operation(&name, "CONSTRAINT"));
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
@@ -392,7 +421,7 @@ impl Session {
                 .unwrap_or_else(|| "parquet".to_owned())
         });
         let lower = provider.to_lowercase();
-        if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
+        if is_file_provider(&lower) || crate::delta::handles(&lower) {
             Ok(lower)
         } else {
             Err(DataSourceNotFound { provider }.into())
@@ -551,6 +580,14 @@ impl Session {
         let analysis = df.analyzed_in(self.query_env()).await?;
         crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
         table.columns = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+        // delta-spark creates every nested field, element and value of a query's column nullable,
+        // so the catalog keeps the same types as the log (`write_new_delta`).
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            for c in &mut table.columns {
+                c.data_type = c.data_type.as_nullable();
+            }
+        }
         let name = TableName {
             namespace: table.namespace.clone(),
             name: table.name.clone(),
@@ -585,6 +622,19 @@ impl Session {
         } else {
             df.clone()
         };
+        let (df, row) = df.for_write();
+        let lineage = write_lineage(&env, &analysis.analyzed, || {
+            let output = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+            let columns = table.columns.iter().filter_map(|c| {
+                let ordinal = output.iter().position(|o| o.name == c.name)?;
+                let gets = Assigned::Output {
+                    ordinal,
+                    cast: false,
+                };
+                Some((c.name.clone(), gets))
+            });
+            columns.collect()
+        });
         // A managed table's directory is made here, exclusively: that creation is the proof that this
         // statement owns it (a concurrent CTAS of the same table loses it and fails with
         // `LOCATION_ALREADY_EXISTS`), and the guard removes it again if the statement fails or is
@@ -693,6 +743,7 @@ impl Session {
                     partition_by,
                     properties,
                     description: table.comment.clone(),
+                    cluster_by: layout.cluster_by.to_vec(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -702,6 +753,7 @@ impl Session {
                     partition_by,
                     properties,
                     description: table.comment.clone(),
+                    cluster_by: layout.cluster_by.to_vec(),
                 },
             };
             self.write_delta(
@@ -724,6 +776,7 @@ impl Session {
                 Some(r) => self.replace_entry(&r.old, table)?,
                 None => self.add_table(table, mode, true).await?,
             }
+            self.record_lineage(row.id(), lineage);
             return Ok(());
         }
         if replace.is_some() {
@@ -738,6 +791,8 @@ impl Session {
         };
         let key =
             super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
+        // A row admitted before the table was looked up is the one this write runs as.
+        let admitted = pre.as_ref().map(|p| p.log_id().to_owned());
         let dirs = self
             .write_table_rows(&table, &df, write_mode, key.as_deref(), None, pre)
             .await?;
@@ -752,6 +807,7 @@ impl Session {
         self.add_table(table, mode, true).await?;
         // `RepairTableCommand`: the partitions written, with their file statistics.
         self.register_partitions(&name, &dirs, true);
+        self.record_lineage(admitted.or_else(|| row.id()), lineage);
         Ok(())
     }
 
@@ -825,6 +881,13 @@ impl Session {
         } else {
             return Err(source.not_found(self.search_path()));
         };
+        // The copied store options are stored with the new table: asked as `CREATE TABLE` asks.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Ddl,
+            &self.state.conf.snapshot(),
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let (provider, provider_written) = match &t.using {
             Some(u) => {
                 let using = u
@@ -865,6 +928,7 @@ impl Session {
             layout,
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -993,6 +1057,27 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        // A declared catalog's table is emptied as `DELETE` without a condition does it: Spark
+        // commits an Iceberg `delete` for either.
+        if self.declared_write_parts(&t.table, &env)?.is_some() {
+            if t.partition.is_some() {
+                return Err(unsupported(
+                    "TRUNCATE TABLE ... PARTITION in a declared catalog",
+                ));
+            }
+            let changes = super::RowChanges {
+                targets: &[],
+                values: &[],
+                condition: None,
+                options: &[],
+                more: &[],
+                sources: &[],
+            };
+            return Box::pin(
+                self.exec_row_level_change(&t.table, None, "DELETE", &changes, original),
+            )
+            .await;
+        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
@@ -1178,6 +1263,11 @@ impl Session {
         // Each assigned column is analyzed as a reference, so an unknown one is the analyzer's own
         // error (with its suggestions), not a message of ours.
         let plain = self.with_locals(Vec::new());
+        // An alias hides the table's name, in a `SET` target as in any reference.
+        let mut from = quoted.clone();
+        if let Some(alias) = alias {
+            from.push_str(&format!(" AS `{}`", alias.value.replace('`', "``")));
+        }
         for target in changes.targets {
             let written = target
                 .parts
@@ -1185,7 +1275,7 @@ impl Session {
                 .map(|p| format!("`{}`", p.value.replace('`', "``")))
                 .collect::<Vec<_>>()
                 .join(".");
-            let sql = format!("SELECT {written} FROM {quoted}");
+            let sql = format!("SELECT {written} FROM {from}");
             plain.analyze_variable_query(&sql).await?;
         }
         let slice = |e: &krishiv_sql::ast::Expr| {
@@ -1204,10 +1294,7 @@ impl Session {
         if select.is_empty() {
             select.push("1".to_owned());
         }
-        let mut sql = format!("SELECT {} FROM {quoted}", select.join(", "));
-        if let Some(alias) = alias {
-            sql.push_str(&format!(" AS `{}`", alias.value.replace('`', "``")));
-        }
+        let mut sql = format!("SELECT {} FROM {from}", select.join(", "));
         if let Some(condition) = changes.condition {
             sql.push_str(&format!(" WHERE {}", slice(condition)));
         }
@@ -1233,32 +1320,41 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
                 .zip(changes.values)
                 .map(|(target, value)| {
-                    // `SET t.c = ..`: the qualifier names the target (its alias or table name).
+                    // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1
-                        && (parts[0].eq_ignore_ascii_case(&alias)
-                            || parts[0].eq_ignore_ascii_case(&name.name))
-                    {
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
-                        nested: parts.len() > 1,
+                        declared_default: crate::command::is_bare_default(value)
+                            && target_columns.as_ref().is_some_and(|columns| {
+                                columns.iter().any(|c| {
+                                    c.default.is_some() && c.name.eq_ignore_ascii_case(parts[0])
+                                })
+                            }),
                         column: parts.join("."),
+                        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
                         value: if crate::command::is_bare_default(value) {
                             // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
                             // none); a nested field has no default of its own and stays refused.
@@ -1296,6 +1392,29 @@ impl Session {
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
+                let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
+                    column_mapping::updated(
+                        target_columns.as_deref().unwrap_or_default(),
+                        assignments.iter().zip(
+                            changes
+                                .values
+                                .iter()
+                                .map(|v| crate::command::is_bare_default(v)),
+                        ),
+                        &analysis.analyzed.output,
+                    )
+                });
+                if let Some(written) = lineage.as_mut() {
+                    let columns = target_columns.as_deref().unwrap_or_default();
+                    for column in column_mapping::retaining(columns, &assignments) {
+                        let sql = format!("SELECT `{}` FROM {from}", column.replace('`', "``"));
+                        // Lineage never fails a write.
+                        if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                            column_mapping::retain(written, &column, &kept.analyzed);
+                        }
+                    }
+                }
+                self.record_lineage(crate::session::command_row(), lineage);
                 return Ok(done);
             }
         }
@@ -1320,13 +1439,14 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
@@ -1383,8 +1503,8 @@ impl Session {
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1410,8 +1530,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,
@@ -1574,7 +1694,7 @@ pub(super) fn layout_of(
     bucket: Option<&krishiv_sql::ast::BucketSpec>,
     case_sensitive: bool,
 ) -> Result<TableLayout, KrishivError> {
-    krishiv_io::check_declared_schema(
+    crate::vortex::check_declared_schema(
         provider,
         &arrow_schema::Schema::new(
             columns
@@ -1633,4 +1753,31 @@ pub(crate) fn with_default_collation(
         _ => {}
     }
     out
+}
+
+/// The `CLUSTER BY` columns of a `CREATE TABLE`, each as its name parts.
+pub(super) fn cluster_columns(t: &CreateTable) -> Vec<Vec<String>> {
+    t.cluster_by
+        .iter()
+        .map(|n| n.parts.iter().map(|p| p.value.clone()).collect())
+        .collect()
+}
+
+/// Whether tables of `provider` can be clustered (`CLUSTER BY`): Delta's only.
+pub(super) fn takes_cluster_by(provider: &str) -> bool {
+    cfg!(feature = "delta") && provider.eq_ignore_ascii_case("delta")
+}
+
+/// delta-spark's parser refuses `PARTITIONED BY` with `CLUSTER BY` (`OPTIMIZE.json`
+/// `cluster_and_partition`).
+pub(super) fn refuse_partitioned_clustering(t: &CreateTable) -> Result<(), KrishivError> {
+    if t.cluster_by.is_empty() || t.partitioned_by.is_empty() {
+        return Ok(());
+    }
+    Err(krishiv_common::error::LegacyErrorTemp0035 {
+        message: "Clustering and partitioning cannot both be specified. Please remove \
+                  PARTITIONED BY if you want to create a Delta table with clustering"
+            .to_owned(),
+    }
+    .into())
 }

@@ -20,11 +20,12 @@ use krishiv_common::error::{
     SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
     UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableInfo, TableKind,
     TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{UcColumn, UcNewTable, UcTable, UcWriteError, UnityClient};
@@ -230,7 +231,7 @@ impl UnityCatalog {
     /// The one schema part of a namespace, as UC is asked for it (lower case: UC folds names).
     fn schema_part(&self, namespace: &[String]) -> Result<String, KrishivError> {
         match namespace {
-            [schema] => Ok(schema.to_lowercase()),
+            [schema] => Ok(krishiv_types::fold_name(schema)),
             _ => Err(self.unsupported_operation(
                 "a nested namespace (a Unity Catalog schema has one level)",
             )),
@@ -332,7 +333,7 @@ impl UnityCatalog {
         ignore_existing: bool,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(&info.ident.namespace)?;
-        let name = info.ident.name.to_lowercase();
+        let name = krishiv_types::fold_name(&info.ident.name);
         let relation = self.relation(&schema, &name);
         let refuse = |operation: &str| {
             KrishivError::from(UnsupportedFeatureTableOperation {
@@ -442,7 +443,7 @@ impl UnityCatalog {
         table: &str,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(namespace)?;
-        let name = table.to_lowercase();
+        let name = krishiv_types::fold_name(table);
         let Some(raw) = self.inner.client.get_table_as(caller, &schema, &name)? else {
             return Ok(false);
         };
@@ -470,20 +471,23 @@ impl Catalog for UnityCatalog {
         true
     }
 
-    /// A UC table has no version Krishiv can name: `version` must be `None`.
+    /// A UC table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (schema, table) = match id.namespace.as_slice() {
-            [schema] if version.is_none() && !form.temporary_only => {
+            [schema] if read.pin().is_none() && !form.temporary_only => {
                 if form.case_sensitive {
                     (schema.clone(), id.name.clone())
                 } else {
-                    (schema.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(schema),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),
@@ -496,7 +500,14 @@ impl Catalog for UnityCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => {
                     tracing::warn!(
@@ -711,7 +722,8 @@ fn convert(
                 name: table.to_owned(),
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,

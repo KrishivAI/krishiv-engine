@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
+use krishiv_plan::{AttrId, Canonical, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -77,14 +77,24 @@ variants!(
     TableWrite,
     StreamDeltaScan,
     StreamDeltaJoin,
+    StreamMatchJoin,
+    StreamSymmetricJoin,
+    StreamDedup,
+    StreamLimit,
+    StreamTopN,
+    StreamWindow,
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    StreamLookupJoin,
+    StreamSource,
+    UnmatchedBuild,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
         PhysNode::Scan(_) => Variant::Scan,
+        PhysNode::UnmatchedBuild(_) => Variant::UnmatchedBuild,
         PhysNode::OneRow => Variant::OneRow,
         PhysNode::Range(_) => Variant::Range,
         PhysNode::Filter { .. } => Variant::Filter,
@@ -124,9 +134,17 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TableWrite { .. } => Variant::TableWrite,
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamMatchJoin(_) => Variant::StreamMatchJoin,
+        PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
+        PhysNode::StreamDedup(_) => Variant::StreamDedup,
+        PhysNode::StreamLimit(_) => Variant::StreamLimit,
+        PhysNode::StreamTopN(_) => Variant::StreamTopN,
+        PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::StreamLookupJoin(_) => Variant::StreamLookupJoin,
+        PhysNode::StreamSource(_) => Variant::StreamSource,
     }
 }
 
@@ -286,6 +304,19 @@ fn an_exchanges_planned_schema_round_trips_and_is_ignorable() {
     )])));
     assert_eq!(round_trip(&variant), variant);
     assert!(plan_features(&variant).contains(&krishiv_plan_codec::Feature::VariantType));
+    // A partial aggregate's list-typed state columns name the nested type;
+    // the encoder must agree with the header (percentile_cont, nightly).
+    let list = with(Arc::new(Schema::new(vec![Field::new(
+        "values",
+        arrow_schema::DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_schema::DataType::Float64,
+            true,
+        ))),
+        true,
+    )])));
+    assert_eq!(round_trip(&list), list);
+    assert!(plan_features(&list).contains(&krishiv_plan_codec::Feature::NestedTypes));
 }
 
 /// An exchange's and an exchange source's schema with a nested column puts `nested_types` in the
@@ -325,6 +356,28 @@ fn a_nested_schema_on_an_exchange_or_its_source_lists_nested_types() {
         assert!(plan_features(&plan).contains(&krishiv_plan_codec::Feature::NestedTypes));
         assert_eq!(round_trip(&plan), plan);
     }
+}
+
+#[test]
+fn a_subquerys_sql_span_round_trips_and_is_ignorable() {
+    let plan = |site| {
+        plan_of(PhysNode::Filter {
+            input: Box::new(PhysNode::OneRow),
+            layout: Vec::new(),
+            predicate: inventory::predicate(),
+            subqueries: vec![krishiv_exec::physical::SubqueryPlan {
+                site,
+                ..inventory::subquery()
+            }],
+        })
+    };
+    let spanned = plan(Some(krishiv_common::error::ErrorSite {
+        source: 0,
+        start: 7,
+        end: 30,
+    }));
+    assert_eq!(round_trip(&spanned), spanned);
+    assert_eq!(plan_features(&spanned), plan_features(&plan(None)));
 }
 
 #[test]
@@ -576,6 +629,37 @@ fn a_scan_with_a_time_travel_clause_does_not_encode() {
 }
 
 #[test]
+fn a_resolved_time_travel_clause_travels_as_its_pin() {
+    // Analysis replaced the clause by the version it means: the worker gets the version and never the name.
+    let mut scan = inventory::table_scan();
+    scan.scan.version = Some(inventory::pinned_schema());
+    let without = plan_of(PhysNode::Scan(scan.clone()));
+    scan.scan.source = scan
+        .scan
+        .source
+        .with_time_travel(TimeTravel::Resolved(Canonical::Branch("dev".to_owned())));
+    let with = plan_of(PhysNode::Scan(scan));
+    assert_eq!(encode(&with).unwrap(), encode(&without).unwrap());
+    assert_eq!(round_trip(&with), without);
+}
+
+#[test]
+fn a_pinned_schema_without_a_version_is_corrupt() {
+    let mut m = message("pinned_schema");
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind {
+            assert_eq!((s.version, s.schema_id), (Some(42), Some(3)));
+            s.version = None;
+        }
+    }
+    let err = decode(&m.encode_to_vec()).unwrap_err();
+    assert!(
+        matches!(&err, CodecError::Corrupt(m) if m.contains("pinned schema")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn an_inline_secret_is_refused_without_naming_it() {
     let canary = "canary-9f3a-hunter2";
     let plan = scan_with(BTreeMap::from([(
@@ -731,6 +815,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "rust_udf"
             | "python_udf"
             | "ai_functions"
+            | "ai_tasks"
             | "ai_embed"
             | "sample"
             | "python_map"
@@ -744,8 +829,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "table_write_conflict"
             | "table_write_base_iceberg"
             | "table_delete_where"
+            | "table_write_ingest_mark"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
@@ -769,11 +856,18 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
+            | "ivm_match_join"
             | "ivm_distinct"
+            | "lookup_join_ordered_cached"
+            | "lookup_join_left_unordered"
+            | "lookup_join_uncached"
+            | "stream_source_format"
+            | "stream_source_table"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
             | "aggregate_listagg"
+            | "aggregate_mode_built"
             | "aggregate_moments"
             | "aggregate_any_value"
             | "aggregate_max_min_by"
@@ -795,7 +889,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
+            "variant_scan_request"
+            | "pinned_schema"
+            | "pinned_schema_write"
+            | "table_write_branch"
+            | "aggregate_product"
+            | "python_udf_named_args" => POST_MIGRATION_READER_VERSION,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -806,7 +905,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
                 || n.starts_with("vector_carrier")
-                || n.starts_with("stream_exchange") =>
+                || n.starts_with("stream_exchange")
+                || n.starts_with("stream_join")
+                || n.starts_with("stream_dedup")
+                || n.starts_with("stream_limit")
+                || n.starts_with("stream_topn")
+                || n.starts_with("stream_window") =>
             {
                 6
             }
@@ -820,7 +924,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "hash_join_single_match"
             | "nested_loop_existence"
             | "exchange_hash_key_group"
+            | "exchange_hash_key_group_v2"
             | "exchange_filters"
+            | "nested_loop_split"
+            | "unmatched_build"
             | "window_frames"
             | "window_offset_values"
             | "window_counter_diff"
@@ -830,7 +937,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "captured_eval_mode"
             | "finalize_state"
             | "write_files_bucketed"
-            | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
+            | "write_files_with_plan"
+            | "wasm_udf" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
             _ => MIN_READER_VERSION,
         };
@@ -1073,6 +1181,49 @@ fn a_corrupt_listagg_is_refused() {
         &edit(&|a| a.args.clear()),
         "another argument count than its orders",
     );
+}
+
+#[test]
+fn a_corrupt_built_mode_is_refused() {
+    use pb::ModeValueKind as Value;
+    use pb::node::Kind;
+    let edit = |f: &dyn Fn(&mut pb::AggregateExpr)| {
+        let mut m = message("aggregate_mode_built");
+        for node in &mut m.nodes {
+            if let Some(Kind::Aggregate(a)) = &mut node.kind {
+                a.aggregates.iter_mut().for_each(f);
+            }
+        }
+        m
+    };
+    let entry = |kind: Value, parts: u32| pb::ModeValue {
+        kind: kind as i32,
+        parts,
+    };
+    let of = |nodes: Vec<pb::ModeValue>| edit(&move |a| a.mode_value.clone_from(&nodes));
+    corrupt(&of(Vec::new()), "without its value");
+    corrupt(&of(vec![entry(Value::Read, 0)]), "a value that is read");
+    corrupt(&of(vec![entry(Value::Unspecified, 0)]), "an unknown kind");
+    let unknown = pb::ModeValue { kind: 99, parts: 0 };
+    corrupt(&of(vec![unknown]), "an unknown kind");
+    // Only a value made of parts has them.
+    corrupt(&of(vec![entry(Value::Literal, 1)]), "with parts");
+    corrupt(&of(vec![entry(Value::Parts, u32::MAX)]), "ends early");
+    corrupt(&of(vec![entry(Value::Literal, 0); 2]), "left over");
+    corrupt(
+        &edit(&|a| a.function = pb::AggregateFunction::Mode as i32),
+        "a built mode value on another function",
+    );
+    // Its parts are those of its type, and nest to a limit.
+    let nested = |levels: usize| {
+        let mut nodes = vec![entry(Value::Parts, 1); levels];
+        nodes.push(entry(Value::Read, 0));
+        of(nodes)
+    };
+    corrupt(&nested(1), "its type cannot have");
+    corrupt(&nested(32), "its type cannot have");
+    corrupt(&nested(33), "nests too deeply");
+    corrupt(&nested(100_000), "nests too deeply");
 }
 
 #[test]
@@ -1482,10 +1633,10 @@ fn limits_bound_size_and_depth() {
         max_depth: 2000,
         ..Limits::default()
     };
-    assert_eq!(
-        decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap(),
-        deep
-    );
+    let read = decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap();
+    // Compared as bytes: the derived `==` of a plan this deep does not fit
+    // the test thread's stack in a debug build.
+    assert!(encode(&read).unwrap() == bytes);
 }
 
 #[test]
@@ -1720,6 +1871,12 @@ fn a_corrupt_table_write_is_refused() {
         }
         m
     };
+    corrupt(
+        &edit("table_write_branch", &|t| {
+            t.table.as_mut().unwrap().branch = Some(String::new());
+        }),
+        "a write branch without its name",
+    );
     corrupt(&edit("table_write", &|t| t.table = None), "a written table");
     corrupt(
         &edit("table_write", &|t| t.request = None),
@@ -1782,6 +1939,21 @@ fn a_corrupt_table_write_is_refused() {
             }
         }),
         "read files listed but marked unknown",
+    );
+    let on_conflict = |f: &dyn Fn(&mut pb::RowLevelWriteRequest)| {
+        edit("table_write_conflict", &|t| {
+            if let Some(Request::RowLevel(r)) = &mut t.request {
+                f(r);
+            }
+        })
+    };
+    corrupt(
+        &on_conflict(&|r| r.conflict_columns.clear()),
+        "a conflict filter without its columns",
+    );
+    corrupt(
+        &on_conflict(&|r| r.conflict_filter = None),
+        "conflict columns without their filter",
     );
 }
 
@@ -1881,5 +2053,47 @@ fn a_secret_in_a_model_call_is_refused_without_naming_it() {
         let err = encode(&plan).unwrap_err();
         assert!(!format!("{err} {err:?}").contains(canary));
     }
+    // The planner accepts spaces around the count.
+    for count in ["64", " 64 "] {
+        let plan = model_call_with(|c| {
+            c.options.insert("max_tokens".to_owned(), count.to_owned());
+        });
+        assert!(encode(&plan).is_ok(), "{count:?}");
+    }
     assert!(encode(&model_call_with(|_| ())).is_ok());
+}
+
+/// The case `table_write_branch` with the target `canonical` in place of its
+/// branch.
+fn write_to(canonical: Canonical) -> PhysicalPlan {
+    let mut root = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "table_write_branch")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    if let PhysNode::TableWrite { table, .. } = &mut root {
+        table.source = table
+            .source
+            .clone()
+            .with_time_travel(TimeTravel::Resolved(canonical));
+    }
+    plan_of(root)
+}
+
+#[test]
+fn a_write_at_a_fixed_version_is_refused_and_never_sent_to_main() {
+    assert_eq!(
+        encode(&write_to(Canonical::Snapshot(7))).unwrap_err(),
+        CodecError::Unsupported("a write to a table at a fixed version".to_owned())
+    );
+}
+
+#[test]
+fn a_write_branch_without_a_name_is_not_encoded() {
+    assert_eq!(
+        encode(&write_to(Canonical::Branch(String::new()))).unwrap_err(),
+        CodecError::Unsupported("a write to a branch without a name".to_owned())
+    );
 }

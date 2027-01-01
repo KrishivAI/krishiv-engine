@@ -5,6 +5,23 @@
 use super::*;
 use crate::access::AnalysisStage;
 
+/// Refuses a stored text whose owner `principal` may read a table only through a row filter or column masks (E14).
+/// The query's own plan binds such a text without its owner's policy, so running it would show the reader rows the
+/// owner may not see: it fails closed until the owner's policy is applied there.
+///
+/// # Errors
+/// The owner's denial (42501) on the guarded table.
+fn refuse_guarded_text(root: &LogicalPlan, principal: &Principal) -> Result<(), KrishivError> {
+    match root.first_barrier() {
+        None => Ok(()),
+        Some(policy) => Err(krishiv_plan::analyzer::insufficient_permissions(
+            principal,
+            &policy.securable,
+            Privilege::Select,
+        )),
+    }
+}
+
 impl Session {
     /// The `SQL SECURITY DEFINER` view `d` read with its definer's rights (P3-T062 §2.4): the
     /// lookups of its text, then its query analyzed, both as the definer acting for this session's
@@ -76,6 +93,7 @@ impl Session {
         let analyzed = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
             .map_err(|e| e.error)?;
+        refuse_guarded_text(analyzed.plan.root(), &definer)?;
         let privilege = env.analysis.mode.read_privilege();
         // Its own calls and what their bodies look up, not those of the definer views inside it,
         // which are their definers' (review r6 m1); the bodies read as the definer (r6 M8).
@@ -313,10 +331,10 @@ impl Session {
         ctx.stored_view_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(vec![Arc::clone(text)]);
         let plan = Plan::try_new(Arc::clone(text))?;
-        AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
+        let analyzed = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
-            .map(|_| ())
-            .map_err(|e| e.error)
+            .map_err(|e| e.error)?;
+        refuse_guarded_text(analyzed.plan.root(), writer)
     }
 
     /// Asks the analysis's policy (`env.analysis.policy`: the session's, or the `QuietPolicy` of a
@@ -380,7 +398,8 @@ impl Session {
     /// §3: a denial names only what the statement wrote; design §6: the canary never shows in
     /// error text): its class and SQLSTATE, every message parameter redacted, no position in a
     /// text. The record of a refusal keeps the whole error (the definer, the securable): it is
-    /// audited here, before the redaction.
+    /// audited here, before the redaction. A trial analysis audits nothing: it leaves the whole error
+    /// to its caller ([`QueryEnv::keep_whole_refusal`]).
     pub(crate) fn definer_failure(&self, env: &QueryEnv, e: KrishivError) -> KrishivError {
         let Err(e) = crate::access::audit_read::<()>(self, env, Err(e)) else {
             return krishiv_common::error::InternalError {
@@ -388,6 +407,7 @@ impl Session {
             }
             .into();
         };
+        env.keep_whole_refusal(&e);
         e.redacted().without_pending_site()
     }
 
@@ -409,33 +429,49 @@ impl Session {
         crate::access::audit_read(self, env, Err(e))
     }
 
-    /// The schema binding of each stored view `reads` inlined (`view_schema`): its query analyzed alone, inner
+    /// The schema binding of each stored view `reads` and each catalog view `catalog_reads` inlined (`view_schema`): its query analyzed alone, inner
     /// views first. Returns the evolved entries to store once the whole query analyzed, and the renames of reads.
     ///
     /// # Errors
-    /// What [`crate::view_schema::check_read`] raises, with whether the failing view is a definer view or lies
+    /// What [`crate::view_schema::check_read`] and [`crate::view_schema::check_catalog_read`] raise, with whether the failing view is a definer view or lies
     /// inside one's text ([`crate::view_schema::StoredRead::in_definer`], review r2 R1).
     pub(super) async fn check_stored_views(
         &self,
         reads: &[crate::view_schema::StoredRead],
+        catalog_reads: &[crate::catalog::CatalogViewRead],
         env: &QueryEnv,
         analysis: &AnalysisContext,
     ) -> Result<crate::view_schema::StoredViewChecks, (KrishivError, bool)> {
         let compensation = crate::view_schema::compensation(&env.config);
         let mut synced = Vec::new();
         let mut renames = Vec::new();
-        for read in reads {
+        // In the order they were inlined, so a view comes after the views its text reads.
+        let mut catalog_reads = catalog_reads.iter().peekable();
+        let mut stored_reads = reads.iter().enumerate().peekable();
+        loop {
+            let next = stored_reads.peek().map_or(usize::MAX, |(i, _)| *i);
+            let read = if let Some(read) = catalog_reads.next_if(|r| r.after <= next) {
+                ViewRead::Catalog(read)
+            } else if let Some((_, read)) = stored_reads.next() {
+                ViewRead::Stored(read)
+            } else {
+                break;
+            };
             // A view whose query does not analyze alone is left to the outer query.
             let mut sets = vec![&analysis.definer_texts, &analysis.stored_view_texts];
             sets.extend(analysis.view_collations.iter().map(|(_, t)| t));
             let (query, mut kept) =
-                crate::view_schema::apply_renames_keeping(&read.query, &renames, &sets);
+                crate::view_schema::apply_renames_keeping(read.query(), &renames, &sets);
             let Ok(plan) = Plan::try_new(query) else {
                 continue;
             };
             let renamed;
             // The view's own text analyses under its own default collation.
-            let own = read.collation != analysis.conf.default_collation;
+            let collation = match read {
+                ViewRead::Stored(read) => read.collation,
+                ViewRead::Catalog(_) => analysis.conf.default_collation,
+            };
+            let own = collation != analysis.conf.default_collation;
             let analysis = if renames.is_empty() && !own {
                 analysis
             } else {
@@ -448,7 +484,7 @@ impl Session {
                     ctx.stored_view_texts = kept.pop().unwrap_or_default();
                     ctx.definer_texts = kept.pop().unwrap_or_default();
                 }
-                ctx.conf.default_collation = read.collation;
+                ctx.conf.default_collation = collation;
                 renamed = ctx;
                 &renamed
             };
@@ -457,6 +493,16 @@ impl Session {
                 continue;
             };
             let case_sensitive = env.analysis.conf.case_sensitive;
+            let read = match read {
+                ViewRead::Stored(read) => read,
+                ViewRead::Catalog(read) => {
+                    renames.push(
+                        crate::view_schema::check_catalog_read(read, &analyzed, &env.config)
+                            .map_err(|e| (e, read.in_definer))?,
+                    );
+                    continue;
+                }
+            };
             let check =
                 crate::view_schema::check_read(read, &analyzed, case_sensitive, compensation)
                     .map_err(|e| (e, read.in_definer))?;
@@ -466,6 +512,57 @@ impl Session {
             renames.extend(check.rename);
         }
         Ok((synced, renames))
+    }
+
+    /// Checks the stored views the bodies of SQL functions read as [`Self::check_stored_views`] does the
+    /// query's own, for the functions `plan` can reach. The outcome is kept per function: it counts only
+    /// when the query calls it.
+    pub(super) async fn prepare_function_bodies(
+        &self,
+        plan: &krishiv_plan::LogicalPlan,
+        env: &QueryEnv,
+    ) {
+        use krishiv_plan::analyzer::views::DefinerTexts;
+        let binding = crate::view_schema::binding_enabled(&env.config);
+        for (key, reads) in env
+            .sql_functions
+            .prepare_bodies(plan, binding, self.state.profile)
+        {
+            let stored = DefinerTexts::new(reads.iter().map(|r| Arc::clone(&r.query)).collect());
+            let none = DefinerTexts::default();
+            let trusting = trusting_context(
+                &env.analysis,
+                &none,
+                &stored,
+                &none,
+                &collation_texts(&reads, &[]),
+            );
+            // The query may not call this function, so what its views call is not a call of the query.
+            let mut analysis = trusting.unwrap_or_else(|| env.analysis.clone());
+            analysis.functions = Arc::new(env.sql_functions.recording_fork()) as _;
+            let checks = Box::pin(self.check_stored_views(&reads, &[], env, &analysis)).await;
+            env.sql_functions.finish_body(&key, checks);
+        }
+        env.sql_functions.bodies_checked();
+    }
+}
+
+/// A view that a query inlined, as [`Session::check_stored_views`] takes them.
+#[derive(Clone, Copy)]
+enum ViewRead<'a> {
+    /// A view of the session catalog.
+    Stored(&'a crate::view_schema::StoredRead),
+    /// A view of another catalog.
+    Catalog(&'a crate::catalog::CatalogViewRead),
+}
+
+impl<'a> ViewRead<'a> {
+    /// The view's query as it was put into the plan.
+    fn query(self) -> &'a Arc<krishiv_plan::LogicalPlan> {
+        match self {
+            Self::Stored(read) => &read.query,
+            Self::Catalog(read) => &read.query,
+        }
     }
 }
 

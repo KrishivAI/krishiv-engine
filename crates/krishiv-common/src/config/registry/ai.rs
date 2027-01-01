@@ -7,7 +7,18 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &AI_CACHE,
+    &AI_BATCH_MAX_INPUTS,
+    &AI_MAX_IN_FLIGHT_PER_TASK,
+    &AI_MAX_IN_FLIGHT_PER_SESSION,
+    &AI_MAX_RETRIES,
+    &AI_QUERY_MAX_TOKENS,
+    &AI_QUERY_MAX_COST,
+];
 
 /// How long an answer of a model is kept for equal calls.
 pub static AI_CACHE: ConfigEntry = ConfigEntry {
@@ -22,6 +33,7 @@ pub static AI_CACHE: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most inputs of one embedding or token-count request.
@@ -30,11 +42,13 @@ pub static AI_BATCH_MAX_INPUTS: ConfigEntry = ConfigEntry {
     value_type: ValueType::Int32 { min: 1 },
     default: Some(ConfigValue::Int(64)),
     doc: "The most inputs `ai_embed` and `ai_count_tokens` send in one request. Lower it for a model server \
-          that refuses large batches. `ai_complete` always sends one prompt per request.",
+          that refuses large batches. `ai_complete` and the task functions, such as \
+          `ai_classify`, always send one prompt per request.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most requests one task has in flight.
@@ -48,6 +62,7 @@ pub static AI_MAX_IN_FLIGHT_PER_TASK: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most requests all queries of a session have in flight.
@@ -61,6 +76,7 @@ pub static AI_MAX_IN_FLIGHT_PER_SESSION: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Admin,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// How often a failed request is sent again.
@@ -75,6 +91,7 @@ pub static AI_MAX_RETRIES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most tokens one query's AI functions may use.
@@ -91,6 +108,7 @@ pub static AI_QUERY_MAX_TOKENS: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most money one query's AI functions may cost.
@@ -106,4 +124,5 @@ pub static AI_QUERY_MAX_COST: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };

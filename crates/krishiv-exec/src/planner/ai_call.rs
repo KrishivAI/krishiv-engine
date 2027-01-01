@@ -33,6 +33,20 @@ pub(crate) fn in_mode(expr: &Arc<Expr>, ansi: Option<bool>, data_type: &DataType
     })))
 }
 
+/// The type of a condition that is not deterministic: a function, a cast or a read over one, each of
+/// which names its type.
+fn condition_type(e: &Expr) -> Result<DataType> {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => Ok(f.data_type.clone()),
+        ExprNode::Resolved(
+            ResolvedExpr::Field { data_type, .. } | ResolvedExpr::EvalMode { data_type, .. },
+        ) => Ok(data_type.clone()),
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => Ok(output.data_type.clone()),
+        ExprNode::Cast { to, .. } => Ok(to.clone()),
+        _ => Err(internal("a computed condition names no type")),
+    }
+}
+
 /// The attributes a step reads, its guard included.
 fn step_reads(step: &Step) -> HashSet<AttrId> {
     let mut ids = HashSet::new();
@@ -111,12 +125,17 @@ impl Planner<'_> {
                 steps.into_iter().partition(|s| ai_call(&s.expr).is_some());
             let mut columns = Vec::new();
             if !conditions.is_empty() {
+                let types = conditions
+                    .iter()
+                    .map(|s| condition_type(&s.expr))
+                    .collect::<Result<Vec<_>>>()?;
                 let computed: Vec<Arc<Expr>> = conditions
                     .iter()
-                    .map(|s| in_mode(&s.expr, s.ansi, &DataType::Boolean))
+                    .zip(&types)
+                    .map(|(s, t)| s.where_reached(in_mode(&s.expr, s.ansi, t), t.clone()))
                     .collect();
                 let (with, indices) = self.with_columns(input, &computed)?;
-                for (step, index) in conditions.into_iter().zip(indices) {
+                for ((step, data_type), index) in conditions.into_iter().zip(types).zip(indices) {
                     let id = *with
                         .layout
                         .get(index)
@@ -124,7 +143,7 @@ impl Planner<'_> {
                     let column = BoundColumn {
                         id,
                         name: "aiCondition".to_owned(),
-                        data_type: DataType::Boolean,
+                        data_type,
                         nullable: true,
                     };
                     columns.push((step.expr, column));
@@ -211,9 +230,19 @@ impl Planner<'_> {
     pub(super) fn ai_filter(&mut self, input: Planned, predicate: &Arc<Expr>) -> Result<Planned> {
         let mut conjuncts = Vec::new();
         super::join::conjuncts_of(predicate, &mut conjuncts);
-        let (first, rest): (Vec<_>, Vec<_>) = conjuncts
-            .into_iter()
-            .partition(|c| !holds_call(c) && krishiv_plan::is_deterministic(c));
+        // A condition written after a model call stays after it when it can
+        // raise: the call's answer may be what keeps its bad rows out.
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        let mut after_call = false;
+        for c in conjuncts {
+            let pinned = holds_call(&c) || !krishiv_plan::is_deterministic(&c);
+            if pinned || (after_call && krishiv_plan::may_raise(&c, self.env.ansi)) {
+                after_call = true;
+                rest.push(c);
+            } else {
+                first.push(c);
+            }
+        }
         let input = match conjoined(first) {
             Some(first) => self.filter(input, &first)?,
             None => input,

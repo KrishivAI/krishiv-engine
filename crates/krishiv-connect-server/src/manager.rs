@@ -37,9 +37,9 @@
 //! `RwLock` built to be held across an `await`: `CloneSession` takes it
 //! exclusively around the copy (`clone`).
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use krishiv_common::PrincipalKind;
@@ -54,7 +54,8 @@ use krishiv_common::error::{
 use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::auth::{Authenticated, Method, Role, Surface};
-use krishiv_session::{DataFrame, QueryId, Session, Transport};
+use krishiv_session::pipeline_graph::PipelineGraphBuilder;
+use krishiv_session::{DataFrame, QueryId, Session, SourceGuard, Transport};
 
 use crate::artifacts::SessionArtifacts;
 use crate::auth::SessionOwner;
@@ -187,10 +188,19 @@ impl SessionLimits {
     }
 }
 
+/// The loads of Python data sources a session keeps between the actions on their DataFrames.
+const SOURCE_LOADS: usize = 5;
+
 /// A live Connect session.
 #[derive(Debug)]
 pub struct SessionEntry {
     session: Session,
+    /// The statement-API statements running in it now ([`StatementUse`]); the idle sweep
+    /// keeps a session that has one.
+    statements: AtomicUsize,
+    /// Set once the statement API answered for this session, so it must be named by its
+    /// server-side id from then on (ADR 0067, NB-E3).
+    statement_answered: AtomicBool,
     caller: Authenticated,
     client_user_id: String,
     /// The session id the client sent: what Spark's own messages name (`SessionHolder.sessionId`).
@@ -203,11 +213,21 @@ pub struct SessionEntry {
     /// The session's Python UDFs (P3-T014): their runtime exists from the first passed `Usage` check on
     /// `System("udf")`; its workers stop when the session is closed.
     python: Arc<SessionPython>,
+    /// The streaming queries this session started (P4 S20).
+    #[cfg(feature = "streaming")]
+    streams: crate::execute::streaming::Queries,
     /// The DataFrames the session holds for the client (`checkpoint_command`, Spark's
     /// `SessionHolder.dataFrameCache`): id to frame, ended by
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
+    /// The newest loads of Python data sources by plan id, oldest first, at most
+    /// [`SOURCE_LOADS`]: a client sends the load again with every action on its DataFrame, and
+    /// `partitions()` runs once per DataFrame. Ended with the session; a clone starts without.
+    source_loads: Mutex<VecDeque<(String, Arc<SourceGuard>)>>,
+    /// The dataflow graphs the client is defining (`pipeline_command`, Spark's
+    /// `DataflowGraphRegistry`): id to graph, ended by `drop_dataflow_graph` or with the session.
+    pipelines: Mutex<HashMap<String, Arc<HeldGraph>>>,
     /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
     /// relation again with every action, and the table is created once per relation.
     created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
@@ -249,7 +269,79 @@ impl Drop for ArgumentViews<'_> {
     }
 }
 
+/// A dataflow graph the session holds.
+pub(crate) struct HeldGraph {
+    builder: Mutex<PipelineGraphBuilder>,
+    started: AtomicBool,
+}
+
+impl std::fmt::Debug for HeldGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldGraph")
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HeldGraph {
+    fn new(builder: PipelineGraphBuilder) -> Self {
+        Self {
+            builder: Mutex::new(builder),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    /// The graph's definition, locked.
+    pub(crate) fn builder(&self) -> MutexGuard<'_, PipelineGraphBuilder> {
+        self.builder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks the graph as started for as long as it is held; `false` when it already was. Spark runs
+    /// a graph at most once.
+    pub(crate) fn start(&self) -> bool {
+        !self.started.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// One statement-API statement running in a kept session: the idle sweep keeps the session
+/// while it lives, and the idle timeout counts from its end.
+#[derive(Debug)]
+pub(crate) struct StatementUse {
+    manager: Arc<SessionManager>,
+    entry: Arc<SessionEntry>,
+}
+
+impl StatementUse {
+    pub(crate) fn new(manager: Arc<SessionManager>, entry: Arc<SessionEntry>) -> Self {
+        entry.statements.fetch_add(1, Ordering::Relaxed);
+        Self { manager, entry }
+    }
+
+    pub(crate) fn entry(&self) -> &Arc<SessionEntry> {
+        &self.entry
+    }
+}
+
+impl Drop for StatementUse {
+    fn drop(&mut self) {
+        self.entry
+            .last_access
+            .store(self.manager.now_ms(), Ordering::Relaxed);
+        self.entry.statements.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl SessionEntry {
+    /// Whether the statement API already answered for this session.
+    pub(crate) fn statement_answered(&self) -> bool {
+        self.statement_answered.load(Ordering::Relaxed)
+    }
+
+    /// Records that it did.
+    pub(crate) fn set_statement_answered(&self) {
+        self.statement_answered.store(true, Ordering::Relaxed);
+    }
+
     /// The `Catalog.createTable` relations this session ran.
     pub(crate) fn created_tables(
         &self,
@@ -279,6 +371,54 @@ impl SessionEntry {
     pub(crate) fn remove_cached_frame(&self, id: &str) {
         let removed = self
             .cached_frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        drop(removed);
+    }
+
+    /// Keeps the load `name` of a Python data source after its operation, as the newest; the
+    /// oldest above [`SOURCE_LOADS`] ends once no operation or view holds it either.
+    pub(crate) fn keep_source(&self, name: &str, guard: &Arc<SourceGuard>) {
+        let mut loads = self
+            .source_loads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let again = loads
+            .iter()
+            .position(|(held, _)| held == name)
+            .and_then(|at| loads.remove(at));
+        loads.push_back((name.to_owned(), Arc::clone(guard)));
+        let oldest = (loads.len() > SOURCE_LOADS)
+            .then(|| loads.pop_front())
+            .flatten();
+        // A guard's drop takes the catalog's locks and drops the plan: outside this one.
+        drop(loads);
+        drop((again, oldest));
+    }
+
+    /// Holds the dataflow graph `graph` under `id`.
+    pub(crate) fn add_pipeline(&self, id: String, graph: PipelineGraphBuilder) {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Arc::new(HeldGraph::new(graph)));
+    }
+
+    /// The dataflow graph held under `id`.
+    pub(crate) fn pipeline(&self, id: &str) -> Option<Arc<HeldGraph>> {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Lets go of the dataflow graph held under `id`, outside the lock; an id that is not held is
+    /// not an error (Spark's `dropDataflowGraph`).
+    pub(crate) fn remove_pipeline(&self, id: &str) {
+        let removed = self
+            .pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
@@ -388,6 +528,12 @@ impl SessionEntry {
         self.gate.write().await
     }
 
+    /// The streaming queries this session started.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn streams(&self) -> &crate::execute::streaming::Queries {
+        &self.streams
+    }
+
     /// The session's Python UDFs.
     pub(crate) fn python(&self) -> &SessionPython {
         self.python.as_ref()
@@ -410,6 +556,20 @@ impl SessionEntry {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         drop(held);
+        let loads = std::mem::take(
+            &mut *self
+                .source_loads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(loads);
+        let graphs = std::mem::take(
+            &mut *self
+                .pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(graphs);
         ops
     }
 }
@@ -634,12 +794,18 @@ impl SessionManager {
             client_session_id: client_session_id.to_owned(),
             operations: Arc::default(),
             python,
+            #[cfg(feature = "streaming")]
+            streams: Default::default(),
             cached_frames: Mutex::default(),
+            source_loads: Mutex::default(),
+            pipelines: Mutex::default(),
             created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
             argument_views: Mutex::default(),
             argument_views_freed: tokio::sync::Notify::new(),
+            statements: AtomicUsize::new(0),
+            statement_answered: AtomicBool::new(false),
         })
     }
 
@@ -875,6 +1041,13 @@ impl SessionManager {
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
         let session = (self.factory)(identity, transport, self.profiles.for_client(client_type))?;
+        // Fail closed: a factory that does not read `data_only` still gives a data-only session. The
+        // gate's identity is a copy of the caller's, so it keeps the flag.
+        let session = if identity.data_only && !session.is_data_only() {
+            session.new_data_only_session_with_profile(session.spark_profile())
+        } else {
+            session
+        };
         // ON-E1, fail closed: a factory that does not read `caller.read_only` (an embedder's own)
         // still hands a read-only caller a read-only session, with the factory session's rights.
         let session = if identity.read_only && !session.is_read_only() {
@@ -991,6 +1164,31 @@ impl SessionManager {
         })
     }
 
+    /// The kept statement-API session the caller saw as `observed`. Looks up only: a session
+    /// that is gone is never made again (ADR 0067, NB-E3).
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` for one that ended; `INVALID_HANDLE.SESSION_CHANGED` for
+    /// another server-side id, or an id this process does not hold for the caller.
+    pub(crate) fn get_kept(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: &str,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        self.get_observed(caller, session_id, Some(observed), Surface::Statement)
+            .map_err(|e| {
+                if e.error_class().name() == "INVALID_HANDLE.SESSION_NOT_FOUND" {
+                    InvalidHandleSessionChanged {
+                        handle: session_id.to_owned(),
+                    }
+                    .into()
+                } else {
+                    e
+                }
+            })
+    }
+
     /// The live session, if there is one, without any check (Spark's
     /// `getIsolatedSessionIfPresent`). Counts as an access.
     #[must_use]
@@ -1037,6 +1235,31 @@ impl SessionManager {
         Some(self.close_released(&key, &entry, false))
     }
 
+    /// [`Self::release`] without reconnect, only while `entry` is still the session of this id:
+    /// compared and removed under one lock, so a session made under the id after the caller
+    /// looked `entry` up is never ended. `false` if it was not.
+    pub(crate) fn release_observed(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) -> bool {
+        let key = Self::key(caller, session_id);
+        {
+            let mut inner = self.lock();
+            let same = inner
+                .live
+                .get(&key)
+                .is_some_and(|live| Arc::ptr_eq(live, entry));
+            if !same || Self::remove_locked(&mut inner, &key).is_none() {
+                return false;
+            }
+            inner.closed.insert(key.clone(), self.limits.tombstones);
+        }
+        self.close_released(&key, entry, false);
+        true
+    }
+
     /// Whether `owner` has the live session `session_id` (P3-T101 §2 H5). Not an
     /// access: unlike [`Self::get_if_present`] it does not stamp the session, so a
     /// caller that polls (Flight SQL's sweep) keeps no session from the idle
@@ -1075,6 +1298,34 @@ impl SessionManager {
             entry
         };
         Some(self.close_released(&key, &entry, true))
+    }
+
+    /// Removes `owner`'s session `session_id` again when its first statement was refused after
+    /// the session was made for it: only while the map still holds `entry`, no other statement or
+    /// operation uses it and no answer named it. No tombstone: no client was told of it.
+    pub(crate) fn release_unused(
+        &self,
+        owner: &SessionOwner,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) {
+        let key = Key {
+            owner: owner.clone(),
+            session_id: session_id.to_owned(),
+        };
+        {
+            let mut inner = self.lock();
+            let unused = inner.live.get(&key).is_some_and(|live| {
+                Arc::ptr_eq(live, entry)
+                    && live.statements.load(Ordering::Acquire) == 1
+                    && !live.statement_answered()
+                    && live.operations.is_empty()
+            });
+            if !unused || Self::remove_locked(&mut inner, &key).is_none() {
+                return;
+            }
+        }
+        self.close_released(&key, entry, true);
     }
 
     /// Closes `entry`, which left the map as `key`, and tombstones the operations
@@ -1230,10 +1481,13 @@ impl SessionManager {
                 .live
                 .iter()
                 .filter(|(_, e)| {
-                    e.last_access
-                        .load(Ordering::Relaxed)
-                        .saturating_add(timeout)
-                        <= now
+                    // The statement count first: once it reads zero (`Acquire`, paired with
+                    // `StatementUse::drop`), the access time that statement stored is visible.
+                    e.statements.load(Ordering::Acquire) == 0
+                        && e.last_access
+                            .load(Ordering::Relaxed)
+                            .saturating_add(timeout)
+                            <= now
                         && e.session.running_queries() == 0
                         && e.operations.is_empty()
                 })
@@ -1287,6 +1541,23 @@ impl SessionManager {
         entries
             .iter()
             .map(|e| e.session.running_queries() + e.operations.active())
+            .sum()
+    }
+
+    /// The work this manager's sessions hold: [`Self::busy`] plus their queries that wait for
+    /// admission. A queued query of an operation already counts as that operation, so per session
+    /// the larger of the two counts is taken. Like `busy`, a running Connect query counts as a
+    /// query and as its operation: only zero is exact.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        let entries: Vec<Arc<SessionEntry>> = self.lock().live.values().map(Arc::clone).collect();
+        entries
+            .iter()
+            .map(|e| {
+                // Queued before running: a query admitted in between is counted, never missed.
+                let queued = e.session.queued_queries();
+                e.operations.active().max(queued) + e.session.running_queries()
+            })
             .sum()
     }
 

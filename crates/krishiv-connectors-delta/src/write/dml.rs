@@ -94,9 +94,10 @@ use krishiv_exec::planner::{
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::{Expr, ExprNode};
 
+use super::exact::ExactCheck;
 use super::files::Written;
 use super::filter::{partition_conjuncts, partition_predicate};
-use super::sink::{ExactCheck, Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
+use super::sink::{Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
 use crate::commit::winner::FileAction;
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves};
 use crate::engine::DeltaEngine;
@@ -224,12 +225,24 @@ impl DeltaRowLevel {
 }
 
 impl RowLevelTable for DeltaRowLevel {
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        krishiv_exec::planner::TableProvider::identity(&self.table)
+    }
+
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(
             CardinalityRule::DeltaWithUnconditionalDeleteExemption,
         );
         c.idempotent_commit = true;
+        c.run_time_store_casts = true;
         c
+    }
+
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        Box::pin(self.table.has_idempotency_key(key))
     }
 
     /// A `MERGE` marks rows whenever the command writes vectors; a `DELETE` or `UPDATE` only
@@ -359,6 +372,20 @@ impl RowLevelTable for DeltaRowLevel {
             };
             return Err(cdf_refusal(&request.table_name, what).into());
         }
+        let evolution = if option("mergeSchema").is_some_and(|v| v == "true") {
+            // A merge-on-read rewrite ends with its three row columns, which are not the table's.
+            // They are dropped by position: a user column may have one of their names.
+            let fields = request.input_schema.fields();
+            let kept = fields.len() - if merge_on_read { 3 } else { 0 };
+            let fields: Vec<_> = fields.iter().take(kept).cloned().collect();
+            super::evolve::Evolution::of(
+                self.table.snapshot(),
+                &request.table_name,
+                &Schema::new(fields),
+            )?
+        } else {
+            None
+        };
         let plan = RowLevelPlan {
             op: request.op,
             touched,
@@ -373,6 +400,7 @@ impl RowLevelTable for DeltaRowLevel {
             update_writes_dvs: request.op == RowLevelOperation::Update && self.writes_dvs(),
             outcome: Arc::clone(&self.outcome),
             user_metadata,
+            evolution,
         };
         Ok(row_level_sink(
             &self.table,
@@ -380,6 +408,7 @@ impl RowLevelTable for DeltaRowLevel {
             write_id,
             request.idempotency_key(),
             self.table.retry_limits(),
+            super::sink::file_limits(&request.options)?,
         ))
     }
 
@@ -435,7 +464,7 @@ impl RowLevelTable for DeltaRowLevel {
                 .into(),
             ),
             // `PreprocessTableMerge.scala:136-162` and delta-spark's `UPDATE` alignment.
-            RowLevelProblem::DuplicateAssignment { columns } if op == RowLevelOperation::Merge => {
+            RowLevelProblem::DuplicateAssignment { columns } if op != RowLevelOperation::Delete => {
                 Some(
                     DeltaConflictSetColumn {
                         column_list: format!(
@@ -572,6 +601,8 @@ pub(crate) struct RowLevelPlan {
     op: RowLevelOperation,
     /// The commit's `commitInfo.userMetadata` ([`USER_METADATA_OPTION`]).
     user_metadata: Option<String>,
+    /// The columns and nested fields a `MERGE` with schema evolution adds.
+    pub(crate) evolution: Option<Arc<super::evolve::Evolution>>,
     /// The touched files' paths, as the log names them.
     touched: HashSet<String>,
     /// A whole-file `DELETE`: every file (`Some(None)`) or the files of the partitions the
@@ -608,6 +639,7 @@ impl RowLevelPlan {
         Self {
             op: RowLevelOperation::Merge,
             user_metadata: None,
+            evolution: None,
             touched: HashSet::new(),
             whole_files: None,
             read_predicate: None,
@@ -629,7 +661,7 @@ impl RowLevelPlan {
         *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outcome {
             removed_files: 0,
             rows: Some(0),
-            merge: None,
+            merge: Some(super::merge::MergeOutcome::default()),
         });
     }
 
@@ -736,9 +768,9 @@ pub(crate) async fn stage(
         None => (plan.touched.clone(), HashSet::new()),
     };
     let read_predicate = plan.read_predicate.clone();
-    let footer = dvs
+    let computed_stats = dvs
         .as_ref()
-        .map(|d| d.footer_records.clone())
+        .map(|d| d.computed_stats.clone())
         .unwrap_or_default();
     let (removes, dv_updates, actions, dv_actions, also_read) = engine
         .delta_blocking(move |e| {
@@ -799,6 +831,7 @@ pub(crate) async fn stage(
                         dv_actions.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                         continue;
                     }
@@ -807,17 +840,22 @@ pub(crate) async fn stage(
                         actions.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                     } else if live && candidate.get(i).copied().unwrap_or(false) {
                         also_read.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                     }
                 }
                 if dv_keep.iter().any(|k| *k) {
                     dv_out.push(StagedRemoves {
-                        scan_rows: super::dv::with_footer_stats(scan_rows.clone(), &footer)?,
+                        scan_rows: super::dv::with_computed_stats(
+                            scan_rows.clone(),
+                            &computed_stats,
+                        )?,
                         selection: dv_keep,
                     });
                 }
@@ -847,7 +885,12 @@ pub(crate) async fn stage(
     }
     let removed = totals(table.units(), actions);
     let dv_changes = dvs.as_ref().map_or(0, |d| d.descriptors.len());
-    if removed.files == 0 && written.files == 0 && dv_changes == 0 {
+    // A MERGE that evolves the schema commits the new columns even when no row changes.
+    if removed.files == 0
+        && written.files == 0
+        && dv_changes == 0
+        && plan.evolution.as_ref().is_none_or(|e| e.ops.is_empty())
+    {
         // Nothing to commit.
         *plan.outcome.lock().unwrap_or_else(PoisonError::into_inner) = None;
         return Ok(None);
@@ -900,6 +943,7 @@ pub(crate) async fn stage(
             table: table.name().to_owned(),
             write_id: write_id.to_owned(),
             idempotency_key: None,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: plan.operation(),
             operation_parameters: info.parameters(),
             operation_metrics: metrics
@@ -913,7 +957,14 @@ pub(crate) async fn stage(
             read_set,
             user_metadata: plan.user_metadata.clone(),
             sink: None,
-            actions: crate::commit::actions::TableActions::default(),
+            actions: crate::commit::actions::TableActions {
+                schema_ops: plan
+                    .evolution
+                    .as_ref()
+                    .map(|e| e.ops.clone())
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
         }));
     }
     let mut metrics: Vec<(String, u64)> = Vec::new();
@@ -1019,6 +1070,7 @@ pub(crate) async fn stage(
         table: table.name().to_owned(),
         write_id: write_id.to_owned(),
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation: plan.operation(),
         operation_parameters: vec![("predicate".to_owned(), Some(plan.predicate_parameter()))],
         operation_metrics: metrics
@@ -1079,7 +1131,7 @@ fn totals(units: &[ScanUnit], actions: Vec<FileAction>) -> Removed {
 }
 
 /// The `path` column of scan metadata rows.
-fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
+pub(crate) fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
     let column = batch
         .column_by_name("path")
         .ok_or_else(|| internal("scan metadata without a path"))?;

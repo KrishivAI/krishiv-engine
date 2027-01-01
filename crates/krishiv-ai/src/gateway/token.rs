@@ -125,8 +125,12 @@ impl GatewayToken {
         self.text.expose_secret()
     }
 
-    /// Whether a call that must end by `deadline` can use it.
+    /// Whether a call that must end by `deadline` can use it. A deadline that has passed is served
+    /// by none: the call must fail with it, not be sent.
     fn serves(&self, now: Instant, deadline: Option<Instant>) -> bool {
+        if deadline.is_some_and(|end| end <= now) {
+            return false;
+        }
         now < self.renew || (now < self.expires && deadline.is_some_and(|end| end <= self.expires))
     }
 
@@ -369,6 +373,9 @@ mod tests {
         assert!(!token.serves(t + secs(540), None));
         assert!(token.serves(t + secs(540), Some(t + secs(600))));
         assert!(!token.serves(t + secs(540), Some(t + secs(601))));
+        // No token serves a call whose time is over.
+        assert!(token.serves(t + secs(10), Some(t + secs(11))));
+        assert!(!token.serves(t + secs(10), Some(t + secs(10))));
         assert!(!token.serves(t + secs(600), Some(t + secs(600))));
         // A short one keeps three quarters of its life.
         let token = GatewayToken::new("t".into(), t, secs(8)).unwrap();
