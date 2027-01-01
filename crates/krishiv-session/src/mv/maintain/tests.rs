@@ -213,6 +213,26 @@ fn rows_removed_without_a_change_data_feed_are_recomputed() {
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
+/// The session's step size reaches the first refresh: the table `s` has two data files, one per partition.
+#[test]
+fn the_first_refresh_reads_its_sources_in_steps() {
+    let last_epoch = |bytes: Option<&str>| {
+        let w = World::new();
+        if let Some(bytes) = bytes {
+            w.ok(&format!("SET krishiv.ivm.snapshotBytesPerEpoch = {bytes}"));
+        }
+        w.create("INCREMENTAL AUTO", GROUPED);
+        w.assert_holds(GROUPED);
+        let epoch = root(&w.state()).epoch;
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        assert_eq!(w.refresh(GROUPED), [""; 0], "{bytes:?}");
+        epoch
+    };
+    let whole = last_epoch(None);
+    assert_eq!(last_epoch(Some("0")), whole);
+    assert_eq!(last_epoch(Some("1")), whole + 1);
+}
+
 #[test]
 fn an_always_incremental_view_refreshes() {
     let w = World::new();
