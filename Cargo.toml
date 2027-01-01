@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 # WebAssembly guests: built for wasm32, with their own lock file.
-exclude = ["crates/krishiv-ext-js/guest"]
+# third_party: trimmed copies patched in below; not held to the workspace's gates.
+exclude = ["crates/krishiv-ext-js/guest", "third_party"]
 
 [workspace.package]
 version = "0.3.0"
@@ -445,6 +446,8 @@ until = "2027-03-31"
 # so there is one copy of each. Upstream: apache/arrow-rs#12664 makes an equivalent change (open).
 # Remove the whole table at the first parquet release that carries it.
 [patch.crates-io]
+# Without its HTTP client, which brings `ring` (third_party/lance-namespace-reqwest-client/README.md).
+lance-namespace-reqwest-client = { path = "third_party/lance-namespace-reqwest-client" }
 arrow-arith = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-buffer = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

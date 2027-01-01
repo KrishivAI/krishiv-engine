@@ -151,5 +151,12 @@ OpenLineage
   crates/krishiv-session/tests/fixtures/openlineage/: six JSON schemas of the specification
   (commit e7640aec5049810e8595161dd590c88d57d1b810), unchanged.
 
+
+lance-namespace-reqwest-client
+  Copyright OpenAPI Generator team and contributors (https://lance.org).
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+  third_party/lance-namespace-reqwest-client/: the data types of version 0.13.0, without the
+  HTTP client.
+
 --------------------------------------------------------------------------------
 (Further entries: DataFusion, Feldera and others, if code is copied.)

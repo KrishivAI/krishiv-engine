@@ -205,13 +205,10 @@ deny = [
     # facade, which brings Vortex's own runtime and object_store wiring, nor its DataFusion integration.
     { crate = "vortex", reason = "named vortex-* crates only, never the facade (V1 note D2)" },
     { crate = "vortex-datafusion", reason = "pulls in DataFusion (ADR 0002; V1 note D2)" },
-    # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Two paths
-    # link it: parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature), and, only in builds with
-    # the opt-in `lance` feature, rustls' `ring` feature: lance-namespace-reqwest-client 0.13 (a
-    # non-optional dependency of lance-io 15) hard-codes reqwest's `rustls-tls-native-roots`.
-    # Remove `rustls` and `rustls-webpki` when a Lance release stops doing that. A new dependent
-    # fails here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
-    { crate = "ring", wrappers = ["parquet", "rustls", "rustls-webpki"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
+    # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Today only
+    # parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature) links it. A new dependent fails
+    # here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
+    { crate = "ring", wrappers = ["parquet"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
