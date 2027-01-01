@@ -43,7 +43,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
-| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode | aggregations in `append` mode, joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
+| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, aggregations in `update` and `complete` mode, and [functions that keep state for each key](#keep-state-for-each-key) | aggregations in `append` mode, joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
@@ -79,13 +79,14 @@ source is read by one task, so `partition_id` is always 0.
 ## Keep state for each key
 
 PySpark's `applyInPandasWithState` and `transformWithState` (also `transformWithStateInPandas`) call your function with the
-rows of one key and keep a state for that key from batch to batch. They run on a Krishiv server, for a PySpark client:
+rows of one key and keep a state for that key from batch to batch. They run in an embedded session, which needs pandas
+for them, and on a Krishiv server for a PySpark client:
 
 ```python
 import pandas as pd
-from pyspark.sql import SparkSession
+from krishiv.sql import SparkSession
 
-spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+spark = SparkSession.builder.getOrCreate()
 
 
 def running_sum(key, frames, state):
@@ -109,9 +110,12 @@ query = (
 )
 ```
 
-The function is client code, as any Python UDF: a server with authentication lets only an admin run it, in its
-[isolated Python workers](python-udf-sandbox.md). Two options of `transformWithState` are refused for now: a time to
-live for a state variable, and `eventTimeColumnName`.
+With PySpark, import `SparkSession` from `pyspark.sql` and connect to the server instead:
+`SparkSession.builder.remote("sc://localhost:15002").getOrCreate()`.
+
+In an embedded session the function runs in your own process. On a server it is client code, as any Python UDF: a server
+with authentication lets only an admin run it, in its [isolated Python workers](python-udf-sandbox.md). Two options of
+`transformWithState` are refused for now: a time to live for a state variable, and `eventTimeColumnName`.
 
 ## Go on after a restart
 
