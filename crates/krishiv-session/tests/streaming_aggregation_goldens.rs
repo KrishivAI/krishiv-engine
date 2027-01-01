@@ -461,7 +461,7 @@ fn restarted(query: &str) -> (&'static str, String) {
             "update",
             windowed(ten, "", ", count(*) AS c, collect_list(v) AS l"),
         ),
-        "ro_sess5" => (
+        "ro_sess5" | "ro_sess5_complete" => (
             "complete",
             windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
@@ -479,10 +479,6 @@ fn restarted(query: &str) -> (&'static str, String) {
         ),
         "ro_sess5_append" => (
             "append",
-            windowed("session_window(ts, '5 seconds')", "k,", COUNT),
-        ),
-        "ro_sess5_complete" => (
-            "complete",
             windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
         "ro_plain_k_complete" => ("complete", plain(COUNT)),
