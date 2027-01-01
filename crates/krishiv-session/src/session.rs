@@ -1613,6 +1613,8 @@ impl Session {
         };
         // Analysis checks every read: its denials are the reads' denials.
         let mut analyzed = crate::access::audit_read(self, env, analyzed)?;
+        // (Boxed: see `round`.)
+        Box::pin(self.authorize_client_sources(env, &mut analyzed)).await?;
         // Spark's `ViewSyncSchemaToMetaStore`: once the query analyzed, evolved views store their new schema. A
         // concurrent change of the view wins (its entry is no longer the one the read found).
         // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
