@@ -825,4 +825,16 @@ fn a_materialized_view_belongs_to_its_creator() {
     assert_eq!(ok(&ana, "SELECT * FROM v"), 2);
     denied(&bob, "SELECT * FROM v");
     run(&bob, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+
+    // A view whose first refresh fails stays, and is its creator's too.
+    ok(&root, "INSERT INTO src VALUES (0)");
+    let fails = "CREATE MATERIALIZED VIEW late INCREMENTAL AUTO \
+         AS SELECT CAST(raise_error('zero') AS INT) AS q FROM src WHERE a = 0";
+    let e = run(&ana, fails).unwrap_err();
+    assert_ne!(e.error_class().name(), DENIED, "{e}");
+    ok(&root, "DELETE FROM src WHERE a = 0");
+    denied(&bob, "DROP TABLE late");
+    ok(&ana, "REFRESH MATERIALIZED VIEW late");
+    assert_eq!(ok(&ana, "SELECT * FROM late"), 0);
+    ok(&ana, "DROP TABLE late");
 }

@@ -362,6 +362,38 @@ fn a_watermark_on_the_result_is_read_by_a_stage_of_its_own() {
     assert_eq!(query.delays_ms(), &BTreeMap::from([(WatermarkId(0), 5)]));
 }
 
+/// The future-row limit is a conf of the run, so each run's tasks get it.
+#[test]
+fn the_tasks_watermarks_follow_the_runs_future_row_limit() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    let run = |confs: &[(&str, &str)]| TaskRun {
+        conf: Arc::new(
+            (confs.iter())
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ),
+        ..task_run()
+    };
+    let policies = |confs: &[(&str, &str)]| {
+        let tasks = query.tasks(&run(confs), 2, &StateAssignment::stateless())?;
+        let guards = tasks.iter().flat_map(|task| &task.guards);
+        Ok::<_, KrishivError>(guards.map(|(_, guard)| guard.policy).collect::<Vec<_>>())
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    let cap = FutureRowsPolicy {
+        max_ahead: std::time::Duration::from_secs(600),
+        action: crate::future_rows::FutureRowsAction::Cap,
+    };
+    assert_eq!(policies(&[]).unwrap(), [None, None]);
+    let capped = policies(&[(ahead, "10m"), (action, "cap")]).unwrap();
+    assert_eq!(capped, [Some(cap), Some(cap)]);
+    let error = policies(&[(ahead, "10m"), (action, "side_output")]).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+}
+
 #[test]
 fn a_watermark_on_a_window_reads_its_end() {
     let window = ArrowType::Struct(
@@ -606,4 +638,27 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     assert_ne!(stages[0].lineage, stages[1].lineage);
     let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
     assert_eq!(states.iter().sum::<usize>(), 3);
+}
+
+/// `dropDuplicates([])`: a stage without state that lets the query start and fails its first batch.
+#[test]
+fn a_deduplication_without_keys_fails_its_first_batch() {
+    let dedup = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        input: Box::new(leaf()),
+        keys: Vec::new(),
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let query = lowered(dedup, abc(), vec![0]).unwrap();
+    assert!(query.stateful().is_empty());
+    let Some(StagePlan::Stateless(stage)) = query.stages.last() else {
+        panic!("the stage keeps no state");
+    };
+    let run = task_run();
+    let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(7), "StreamDedup");
+    let mut local = stage.local_state(&ctx).unwrap();
+    let rows = RecordBatch::new_empty(Arc::clone(query.schema()));
+    let error = stage.execute(&Batch::new(rows), &mut local).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_STREAM_KEYS_EMPTY");
 }

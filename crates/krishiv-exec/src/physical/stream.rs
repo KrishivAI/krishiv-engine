@@ -389,7 +389,8 @@ pub struct StreamDedupPlan {
 
 impl StreamDedupPlan {
     /// Why the plan is no deduplication an operator can run, if it is not: it has no key, or it is within the
-    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways.
+    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways. The planner
+    /// makes the one without a key for `dropDuplicates([])`, whose query fails in its first batch.
     #[must_use]
     pub fn fault(&self) -> Option<&'static str> {
         if self.keys.is_empty() {

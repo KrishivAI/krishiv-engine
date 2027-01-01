@@ -18,6 +18,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &PLATFORM_ACCESS_CHECK_URL,
     &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
     &PLATFORM_ACCESS_CHECK_CA_FILE,
+    &PLATFORM_ACCESS_CHECK_GRANTS,
 ];
 
 /// `krishiv.access.provider`.
@@ -204,6 +205,21 @@ pub static PLATFORM_ACCESS_CHECK_CA_FILE: ConfigEntry = ConfigEntry {
     doc: "Server mode, with an `https://` `krishiv.platform.accessCheck.url`: a PEM file of \
           the certificate authorities the platform's certificate must chain to; only these \
           are trusted. Unset: the system's roots.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.platform.accessCheck.grants` (SES-E1b).
+pub static PLATFORM_ACCESS_CHECK_GRANTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.platform.accessCheck.grants",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Server mode, with `krishiv.platform.accessCheck.url`: ask the platform for a grant with \
+          each session it admits, renew it while the session is open and report it closed at the \
+          end. Turn it on only when the platform has the `session-grants` routes.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,

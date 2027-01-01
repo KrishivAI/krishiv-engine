@@ -464,6 +464,9 @@ fn no_batch_path_runs_a_stream() {
         let cached = s.cache();
         check("cache", ACTION, cached.count().await.map(drop));
         check("insert_into", WRITE, s.write().insert_into("t").await);
+        let w = || s.write_to_table("t");
+        check("writeTo append", WRITE, w().append().await);
+        check("writeTo overwrite", WRITE, w().overwrite("true").await);
         for sql in [
             "CACHE TABLE s",
             "CACHE LAZY TABLE s",

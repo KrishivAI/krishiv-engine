@@ -212,6 +212,7 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    lowered.check_at_start(&settings)?;
     let started_at_ms = crate::system::now_ms();
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());

@@ -4,7 +4,7 @@
 (a) PyIceberg creates a namespace and a partitioned table and appends twice; Krishiv reads the table through the same
     ``.db`` file, and the rows it returns are the ones PyIceberg's own scan returns.
 (b) Krishiv creates and appends through the catalog; PyIceberg loads the table and checks its schema, partition spec
-    and rows. Skipped until Krishiv writes through declared catalogs (the reason names the PR).
+    and rows. Expected to fail until the `sql` catalog takes table writes (the marker names the refusal).
 
 Run with the pinned PyIceberg of ``uv.lock`` and a Krishiv wheel installed beside it (README.md)."""
 
@@ -114,15 +114,6 @@ def test_a_commit_by_pyiceberg_is_seen_by_the_next_krishiv_query(
     assert session_on.sql("SELECT count(*) FROM lake.db.events").collect()[0][0] == 5
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PySparkException,
-    reason=(
-        "the session refuses VERSION AS OF on every declared catalog table on main "
-        "(UNSUPPORTED_FEATURE.TIME_TRAVEL until design 0.4-iceberg-branches-tags I1 lands); "
-        "the catalog itself serves the snapshot (declared::sql_tests). PR #1320, question 7."
-    ),
-)
 def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     lake: tuple[SqlCatalog, Path], session_on: SparkSession
 ) -> None:
@@ -131,13 +122,7 @@ def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     first = table.history()[0].snapshot_id
     expected = _rows(table.scan(snapshot_id=first).to_arrow())
     assert len(expected) == 2
-    try:
-        got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
-    except PySparkException as e:
-        # The expected failure is this one refusal only; any other error class fails the test.
-        if e.getCondition() != "UNSUPPORTED_FEATURE.TIME_TRAVEL":
-            pytest.fail(f"expected UNSUPPORTED_FEATURE.TIME_TRAVEL, got {e.getCondition()}: {e}")
-        raise
+    got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
     assert sorted(tuple(r) for r in got) == expected
 
 
@@ -150,28 +135,30 @@ def _writer_session(db: Path) -> SparkSession:
     )
 
 
+class _SqlCatalogWriteRefused(Exception):
+    """The refusal of an INSERT through a `sql` catalog, the one expected failure of test_b."""
+
+
 @pytest.mark.xfail(
     strict=True,
-    raises=PySparkException,
+    raises=_SqlCatalogWriteRefused,
     reason=(
-        "the sql catalog type has no `write` option on main (KRISHIV_INVALID_CONFIG_VALUE), so Krishiv cannot append "
-        "through it yet; only iceberg-rest can (docs/connectors/iceberg.md). Step 3 (IF-2a) turns this on."
+        "the sql catalog type refuses table writes on purpose (UNSUPPORTED_FEATURE.TABLE_OPERATION): its "
+        "`option.write` covers views only. Step 3 (IF-2a) turns table writes on."
     ),
 )
 def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[SqlCatalog, Path]) -> None:
     """Krishiv creates no table in a `sql` catalog, so PyIceberg makes this one."""
     catalog, db = lake
     table = _pyiceberg_table(catalog)
+    s = _writer_session(db)
     try:
-        s = _writer_session(db)
+        s.sql("INSERT INTO lake.db.events VALUES (5, 'e', 'x'), (6, 'f', 'y')")
     except PySparkException as e:
-        # The expected failure is this one refusal only; any other error class fails the test.
-        if e.getCondition() != "KRISHIV_INVALID_CONFIG_VALUE":
-            pytest.fail(f"expected KRISHIV_INVALID_CONFIG_VALUE, got {e.getCondition()}: {e}")
-        raise
-    # Today the session is refused above. Once `option.write` is accepted, a `PySparkException` from a statement
-    # below would still count as the expected failure: narrow the mark then.
-    s.sql("INSERT INTO lake.db.events VALUES (5, 'e', 'x'), (6, 'f', 'y')")
+        # The expected failure is this one refusal only; any other error fails the test.
+        if e.getCondition() != "UNSUPPORTED_FEATURE.TABLE_OPERATION":
+            raise
+        raise _SqlCatalogWriteRefused(str(e)) from e
     s.createDataFrame([(7, "g", "x"), (8, "h's", "z")], "id BIGINT, name STRING, category STRING").writeTo(
         "lake.db.events"
     ).append()
