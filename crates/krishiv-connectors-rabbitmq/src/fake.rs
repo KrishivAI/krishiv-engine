@@ -89,6 +89,8 @@ pub(crate) struct State {
     faults: VecDeque<(Kind, Fault)>,
     /// Goes up when every connection has to end.
     cuts: u64,
+    /// Once the next request of this kind is answered, the stream is another one with these messages.
+    swap: Option<(Kind, String, i64, Vec<Bytes>)>,
 }
 
 impl State {
@@ -270,17 +272,12 @@ impl Fake {
 
     /// Adds a chunk with these messages, stored at `time`.
     pub(crate) fn append(&self, stream: &str, time: i64, messages: &[Bytes]) {
-        let mut state = self.state();
-        let log = state.streams.entry(stream.to_owned()).or_default();
-        let first = log.next;
-        log.next += messages.len() as u64;
-        let bytes = Some(chunk(first, time, messages));
-        log.chunks.push(Stored {
-            first,
-            next: log.next,
-            time,
-            bytes,
-        });
+        append(&mut self.state(), stream, time, messages);
+    }
+
+    /// Once the next request of this kind is answered, the stream is another one with these messages.
+    pub(crate) fn swap_after(&self, kind: Kind, stream: &str, time: i64, messages: Vec<Bytes>) {
+        self.state().swap = Some((kind, stream.to_owned(), time, messages));
     }
 
     /// Adds a tracking chunk, which uses up an offset.
@@ -303,6 +300,19 @@ impl Fake {
             log.chunks.drain(..chunks);
         }
     }
+}
+
+fn append(state: &mut State, stream: &str, time: i64, messages: &[Bytes]) {
+    let log = state.streams.entry(stream.to_owned()).or_default();
+    let first = log.next;
+    log.next += messages.len() as u64;
+    let bytes = Some(chunk(first, time, messages));
+    log.chunks.push(Stored {
+        first,
+        next: log.next,
+        time,
+        bytes,
+    });
 }
 
 /// A message of a stream as AMQP 1.0 with only a body.
@@ -742,6 +752,11 @@ impl StreamSession {
         let login = matches!(request, Request::SaslAuthenticate { .. });
         let close = matches!(request, Request::Close { .. });
         let (code, answer) = self.answer(request);
+        let swap = lock(&self.state).swap.take_if(|(of, ..)| Some(*of) == kind);
+        if let Some((_, stream, time, messages)) = swap {
+            lock(&self.state).streams.remove(&stream);
+            append(&mut lock(&self.state), &stream, time, &messages);
+        }
         self.out
             .push(stream::Frame::Answer(number, key, code, answer));
         if login && code == response::OK {

@@ -365,11 +365,18 @@ impl RabbitmqStreamSource {
         };
         // The end first: a stream created again between the two questions then differs from what was seen, where the
         // other order would name the new stream as the one the position is from.
-        let (_, end, time) = self.shared.bounds(split.as_str()).await?;
-        let position = self
-            .shared
-            .resolve("startingOffsets", split.as_str(), start)
-            .await?;
+        let (position, end, time) = loop {
+            let (_, end, time) = self.shared.bounds(split.as_str()).await?;
+            let position = self
+                .shared
+                .resolve("startingOffsets", split.as_str(), start)
+                .await?;
+            // A stream that was empty at the first question and has the position now is asked again: without a message
+            // the checkpoint would not tell which stream the position is from.
+            if position.0 == 0 || time.is_some() {
+                break (position, end, time);
+            }
+        };
         // At offset 0 a stream that was created again is read whole.
         let seen = time.filter(|_| position.0 > 0).map(|time| (end, time));
         Ok(position.encode_seen(seen))

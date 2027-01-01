@@ -57,8 +57,10 @@ pub(crate) struct StreamReader {
     finished: bool,
     /// Since when a read with an end has heard that the stream ends before it.
     short_since: Option<Instant>,
-    /// What the read still has to find in the stream before it hands out a message of it.
-    unchecked: Option<Seen>,
+    /// What the read has to find in the stream.
+    seen: Option<Seen>,
+    /// The last connection of the subscription after which `seen` was found.
+    checked: u64,
 }
 
 impl StreamReader {
@@ -85,18 +87,12 @@ impl StreamReader {
             bytes: 0,
             finished: to.is_some_and(|to| to <= from.0),
             short_since: None,
-            unchecked: seen,
+            seen,
+            checked: 0,
         })
     }
 
     async fn advance(&mut self) -> Result<SplitEvent> {
-        // A replay asks for no end of the stream before its read, so the read itself looks whether it is the same one.
-        if let Some(seen) = self.unchecked.filter(|_| !self.finished) {
-            self.shared
-                .check(&self.stream, self.position, Some(seen))
-                .await?;
-            self.unchecked = None;
-        }
         loop {
             // What has arrived already goes into the same batch.
             while !self.finished && self.rows.len() < BATCH_ROWS && self.bytes < BATCH_BYTES {
@@ -107,6 +103,18 @@ impl StreamReader {
                 if self.apply(step)? {
                     break;
                 }
+            }
+            // A replay asks for no end of the stream before its read, so the read itself looks whether it is the same
+            // one. It looks after a connection has subscribed and before anything from it counts: a stream created
+            // again before the look is found by it, and one created again later ends the connection.
+            let connections = self.subscription.connections();
+            if let Some(seen) = self.seen
+                && connections != self.checked
+            {
+                self.shared
+                    .check(&self.stream, self.position, Some(seen))
+                    .await?;
+                self.checked = connections;
             }
             if !self.rows.is_empty() {
                 return self.batch();

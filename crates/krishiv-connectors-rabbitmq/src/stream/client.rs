@@ -449,6 +449,8 @@ pub(crate) struct Subscription {
     /// The next offset to return.
     next: u64,
     link: Option<Link>,
+    /// How many connections have subscribed.
+    connections: u64,
     attempt: u32,
     /// Since when there is no connection.
     failing: Option<Instant>,
@@ -498,9 +500,15 @@ impl Subscription {
             stream,
             next: from,
             link: None,
+            connections: 0,
             attempt: 0,
             failing: None,
         }
+    }
+
+    /// How many connections have subscribed so far. Each one can have found another stream of the same name.
+    pub(crate) fn connections(&self) -> u64 {
+        self.connections
     }
 
     /// The next step. Nothing is lost when the future is dropped.
@@ -550,6 +558,7 @@ impl Subscription {
                     ))
                     .await?;
                 let again = Instant::now();
+                self.connections += 1;
                 empty.insert(Link {
                     client,
                     asked: None,

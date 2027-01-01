@@ -669,3 +669,36 @@ async fn a_split_that_waits_for_its_share_keeps_what_was_seen_of_it() {
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].1.is_some());
 }
+
+#[tokio::test]
+async fn a_stream_created_again_as_the_replay_subscribes_is_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    let first = source(&fake, &[ORDERS]);
+    let end = cut(&first, &at(0)).await;
+    let restarted = source(&fake, &[ORDERS]);
+    let split = SplitId::new("orders");
+    let units = restarted
+        .read_units(
+            split.clone(),
+            at(0)[&split].clone(),
+            Some(end[&split].clone()),
+        )
+        .await
+        .unwrap();
+    let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
+    let mut reader = restarted.reader(unit).await.unwrap();
+    fake.swap_after(Kind::Subscribe, "orders", 9, vec![record("c"), record("d")]);
+    let error = reader.next().await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+}
+
+#[tokio::test]
+async fn a_start_of_a_stream_that_was_empty_when_first_asked_has_what_was_seen() {
+    let fake = orders().await;
+    let latest = source(&fake, &[ORDERS]);
+    fake.swap_after(Kind::Stats, "orders", 7, vec![record("a"), record("b")]);
+    let start = starts(&latest).await.unwrap();
+    let (position, seen) = Position::decode_seen(&start[&SplitId::new("orders")]).unwrap();
+    assert_eq!((position, seen), (Position(2), Some((2, 7))));
+}
