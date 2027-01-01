@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# PostgreSQL, a second Kafka listener for the compose network, and Spark with the Kafka and PostgreSQL packages, for
+# `krishiv-connect-bench`. The packages are fetched from Maven Central at start:
+#   docker compose -p krishiv-bench -f docker-compose.yml -f docker-compose.io-connect.yml --profile kafka up -d \
+#     spark kafka postgres
+services:
+  spark:
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --wait
+      - --master
+      - local[*]
+      - --driver-memory
+      - ${SPARK_DRIVER_MEMORY:-8g}
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0,org.postgresql:postgresql:42.7.7
+      - --conf
+      - spark.jars.ivy=/tmp/ivy
+      - --conf
+      - spark.sql.shuffle.partitions=24
+      - --conf
+      - spark.local.dir=/tmp/spark
+      - --conf
+      - spark.connect.grpc.binding.port=15002
+
+  kafka:
+    environment:
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,INTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:${KAFKA_PORT:-19092},INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT
+
+  postgres:
+    image: postgres:16
+    container_name: krishiv-bench-postgres
+    environment:
+      POSTGRES_USER: krishiv
+      POSTGRES_PASSWORD: krishiv-bench-secret
+      POSTGRES_DB: bench
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-19432}:5432"
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U krishiv -d bench"]
+      interval: 2s
+      retries: 30

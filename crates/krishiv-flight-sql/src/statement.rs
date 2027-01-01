@@ -474,7 +474,7 @@ impl FlightSqlServer {
         // Classified first: a query is analyzed and nothing runs; anything else is not run by
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
         let options = QueryOptions::new()
             .query_start(query_start)
             .tags(tags.iter());
@@ -679,7 +679,7 @@ impl FlightSqlServer {
             .reserve(limits.batch_bytes.saturating_add(limits.data_bytes))
             .await
             .ok_or_else(shutting_down)?;
-        let session = entry.session();
+        let session = &call.session;
         let consumer =
             ConsumerHandle::register(session.runtime().memory(), RESPONSE_CONSUMER, None);
         let (schema, batches): (

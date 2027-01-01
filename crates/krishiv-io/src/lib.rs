@@ -122,6 +122,7 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
+pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
@@ -166,5 +167,7 @@ pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod bad_record_tests;
+#[cfg(test)]
+mod iceberg_file_tests;
 #[cfg(test)]
 mod tests;

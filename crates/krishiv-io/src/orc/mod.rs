@@ -32,5 +32,7 @@ pub(crate) mod statistics;
 pub(crate) mod stripe;
 mod write;
 
+pub use write::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
+
 pub(crate) use format::{OrcFormat, OrcMetadata, read_meta};
 pub(crate) use row_selection::RowSelection;

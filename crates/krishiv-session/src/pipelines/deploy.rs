@@ -31,6 +31,7 @@ use super::analysis::{
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
+use super::plan_fields::{Facts, check_checks};
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
@@ -322,6 +323,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
+    check_checks(&name, &member.table_properties)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -535,6 +537,7 @@ async fn attempt(
         current,
         &request,
         &graph,
+        &found,
         hex(new.graph_fingerprint),
         existing.as_ref().map(|e| e.row.current_version),
     );
@@ -637,29 +640,44 @@ async fn attempt(
     }
 }
 
-/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
-/// the current deployment has, which read nothing anymore.
+/// What the plan says of each member itself: the requested graph, then the members only the current
+/// deployment has, which read nothing anymore.
 fn shape(
     current: Option<&PipelineDeployment>,
     request: &DeployRequest,
     graph: &Graph,
+    found: &GraphFound,
     fingerprint: String,
     compared_version: Option<u64>,
 ) -> Shape {
-    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+    let mut members: BTreeMap<DatasetName, Facts> = current
         .into_iter()
         .flat_map(|deployment| &deployment.members)
-        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .map(|member| (member.ident.clone(), Facts::recorded(member)))
         .collect();
     for (index, member) in request.graph.members.iter().enumerate() {
-        let reads: BTreeSet<&DatasetName> = graph
-            .definitions
-            .iter()
-            .filter(|definition| definition.member == index)
-            .flat_map(|definition| &definition.reads)
-            .collect();
-        let reads = reads.into_iter().cloned().collect();
-        members.insert(member.name.clone(), (member.kind, reads));
+        let mut reads = BTreeSet::new();
+        let mut connections = BTreeSet::new();
+        let mut user_code = false;
+        for (position, definition) in graph.of_member(index) {
+            reads.extend(definition.reads.iter().cloned());
+            match found.definitions.get(position) {
+                Some(found) => {
+                    user_code |= found.user_code;
+                    connections.extend(found.connections.iter().cloned());
+                }
+                // Every definition was analysed.
+                None => {
+                    user_code = true;
+                    connections.insert(super::plan_fields::UNKNOWN.to_owned());
+                }
+            }
+        }
+        let reads = reads.into_iter().collect();
+        members.insert(
+            member.name.clone(),
+            Facts::requested(member, reads, user_code, connections),
+        );
     }
     Shape {
         members,
