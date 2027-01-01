@@ -208,11 +208,12 @@ end is the start of the next slot, or for slot 65,535 the two bytes of the next 
 this slot. For every other range `check_range` has made sure that it stays in one slot, so an upper end that is not a
 key of that slot becomes "end of slot". The cuts of retired slots have it too.
 
-**No bound is longer than a key.** `check_range` limits the length of `from`, but `to` may have any length. No key has
-more than 65,535 bytes, so a longer `to` can be replaced by a short one that deletes the same rows: take its first
-65,535 bytes, drop all `0xFF` at the end, and add one to the last byte that is left. Between the two lie only keys that
-would be too long. If nothing of the user key is left, it is "end of slot". `delete_range` does this before it stores
-the bound, so one cut always fits into the outputs of section 8.
+**No stored bound is longer than a key.** `check_range` accepts both bounds at any length. No key has more than 65,535
+bytes, so a longer bound can be replaced by a short one that deletes the same rows: take its first 65,535 bytes, drop
+all `0xFF` at the end, and add one to the last byte that is left. Between the two lie only keys that would be too long.
+This holds for `from` and for `to`. If nothing of the user key is left, the bound is "end of slot"; a range that starts
+there deletes nothing. `delete_range` does this before it stores the bounds, and compares them once more after it, so
+one cut always fits into the outputs of section 8.
 
 - **Writing.** One `delete_range` stays in one slot of one key group. The slot layout enforces this (`check_range`); on
   main a range may still span groups. The call drops matching rows from the handle's own buffer and records a cut. The
@@ -655,6 +656,10 @@ a retirement that did nothing shows.
     reserve in the same way, a few keys at a time.
   - A single large row, or its batch, is always asked from the pool, because the caller must hold it anyway. If that is
     refused, the scan ends with the pool's error, as for a write (3.4).
+- **Cuts of a read, the one exception.** A lookup or scan needs the cuts that overlap its keys. 256 KiB of them are
+  held back for it; more is asked from the pool. If the pool refuses, the read ends with an error that names the pool,
+  never with a row that a cut should hide. It works again when memory is free, or when a merge has applied the cuts.
+  Merges do not need the pool for this: they run from their own reserve (8), so a full pool cannot stop them (T12).
 - **Filters.** Bloom filters for lookups; key bounds and per-slot bounds for both. Values are opaque, so there is no
   filter on them.
 - **Cache.** One per process, `krishiv.state.blockCacheBytes`, shared with SlateDB's setting. It is reserved from
@@ -1095,7 +1100,7 @@ memory backend.
 | T9 | Slow store: ten times the delay for 5 minutes, and single requests of 60 s | no wrong rows, bounded memory, catches up after it |
 | T10 | Failing store: 1 % and 20 % errors, a 5-minute outage, writes that succeed but answer with an error; on local files a file sync that fails, and a directory sync that fails after the link or rename, for each kind of file in the checkpoint root and each kind of write (exclusive create, overwriting put, multipart upload; for SlateDB an SST under and over the size at which it changes to multipart), then a power loss at once, and again after a restart and one more checkpoint; a fence, a seal and a fence over a damaged entry whose directory sync fails: the action fails, and once a second call has answered with success, a power loss does not take the entry back; the same with a checkpoint location of which three directories do not exist yet, also with a first start that is killed after it made them and before it synced them; a root of an earlier build with bytes that were never synced, taken over by the new build, then a power loss after its first checkpoint; a raise of SlateDB's boundary whose directory sync fails after the rename, then another pass of the collector, then a power loss, then a writer that slept meanwhile: its write under a deleted manifest number fails and is never read as the newest manifest, although the object itself may appear and stay until the next pass; the first fence and the first seal on an empty log below directories that a killed process made and did not sync, then a power loss: the entry is still there | rows equal or a clean restart, never a lost epoch |
 | T11 | A real S3-compatible store: T1, a short T4 and T5 | as above; exclusive create, read after write and listing after create and delete checked; garbage is gone after a sweep |
-| T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full, compaction running | stays in the pool, no out-of-memory kill, refused at start if it cannot fit |
+| T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full, compaction running; a full pool with more than 256 KiB of cuts not yet applied (`native`) | stays in the pool, no out-of-memory kill, refused at start if it cannot fit. Full pool: a read gives the right rows or an error that names the pool, merges still run, and after them the same read succeeds |
 | T13 | Damage: one changed byte in each kind of object, a missing object; a data file and a manifest replaced by a whole, valid one of the same size, the data file with the same keys and other values, with `Structure` and with `Full` (`native`); on local files a link put in the place of each directory below the checkpoint root, before a write, read, sync, release and sweep; a SlateDB manifest whose checkpoint entry names another kept manifest, at the restart and before the clone; one whose bytes changed but still decode; a SlateDB manifest whose parent path leads to another query's root below the same anchor, or through `..`, on local disk and on a remote store; a local root on a system without the anchored store, with each store and with the default | always a named error, and nothing is written, synced or deleted through the link or outside `state/` of the root, and nothing read there. Then, by case: setting `fail` (the default) or a source or plan that forbids it: refused. Fall-back allowed: older checkpoint, rows equal. The older one names the same file: refused. The store only failed for a moment: tried again, never treated as damage. No anchored store: refused, nothing written |
 | T14 | The other store's checkpoint; a mix of both; a store the build does not have | refusal of 10.1, nothing written |
 
