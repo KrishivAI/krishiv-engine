@@ -172,7 +172,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
 - `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
-- `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
+- `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which declared REST catalogs implement (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
 - `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
 - `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)

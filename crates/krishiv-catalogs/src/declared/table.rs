@@ -36,6 +36,7 @@
 //!   `register_table` reads the metadata file through the catalog's declared paths, because no credential
 //!   exists before the table does (so `storage = vended` may refuse it), then sends one register request that is
 //!   never repeated: an answer that does not say whether it applied is a commit of unknown state.
+//!   `snapshot` stages its table as a CTAS does (`table/staged.rs`), and its one commit creates it with the files.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,8 +55,8 @@ use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
-    IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
-    StagedTable, StorageRegistration, TransportFailure, TransportReply,
+    IcebergMetadata, IcebergTable, IcebergTableProvider, NewTable, ProcedureTables,
+    RestCommitTransport, StagedTable, StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
@@ -403,6 +404,7 @@ impl RestCatalog {
                     .unwrap_or_default(),
                 op,
             }),
+            staged: false,
         })
     }
 
@@ -721,12 +723,14 @@ impl RestProcedureTables {
         )))
     }
 
-    /// `loaded` as the table a procedure works on, committing through the catalog.
+    /// `loaded` as the table a procedure works on, committing through the catalog; `staged` is the create its first
+    /// commit makes, for a table the catalog does not hold yet.
     async fn built(
         &self,
         namespace: Vec<String>,
         table: String,
         loaded: &Loaded,
+        staged: Option<staged::StagedCommit>,
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
@@ -737,13 +741,18 @@ impl RestProcedureTables {
         }
         // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
         // write the table is refused before the work, not after it.
-        let access = catalog.vended_access(
-            &self.caller,
-            &namespace,
-            &table,
-            loaded,
-            VendedOp::ReadWrite,
-        );
+        let access = catalog
+            .vended_access(
+                &self.caller,
+                &namespace,
+                &table,
+                loaded,
+                VendedOp::ReadWrite,
+            )
+            .map(|v| VendedRead {
+                staged: staged.is_some(),
+                ..v
+            });
         let paths = match &access {
             Some(v) => vended_paths(v, loaded, &self.inputs, &relation).await?,
             None => Arc::clone(&self.inputs.paths),
@@ -756,7 +765,7 @@ impl RestProcedureTables {
             relation,
             cache: Arc::clone(&catalog.cache),
             epoch: Arc::clone(&catalog.epoch),
-            staged: None,
+            staged: staged.map(Arc::new),
         });
         let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
         let built = IcebergTable::from_metadata(
@@ -869,7 +878,38 @@ impl ProcedureTables for RestProcedureTables {
                 return Err(self.not_found(name));
             };
             self.check_writes(&namespace, &table)?;
-            self.built(namespace, table, &loaded).await
+            self.built(namespace, table, &loaded, None).await
+        })
+    }
+
+    fn stage_table<'a>(
+        &'a self,
+        name: &'a str,
+        new: NewTable,
+    ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
+        Box::pin(async move {
+            let (namespace, table) = self.target(name)?;
+            self.check_writes(&namespace, &table)?;
+            let catalog = &self.catalog;
+            let id = TableIdent {
+                catalog: catalog.name.clone(),
+                namespace: namespace.clone(),
+                name: table.clone(),
+            };
+            let body = create::staged_new_table(&id, new)?;
+            let drops = catalog.vended.drops();
+            let Some((found, server)) = catalog.stage_create(&self.caller, &id, body).await? else {
+                return Err(ddl::already_exists(&id));
+            };
+            let commit = staged::StagedCommit::Create(found.metadata.clone());
+            let loaded = catalog.keep(
+                &namespace,
+                &table,
+                staged::located(found),
+                server.as_ref(),
+                drops,
+            )?;
+            self.built(namespace, table, &loaded, Some(commit)).await
         })
     }
 

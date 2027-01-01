@@ -279,9 +279,12 @@ mask is refused as a source.
 `migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
 error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
 
-`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
-refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
-leaves nothing behind.
+`snapshot` makes a new Iceberg table over the files of a Parquet, ORC or Avro table of the session catalog:
+`CALL lake.system.snapshot(source_table => 'raw.orders', table => 'lake.sales.orders')`. No file is copied and the
+source stays as it is. The table and its files appear in one commit, so a call that fails leaves no table behind. The
+new table gets `gc.enabled=false`, so that it does not delete files of the source; rows written to one table do not show
+in the other. It works in an Iceberg REST catalog; the other catalogs refuse it with `KRISHIV_UNSUPPORTED_FEATURE`. With
+vended credentials, the credentials the catalog gives for the new table must also cover the source's files.
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it

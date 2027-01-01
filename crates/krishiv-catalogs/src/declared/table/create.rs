@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::TableInfo;
+use krishiv_connectors_iceberg::NewTable;
+use krishiv_plan::analyzer::{TableIdent, TableInfo};
 use krishiv_types::{DataType, StructField};
 use serde_json::{Value, json};
 
@@ -94,6 +95,41 @@ pub(super) fn staged_request(info: &TableInfo) -> Result<Value, KrishivError> {
     let mut body = request(info)?;
     if let Some(object) = body.as_object_mut() {
         object.insert("stage-create".to_owned(), json!(true));
+    }
+    Ok(body)
+}
+
+/// [`staged_request`] for the table the `snapshot` procedure makes, whose columns keep their comments.
+///
+/// # Errors
+/// [`request`]'s.
+pub(super) fn staged_new_table(id: &TableIdent, new: NewTable) -> Result<Value, KrishivError> {
+    // A source may spell its partition columns in another case than its columns.
+    let spelled = |partition: String| {
+        let names = || new.columns.iter().map(|c| &c.name);
+        names()
+            .find(|n| **n == partition)
+            .or_else(|| names().find(|n| n.eq_ignore_ascii_case(&partition)))
+            .cloned()
+            .unwrap_or(partition)
+    };
+    let partition_columns = new.partition_columns.into_iter().map(spelled).collect();
+    let mut info = TableInfo::new(id.clone(), new.columns);
+    info.location = new.location;
+    info.properties = new.properties;
+    info.partition_columns = partition_columns;
+    let mut body = staged_request(&info)?;
+    let fields = body
+        .pointer_mut("/schema/fields")
+        .and_then(Value::as_array_mut);
+    for field in fields.into_iter().flatten() {
+        let comment = field
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|name| new.column_comments.get(name));
+        if let (Some(comment), Some(object)) = (comment, field.as_object_mut()) {
+            object.insert("doc".to_owned(), json!(comment));
+        }
     }
     Ok(body)
 }

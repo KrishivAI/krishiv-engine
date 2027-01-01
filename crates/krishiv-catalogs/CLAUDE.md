@@ -31,7 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/sql_commit.rs` `SqlPointerStore`, the connector's `PointerStore` over a SQL catalog's row
 - `src/declared/sql_ddl.rs` the DDL of a `sql` catalog; `src/declared/iceberg_ddl.rs` what CREATE and REPLACE TABLE, plain and `AS SELECT`, share with Hive and Glue
-- `src/declared/table/staged.rs` `StagedCommit`, the one commit of a CTAS or REPLACE on a REST catalog
+- `src/declared/table/staged.rs` `StagedCommit`, the one commit of a CTAS, REPLACE or `snapshot` on a REST catalog
 - `src/declared/hadoop.rs` `IcebergHadoopFactory`, the `hadoop` factory
 - `src/declared/hadoop_commit.rs` `HadoopPointerStore`, the connector's `PointerStore` over `HadoopWarehouse::commit`, and its procedures' tables
 - `src/declared/local_iceberg.rs` what `sql.rs` and `hadoop.rs` share: `MetadataReader`, `loaded`

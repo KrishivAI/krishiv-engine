@@ -318,6 +318,19 @@ impl VendedCache {
         }
     }
 
+    /// A cache of its own, on this one's clock, that holds `answer` for `key` alone: a staged table's
+    /// ([`VendedRead::staged`]), which no other table of that name shares.
+    fn of_staged(&self, key: &Key, answer: Arc<VendedAnswer>, default_ttl: Duration) -> Self {
+        let mut state = State::default();
+        state.live.insert(key.0);
+        let expires = answer.expires_at(default_ttl);
+        state.put(key.clone(), answer, expires, 1, self.now());
+        Self {
+            inner: Mutex::new(state),
+            clock: Arc::clone(&self.clock),
+        }
+    }
+
     /// The cache's clock.
     pub(crate) fn clock(&self) -> &Arc<VendedClock> {
         &self.clock
@@ -876,6 +889,9 @@ pub(crate) struct VendedRead {
     pub(crate) identity: IdentityKey,
     pub(crate) delegated: bool,
     pub(crate) refetch: Arc<dyn VendedFetch>,
+    /// The table is staged by a create: the catalog does not hold it, so it cannot be asked for a write credential,
+    /// and the create's own answer is the one the files are written with (as Java's `RESTSessionCatalog` does).
+    pub(crate) staged: bool,
 }
 
 impl VendedRead {
@@ -897,15 +913,23 @@ impl VendedRead {
         };
         let config = &inputs.config;
         let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
+        let default_ttl = duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900));
+        let cache = match &own {
+            Some(load) if self.staged => {
+                let load = Arc::clone(load);
+                Arc::new(self.cache.of_staged(&self.key, load, default_ttl))
+            }
+            _ => Arc::clone(&self.cache),
+        };
         let table = VendedTable {
-            cache: Arc::clone(&self.cache),
+            cache,
             key: self.key.clone(),
             max_entries: config
                 .get(&CATALOG_VENDED_MAX_ENTRIES)
                 .and_then(ConfigValue::as_int)
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(10_000),
-            default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
+            default_ttl,
             skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
                 .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
             refetch: Arc::clone(&self.refetch),

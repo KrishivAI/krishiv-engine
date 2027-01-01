@@ -117,7 +117,8 @@ pub(super) async fn run(
 
     let staged = tables.stage_table(table, new_table).await?;
     let (committer, io, clock) = staged.maintenance_parts(io_clock)?;
-    let meta = committer.load(true).await?;
+    // The catalog does not hold the table yet, so its metadata is the staged answer's.
+    let meta = staged.table.metadata();
     // The catalog may have chosen the location, and a table inside the source's folder would mix their files.
     check_location(meta.location(), &source.location)?;
     // The imported files carry no field ids: a mapping with other ids than the schema's reads every column as NULL.
@@ -143,7 +144,7 @@ pub(super) async fn run(
         parallelism,
     };
     let added =
-        add_files::import_table(&target, &meta, &request, &SourceTable::from(source)).await?;
+        add_files::import_table(&target, meta, &request, &SourceTable::from(source)).await?;
     Ok(added.files)
 }
 

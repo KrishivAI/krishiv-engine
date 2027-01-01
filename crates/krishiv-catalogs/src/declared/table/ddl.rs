@@ -23,7 +23,52 @@ use super::staged::StagedCommit;
 use super::{RestCatalog, RestCommitter, SharedCache, create, unsupported};
 use crate::declared::vended::VendedCache;
 use crate::declared::{quoted, rest_caller};
+use crate::iceberg_rest::types::CatalogConfig;
 use crate::iceberg_rest::{Ddl, LoadedTable, Staged};
+
+/// The table to create is there already.
+pub(super) fn already_exists(id: &TableIdent) -> KrishivError {
+    TableOrViewAlreadyExists {
+        relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),
+    }
+    .into()
+}
+
+impl RestCatalog {
+    /// The staged create of `id` that `body` asks for: the catalog's answer, and its own configuration when a load
+    /// of the table would read it. `None` when the table is there already.
+    ///
+    /// # Errors
+    /// `SCHEMA_NOT_FOUND` when the namespace is not there; the catalog's failure.
+    pub(super) async fn stage_create(
+        &self,
+        caller: &CatalogCaller,
+        id: &TableIdent,
+        body: serde_json::Value,
+    ) -> Result<Option<(LoadedTable, Option<CatalogConfig>)>, KrishivError> {
+        let who = rest_caller(caller);
+        let (namespace, table) = (id.namespace.clone(), id.name.clone());
+        // As a load: the store options of the catalog's own configuration apply to a staged table too.
+        let with_config = !self.allow_config_keys.is_empty();
+        let (answer, server) = self
+            .blocking(move |c| {
+                let answer = c.stage_create_table_as(&who, &namespace, &table, &body)?;
+                let server = (with_config && matches!(answer, Staged::Table(_)))
+                    .then(|| c.catalog_config_as(&who))
+                    .transpose()?;
+                Ok((answer, server))
+            })
+            .await?;
+        match answer {
+            Staged::Table(found) => Ok(Some((*found, server))),
+            Staged::Exists => Ok(None),
+            Staged::Missing => Err(SchemaNotFound {
+                schema_name: schema_name(&id.namespace),
+            }
+            .into()),
+        }
+    }
+}
 
 /// Drops what a change makes stale when it is dropped. It moves into the blocking call, so it
 /// runs after the request returns, also when the statement's future was dropped while the
@@ -352,10 +397,7 @@ impl CallerWrite for RestCatalog {
             {
                 Ddl::Done => Ok(true),
                 Ddl::Exists if mode == CreateMode::IgnoreIfExists => Ok(false),
-                Ddl::Exists => Err(TableOrViewAlreadyExists {
-                    relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),
-                }
-                .into()),
+                Ddl::Exists => Err(already_exists(id)),
                 Ddl::Missing | Ddl::NotEmpty => Err(SchemaNotFound {
                     schema_name: schema_name(&id.namespace),
                 }
@@ -391,39 +433,21 @@ impl CallerWrite for RestCatalog {
                 }
                 Err(error) => return Err(error),
             };
-            // As a load: the store options of the catalog's own configuration apply to a staged table too.
-            let with_config = !self.allow_config_keys.is_empty();
-            let (answer, server) = self
-                .blocking(move |c| {
-                    let answer = c.stage_create_table_as(&who, &namespace, &table, &body)?;
-                    let server = (with_config && matches!(answer, Staged::Table(_)))
-                        .then(|| c.catalog_config_as(&who))
-                        .transpose()?;
-                    Ok((answer, server))
-                })
-                .await?;
-            match answer {
-                Staged::Table(found) => {
+            match self.stage_create(caller, id, body).await? {
+                Some((found, server)) => {
                     let commit = StagedCommit::Create(found.metadata.clone());
                     self.staged_table(
                         caller,
                         &id.namespace,
                         &id.name,
-                        *found,
+                        found,
                         server.as_ref(),
                         commit,
                     )
                     .map(Some)
                 }
-                Staged::Exists if mode == CreateMode::IgnoreIfExists => Ok(None),
-                Staged::Exists => Err(TableOrViewAlreadyExists {
-                    relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),
-                }
-                .into()),
-                Staged::Missing => Err(SchemaNotFound {
-                    schema_name: schema_name(&id.namespace),
-                }
-                .into()),
+                None if mode == CreateMode::IgnoreIfExists => Ok(None),
+                None => Err(already_exists(id)),
             }
         }))
     }

@@ -179,6 +179,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/table/staged.rs` (feature `session`) the REST side of the same: `RestCatalog::staged_table` gives the table of a staged create or a
   `Replacement`, and `StagedCommit::body` puts its requirements and updates into the one request that also adds the snapshot. A replace is
   sent once: a conflict is final, as in Iceberg's Java client. `replace_tests.rs` (against `tests/fixtures/iceberg-1.12.0/rest-replace.json`).
+- **`snapshot` and staged creates on vended storage** (`declared/table.rs` `stage_table`, tests `snapshot_call_tests.rs`): `RestCatalog::stage_create`
+  sends the `stage-create` request for a CTAS and for the `snapshot` procedure; `create::staged_new_table` builds the procedure's (comments
+  as `doc`). With `storage = vended` the catalog does not hold a staged table, so it cannot be asked for a write
+  credential: `VendedRead::staged` makes the files go out with the credentials of the create's own answer, in a cache of
+  that statement alone (`VendedCache::of_staged`), never under the table's name. An answer without a credential is refused.
 - `src/declared/sql_merge_tests.rs` MERGE and UPDATE on the tables of a `sql` catalog, against the Spark goldens of `dml_tests.rs`.
 - `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
   `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,
