@@ -295,9 +295,11 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   pushed. The Iceberg scan `supports_take` since part 2a; `in_files` stays false, so no late fetch is planned over Iceberg yet. Whether Spark hides or refuses the columns on v1/v2 tables is not verified
   (its `SparkTable` source was not supplied); Krishiv refuses. A file whose manifest leaves its data sequence number
   null reads a null `_last_updated_sequence_number` where none is stored.
-- **Row-level DML (PR-36b part 2a):** the session's planner (`krishiv-session` `table_commands/row_level.rs`) does not
-  select the lineage columns, so DML on a v3 table through SQL is refused until it carries them (the scans expose them);
-  it passes no read filter yet (the conflict filter is every row, wider than Spark's). `MERGE` is the session's `merge.rs`. The
+- **Row-level DML (PR-36b part 2a):** on a v3 table `RowLevelCapabilities::row_lineage` names the lineage
+  columns and the session's planner (`krishiv-session` `table_commands/row_level/hidden_columns.rs`) carries them: a kept
+  row both, a changed row its row id and a null sequence number, an inserted row nulls (an insert-only `MERGE` is an
+  append without them). A rewrite without them is refused. Tests through SQL: krishiv-catalogs `declared/dml_v3_tests.rs`.
+  It passes no read filter yet (the conflict filter is every row, wider than Spark's). `MERGE` is the session's `merge.rs`. The
   filter reads every manifest with live files (Java prunes by the removed files' partitions first), one at a time
   on every attempt (the scan fetches with a concurrency of 8). An empty change still validates (Spark commits with no
   validation when the optimizer removed the scan, `SparkWrite.java:473-492`), so an empty serializable DELETE fails
@@ -309,7 +311,7 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   charge is an estimate, not the allocator's count.
 - **Row-level DML through merge-on-read (PR-36c part 2):** the statement reports a hit count of 0 (the count is not known
   before the commit; Iceberg's `output` is `None`); its conflict filter is the statement's resolved condition (`RowLevelWrite::conflict_filter`), every row without one;
-  an `UPDATE` or `MERGE` of a v3 table through SQL is refused up front (the session does not select the lineage columns).
+  an `UPDATE` or `MERGE` of a v3 table whose rows lack the lineage columns is refused before it runs.
 - **Format upgrade v2 → v3 during a write:** a merge-on-read statement loads the table once before its first attempt
   (`Validation::load_first`) and passes `check_rebase` as a rebase does, so an upgrade it can see is a conflict and its
   files are removed. What stays: an upgrade between that load and the commit request that does not move the branch (the
