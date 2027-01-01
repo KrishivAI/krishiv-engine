@@ -247,10 +247,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
   Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
-- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `late_split_within` (asks for memory before it copies), `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
+- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `late_split_within` (asks for memory before it copies; a batch whose rows are all late is not copied), `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
   stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
   `late/memory.rs` (+ `late/memory/tests.rs`): `split_bytes`, what to ask for before a split (the values a slice refers
-  to, and the room Arrow makes), and `new_bytes`, what the copies hold beyond the buffers they share with the batch.
+  to, the room Arrow makes for one value a row at every level below a list, and a list of buffers a part for views below
+  one), and `new_bytes`, what the copies hold beyond what they share with the batch.
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).

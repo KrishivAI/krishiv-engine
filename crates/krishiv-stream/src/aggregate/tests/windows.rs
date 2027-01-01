@@ -3,7 +3,7 @@
 //! reference over random epochs, restarts and watermarks.
 
 use arrow_array::builder::{Int64Builder, ListBuilder};
-use arrow_array::{StructArray, TimestampMicrosecondArray};
+use arrow_array::{BooleanArray, StructArray, TimestampMicrosecondArray};
 use arrow_schema::{Fields, TimeUnit};
 
 use super::goldens::{goldens, list, mode};
@@ -545,6 +545,29 @@ async fn a_slice_is_split_with_the_memory_of_its_own_lists() {
     let output = output.expect("a processed batch");
     assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
     assert_eq!(late_groups(&mut run, 2).await, (50, 50));
+}
+
+/// A batch whose rows are all late is not copied, so it needs no memory for its lists.
+#[tokio::test]
+async fn a_batch_of_late_rows_only_is_not_paid_for() {
+    let whole = with_lists(40_000, 0);
+    let late: BooleanArray = (0..40_000).map(|i| Some(i % 2 == 0)).collect();
+    let batch = Batch::new(whole).filter(&late).expect("the late rows");
+    let mut run = Run::with(over_lists(batch.data()), Some(1 << 20), 0..KEY_GROUPS).await;
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    assert!(split_bytes(&batch) > 1 << 18);
+    let task = run.task();
+    while task.scratch.memory.try_grow(1_024).is_ok() {}
+    task.scratch.memory.shrink(8 * 1_024);
+    let step = (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("an answer");
+    assert_eq!(step, PrefetchStep::Ready);
+    let task = run.task();
+    assert_eq!(task.unsplit_bytes, 0);
+    assert!(task.split_bytes < 1_024, "{}", task.split_bytes);
+    run.task().scratch.release();
+    let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    assert_eq!(late_groups(&mut run, 2).await, (20_000, 20_000));
 }
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,

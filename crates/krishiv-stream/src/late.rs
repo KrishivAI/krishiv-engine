@@ -103,8 +103,8 @@ pub fn late_split(
     split_by(batch, keep)
 }
 
-/// As [`late_split`], and asks `room` before it copies a row; `None` when that refuses. Without late rows nothing is
-/// copied or asked.
+/// As [`late_split`], and asks `room` before it copies a row; `None` when that refuses. When no row is late, or
+/// every one, nothing is copied or asked: the part with the rows shares them with `batch`.
 ///
 /// # Errors
 /// As [`late_filter`].
@@ -117,7 +117,7 @@ pub(crate) fn late_split_within(
     let Some(keep) = late_mask(batch, view, column)? else {
         return Ok(Some(LateSplit::none_late(batch)));
     };
-    if !room() {
+    if keep.count_set_bits() > 0 && !room() {
         return Ok(None);
     }
     split_by(batch, keep).map(Some)

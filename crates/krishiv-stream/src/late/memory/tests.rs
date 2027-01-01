@@ -7,8 +7,9 @@ use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder}
 use arrow_array::types::Int32Type;
 use arrow_array::{
     ArrayRef, BooleanArray, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray, Int64Array,
-    RecordBatch, StringArray, StringViewArray, StructArray,
+    ListArray, RecordBatch, StringArray, StringViewArray, StructArray,
 };
+use arrow_buffer::OffsetBuffer;
 use arrow_schema::{Field, Schema};
 
 use super::*;
@@ -39,6 +40,22 @@ fn lists(rows: usize, each: usize) -> ArrayRef {
         lists.append(true);
     }
     Arc::new(lists.finish())
+}
+
+/// `values` in lists of `each`.
+fn in_lists(values: ArrayRef, each: usize) -> ArrayRef {
+    let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
+    let offsets = OffsetBuffer::from_lengths(vec![each; values.len() / each]);
+    Arc::new(ListArray::new(field, offsets, values, None))
+}
+
+/// Strings in views, each in a data buffer of its own.
+fn views(buffers: usize) -> ArrayRef {
+    let word =
+        |i| StringViewArray::from_iter_values([format!("a word longer than a view holds {i}")]);
+    let words: Vec<_> = (0..buffers).map(word).collect();
+    let words: Vec<&dyn Array> = words.iter().map(|word| word as &dyn Array).collect();
+    arrow_select::concat::concat(&words).expect("the views")
 }
 
 /// Two lists a row, in a fixed-size list.
@@ -86,6 +103,9 @@ fn what_is_asked_for_is_about_what_the_copies_take() {
         ("pairs of empty lists", pairs(ROWS, 0)),
         ("pairs of lists", pairs(ROWS, 5)),
         ("a struct of pairs", structs(pairs(ROWS, 1))),
+        ("lists of empty lists", in_lists(lists(100 * ROWS, 0), 100)),
+        ("lists of maps", in_lists(maps(5 * ROWS, 2), 5)),
+        ("lists of views", in_lists(views(5 * ROWS), 5)),
         (
             "booleans",
             Arc::new((0..ROWS).map(|i| Some(i % 3 > 0)).collect::<BooleanArray>()),
@@ -112,6 +132,41 @@ fn empty_lists_are_asked_for_with_the_room_arrow_makes_for_them() {
     let (asked, taken) = asked_and_taken(lists(ROWS, 0));
     assert!(asked >= ROWS * size_of::<i64>());
     assert!(taken <= asked + 1_024, "{asked} {taken}");
+}
+
+/// Arrow makes room for the two rows at every level, not for a value in each of the 100,000 empty lists.
+#[test]
+fn the_room_for_the_rows_is_the_same_at_every_level() {
+    let (asked, taken) = asked_and_taken(in_lists(lists(100_000, 0), 50_000));
+    assert!(asked < 500_000, "{asked}");
+    assert!(taken <= 2 * asked + 1_024, "{asked} {taken}");
+}
+
+/// Each part of a column with views below a list has its own list of their buffers, however few rows it has.
+#[test]
+fn the_lists_of_buffers_below_a_list_are_counted() {
+    let buffers = 4_000;
+    let lists_of = |values| in_lists(values, 1).slice(0, 4);
+    let keys = (0..4).map(Some).collect();
+    let dictionary = DictionaryArray::<Int32Type>::new(keys, views(buffers));
+    for column in [
+        lists_of(views(buffers)),
+        structs(lists_of(views(buffers))),
+        lists_of(Arc::new(dictionary)),
+    ] {
+        let (asked, taken) = asked_and_taken(column);
+        let lists = 2 * buffers * size_of::<Buffer>();
+        assert!((lists..lists + 1_024).contains(&asked), "{asked} {lists}");
+        assert!((lists..lists + 2_048).contains(&taken), "{taken} {lists}");
+    }
+    // Not below a list, the parts share it with the batch.
+    for column in [
+        views(buffers).slice(0, 4),
+        structs(views(buffers)).slice(0, 4),
+    ] {
+        let (asked, taken) = asked_and_taken(column);
+        assert!(asked < 1_024 && taken < 1_024, "{asked} {taken}");
+    }
 }
 
 #[test]

@@ -338,9 +338,9 @@ impl StreamAggregate {
         (self.spec.time).filter(|_| self.spec.output != StreamAggregateOutput::Complete)
     }
 
-    /// Sets `task.split` for `batch`, whose first slice is next. Both parts are copies, so their memory is taken first,
-    /// and what they took beyond that before anything else happens; `false` when the pool refuses either, with the
-    /// bytes in `task.unsplit_bytes` and no copy left.
+    /// Sets `task.split` for `batch`, whose first slice is next. Unless every row is late both parts are copies, so
+    /// their memory is taken first, and what they took beyond that before anything else happens; `false` when the pool
+    /// refuses either, with the bytes in `task.unsplit_bytes` and no copy left.
     fn split_late(&self, batch: &Batch, task: &mut Task) -> Result<bool> {
         (task.split, task.split_bytes, task.unsplit_bytes) = (None, 0, 0);
         let Some(time) = self.evicts() else {
