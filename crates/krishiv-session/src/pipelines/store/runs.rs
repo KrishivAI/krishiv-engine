@@ -10,7 +10,7 @@ use super::super::record::{DefFp, OwnerIdentity};
 #[cfg(any(test, feature = "streaming"))]
 use super::super::run_record::FlowRun;
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
-use super::super::{DatasetName, RunStatus, RunWriter};
+use super::super::{DatasetName, FirstSent, RunStatus, RunWriter};
 use super::PipelineImage;
 use super::{MAX_DROPPED_REQUESTS, PipelineCatalog, PipelineRow, PipelineState};
 
@@ -25,10 +25,12 @@ pub(crate) enum LifecycleRefused {
     AwaitingOwner,
     /// These members' client code was set by someone other than the new owner.
     ForeignCode(Vec<DatasetName>),
-    /// The request id already started a run of this pipeline with another writer token.
+    /// The request id was already used for a start of this pipeline with another writer token.
     RequestInUse(String),
-    /// The request id already started a run of this pipeline, which the history dropped.
+    /// The request id was already used for a start of this pipeline, which the history dropped.
     RequestExpired(String),
+    /// The request deployed a graph, and the pipeline is at this newer version now.
+    Redeployed(u64),
 }
 
 /// A change of a pipeline's state asked for by a caller.
@@ -66,8 +68,8 @@ impl PipelineRow {
 
 impl PipelineCatalog {
     /// Adds `run` as queued, or joins it to the run that already waits: a pipeline has at most one queued run
-    /// per writer. A request id that started a run before gets that run, whatever its state. Returns
-    /// the id of the run that will do the work.
+    /// per writer. A request id that started a run before gets that run, whatever its state; one that deployed a
+    /// graph gets a run only while that graph is the current one. Returns the id of the run that will do the work.
     pub(crate) fn queue_run(
         &mut self,
         mut run: RunRecord,
@@ -81,6 +83,12 @@ impl PipelineCatalog {
             && let Some(repeated) = self.run_of_request(&run.pipeline_id, writer)?
         {
             return Ok(repeated.run_id.clone());
+        }
+        if let Some(writer) = &run.writer
+            && let Some(version) = self.version_of_request(&run.pipeline_id, writer)?
+            && version != row.current_version
+        {
+            return Err(LifecycleRefused::Redeployed(row.current_version));
         }
         row.admits_run()?;
         run.version = row.current_version;
@@ -99,7 +107,7 @@ impl PipelineCatalog {
             waiting.selections = joined(&waiting.selections, &run.selections, &members);
             return Ok(waiting.run_id.clone());
         }
-        let run_id = run.run_id.clone();
+        let (run_id, pipeline_id) = (run.run_id.clone(), run.pipeline_id.clone());
         runs.push(run);
         // The newest run of each flow names the checkpoint the flow goes on from.
         let mut flows = HashSet::new();
@@ -126,17 +134,60 @@ impl PipelineCatalog {
             }
             !drop
         });
-        if !dropped.is_empty() {
-            let requests = &mut pipeline.dropped_requests;
-            requests.extend(dropped);
-            let excess = requests.len().saturating_sub(MAX_DROPPED_REQUESTS);
-            requests.drain(..excess);
-        }
+        self.drop_requests(&pipeline_id, dropped);
         Ok(run_id)
     }
 
+    /// Keeps the request ids `dropped` as used; the oldest over the limit are forgotten, and counted.
+    fn drop_requests(&mut self, pipeline_id: &str, dropped: Vec<String>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
+            return;
+        };
+        let requests = &mut pipeline.dropped_requests;
+        for request in dropped {
+            if !requests.contains(&request) {
+                requests.push_back(request);
+            }
+        }
+        let excess = requests.len().saturating_sub(MAX_DROPPED_REQUESTS);
+        requests.drain(..excess);
+        pipeline.forgotten_requests += excess as u64;
+    }
+
+    /// Keeps the requests of `writers`, whose deploys the catalog just gave up, as used: their graphs must not replace
+    /// a newer one. A request that still has a run or a kept version is found by that.
+    pub(crate) fn drop_starts(
+        &mut self,
+        pipeline_id: &str,
+        writers: impl IntoIterator<Item = RunWriter>,
+    ) {
+        let lost = writers
+            .into_iter()
+            .filter(|writer| {
+                matches!(self.run_of_request(pipeline_id, writer), Ok(None))
+                    && matches!(self.version_of_request(pipeline_id, writer), Ok(None))
+            })
+            .map(|writer| writer.request_id)
+            .collect();
+        self.drop_requests(pipeline_id, lost);
+    }
+
+    /// How many request ids the pipeline ever dropped, and how many of these, the oldest, it forgot. A request first
+    /// used when it had dropped `n` may be forgotten only once more than `n` are.
+    pub(crate) fn requests_dropped(&self, pipeline_id: &str) -> (u64, u64) {
+        self.pipeline(pipeline_id).map_or((0, 0), |pipeline| {
+            let forgotten = pipeline.forgotten_requests;
+            let kept = pipeline.dropped_requests.len() as u64;
+            (forgotten + kept, forgotten)
+        })
+    }
+
     /// Turns a queued run into the running one, at the version and owner of this moment. `Ok(None)` when the run no
-    /// longer waits: another trigger ran it, or a stop cancelled it.
+    /// longer waits: another trigger ran it, or a stop cancelled it. A run whose request deployed a graph is cancelled
+    /// and refused when another graph replaced that one while it waited.
     pub(crate) fn start_run(
         &mut self,
         pipeline_id: &str,
@@ -144,8 +195,17 @@ impl PipelineCatalog {
         now: i64,
     ) -> Result<Option<RunRecord>, LifecycleRefused> {
         let row = self.row(pipeline_id).ok_or(LifecycleRefused::NotFound)?;
-        let admitted = row.admits_run();
         let (version, owner) = (row.current_version, row.owner.clone());
+        let admitted = row.admits_run().and_then(|()| {
+            let run = self.run(pipeline_id, run_id);
+            let Some(writer) = run.and_then(|run| run.writer.as_ref()) else {
+                return Ok(());
+            };
+            match self.version_of_request(pipeline_id, writer)? {
+                Some(deployed) if deployed != version => Err(LifecycleRefused::Redeployed(version)),
+                _ => Ok(()),
+            }
+        });
         let Some(run) = self
             .run_mut(pipeline_id, run_id)
             .filter(|run| run.status == RunStatus::Queued)
@@ -392,7 +452,7 @@ impl PipelineCatalog {
     }
 
     /// The run that `writer`'s request started before. The same request with another token is refused, and so is one
-    /// whose run the history no longer has.
+    /// whose run, or whose deploy without a run, the history no longer has.
     pub(crate) fn run_of_request(
         &self,
         pipeline_id: &str,
@@ -412,8 +472,57 @@ impl PipelineCatalog {
                 if pipeline.is_some_and(|p| p.dropped_requests.contains(&writer.request_id)) {
                     return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
                 }
+                // A deploy that got no run holds the request id for its token too.
+                self.version_of_request(pipeline_id, writer)?;
                 Ok(None)
             }
+        }
+    }
+
+    /// [`run_of_request`](Self::run_of_request) for a start first sent at `first`: also refused when it has no run and
+    /// its request id may be forgotten since. To be asked in the write that deploys or queues the start.
+    pub(crate) fn run_of_start(
+        &self,
+        pipeline_id: &str,
+        writer: &RunWriter,
+        first: Option<&FirstSent>,
+    ) -> Result<Option<&RunRecord>, LifecycleRefused> {
+        let (dropped, forgotten) = self.requests_dropped(pipeline_id);
+        // Before the run is looked up: the first send may find one, and a later send counts from here too.
+        let late = first.is_some_and(|first| forgotten > first.at(dropped));
+        let run = self.run_of_request(pipeline_id, writer)?;
+        if run.is_none() && late {
+            return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
+        }
+        Ok(run)
+    }
+
+    /// The version that `writer`'s request deployed or found unchanged, the newest: a transfer copies a version with its
+    /// names. The same request with another token is refused.
+    pub(crate) fn version_of_request(
+        &self,
+        pipeline_id: &str,
+        writer: &RunWriter,
+    ) -> Result<Option<u64>, LifecycleRefused> {
+        let Some(pipeline) = self.pipeline(pipeline_id) else {
+            return Ok(None);
+        };
+        let made = pipeline.deployments.iter().rev();
+        let made = made.map(|(version, d)| (&d.writer, *version));
+        let unchanged = pipeline
+            .unchanged_deploys
+            .iter()
+            .rev()
+            .map(|(names, version)| (&names.writer, *version));
+        let found = made.chain(unchanged).find_map(|(by, version)| {
+            let by = by.as_ref()?;
+            (by.request_id == writer.request_id).then_some((by.token, version))
+        });
+        match found {
+            Some((token, _)) if token != writer.token => {
+                Err(LifecycleRefused::RequestInUse(writer.request_id.clone()))
+            }
+            found => Ok(found.map(|(_, version)| version)),
         }
     }
 

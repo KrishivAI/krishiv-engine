@@ -34,7 +34,7 @@ pub use roots::RootState;
 pub use run::RefreshKind;
 pub use run_record::{EndedBy, EntryWrite};
 pub use run_state::{AtWork, FlowState, RunRef, RunState};
-pub use writer::RunWriter;
+pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
@@ -394,6 +394,8 @@ pub struct DeployRequest {
     pub adopt: bool,
     /// The writer of the run this deploy is made for: its scope is the pipeline's id, which a first deploy takes.
     pub(crate) writer: Option<RunWriter>,
+    /// When the start this deploy is made for was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl DeployRequest {
@@ -412,6 +414,7 @@ impl DeployRequest {
             force: false,
             adopt: false,
             writer: None,
+            first_sent: None,
         }
     }
 }
@@ -545,6 +548,8 @@ pub struct RunRequest {
     pub trigger: RunTrigger,
     /// The writer the run is started for, or `None` for a start that names none.
     pub writer: Option<RunWriter>,
+    /// When the start was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl RunRequest {
@@ -558,6 +563,7 @@ impl RunRequest {
             full_refresh_all: false,
             trigger,
             writer: None,
+            first_sent: None,
         }
     }
 }

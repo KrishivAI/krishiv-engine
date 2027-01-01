@@ -142,7 +142,8 @@ Paths are relative to this crate.
   extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
   `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
   (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
-  that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run); the deploy
+  that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run, or refuses
+  it when it may have forgotten the request: `HeldGraph::first_sent`); the deploy
   and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
   They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
@@ -165,7 +166,8 @@ Paths are relative to this crate.
   on `System("udf")` (`AnalyzePlan` too: it runs client code), and puts it on the session as a source provider; the frame
   holds the source's guard (`DataFrame::keeping`), and `SessionEntry::keep_source` the guards of the newest 5 loads with a
   plan id, so `partitions()` runs once per DataFrame as in Spark (fixture `python-datasource-partitions`), not once per
-  action; an older DataFrame plans again. A secret reference in its options is refused. `tests/udf/data_source.rs`
+  action; an older DataFrame plans again. A view keeps the source after its frame is gone; reading it asks for `Usage`
+  again (`krishiv-session` `session/view_table.rs`). A secret reference in its options is refused. `tests/udf/data_source.rs`
   (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a

@@ -8,6 +8,7 @@ use object_store::memory::InMemory;
 
 use super::clean::{delete, list};
 use super::*;
+use crate::pipelines::RunWriter;
 use crate::pipelines::record::tests::{ann, name, sample};
 use crate::pipelines::run_record::tests::finished;
 use crate::pipelines::store::{CarriedDecision, DeployNames, PipelineRow, PipelineState};
@@ -144,13 +145,18 @@ pub(in crate::pipelines) fn image(id: &str, versions: u64) -> PipelineImage {
         removed_at: BTreeMap::from([(own, 1)]),
         unchanged_deploys: [(sent(Some("d-1"), None), 1), (sent(None, Some("q-1")), 1)].into(),
         dropped_requests: ["q-0".to_owned(), "q-9".to_owned()].into(),
+        forgotten_requests: 3,
     }
 }
 
 fn sent(deploy_id: Option<&str>, request_id: Option<&str>) -> DeployNames {
     DeployNames {
         deploy_id: deploy_id.map(str::to_owned),
-        request_id: request_id.map(str::to_owned),
+        writer: request_id.map(|request_id| RunWriter {
+            token: 1,
+            scope: "p".to_owned(),
+            request_id: request_id.to_owned(),
+        }),
     }
 }
 

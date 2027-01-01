@@ -55,7 +55,7 @@ use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::auth::{Authenticated, Method, Role, Surface};
 use krishiv_session::pipeline_graph::PipelineGraphBuilder;
-use krishiv_session::pipelines::RunWriter;
+use krishiv_session::pipelines::{FirstSent, RunWriter};
 use krishiv_session::{DataFrame, QueryId, Session, SourceGuard, Transport};
 
 use crate::artifacts::SessionArtifacts;
@@ -275,6 +275,8 @@ pub(crate) struct HeldGraph {
     builder: Mutex<PipelineGraphBuilder>,
     /// Who started the graph, once it was started: the writer that start named, if it named one.
     started: Mutex<Option<Option<RunWriter>>>,
+    /// Shared by every send of that start, so that one the pipeline no longer remembers is refused.
+    pub(crate) first_sent: FirstSent,
 }
 
 impl std::fmt::Debug for HeldGraph {
@@ -290,6 +292,7 @@ impl HeldGraph {
         Self {
             builder: Mutex::new(builder),
             started: Mutex::new(None),
+            first_sent: FirstSent::default(),
         }
     }
 

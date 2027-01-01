@@ -7,7 +7,7 @@ use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
 use super::super::super::run_record::tests::finished;
 use super::super::super::run_record::{EntryWrite, FlowRun};
-use super::super::{DeployWrite, Retention};
+use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
 fn bob() -> OwnerIdentity {
@@ -35,7 +35,6 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
         .deploy(DeployWrite {
             expected: deployment.parent_version,
             deployment: Arc::new(deployment),
-            writer: None,
             name: None,
             alias: None,
             storage: None,
@@ -43,6 +42,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
                 keep: 1,
                 ..Retention::default()
             },
+            first_sent: None,
         })
         .unwrap();
 }
@@ -501,6 +501,10 @@ fn the_request_of_a_dropped_run_starts_no_other() {
     let dropped = catalog.image("p").unwrap().dropped_requests;
     assert_eq!(dropped.len(), MAX_DROPPED_REQUESTS);
     assert!(!dropped.contains(&"q0".to_owned()));
+    // And it is known how many were forgotten; the run still in the history has its id there.
+    let all = MAX_DROPPED_REQUESTS as u64 + 1;
+    assert_eq!(catalog.requests_dropped("p"), (all, 1));
+    assert_eq!(catalog.requests_dropped("other"), (0, 0));
 }
 
 #[test]
@@ -539,4 +543,37 @@ fn a_flow_replaces_what_its_run_said_of_it_before() {
     let run = catalog.run("p", "r1").unwrap();
     assert_eq!(run.flows[1].start_slot, Some(4));
     assert!(!catalog.record_flow("p", "unknown", flow("a", None)));
+}
+
+#[test]
+fn a_queued_run_keeps_the_graph_its_request_deployed() {
+    let mut catalog = deployed();
+    let start = written("r1", 1, "q1");
+    let names = |writer| DeployNames {
+        deploy_id: None,
+        writer,
+    };
+    catalog.record_unchanged_deploy("p", &names(start.writer.clone()), 1);
+    catalog.queue_run(start, 100, |_| false).unwrap();
+    catalog
+        .queue_run(written("r2", 1, "q2"), 100, |_| false)
+        .unwrap();
+    // As many later deploys as the catalog remembers: the one of the waiting run stays.
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let later = written("none", 1, &format!("later{index}")).writer;
+        catalog.record_unchanged_deploy("p", &names(later), 1);
+    }
+    assert_eq!(
+        catalog.image("p").unwrap().unchanged_deploys.len(),
+        MAX_UNCHANGED_DEPLOY_IDS
+    );
+    deploy(&mut catalog, 2);
+    assert_eq!(
+        catalog.start_run("p", "r1", 5),
+        Err(LifecycleRefused::Redeployed(2))
+    );
+    assert_eq!(status(&catalog, "r1"), RunStatus::Cancelled);
+    assert_eq!(catalog.start_run("p", "r1", 6), Ok(None));
+    // A start that deployed no graph runs the current one.
+    assert_eq!(catalog.start_run("p", "r2", 7).unwrap().unwrap().version, 2);
 }

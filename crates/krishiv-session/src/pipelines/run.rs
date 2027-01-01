@@ -99,7 +99,7 @@ impl RunLocks {
         );
     }
 
-    fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(pipeline.to_owned()).or_default())
     }
@@ -386,6 +386,9 @@ fn ended(status: RunStatus) -> RunEnd {
 
 /// The deployment of the run that `request`'s writer started before, and `None` for a new request, one without a
 /// writer, or a pipeline the caller cannot see: the deploy that follows makes that pipeline or refuses the caller.
+///
+/// A start sent again so late that the catalog may have forgotten its request is refused as `REQUEST_EXPIRED`
+/// ([`RunRequest::first_sent`]), here and at each later step that would deploy or queue it.
 pub(super) async fn repeated(
     session: &Session,
     request: &RunRequest,
@@ -397,6 +400,9 @@ pub(super) async fn repeated(
     let target = match lifecycle::resolve(session, &request.key).await {
         Ok(target) => target,
         Err(error) if error.error_class() == ErrorClass::KrishivPipelineNotFound => {
+            if let Some(first) = &request.first_sent {
+                first.at(0);
+            }
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -405,7 +411,7 @@ pub(super) async fn repeated(
     let store = &session.state.runtime.catalog_store;
     let version = store
         .pipelines(|catalog| {
-            let run = catalog.run_of_request(&target.id, writer)?;
+            let run = catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?;
             Ok(run.map(|run| run.version))
         })
         .map_err(|why| lifecycle::refusal(why, &target.shown))?;
@@ -431,7 +437,8 @@ fn find(
     let runtime = &session.state.runtime;
     runtime.catalog_store.pipelines(|catalog| {
         if let Some(writer) = &request.writer
-            && let Some(run) = catalog.run_of_request(&target.id, writer)?
+            && let Some(run) =
+                catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?
         {
             let (id, open) = (run.run_id.clone(), run.is_open());
             if open {
@@ -489,9 +496,14 @@ async fn queue(
     };
     let keep = history_retention(session, deployment);
     let (joined, shown) = (Arc::clone(locks), Arc::downgrade(store));
+    let first_sent = request.first_sent.clone();
     // The hold is made with the change: when the change is not written, or this caller is gone by then, it is dropped.
     store
         .commit_pipelines(move |catalog| {
+            // Since the request was looked up, its run can have come, ended and been forgotten.
+            if let Some(writer) = &record.writer {
+                catalog.run_of_start(&record.pipeline_id, writer, first_sent.as_ref())?;
+            }
             let mut waiters = joined.waiters();
             let pipeline = record.pipeline_id.clone();
             let run = catalog.queue_run(record, keep, |id| {
