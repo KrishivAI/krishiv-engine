@@ -780,14 +780,18 @@ fn in_format_1(mut txn: PreparedTxn) -> PreparedTxn {
     txn
 }
 
-/// A run makes its mark row before its first epoch, so the row shows that the rows belong here.
+/// Only a mark that holds their epoch answers for them: an older one may be a copy of the mark table
+/// from before they were stored, with the same query and target.
 #[tokio::test]
-async fn rows_staged_in_the_older_format_are_applied_where_the_query_has_its_mark() {
+async fn rows_staged_in_the_older_format_are_applied_only_when_the_user_says_so() {
     let ours = BTreeSet::from([WriterId([1; 16])]);
-    let recovered = |epoch, through| StreamCommit {
-        recovered: true,
-        recovered_set_has_files: true,
-        ..group(epoch, through)
+    let stored = |epoch: Option<&str>| {
+        Some(Row {
+            query: QUERY.to_string(),
+            oid: "100".into(),
+            epoch: epoch.map(str::to_owned),
+            writer: Some("first".into()),
+        })
     };
     // Both ways into a restart: the group's commit comes first, or the recovery does.
     for recovers in [false, true] {
@@ -800,44 +804,51 @@ async fn rows_staged_in_the_older_format_are_applied_where_the_query_has_its_mar
         let sink = PostgresSink::start(options(&[])).await.unwrap();
         let txn = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
         let keep = [txn.clone()];
-        let run = async |sink: &PostgresSink| {
+        let run = async |sink: &PostgresSink, through: Option<u64>| {
             if recovers {
                 let asked = StagedCleanup {
-                    committed_through: None,
+                    committed_through: through.map(EpochId),
                     keep: &keep,
                     ..cleanup(&ours)
                 };
                 sink.recover(QUERY, &sink_id(), asked).await?;
             }
-            sink.commit(recovered(2, None), vec![txn.clone()]).await
+            let key = StreamCommit {
+                recovered: true,
+                recovered_set_has_files: true,
+                ..group(2, through)
+            };
+            sink.commit(key, vec![txn.clone()]).await
         };
+        let state = || server.with(|database| (database.applied.len(), database.mark.clone()));
 
-        let skip = PostgresSink::start(options(&[("onLostCommitMark", "skip")]))
-            .await
-            .unwrap();
-        for sink in [&sink, &skip, &sink] {
-            let text = told(&run(sink).await.unwrap_err());
+        for (mark, through) in [
+            (None, None),
+            (stored(None), None),
+            (stored(Some("1")), None),
+            (stored(Some("1")), Some(1)),
+        ] {
+            server.with(|database| database.mark = mark.clone());
+            let text = told(&run(&sink, through).await.unwrap_err());
             assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
             assert!(text.contains("epoch 2 "), "{text}");
-            let untouched =
-                server.with(|database| database.mark.is_none() && database.applied.is_empty());
-            assert!(
-                untouched,
-                "a refused start makes no row that would prove it"
-            );
+            assert_eq!(state(), (0, mark), "a refused start changes nothing");
         }
 
-        server.with(|database| {
-            database.mark = Some(Row {
-                query: QUERY.to_string(),
-                oid: "100".into(),
-                epoch: None,
-                writer: Some("first".into()),
-            });
-        });
-        let done = run(&sink).await.unwrap();
-        assert_eq!(done, StreamCommitOutcome::Committed);
-        assert_eq!(server.with(|database| database.applied.len()), 1);
+        server.with(|database| database.mark = stored(Some("2")));
+        let done = run(&sink, None).await.unwrap();
+        assert_eq!((done, state().0), (StreamCommitOutcome::NoOp, 0));
+
+        for (choice, applied) in [("skip", 0), ("commit", 1)] {
+            server.with(|database| database.mark = stored(None));
+            let asked = options(&[("onLostCommitMark", choice)]);
+            let sink = PostgresSink::start(asked).await.unwrap();
+            let done = run(&sink, None).await.unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed, "{choice}");
+            let (rows, mark) = state();
+            assert_eq!(rows, applied, "{choice}");
+            assert_eq!(mark.unwrap().epoch.as_deref(), Some("2"), "{choice}");
+        }
     }
 }
 

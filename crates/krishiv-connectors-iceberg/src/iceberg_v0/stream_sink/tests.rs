@@ -437,6 +437,60 @@ fn a_rollback_over_an_expired_history_is_a_lost_mark() {
     assert_eq!(f.rows(), expected(0..60));
 }
 
+/// The branch is put back below the mark, another writer commits, and the snapshot that both grew
+/// from expires: the one with the mark is older than all that the branch holds, but not below it.
+#[test]
+fn a_rollback_below_an_expired_parent_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (0, 10));
+    let parent = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (10, 20));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((put_back(metadata, parent), location));
+    append_as_another(&f, 1, (20, 30));
+    let (metadata, location) = f.catalog.state();
+    let metadata = without(metadata, parent);
+    assert!(metadata.snapshot_by_id(marked).is_some());
+    f.catalog.restore((metadata, location));
+    let sibling = head();
+    let next = f.prepare(&sink, 1, 1, (30, 40));
+    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    assert_eq!(head(), sibling, "nothing is committed");
+}
+
+/// The mark is lost when a recovered group is decided, and back before the catalog applies the
+/// request: the next round must not leave the group's rows out for a loss that is over.
+#[test]
+fn a_mark_that_comes_back_under_the_request_is_not_lost() {
+    let f = Fixture::new(false);
+    let mut o = options();
+    o.on_lost_mark = OnLostMark::Skip;
+    let sink = f.sink(o);
+    let mut older = None;
+    for epoch in 0..2 {
+        let from = i64::try_from(epoch).unwrap() * 10;
+        let txn = f.prepare(&sink, 1, epoch, (from, from + 10));
+        f.commit(&sink, epoch, false, &[txn]).unwrap();
+        older = older.or(f.catalog.metadata().current_snapshot_id());
+    }
+    let (metadata, location) = f.catalog.state();
+    let lost = put_back(metadata.clone(), older.unwrap());
+    f.catalog.restore((lost, location.clone()));
+    let third = f.prepare(&sink, 1, 2, (20, 30));
+    let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+    *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            catalog.restore((metadata.clone(), location.clone()));
+        }
+    }));
+    f.commit(&sink, 2, true, &[third]).unwrap();
+    assert_eq!(f.rows(), expected(0..30));
+}
+
 /// The table is put back after the sink looked for its mark, before the catalog applies the
 /// request: the commit must not land on the older snapshot unseen.
 #[test]
