@@ -6,22 +6,267 @@
 //! store: [`MemberHome`] builds one from the deployment for each refresh and keeps its table id and state in the
 //! pipeline catalog. The saved state of its operators lies in the pipeline's storage and never below the view's
 //! Iceberg table, whose orphan cleanup would delete it.
+//!
+//! [`IncrementalRefresher`] refreshes every member it can keep state for that way and leaves the others to
+//! [`super::refresh`], which computes them again in full. A member that an earlier member of the same run feeds reads
+//! it at the snapshot that refresh committed.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use arrow_schema::SchemaRef;
+use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
+use krishiv_plan::ivm::reason::RefreshReason;
 
+use super::DatasetName;
 use super::diff::quoted;
 use super::record::{
     Member, OwnerKind, PipelineDeployment, StoredDefinition, StoredFormat, StoredKind,
 };
-use super::refresh::mark_id;
+use super::refresh::{self, Prepared, mark_id};
+use super::run::{MemberRefresh, RefreshJob, RefreshKind, Refresher};
 use super::store::member_states::MemberState;
-use crate::mv::STATE_DIR;
+use crate::Session;
+use crate::mv::home::{EntryQuery, MvHome};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvOwner, MvState, MvStorage, StoredMv,
 };
+use crate::mv::{NO_SOURCE_CHANGE, Ran, RefreshMode, STATE_DIR};
 use crate::store::InMemoryCatalogStore;
+
+/// The reason of a member that this refresher can only compute again in full.
+const FULL_ONLY: &str = "full_recompute_only";
+
+/// Refreshes a pipeline's views from the changes of their sources where it can.
+pub(super) struct IncrementalRefresher;
+
+impl Refresher for IncrementalRefresher {
+    fn effective(
+        &self,
+        member: &Member,
+        planned: RefreshKind,
+    ) -> (RefreshKind, Option<&'static str>) {
+        match planned {
+            RefreshKind::Incremental if query_with_state(member).is_none() => {
+                (RefreshKind::Full, Some(FULL_ONLY))
+            }
+            other => (other, None),
+        }
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<MemberRefresh, KrishivError>> {
+        Box::pin(refresh_from_changes(job))
+    }
+}
+
+async fn refresh_from_changes(job: RefreshJob<'_>) -> Result<MemberRefresh, KrishivError> {
+    let started_us = crate::system::now_ms().saturating_mul(1_000);
+    let prepared = Prepared::new(&job).await?;
+    let (deployment, member) = (job.deployment, job.member);
+    let catalog = &*job.session.state.runtime.catalog_store;
+    let Some(home) = MemberHome::new(catalog, deployment, member, job.storage) else {
+        // First, so that a crash after the commit leaves no state that is not that of the rows in the table.
+        give_up_state(catalog, deployment, member)?;
+        let mut done = refresh::refresh(&job, &prepared).await?;
+        if job.kind == RefreshKind::Incremental {
+            done.reasons.push(FULL_ONLY.to_owned());
+        }
+        return Ok(done);
+    };
+    let df = prepared.declared_frame().await?;
+    let analysis = df.action_analysis().await?;
+    let session = &prepared.session;
+    let target = session.declared_mv_sink(&member.ident).await?;
+    let mut stored = home.load();
+    if stored.entry.table_id.as_ref() != Some(&target.table_id) {
+        // Its commit, if it made one, is not in this table. The recorded version stays: that the table does not have
+        // it is why the view is computed again.
+        stored.entry.state.pending_root = None;
+    }
+    let pins = pins(job.upstream);
+    let query = EntryQuery::of_member(df, analysis, started_us, &pins);
+    let mode = match job.kind {
+        RefreshKind::Full => RefreshMode::Full,
+        RefreshKind::Initial | RefreshKind::Incremental => RefreshMode::Auto,
+    };
+    let table_uuid = target.table_id.clone();
+    let home = OpenMember {
+        home,
+        session,
+        target,
+    };
+    let (ran, committed) = session.refresh_member(&home, stored, query, mode).await?;
+    let (kind, reasons) = outcome(job.kind, &ran);
+    let version = committed.map(|snapshot| TableVersion::Iceberg {
+        table_uuid,
+        ref_name: "main".to_owned(),
+        snapshot_id: Some(snapshot),
+    });
+    let refresh_id = crate::session::job_uuid();
+    tracing::info!(
+        target: "krishiv::pipelines",
+        run = %job.run.run_id,
+        dataset = %quoted(&member.ident),
+        refresh = %refresh_id,
+        ?kind,
+        ?reasons,
+        ?version,
+        "refreshed a pipeline dataset"
+    );
+    Ok(MemberRefresh {
+        refresh_id,
+        kind,
+        reasons,
+        version,
+    })
+}
+
+/// The kind a run records for a refresh it planned as `planned` and that ran as `ran`, and the reasons to add to the
+/// run's own.
+fn outcome(planned: RefreshKind, ran: &Ran) -> (RefreshKind, Vec<String>) {
+    match ran {
+        Ran::Nothing => (RefreshKind::Incremental, vec![NO_SOURCE_CHANGE.to_owned()]),
+        Ran::Incremental => (RefreshKind::Incremental, Vec::new()),
+        Ran::Full(reasons) => {
+            let kind = match planned {
+                RefreshKind::Incremental => RefreshKind::Full,
+                other => other,
+            };
+            let said = |reason: &&RefreshReason| match planned {
+                // The kind says it, or the run's own reason.
+                RefreshKind::Initial => **reason == RefreshReason::InitialRefresh,
+                RefreshKind::Full => **reason == RefreshReason::FullRequested,
+                RefreshKind::Incremental => false,
+            };
+            let reasons = reasons.iter().filter(|reason| !said(reason));
+            (kind, reasons.map(ToString::to_string).collect())
+        }
+    }
+}
+
+/// The snapshot to read each table at that an earlier member of the run committed, by table id.
+fn pins(upstream: &BTreeMap<DatasetName, TableVersion>) -> BTreeMap<String, i64> {
+    upstream
+        .values()
+        .filter_map(|version| match version {
+            TableVersion::Iceberg {
+                table_uuid,
+                snapshot_id: Some(snapshot),
+                ..
+            } => Some((table_uuid.clone(), *snapshot)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Forgets what `member`'s incremental refreshes recorded, for a refresh that does not go on from it.
+///
+/// # Errors
+/// Another run recorded the member since.
+fn give_up_state(
+    catalog: &InMemoryCatalogStore,
+    deployment: &PipelineDeployment,
+    member: &Member,
+) -> Result<(), KrishivError> {
+    let (pipeline, ident) = (&deployment.pipeline_id, &member.ident);
+    let Some(mut found) =
+        catalog.pipelines(|catalog| catalog.member_state(pipeline, ident).cloned())
+    else {
+        return Ok(());
+    };
+    let state = &mut found.member.state;
+    if state.root.is_none() && state.pending_root.is_none() {
+        return Ok(());
+    }
+    state.abandon_roots(crate::system::now_ms().saturating_mul(1_000));
+    // Not skipped as unchanged: what this refresh read is not recorded.
+    state.source_versions.clear();
+    state.source_reads.clear();
+    record(
+        catalog,
+        deployment,
+        member,
+        Some(found.revision),
+        found.member,
+    )
+    .map(|_| ())
+}
+
+fn record(
+    catalog: &InMemoryCatalogStore,
+    deployment: &PipelineDeployment,
+    member: &Member,
+    expected: Option<u64>,
+    state: MemberState,
+) -> Result<u64, KrishivError> {
+    catalog
+        .change_pipelines(|catalog| {
+            catalog.replace_member_state(
+                &deployment.pipeline_id,
+                &member.ident,
+                deployment.version,
+                expected,
+                state,
+            )
+        })
+        .ok_or_else(|| {
+            InternalError {
+                message: format!(
+                    "{} changed in its pipeline during its refresh",
+                    quoted(&member.ident)
+                ),
+            }
+            .into()
+        })
+}
+
+/// A member's home with its table open.
+struct OpenMember<'a> {
+    home: MemberHome<'a>,
+    session: &'a Session,
+    target: MvTarget,
+}
+
+impl MvHome for OpenMember<'_> {
+    fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
+        self.home.save(entry, revision)
+    }
+
+    fn table(&self) -> Result<Arc<dyn MvSink>, KrishivError> {
+        Ok(Arc::clone(&self.target.sink))
+    }
+
+    /// The deploy made the table, so only its id is left to record. Its columns are checked by the commit.
+    fn writable<'a>(
+        &'a self,
+        entry: &'a mut MvEntry,
+        revision: u64,
+        _schema: &'a SchemaRef,
+    ) -> BoxFuture<'a, Result<u64, KrishivError>> {
+        Box::pin(async move {
+            if entry.table_id.as_ref() == Some(&self.target.table_id) {
+                return Ok(revision);
+            }
+            entry.table_id = Some(self.target.table_id.clone());
+            self.home.save(entry.clone(), revision)
+        })
+    }
+
+    fn root_folder(&self, query_id: &str) -> Option<PathBuf> {
+        Some(self.home.root_folder(query_id))
+    }
+
+    fn changed(&self) {
+        let name = self.home.member.ident.join(".");
+        self.session.state.cache.invalidate_table(&name);
+    }
+}
 
 /// The revision of an entry whose member has no recorded state: the catalog's own start at 1.
 const NOT_RECORDED: u64 = 0;
@@ -129,25 +374,7 @@ impl<'a> MemberHome<'a> {
             state: entry.state,
         };
         let expected = (revision != NOT_RECORDED).then_some(revision);
-        self.catalog
-            .change_pipelines(|catalog| {
-                catalog.replace_member_state(
-                    &self.deployment.pipeline_id,
-                    &self.member.ident,
-                    self.deployment.version,
-                    expected,
-                    state,
-                )
-            })
-            .ok_or_else(|| {
-                InternalError {
-                    message: format!(
-                        "{} changed in its pipeline during its refresh",
-                        quoted(&self.member.ident)
-                    ),
-                }
-                .into()
-            })
+        record(self.catalog, self.deployment, self.member, expected, state)
     }
 }
 
