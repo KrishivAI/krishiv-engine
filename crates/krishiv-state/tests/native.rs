@@ -596,6 +596,39 @@ async fn long_keys_of_many_slots_stay_out_of_the_manifest() {
     }
 }
 
+/// A sweep that gets no memory for the manifests deletes nothing, and the next one does the work.
+#[tokio::test]
+async fn a_sweep_with_a_full_pool_deletes_nothing() {
+    let store = Arc::default();
+    let first = process(&store, ROOMY);
+    let mut h = (try_open(&first, 1, 0, 0..4, &live(&[A]), None).await).unwrap();
+    let mut retained = Vec::new();
+    for epoch in 1..=4 {
+        h.put(key(0, A, "a"), value(epoch));
+        retained.extend(checkpoint(&first, epoch, &mut [&mut h]).await);
+    }
+    drop(h);
+    // Epoch 4 is not retained: its manifest and its file can go.
+    retained.truncate(3);
+
+    let (pool, fill) = small_pool();
+    let next = process_in(&store, ROOMY, pool);
+    let before = paths(&store).await;
+    let others = fill();
+    next.sweep(2, &retained).await.unwrap_err();
+    assert_eq!(paths(&store).await, before);
+    drop(others);
+    let report = next.sweep(2, &retained).await.unwrap();
+    assert_eq!((report.files_deleted, report.failed), (2, 0));
+    for (snapshot, epoch) in retained.iter().zip([1, 2, 3]) {
+        let again = process(&store, ROOMY);
+        let from = Some((epoch, std::slice::from_ref(snapshot)));
+        let h = (try_open(&again, 2, 0, 0..4, &live(&[A]), from).await).unwrap();
+        let found = rows(&*h, 0..4, A, epoch).await;
+        assert_eq!(found, Rows::from([(key(0, A, "a"), value(epoch))]));
+    }
+}
+
 /// Range deletes whose bounds are longer than a key can be, empty ones and reversed ones, while other users hold the rest
 /// of the pool: the same rows go as in the memory backend. Each range has a key group of its own.
 #[tokio::test]

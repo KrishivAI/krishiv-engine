@@ -2,12 +2,13 @@
 
 use bytes::Bytes;
 use krishiv_common::checksum::crc32c;
+use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::QueryId;
 use proptest::prelude::*;
 
 use super::*;
 use crate::backend::{StateBackend, StateHandle, StateSlots};
-use crate::key::{KeyRef, encode_key, in_groups};
+use crate::key::{KeyRef, encode_key, in_groups, slot_of};
 use crate::native::NativeBackend;
 use crate::native::handle::{Target, target};
 use crate::native::manifest::MAX_CUTS;
@@ -271,6 +272,88 @@ async fn two_manifests_full_of_cuts_become_one() {
     let last = process(&files);
     let h = restore(&last, 4, 0..2, (3, &third)).await;
     assert!(all(&*h, 0..2, 3).await == want);
+}
+
+/// A hundred readers of a large manifest, with memory for one of them.
+#[tokio::test]
+async fn manifests_are_read_one_at_a_time_in_memory_of_the_pool() {
+    let (backend, files) = setup();
+    let user = |i: usize| format!("{i:05}{}", "x".repeat(50));
+    let mut handles = [open(&backend, 0..1).await];
+    for i in 0..2 * MAX_CUTS {
+        handles[0].put(k(0, &user(i)), v("1"));
+    }
+    commit_and_seal(&backend, &mut handles, 1).await;
+    for i in 0..MAX_CUTS {
+        handles[0].delete_range(KeyRef(&k(0, &user(2 * i))), KeyRef(&k(0, &user(2 * i + 1))));
+    }
+    let sealed = commit_and_seal(&backend, &mut handles, 2).await;
+    let Target::Sealed(at) = target(&sealed[0]).unwrap() else {
+        panic!("{sealed:?}")
+    };
+    let length = usize::try_from(at.length).unwrap();
+    assert!(length > 200 << 10, "{length} bytes");
+
+    let pool_of = |limit: usize| {
+        TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        })
+    };
+    let pool = pool_of(length * 3 / 2);
+    let loads = Loads::new(Arc::clone(&files), Arc::clone(&pool) as _, Arc::default());
+    let looks = (0..100).map(|_| loads.look(&at));
+    let found = try_join_all(looks).await.unwrap();
+    assert_eq!(found.len(), 100);
+    assert!(pool.reserved() < length, "the bytes are given back");
+    assert!(lock(&loads.read).is_empty(), "and nothing is kept");
+    drop(found);
+    assert_eq!(pool.reserved(), 0);
+
+    // Too little for one: an error before it is read, and no memory stays taken.
+    let pool = pool_of(length - 1);
+    let loads = Loads::new(files, Arc::clone(&pool) as _, Arc::default());
+    assert!(loads.look(&at).await.is_err());
+    assert_eq!(pool.reserved(), 0);
+}
+
+/// The ranges of retired slots take no write buffer until the first flush or commit, and work after either.
+#[tokio::test]
+async fn retired_slots_are_deleted_by_the_first_flush_or_commit() {
+    for flush in [false, true] {
+        let (seed, files) = setup();
+        let mut h = open(&seed, 0..4).await;
+        for g in 0..4 {
+            h.put(key(g, SLOTS[0], "a"), v("1"));
+            h.put(key(g, SLOTS[1], "b"), v("1"));
+        }
+        let one = commit_and_seal(&seed, &mut [h], 1).await;
+
+        let next = process(&files);
+        let slots = StateSlots::new([SLOTS[0]], [SLOTS[1]]);
+        let from = Restore {
+            epoch: EpochId(1),
+            snapshots: &one,
+        };
+        let h = next.open(&ns(1), 2, 0..4, &slots, Some(from)).await;
+        let mut h = h.unwrap();
+        let shared = next.shared().unwrap();
+        assert_eq!((h.buffered_bytes(), shared.budget.used()), (0, 0));
+        h.put(key(0, SLOTS[0], "c"), v("2"));
+        if flush {
+            h.flush().await.unwrap();
+            force_spill(&next).await;
+        }
+        let two = commit_and_seal(&next, &mut [h], 2).await;
+
+        let last = process(&files);
+        let h = restore(&last, 3, 0..4, (2, &two)).await;
+        let left = all(&*h, 0..4, 2).await;
+        assert_eq!(left.len(), 5, "flush first: {flush}");
+        assert!(left.iter().all(|(key, _)| slot_of(key) == Some(SLOTS[0])));
+    }
 }
 
 #[derive(Debug, Clone)]
