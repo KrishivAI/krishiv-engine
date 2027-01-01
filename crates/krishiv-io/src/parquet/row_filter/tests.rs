@@ -1022,3 +1022,15 @@ fn forced_and_ineligible_policies() {
         LateMaterialization::new(crate::request::RowFilterPolicy::On, None, None, true, None);
     assert_eq!(n(&none.filter(true, &[], &[], all)), 0);
 }
+
+#[test]
+fn a_row_matcher_keeps_what_it_cannot_decide() {
+    let positive = cmp("a", CmpOp::Gt, ScalarValue::Int32(0));
+    let matcher = RowMatcher::new(&positive).unwrap();
+    assert_eq!(matcher.columns(), [c("a")]);
+    let rows = |b: &RecordBatch| matcher.matching(b).iter().collect::<Vec<_>>();
+    let values = Int32Array::from(vec![Some(1), None, Some(-1), Some(2)]);
+    let a = batch(vec![("a", Arc::new(values.clone()))]);
+    assert_eq!(rows(&a), [true, false, false, true]);
+    assert_eq!(rows(&batch(vec![("b", Arc::new(values))])), [true; 4]);
+}

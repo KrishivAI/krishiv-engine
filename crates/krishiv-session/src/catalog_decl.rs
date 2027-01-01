@@ -5,7 +5,7 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | paimon | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
 //!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
@@ -22,7 +22,7 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, paimon; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -132,6 +132,8 @@ pub enum CatalogType {
     /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
     /// (`type = sql`, or `sqlite`).
     Sqlite,
+    /// Apache Paimon's file system catalog: a warehouse folder of databases (a storage uri or local path).
+    Paimon,
     /// An in-memory catalog.
     Memory,
 }
@@ -146,6 +148,7 @@ impl CatalogType {
             Self::Unity => "unity",
             Self::Glue => "glue",
             Self::Sqlite => "sqlite",
+            Self::Paimon => "paimon",
             Self::Memory => "memory",
         }
     }
@@ -157,6 +160,7 @@ impl CatalogType {
             "unity" => Self::Unity,
             "glue" => Self::Glue,
             "sql" | "sqlite" => Self::Sqlite,
+            "paimon" => Self::Paimon,
             "memory" => Self::Memory,
             _ => return None,
         })
@@ -193,6 +197,7 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
+            Self::Paimon => &["write"],
             Self::Sqlite => &["catalogName"],
             Self::Memory => &[],
         }
@@ -201,7 +206,7 @@ impl CatalogType {
     fn needs_uri(self) -> bool {
         matches!(
             self,
-            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite
+            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite | Self::Paimon
         )
     }
 }
@@ -455,7 +460,7 @@ impl CatalogDecl {
         let mut hosts: Vec<String> = self
             .uri
             .iter()
-            .filter(|_| self.kind != CatalogType::Sqlite)
+            .filter(|_| !matches!(self.kind, CatalogType::Sqlite | CatalogType::Paimon))
             .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
@@ -648,7 +653,13 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
         .then(|| decl.options.get("endpoint").map(String::as_str))
         .flatten();
     for (field, endpoint) in [
-        ("uri", decl.uri.as_deref()),
+        // A Paimon warehouse is a folder: the store registry applies the policy to its connections.
+        (
+            "uri",
+            decl.uri
+                .as_deref()
+                .filter(|_| decl.kind != CatalogType::Paimon),
+        ),
         ("tokenEndpoint", token_endpoint),
         ("option.endpoint", glue_endpoint),
     ] {
@@ -983,7 +994,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite, paimon or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -1049,6 +1060,10 @@ fn decl(
             CatalogType::Hive => lower.starts_with("thrift://"),
             CatalogType::Sqlite => {
                 lower.starts_with("sqlite:") || lower.starts_with("jdbc:sqlite:")
+            }
+            CatalogType::Paimon => {
+                !(lower.starts_with("https://") || lower.starts_with("http://"))
+                    && (lower.starts_with('/') || lower.contains(":/"))
             }
             _ => lower.starts_with("https://") || lower.starts_with("http://"),
         };

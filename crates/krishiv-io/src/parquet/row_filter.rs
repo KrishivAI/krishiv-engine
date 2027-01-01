@@ -462,6 +462,38 @@ pub(crate) fn evaluate(e: &PushdownExpr, batch: &RecordBatch) -> BooleanBuffer {
         .unwrap_or_else(|| BooleanBuffer::new_set(batch.num_rows()))
 }
 
+/// Finds the rows of a batch a pushed predicate may keep, for a reader of another format.
+///
+/// Every row the predicate keeps is found, and possibly others: what cannot be evaluated here (see
+/// the module) keeps every row. Evaluation never raises.
+#[derive(Clone, Debug)]
+pub struct RowMatcher {
+    expr: PushdownExpr,
+    columns: Vec<ColumnPath>,
+}
+
+impl RowMatcher {
+    /// `None` when `predicate` reads no top-level column, so it can drop nothing here.
+    #[must_use]
+    pub fn new(predicate: &PushdownExpr) -> Option<Self> {
+        let expr = predicate.to_nnf();
+        let columns = columns(&expr);
+        (!columns.is_empty()).then_some(Self { expr, columns })
+    }
+
+    /// The columns a batch must have. One it lacks keeps every row.
+    #[must_use]
+    pub fn columns(&self) -> &[ColumnPath] {
+        &self.columns
+    }
+
+    /// The rows of `batch` that may match.
+    #[must_use]
+    pub fn matching(&self, batch: &RecordBatch) -> BooleanBuffer {
+        evaluate(&self.expr, batch)
+    }
+}
+
 /// `v` on a number line, for interpolation between statistics bounds.
 #[expect(clippy::cast_precision_loss, reason = "an estimate")]
 fn position(v: &ScalarValue) -> Option<f64> {

@@ -7,12 +7,13 @@ use krishiv_io::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::*;
 
-const ALL: [CatalogType; 6] = [
+const ALL: [CatalogType; 7] = [
     CatalogType::IcebergRest,
     CatalogType::Hive,
     CatalogType::Unity,
     CatalogType::Glue,
     CatalogType::Sqlite,
+    CatalogType::Paimon,
     CatalogType::Memory,
 ];
 
@@ -1123,4 +1124,44 @@ fn option_write_is_a_unity_option_and_no_memory_option() {
         DeclMode::Embedded,
     );
     assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
+}
+
+fn paimon<'a>(uri: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut pairs = vec![
+        ("krishiv.catalog.lake.type", "paimon"),
+        ("krishiv.catalog.lake.uri", uri),
+    ];
+    pairs.extend_from_slice(extra);
+    pairs
+}
+
+#[test]
+fn a_paimon_catalog_is_a_warehouse_folder() {
+    for root in ["s3://bucket/lake", "/data/lake", "file:///data/lake"] {
+        let decls = checked(&paimon(root, &[])).unwrap();
+        assert_eq!(decls.catalogs[0].kind, CatalogType::Paimon);
+        // The stores open the folder by rules of their own: it names no host.
+        assert!(decls.catalogs[0].declared_hosts().is_empty(), "{root}");
+    }
+}
+
+#[test]
+fn a_paimon_catalog_is_no_server() {
+    let missing = err(
+        &[("krishiv.catalog.lake.type", "paimon")],
+        DeclMode::Embedded,
+    );
+    assert!(missing.contains("krishiv.catalog.lake.uri"), "{missing}");
+    for uri in ["https://paimon.example.com", "lake"] {
+        let e = err(&paimon(uri, &[]), DeclMode::Embedded);
+        assert!(e.contains("krishiv.catalog.lake.uri"), "{e}");
+    }
+}
+
+#[test]
+fn a_paimon_catalog_takes_the_write_option_only() {
+    let write = ("krishiv.catalog.lake.option.write", "true");
+    assert!(parse(&paimon("/data/lake", &[write]), DeclMode::Embedded).is_ok());
+    let key = ("krishiv.catalog.lake.option.apiKey", "true");
+    assert!(err(&paimon("/data/lake", &[key]), DeclMode::Embedded).contains("apiKey"));
 }

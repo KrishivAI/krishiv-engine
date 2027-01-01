@@ -192,6 +192,15 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        key: "paimon",
+        name: "Paimon tables and catalogs",
+        source: Source::Crate("krishiv-connectors-paimon"),
+        everywhere: Some(
+            "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "vortex",
         name: "Vortex files (read and write)",
         source: Source::Feature("krishiv-session", "vortex"),

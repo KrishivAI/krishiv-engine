@@ -286,7 +286,7 @@ fn reads_of_one_root_through_different_stores_have_their_own_keys() {
     let root = url::Url::parse("s3://bucket/t/").unwrap();
     let plain = StoreId::new("s3://bucket");
     let other = StoreId::new("s3://bucket#00000000000000ab");
-    let key = super::reads::table_key;
+    let key = crate::table_root::table_key;
     assert_ne!(key(&plain, &root), key(&other, &root));
     assert_eq!(key(&other, &root), key(&other.clone(), &root.clone()));
     let elsewhere = url::Url::parse("s3://bucket/u/").unwrap();

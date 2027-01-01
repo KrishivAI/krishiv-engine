@@ -10,7 +10,8 @@
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
-//! (`glue-session`) build the other declared types.
+//! (`glue-session`) build the other declared types. Paimon warehouse folders are built by
+//! `krishiv-connectors-paimon`'s `PaimonFactory`.
 
 use std::sync::Arc;
 

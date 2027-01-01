@@ -63,6 +63,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`: PostgreSQL, MySQL, SQL Server
 - `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
+- `src/table_format.rs` `TableFormat` / `TableFormatReads`: a table format another crate registers on a session or runtime (ADR 0087); Paimon is one. A built-in format's name is refused
+- `src/declared_format.rs` a declared catalog's table that a registered format reads (`LoadedDeclared::format(meta, name, location)`)
+- `src/table_commands/format_writes.rs` `df.write.format(name).save(path)` of a registered format: append and overwrite only
+- `src/table_root.rs` the folder a registered format's read names: its query key, refusals and the check of files outside the folder
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
 - `src/dead_letters.rs` the `<target>__bad` table of a batch write (`onBadRecord=dead_letter`)
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`

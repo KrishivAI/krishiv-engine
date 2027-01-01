@@ -14,7 +14,7 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::metadata::ParquetMetaDataReader;
 use parquet::file::properties::WriterProperties;
 
-use super::{ScanGate, ScanTurn};
+use super::{ScanGate, ScanShare, ScanTurn};
 use crate::parquet::ParquetFormat;
 use crate::{
     ByteRange, FileFormat, FileRef, FormatOptions, IoConfig, IoContext, IoScheduler, MetadataNeeds,
@@ -669,6 +669,40 @@ fn a_held_request_follows_whether_any_held_share_is_working() {
         assert!(tokio::time::timeout(secs(60), ask.as_mut()).await.is_err());
         gate.delivered(a);
         assert!(refused(tokio::time::timeout(secs(60), ask.as_mut()).await));
+    });
+}
+
+/// A share outside a `ScanStream` waits for the others, grows without
+/// waiting once it holds bytes, and is returned when dropped.
+#[test]
+fn a_scan_share_waits_for_the_others_and_is_returned_when_dropped() {
+    let env = Env::new();
+    env.rt.block_on(async {
+        let (_root, pool) = query_pool(None);
+        let gate = Arc::new(ScanGate::new(&pool, 1 << 20));
+        let mut first = ScanShare::new(&gate);
+        first.resize(768 << 10).await.unwrap();
+        let waiting = tokio::spawn({
+            let mut second = ScanShare::new(&gate);
+            async move {
+                second.resize(512 << 10).await.unwrap();
+                second.bytes()
+            }
+        });
+        settle().await;
+        assert!(!waiting.is_finished());
+        assert_eq!((gate.bytes(), gate.active()), (768 << 10, 1));
+
+        // Past the budget, but this share holds bytes already.
+        first.resize(2 << 20).await.unwrap();
+        first.resize(640 << 10).await.unwrap();
+        assert_eq!(first.bytes(), 640 << 10);
+        settle().await;
+        assert!(!waiting.is_finished());
+
+        drop(first);
+        assert_eq!(waiting.await.unwrap(), 512 << 10);
+        assert_eq!((gate.active(), gate.reserved()), (0, 0));
     });
 }
 
