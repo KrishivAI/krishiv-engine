@@ -193,6 +193,27 @@ fn rows_go_in_and_come_out_by_the_catalogs_names() {
     assert_eq!(rows(&reader, "SELECT * FROM lake.db.t").unwrap(), 1);
 }
 
+#[test]
+fn a_write_to_a_branch_is_refused_and_leaves_the_table_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), true);
+    for sql in [
+        "CREATE SCHEMA lake.db",
+        "CREATE TABLE lake.db.t (id INT) USING paimon",
+        "INSERT INTO lake.db.t VALUES (1)",
+    ] {
+        rows(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let more = block_on(s.sql("SELECT 2 AS id")).unwrap();
+    let write = more
+        .write()
+        .option("branch", "dev")
+        .insert_into("lake.db.t");
+    let error = block_on(write).unwrap_err();
+    assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+    assert_eq!(rows(&s, "SELECT * FROM lake.db.t").unwrap(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_warehouse_behind_a_link_opens() {

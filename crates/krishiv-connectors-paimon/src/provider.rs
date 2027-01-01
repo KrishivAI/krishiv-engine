@@ -177,14 +177,19 @@ impl PaimonFiles {
             .ok_or_else(not_a_path)
             .and_then(|location| {
                 let key = object_path(location.key).map_err(io_error)?;
-                Ok((self.store(&location)?.0, key))
+                Ok((self.store(&location, false)?.0, key))
             });
         let (store, key) = found.map_err(|e| from_paimon(&e, &self.inner.root))?;
         let (io, id) = store.readable(&key)?;
         Ok((io, id, key))
     }
 
-    fn store(&self, location: &Location<'_>) -> paimon::Result<(PaimonStore, Operator)> {
+    /// The store of `location`; `write` names the privilege of a refusal.
+    fn store(
+        &self,
+        location: &Location<'_>,
+        write: bool,
+    ) -> paimon::Result<(PaimonStore, Operator)> {
         let origin = location.origin();
         let mut stores = self
             .inner
@@ -203,8 +208,15 @@ impl PaimonFiles {
             && !same_store(&root, location)
         {
             let key = object_path(location.key).map_err(io_error)?;
-            Places::new(&url, None, Arc::clone(&self.inner.elsewhere))
-                .check(self.inner.ctx.principal(), &key, false)
+            // Setting a store up needs either right: every request asks for its own.
+            let places = Places::new(&url, None, Arc::clone(&self.inner.elsewhere));
+            let principal = self.inner.ctx.principal();
+            places
+                .check(principal, &key, false)
+                .or_else(|read| {
+                    let written = places.check(principal, &key, true);
+                    written.map_err(|e| if write { e } else { read })
+                })
                 .map_err(refused)?;
         }
         let id = self.store_id(location.scheme, &origin).map_err(refused)?;
@@ -248,7 +260,7 @@ impl PaimonFiles {
 impl FileIOProvider for PaimonFiles {
     async fn create(&self, path: &str) -> paimon::Result<(Operator, String)> {
         let location = Location::parse(path).ok_or_else(not_a_path)?;
-        let (_, operator) = self.store(&location)?;
+        let (_, operator) = self.store(&location, false)?;
         Ok((operator, location.key.to_owned()))
     }
 
@@ -258,7 +270,7 @@ impl FileIOProvider for PaimonFiles {
         bytes: Bytes,
     ) -> paimon::Result<Option<bool>> {
         let location = Location::parse(path).ok_or_else(not_a_path)?;
-        let (store, _) = self.store(&location)?;
+        let (store, _) = self.store(&location, true)?;
         let object = object_path(location.key).map_err(io_error)?;
         store.put_if_absent(&object, bytes).await.map_err(io_error)
     }
@@ -316,6 +328,25 @@ mod tests {
             error.to_string().contains("INSUFFICIENT_PERMISSIONS"),
             "{error}"
         );
+        // A principal that may only write there sets the store up too.
+        let registry = Arc::new(krishiv_io::query_registry(
+            Arc::new(krishiv_common::config::Config::new()),
+            &sched,
+        ));
+        let writer = PaimonFiles::new(
+            sched.context(),
+            registry,
+            BTreeMap::new(),
+            "s3://b/wh",
+            Arc::new(|_: &str, write| write),
+        );
+        // The build may have no cloud store; only the access decision is asked about here.
+        if let Err(error) = futures::executor::block_on(writer.create("s3://other/x")) {
+            assert!(
+                !error.to_string().contains("INSUFFICIENT_PERMISSIONS"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -174,6 +174,8 @@ impl Session {
             .select(values)
             .action_analysis()
             .await?;
+        // This analysis is the one that runs, and the policy may have changed since the first.
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         // The table is opened again in the analysis that is planned: a format's reads are one
         // query's, and its scan finds only the tables they opened.
         let reads = &a

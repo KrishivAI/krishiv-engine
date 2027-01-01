@@ -741,6 +741,8 @@ mod system_tables;
 mod table_commands;
 #[path = "table_constraint_goldens.rs"]
 mod table_constraint_goldens;
+#[path = "table_format.rs"]
+mod table_format;
 #[path = "table_functions.rs"]
 mod table_functions;
 #[path = "table_ref_options.rs"]

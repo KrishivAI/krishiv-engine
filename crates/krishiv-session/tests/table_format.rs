@@ -7,7 +7,10 @@
     reason = "test code"
 )]
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use arrow_array::{Int64Array, RecordBatch};
 use async_trait::async_trait;
@@ -271,7 +274,15 @@ fn a_save_with_a_server_scoped_option_needs_manage() {
 
 #[test]
 fn a_save_of_a_value_over_the_column_length_is_exceed_limit_length() {
-    let journal = Arc::new(Journal::default());
+    let columns = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "s",
+        arrow_schema::DataType::Utf8,
+        true,
+    )]);
+    let journal = Arc::new(Journal {
+        columns: Some(Arc::new(columns)),
+        ..Journal::default()
+    });
     let s = Session::builder()
         .table_format(Arc::new(Mem(CAPPED, Arc::clone(&journal))))
         .build()
@@ -310,4 +321,65 @@ fn a_save_of_a_filtered_read_is_refused() {
         "{error}"
     );
     assert_eq!(journal.rows.load(Ordering::SeqCst), 0);
+}
+
+/// Allows everything, and filters table reads from the check number `after` on.
+struct Turning {
+    after: usize,
+    seen: Arc<AtomicUsize>,
+}
+
+impl AccessPolicy for Turning {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(if self.seen.load(Ordering::SeqCst) > self.after {
+            2
+        } else {
+            1
+        })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let table_read = privilege == Privilege::Select && !matches!(securable, Securable::Path(_));
+        let decision = if table_read && self.seen.fetch_add(1, Ordering::SeqCst) >= self.after {
+            AccessDecision::AllowWith(RowColumnPolicy::default())
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+#[test]
+fn a_save_writes_nothing_when_a_row_filter_appears_during_it() {
+    for after in 0..8 {
+        let journal = Arc::new(Journal::default());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let policy = Turning {
+            after,
+            seen: Arc::clone(&seen),
+        };
+        let s = Session::builder()
+            .principal(Principal::new("ana", PrincipalKind::User))
+            .access_policy(Arc::new(policy))
+            .table_format(Arc::new(Mem("mem", Arc::clone(&journal))))
+            .build()
+            .unwrap();
+        let column = Arc::new(Int64Array::from(vec![1, 2]));
+        let rows = RecordBatch::try_new(schema(), vec![Arc::clone(&column) as _, column]).unwrap();
+        s.register_batches("t", schema(), vec![rows]).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let read = block_on(s.sql("SELECT * FROM t"));
+        let saved = read.and_then(|read| {
+            let write = read.write().format("mem").mode("append");
+            block_on(write.save(folder.path().to_str().unwrap()))
+        });
+        if seen.load(Ordering::SeqCst) > after {
+            assert_eq!(journal.rows.load(Ordering::SeqCst), 0, "{after}: {saved:?}");
+        }
+    }
 }

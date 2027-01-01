@@ -17,7 +17,7 @@ use krishiv_common::error::{
 };
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, FileMetadata, NameForm, NamespaceInfo, TableIdent, TableInfo, TableKind,
-    TableMeta,
+    TableMeta, pin_without_time_travel,
 };
 use krishiv_plan::{Canonical, TableRead};
 use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogStorage, CatalogType};
@@ -330,6 +330,10 @@ impl CallerCatalog for DeclaredPaimon {
             };
             if form.temporary_only || !self.found(id).await? {
                 return Ok(None);
+            }
+            // A write that names a branch is refused, never sent to the table's main line.
+            if matches!(read, TableRead::WriteBranch(_)) {
+                pin_without_time_travel(id, &read)?;
             }
             if read.pin().is_some() || matches!(read, TableRead::Spec(_)) {
                 return Err(unsupported(format!(
