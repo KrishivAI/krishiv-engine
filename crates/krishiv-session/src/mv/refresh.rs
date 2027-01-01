@@ -272,7 +272,7 @@ impl Session {
                 Some(&quoted(&stored.entry.name)),
             )
             .await?;
-        let home = StoreHome::new(self, &location, analysis.env.clone());
+        let home = StoreHome::new(self, &location, Arc::clone(&analysis.env));
         let query = EntryQuery {
             df,
             analysis,

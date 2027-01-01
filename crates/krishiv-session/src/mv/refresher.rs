@@ -108,7 +108,7 @@ impl MvRefresher {
             .ok_or_else(|| internal("the materialized view was removed during its refresh"))?;
         let id = stored.entry.id.clone();
         let data_time_before_us = stored.entry.state.data_time_us;
-        let recorded = stored.entry.clone();
+        let before = stored.entry.clone();
         let started_us = now_us();
         let start = Instant::now();
         let mut told = Told::new(&stored.entry, request.mode);
@@ -183,7 +183,7 @@ impl MvRefresher {
         }
         let table_version = match &outcome {
             RefreshOutcome::Committed { table_version, .. } => Some(*table_version),
-            _ => recorded.state.table_version,
+            _ => before.state.table_version,
         };
         let result = RefreshResult {
             refresh_id: crate::session::job_uuid(),
@@ -196,7 +196,7 @@ impl MvRefresher {
             },
             outcome,
             // The refresh is done, so what cannot be told of it is no error.
-            table_version: table_version.and_then(|v| home::table_version(&recorded, v).ok()),
+            table_version: table_version.and_then(|v| home::table_version(&before, v).ok()),
         };
         tracing::debug!(
             target: "krishiv::mv",

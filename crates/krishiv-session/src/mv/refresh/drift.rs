@@ -308,8 +308,8 @@ impl Session {
             return not_checked("no_source_versions");
         }
         let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
-        let env = self.query_env();
-        let sink = sink_state(&entry, &StoreHome::new(self, &location, env.clone())).await?;
+        let env = Arc::new(self.query_env());
+        let sink = sink_state(&entry, &StoreHome::new(self, &location, Arc::clone(&env))).await?;
         if sink != SinkState::AsRecorded {
             let reason = sink.reason().map(|r| r.to_string());
             return not_checked(reason.as_deref().unwrap_or("commit_not_recorded"));

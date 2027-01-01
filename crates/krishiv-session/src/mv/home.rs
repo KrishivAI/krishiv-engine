@@ -158,11 +158,11 @@ pub(super) struct StoreHome<'a> {
     /// The view's table, as a URL.
     location: &'a str,
     /// Held for the whole refresh: the reads of a Delta table end with the environment they were opened in.
-    env: QueryEnv,
+    env: Arc<QueryEnv>,
 }
 
 impl<'a> StoreHome<'a> {
-    pub(super) fn new(session: &'a Session, location: &'a str, env: QueryEnv) -> Self {
+    pub(super) fn new(session: &'a Session, location: &'a str, env: Arc<QueryEnv>) -> Self {
         Self {
             session,
             location,

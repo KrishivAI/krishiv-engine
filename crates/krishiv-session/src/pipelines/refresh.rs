@@ -34,7 +34,7 @@ use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{
     MemberRefresh, RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request,
 };
-use crate::dataframe::{Analysis, DataFrame};
+use crate::dataframe::DataFrame;
 use crate::partitions::quote_identifier;
 use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
@@ -73,7 +73,6 @@ impl Refresher for FullRefresher {
 pub(super) struct Prepared {
     pub(super) session: Session,
     pub(super) df: DataFrame,
-    pub(super) analysis: Arc<Analysis>,
     /// The columns the member declares.
     pub(super) declared: Option<StructType>,
     pub(super) case_sensitive: bool,
@@ -143,7 +142,6 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Prepared, KrishivError> {
         case_sensitive: sensitive,
         session,
         df,
-        analysis,
     })
 }
 
@@ -399,7 +397,6 @@ mod tests {
     fn a_declared_frame_has_the_tables_columns_in_their_order() {
         let session = Session::new().unwrap();
         let df = block_on(session.sql("SELECT 1 AS a, 'x' AS `B.c`")).unwrap();
-        let analysis = block_on(df.action_analysis()).unwrap();
         let declared = StructType::new(vec![
             krishiv_types::StructField::new("b.C", krishiv_types::DataType::String, true),
             krishiv_types::StructField::new("a", krishiv_types::DataType::Integer, true),
@@ -407,7 +404,6 @@ mod tests {
         let mut prepared = Prepared {
             session,
             df,
-            analysis,
             declared: Some(declared),
             case_sensitive: false,
         };
