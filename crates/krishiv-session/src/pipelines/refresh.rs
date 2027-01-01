@@ -87,6 +87,10 @@ impl Prepared {
 
     /// The query with the declared columns in their order and under their declared names, as [`rows`] gives
     /// them: what a refresh from changes computes, since its saved state holds the table's own columns.
+    #[cfg_attr(
+        not(all(feature = "delta", feature = "streaming-state")),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     pub(super) async fn declared_frame(&self) -> Result<DataFrame, KrishivError> {
         let found = self.df.schema().await?;
         let columns = table_columns(&found, self.declared.as_ref(), self.case_sensitive)?;

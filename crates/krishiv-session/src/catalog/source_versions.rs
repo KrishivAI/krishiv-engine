@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::TableIdentity;
-use krishiv_plan::{LogicalPlan, ReadSource, Scan};
+use krishiv_plan::{LogicalPlan, Scan};
 
 use super::QueryCatalog;
 use super::file_tables::is_pinned;
 use super::scans::collect_scans;
+use crate::catalog_registry::DeclaredKey;
 
 /// A table as a view's state records it: where it is, and `<table id>@<version>`.
 type Recorded = (String, String);
@@ -88,10 +89,8 @@ impl QueryCatalog {
 
     /// The identity of the declared catalog's table `scan` reads.
     fn declared_identity(&self, scan: &Scan) -> Option<TableIdentity> {
-        let ReadSource::Table { name, .. } = &scan.source else {
-            return None;
-        };
-        self.declared_provider(name, scan.version)?.identity()
+        self.declared_provider(&DeclaredKey::of_scan(scan)?)?
+            .identity()
     }
 }
 

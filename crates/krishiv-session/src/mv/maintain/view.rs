@@ -164,13 +164,13 @@ impl Session {
             .await?;
         // An epoch it prepared may be finished only when the changes since then can follow it.
         if let Some(pending) = &entry.state.pending_root
-            && !view.maintained.goes_on_from(&pending.source_reads).await?
+            && !view.maintained.goes_on_from_root(pending).await?
         {
             entry.state.abandon_pending(now_us());
         }
-        if let Some(pending) = &mut entry.state.pending_root {
-            // The run goes on to these versions.
-            pending.source_reads = view.maintained.reads();
+        // `VACUUM` keeps the versions noted here until the run is recorded.
+        if entry.state.pending_root.is_some() {
+            entry.state.take_over_pending(view.maintained.reads());
         } else {
             let (location, query_id) = new_root(view.home)?;
             let pending = PendingRoot {
@@ -182,6 +182,7 @@ impl Session {
                 overwrite: true,
                 source_rows: view.source_rows.clone(),
                 source_reads: view.maintained.reads(),
+                taken_over_at: Vec::new(),
             };
             entry.state.begin_pending(pending, now_us());
         }
@@ -333,9 +334,7 @@ fn save_after_failure(home: &dyn MvHome, entry: MvEntry, revision: u64) {
 /// Why the changes of the sources do not lead from what the saved state read to the versions of this refresh, if they do
 /// not. The plan does not show it: a column dropped and added again has its old name and type, and other values.
 ///
-/// The Delta log is read to its newest version, which can be later than the one this refresh reads. Rows that it lost
-/// without change data are a reason only when nothing came after; otherwise the run, which reads exactly the versions it
-/// needs, finds out ([`recompute_after`]).
+/// Each log is read up to the version this refresh pinned. What came after it is for the next refresh.
 async fn changed_source(
     state: &MvState,
     view: &View<'_>,
@@ -349,7 +348,7 @@ async fn changed_source(
         };
         let from = i64::try_from(read.version)
             .map_err(|_| internal("the version of a source does not fit its table"))?;
-        if from == source.version {
+        if from == source.version && read.table_id == source.table_id {
             continue;
         }
         let tables = match &tables {
@@ -371,21 +370,24 @@ async fn changed_source(
         if !asked.insert(source.root.as_str()) {
             continue;
         }
+        let to = u64::try_from(source.version).map_err(|_| internal("a negative table version"))?;
         let read = (catalog.delta.mv_table(&table.source)?)
-            .source_changes(read.version, &read.table_id, table.columns.as_ref())
+            .source_changes(
+                read.version,
+                Some(to),
+                &read.table_id,
+                table.columns.as_ref(),
+            )
             .await?;
         match read.change {
             SourceChange::SchemaChanged => return Ok(Some(RefreshReason::SourceSchemaChanged)),
             SourceChange::TableReplaced | SourceChange::HistoryExpired => {
                 return Ok(Some(RefreshReason::ExpiredSourceSnapshot));
             }
-            SourceChange::NoUndo(_) if i64::try_from(read.head) == Ok(source.version) => {
+            SourceChange::NoUndo(_) => {
                 return Ok(Some(RefreshReason::SourceChangesUnavailable));
             }
-            SourceChange::Unchanged
-            | SourceChange::Appended
-            | SourceChange::Changed
-            | SourceChange::NoUndo(_) => {}
+            SourceChange::Unchanged | SourceChange::Appended | SourceChange::Changed => {}
         }
     }
     Ok(None)

@@ -125,8 +125,16 @@ pub(super) struct RefreshJob<'a> {
     /// What the member needs. A refresher may do more: [`MemberRefresh::kind`] says what it did.
     pub(super) kind: RefreshKind,
     /// The pipeline's storage, in its canonical form.
+    #[cfg_attr(
+        not(all(feature = "delta", feature = "streaming-state")),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     pub(super) storage: Option<&'a str>,
     /// The table versions the members refreshed earlier in this run committed.
+    #[cfg_attr(
+        not(all(feature = "delta", feature = "streaming-state")),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     pub(super) upstream: &'a BTreeMap<DatasetName, TableVersion>,
 }
 

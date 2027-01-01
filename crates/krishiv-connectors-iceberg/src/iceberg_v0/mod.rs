@@ -68,6 +68,8 @@ pub(crate) mod testing;
 pub(crate) mod types;
 pub(crate) mod uuid;
 pub(crate) mod validate;
+pub(crate) mod view;
+pub(crate) mod view_write;
 pub(crate) mod write;
 mod write_format;
 pub(crate) mod write_metrics;
@@ -82,6 +84,8 @@ mod append_tests;
 mod azure_tests;
 #[cfg(test)]
 mod baseline_tests;
+#[cfg(test)]
+mod branch_write_tests;
 #[cfg(test)]
 mod cherrypick_golden_tests;
 #[cfg(test)]

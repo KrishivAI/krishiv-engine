@@ -93,6 +93,21 @@ impl MvState {
         self.pending_root = Some(pending);
     }
 
+    /// Notes that a refresh at `reads` goes on with the pending root. To be stored before it runs. The versions noted
+    /// before stay: an epoch left open still reads them, and which refresh left one is not known.
+    pub(super) fn take_over_pending(&mut self, reads: BTreeMap<String, SourceMark>) {
+        let Some(pending) = &mut self.pending_root else {
+            return;
+        };
+        for (root, mark) in reads {
+            if pending.source_reads.get(&root) != Some(&mark)
+                && !pending.taken_over_at.contains(&mark)
+            {
+                pending.taken_over_at.push(mark);
+            }
+        }
+    }
+
     /// Gives up the pending root. Its refresher may still run elsewhere, so its query id is remembered.
     pub(super) fn abandon_pending(&mut self, now_us: i64) {
         if let Some(pending) = self.pending_root.take() {

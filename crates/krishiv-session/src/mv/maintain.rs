@@ -47,7 +47,7 @@ use super::choose::mode_of;
 use super::home::{MvHome, Told};
 use super::pending::REMEMBER_US;
 use super::refresh::{internal, quoted};
-use super::store::{MvEntry, MvState, PlanError, SourceMark};
+use super::store::{MvEntry, MvState, PendingRoot, PlanError, SourceMark};
 use super::upkeep::planning_failed;
 use crate::dataframe::Analysis;
 use crate::session::Session;
@@ -119,6 +119,30 @@ impl Maintained {
                 None => false,
             };
             if !goes_on {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a refresh can go on with the root `pending`: [`Self::goes_on_from`] for what it began at and for what each
+    /// refresh that took it over found, since an epoch may be open at any of them.
+    ///
+    /// # Errors
+    /// A table's history that cannot be read.
+    async fn goes_on_from_root(&self, pending: &PendingRoot) -> Result<bool, KrishivError> {
+        if !self.goes_on_from(&pending.source_reads).await? {
+            return Ok(false);
+        }
+        for mark in &pending.taken_over_at {
+            let mut known = false;
+            for source in (self.sources.iter()).filter(|s| s.table_id == mark.table_id) {
+                known = true;
+                if !source.goes_on_from(mark).await? {
+                    return Ok(false);
+                }
+            }
+            if !known {
                 return Ok(false);
             }
         }

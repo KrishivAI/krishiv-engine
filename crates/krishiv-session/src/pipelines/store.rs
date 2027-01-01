@@ -154,6 +154,10 @@ pub(crate) struct PipelineCatalog {
     /// What the incremental refreshes of each member recorded, by pipeline.
     member_states: BTreeMap<String, BTreeMap<DatasetName, member_states::StoredMemberState>>,
     /// The last revision given to an entry of `member_states`.
+    #[cfg_attr(
+        not(any(test, all(feature = "delta", feature = "streaming-state"))),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     member_state_revision: u64,
     /// The running runs a stop asked to end. A later resume does not take the stop back.
     stopping: BTreeSet<String>,

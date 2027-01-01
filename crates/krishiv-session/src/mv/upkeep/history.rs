@@ -10,6 +10,10 @@ use crate::mv::store::MvStore;
 /// The version each view of `store` last read of the table `table_id`. The id decides, not the path: a table
 /// created again at the same root shares no history with the one before.
 ///
+/// A full refresh that has not finished counts with the versions it began at and those of every refresh that took it
+/// over, beside those of the saved state it is to replace. Any of them may be the one the next refresh goes on from,
+/// and the log may have lost the older ones.
+///
 /// Every view counts, also one that is always recomputed: its drift check reads that version again.
 ///
 /// # Errors
@@ -30,8 +34,11 @@ pub(crate) fn history_floors(
             &state.source_reads
         };
         floors.extend(
-            reads
-                .values()
+            (reads.values())
+                .chain(
+                    (state.pending_root.iter())
+                        .flat_map(|p| p.source_reads.values().chain(&p.taken_over_at)),
+                )
                 .filter(|mark| mark.table_id == table_id)
                 .map(|mark| HistoryFloor {
                     version: mark.version,

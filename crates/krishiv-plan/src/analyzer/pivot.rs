@@ -614,19 +614,33 @@ impl Resolver<'_> {
     /// `struct(1, 'a')`, `map('1', 1)`), which the constant folder may not
     /// value.
     pub(in crate::analyzer) fn foldable(&self, e: &Arc<Expr>) -> bool {
-        match &e.node {
-            ExprNode::Literal(_) => true,
-            ExprNode::Cast { expr, .. }
-            | ExprNode::Alias { expr, .. }
-            | ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => self.foldable(expr),
-            ExprNode::Resolved(ResolvedExpr::Function(f)) => {
-                f.kind == FunctionKind::Scalar
-                    && f.deterministic
-                    && f.filter.is_none()
-                    && f.args.iter().all(|a| self.foldable(a))
+        // Each node once: an expression may share its parts (`x + x` over one `x`, again and
+        // again), and has then exponentially many paths over few nodes.
+        let mut seen: HashSet<*const Expr> = HashSet::new();
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            if !seen.insert(Arc::as_ptr(e)) {
+                continue;
             }
-            _ => fold::is_literal(e) || self.fold(e, self.ctx.conf.ansi).is_some(),
+            match &e.node {
+                ExprNode::Literal(_) => {}
+                ExprNode::Cast { expr, .. }
+                | ExprNode::Alias { expr, .. }
+                | ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => stack.push(expr),
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => {
+                    if f.kind != FunctionKind::Scalar || !f.deterministic || f.filter.is_some() {
+                        return false;
+                    }
+                    stack.extend(&f.args);
+                }
+                _ => {
+                    if !fold::is_literal(e) && self.fold(e, self.ctx.conf.ansi).is_none() {
+                        return false;
+                    }
+                }
+            }
         }
+        true
     }
 }
 

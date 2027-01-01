@@ -38,8 +38,13 @@ impl World {
     /// Two tables, `s (k, v)` and `d (k, name)`, with a change data feed: a view follows
     /// removed rows through it. Krishiv removes only whole partitions of such a table.
     pub(in crate::mv) fn new() -> Self {
+        Self::on(crate::EngineRuntime::builder())
+    }
+
+    /// The same on a runtime of the caller's.
+    pub(in crate::mv) fn on(runtime: crate::runtime::EngineRuntimeBuilder) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = crate::EngineRuntime::builder()
+        let runtime = runtime
             .config(
                 "spark.sql.warehouse.dir",
                 dir.path().join("wh").to_str().unwrap(),
@@ -292,31 +297,42 @@ fn a_root_without_a_commit_is_taken_over() {
     assert_eq!(root(&w.state()).query_id, new.query_id);
 }
 
-/// The prepared epoch read a version the source no longer has: its rows are not followed by the changes of today.
+/// The prepared epoch read a version the source no longer has: its rows are not followed by the changes of today. The
+/// refresh that began the root may have read it, or one that took the root over.
 #[test]
 fn a_root_ahead_of_its_source_is_not_taken_over() {
-    let w = World::new();
-    w.create("INCREMENTAL AUTO", GROUPED);
-    let done = w.state();
-    let mut left = root(&done).clone();
-    left.query_id = uuid::Uuid::new_v4().to_string();
-    let folder = w.dir.path().join("wh/v").join(STATE_DIR);
-    left.location = (folder.join(&left.query_id).to_str().unwrap()).to_owned();
-    w.edit(|entry| {
-        let mut ahead = pending(&left, &done);
-        for read in ahead.source_reads.values_mut() {
-            read.version += 10;
-        }
-        entry.state.root = None;
-        entry.state.pending_root = Some(ahead);
-    });
-    w.ok("INSERT INTO s VALUES (2, 22)");
-    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
-    let state = w.state();
-    assert_ne!(root(&state).query_id, left.query_id);
-    assert!((state.abandoned_roots.iter()).any(|old| old.query_id == left.query_id));
-    w.ok("INSERT INTO s VALUES (2, 23)");
-    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    for taken_over in [false, true] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        let done = w.state();
+        let mut left = root(&done).clone();
+        left.query_id = uuid::Uuid::new_v4().to_string();
+        let folder = w.dir.path().join("wh/v").join(STATE_DIR);
+        left.location = (folder.join(&left.query_id).to_str().unwrap()).to_owned();
+        w.edit(|entry| {
+            let mut ahead = pending(&left, &done);
+            if taken_over {
+                ahead.taken_over_at = ahead.source_reads.values().cloned().collect();
+            }
+            let reads: Vec<_> = if taken_over {
+                ahead.taken_over_at.iter_mut().collect()
+            } else {
+                ahead.source_reads.values_mut().collect()
+            };
+            for read in reads {
+                read.version += 10;
+            }
+            entry.state.root = None;
+            entry.state.pending_root = Some(ahead);
+        });
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+        let state = w.state();
+        assert_ne!(root(&state).query_id, left.query_id);
+        assert!((state.abandoned_roots.iter()).any(|old| old.query_id == left.query_id));
+        w.ok("INSERT INTO s VALUES (2, 23)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
 }
 
 /// The same, or the table committed too, and then the source was dropped and created again: the rows the root was
@@ -611,5 +627,6 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         overwrite: true,
         source_rows: root.source_rows.clone(),
         source_reads: state.source_reads.clone(),
+        taken_over_at: Vec::new(),
     }
 }

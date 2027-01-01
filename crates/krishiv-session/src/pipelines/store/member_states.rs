@@ -26,6 +26,10 @@ pub(crate) struct StoredMemberState {
 
 impl PipelineCatalog {
     /// The state the last refresh of `member` recorded.
+    #[cfg_attr(
+        not(any(test, all(feature = "delta", feature = "streaming-state"))),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     pub(crate) fn member_state(
         &self,
         pipeline_id: &str,
@@ -37,6 +41,10 @@ impl PipelineCatalog {
     /// Records the state of `member` for a run of `version`, when the recorded one is still at `expected`
     /// (`None`: there is none), and returns the new revision. `None`, writing nothing, when it is not, or when a
     /// deploy after `version` removed the member.
+    #[cfg_attr(
+        not(any(test, all(feature = "delta", feature = "streaming-state"))),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
     pub(crate) fn replace_member_state(
         &mut self,
         pipeline_id: &str,

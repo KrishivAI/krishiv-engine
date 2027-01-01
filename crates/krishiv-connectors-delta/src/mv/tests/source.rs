@@ -11,7 +11,7 @@ use crate::mv::source::{PartitionKey, Rebuild, SourceChange};
 fn changes(env: &Env, since: u64) -> (u64, SourceChange) {
     let read = env
         .rt
-        .block_on(env.mv.source_changes(since, TABLE_ID, None))
+        .block_on(env.mv.source_changes(since, None, TABLE_ID, None))
         .unwrap();
     (read.head, read.change)
 }
@@ -146,9 +146,35 @@ fn a_new_schema_or_another_table_is_not_read_as_changes() {
     assert_eq!(changes(&env, 0), (head, SourceChange::SchemaChanged));
     let read = env
         .rt
-        .block_on(env.mv.source_changes(0, "another-id", None))
+        .block_on(env.mv.source_changes(0, None, "another-id", None))
         .unwrap();
     assert_eq!(read.change, SourceChange::TableReplaced);
+}
+
+/// A refresh that pinned `to` does not read what came after it.
+#[test]
+fn commits_after_the_pinned_version_do_not_count() {
+    let mut env = Env::bare();
+    let to = write(&mut env, &[add("a.parquet", true)]);
+    let mut fields = base_fields();
+    fields.as_array_mut().unwrap().push(field("x", true));
+    env.alter(&fields, &[], &mv_config());
+    let up_to = |env: &Env, since, to| {
+        let read = env.mv.source_changes(since, Some(to), TABLE_ID, None);
+        let read = env.rt.block_on(read).unwrap();
+        (read.head, read.change)
+    };
+    assert_eq!(changes(&env, 0).1, SourceChange::SchemaChanged);
+    assert_eq!(up_to(&env, 0, to), (to, SourceChange::Appended));
+    assert_eq!(up_to(&env, to, to), (to, SourceChange::Unchanged));
+    // A table created again at the same path can have got to the same version.
+    let read = env.mv.source_changes(to, Some(to), "another-id", None);
+    let read = env.rt.block_on(read).unwrap();
+    assert_eq!((read.head, read.change), (to, SourceChange::TableReplaced));
+    // Another table is there by now; the log up to `to` is still that of this one.
+    env.commit(&[metadata("another-id", &fields, &[], &mv_config())]);
+    assert_eq!(changes(&env, 0).1, SourceChange::TableReplaced);
+    assert_eq!(up_to(&env, 0, to), (to, SourceChange::Appended));
 }
 
 #[test]
@@ -163,7 +189,7 @@ fn a_cleaned_up_start_version_is_history_expired() {
 fn reading(env: &Env, since: u64, read: &[&str]) -> SourceChange {
     let read: BTreeSet<String> = read.iter().map(|c| (*c).to_owned()).collect();
     env.rt
-        .block_on(env.mv.source_changes(since, TABLE_ID, Some(&read)))
+        .block_on(env.mv.source_changes(since, None, TABLE_ID, Some(&read)))
         .unwrap()
         .change
 }
