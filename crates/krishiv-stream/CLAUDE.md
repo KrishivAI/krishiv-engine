@@ -54,6 +54,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Features: `slatedb` adds the durable backend; `test-store` is for tests only
 - `plan_check.rs` operator matching between a checkpoint and a plan
 - `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
+- `state_read.rs` + `state_read/` the state in a checkpoint as a table (Spark's `statestore` source)
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
 - `record.rs` the epoch record and the continuous cut file

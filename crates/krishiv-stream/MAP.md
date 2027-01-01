@@ -144,6 +144,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   that one snapshot. The names an operator gives its states come from its `state_name(s)` and, for a plan node, from the
   `*_state_name(s)` beside its `*_spec`. `StatePlace::start_value` / `read_value` write and check the first bytes of a
   value: no TTL, then the schema id.
+- `state_read.rs` (+ `state_read/{options,rows}.rs`, `state_read/tests.rs`, `state_read/tests/goldens.rs`): `StateRead`,
+  the state of one operator at one committed epoch as Spark's `statestore` source shows it; krishiv-session's
+  `state_source.rs` is the caller. It writes nothing: no `CheckpointLog::open_metadata`, no `SlateDbBackend` open or
+  restore. `batchId` is the epoch; an epoch without a checkpoint, removed by retention or given up by a rollback is an
+  error that names it, never an older state. `partition_id` is the key-group range of the checkpoint that holds the
+  key. `options.rs`: `GivenOptions::parse` makes Spark's `StateSourceOptions.apply` checks in Spark's order;
+  `resolve` adds the batch; `name_state_by_store` is Spark's `modifySourceOptions`. `rows.rs`: entries to Arrow columns;
+  the batches count in the memory pool, and a failed read ends in an error, never as a short table. Deduplication only
+  so far: another operator is `KRISHIV_UNSUPPORTED_FEATURE`, as are the change feed and the snapshot options.
+  Goldens: `tests/spark-golden/streaming/state-reader/`.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form

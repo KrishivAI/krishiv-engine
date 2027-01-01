@@ -72,6 +72,11 @@ impl QueryCatalog {
             // after asking the access policy.
             return Ok(None);
         }
+        #[cfg(feature = "streaming")]
+        if crate::state_source::handles(format) {
+            // A streaming query's checkpoint, which the analysis planned the read of.
+            return Ok(None);
+        }
         let listing = match key {
             FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
                 let Some(partitions) = partitions else {

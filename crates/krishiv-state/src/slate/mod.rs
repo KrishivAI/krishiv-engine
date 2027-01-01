@@ -23,6 +23,7 @@
 
 mod compaction_store;
 mod handle_bytes;
+mod read;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
@@ -63,6 +64,7 @@ use uuid::Uuid;
 use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
+pub use self::read::snapshot_source;
 pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,

@@ -114,6 +114,8 @@ pub fn state_base(name: &str) -> &str {
     strip(keyed, 'k').map_or(name, |end| &name[..end])
 }
 
+mod decode;
+
 const NULL: u8 = 0x00;
 const VALID: u8 = 0x01;
 const ELEMENT: u8 = 0x01;

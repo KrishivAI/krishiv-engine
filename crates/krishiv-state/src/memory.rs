@@ -5,6 +5,8 @@
 //! epoch and the key groups; they mean something only to the backend instance that wrote them.
 //! Old versions are never reclaimed (retention, S0 §5.5, is the durable backends').
 
+mod read;
+
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Bound, Range};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -222,6 +222,10 @@ impl DataFrame {
             PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
         #[cfg(not(feature = "jdbc"))]
         let of_server = false;
+        // A view of streaming state is planned again too: each query reads the newest batch.
+        #[cfg(feature = "streaming")]
+        let of_server = of_server
+            || matches!(&self.plan.node, PlanNode::Read(source) if crate::state_source::is_state(source));
         if !global
             && !of_server
             && !crate::lerobot::holds_lerobot(&self.plan)
