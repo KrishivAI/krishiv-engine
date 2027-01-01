@@ -49,6 +49,21 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   (`SlateDbBackend::with_cache`); `claim()` per query: the first reserves the whole size from the runtime's pool (at most
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
+- `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
+  query. So far its file side; merges, the commit side and the backend itself are missing. `types.rs`: what the commit
+  side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`, `Version`, `MergeJob`, the trait
+  `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and `StoreError`.
+  `file.rs` (+ `file/`): one data file, its writer, reader, blocks, filter and index; `output.rs`: rows to files of a
+  limited size, whose blocks go into the cache as far as the pool allows; `read.rs` `Reader`: point reads and the
+  requests, joined and at most 16 at once (`read/flight.rs`: the requests that are out, which all readers of the same
+  part share; `read/counts.rs`: with `test-store`, what the reads came to); `rows.rs` `SortedRows`: the newest rows of
+  many files in key order; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory;
+  `budget.rs` `Budget`: the two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads
+  ask for beyond them; `merge/windowed.rs`: the slots with windows, learnt from their cuts; `cuts.rs`: which rows the
+  range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so the cuts
+  of a file are cached without it. Its footer holds its own name and a sum of the checksums of all its parts: a file in
+  the place of another is damage. `verify.rs`: the check of all files before a start, and `Pins`, the files in use, which
+  nobody may delete.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):

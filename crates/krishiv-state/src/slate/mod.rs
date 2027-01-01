@@ -74,8 +74,7 @@ use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
-    CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotLoadStateStoreUnexpectedVersion, CannotWriteStateStoreCannotCommit, KrishivError,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -588,8 +587,7 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
 
 /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
 fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
-    KrishivError::from(CannotLoadStateStoreUncategorized {})
-        .with_cause(internal(format!("SlateDB state {what}: {why}")))
+    crate::backend::load_err(&format!("SlateDB state {what}"), why)
 }
 
 /// [`load_err`] with the errors below `e` in the text.
