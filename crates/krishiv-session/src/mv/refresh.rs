@@ -274,7 +274,7 @@ impl Session {
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
         let (df, analysis) = self
-            .view_query(&entry.definition.query, Some(&quoted(&entry.name)))
+            .mv_query(&entry.definition.query, Some(&quoted(&entry.name)))
             .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
@@ -494,7 +494,7 @@ impl Session {
 
     /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
     /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
-    pub(super) async fn view_query(
+    pub(super) async fn mv_query(
         &self,
         query: &str,
         view: Option<&str>,
