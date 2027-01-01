@@ -470,7 +470,10 @@ def test_the_catalog_decides_after_a_token_exchange(stack):
     assert _rows(peter, query) == ROWS
     assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql(query).collect())
     assert _rows(anna, "SELECT * FROM exchanged.annas.own") == ROWS
-    assert "[KRISHIV_CATALOG_DELEGATION_UNAVAILABLE]" in _refusal(lambda: peter.sql(f"SELECT * FROM {TABLE}").collect())
+    # Without the exchange they get nothing. The refresh first drops what the server kept from peter's other reads.
+    for statement in (f"REFRESH TABLE {TABLE}", f"SELECT * FROM {TABLE}"):
+        refusal = _refusal(lambda q=statement: peter.sql(q).collect())
+        assert "[KRISHIV_CATALOG_DELEGATION_UNAVAILABLE]" in refusal, statement
 
 
 def test_a_right_taken_away_ends_within_a_minute(stack, peter):
