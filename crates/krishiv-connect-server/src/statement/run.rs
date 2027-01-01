@@ -153,7 +153,11 @@ pub(super) async fn open_session(
             (id, entry)
         }
     };
-    let session = entry.session().clone();
+    // This request's own user token, for its delegated catalogs: a later statement of a kept session
+    // may carry another.
+    let session = entry
+        .session()
+        .with_inbound_credential(caller.method, caller.credential.clone());
     Ok(StatementSession {
         inner: Arc::clone(inner),
         owner: SessionOwner::of(caller),

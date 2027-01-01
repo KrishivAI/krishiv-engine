@@ -692,6 +692,8 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "error_class",
         "member",
         "refresh_id",
+        "refresh_kind",
+        "refresh_reasons",
         "status",
     ];
     assert_eq!(keys(&run["members"][0]), fields);
