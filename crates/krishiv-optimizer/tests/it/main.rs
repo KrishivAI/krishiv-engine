@@ -22,6 +22,7 @@ mod ivm_arrangements;
 mod ivm_classify;
 mod ivm_cost;
 mod ivm_join_order;
+mod ivm_rebuild;
 mod ivm_rewrite;
 mod ivm_temporal;
 mod join_cost;

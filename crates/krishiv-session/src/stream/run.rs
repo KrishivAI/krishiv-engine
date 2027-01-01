@@ -257,7 +257,8 @@ pub(super) async fn start(
         (parallelism, None)
     } else {
         // After the metadata is written: the state store opens a directory that exists.
-        let query_state = QueryState::choose(location.as_ref(), true, &config)?;
+        let query_state =
+            QueryState::choose(location.as_ref(), true, &config, &state.runtime.state_cache)?;
         start.state_backends = query_state.names();
         let plan = StatePlan {
             query: metadata.query_id,

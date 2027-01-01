@@ -177,6 +177,7 @@ impl Setup {
                 key_group_ranges: 2,
                 next_operator_id: 0,
                 operators: BTreeMap::new(),
+                next_state_slot: 0,
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),
@@ -826,10 +827,15 @@ fn an_ack_with_state_of_an_operator_the_plan_lacks_is_refused() {
     let namespace = StateNamespace {
         query: QueryId(7),
         operator: StateOperatorId(3),
-        name: "default".into(),
     };
-    ack.state
-        .push(StateSnapshot::new(namespace, 0..128, "memory", 1, b"h"));
+    ack.state.push(StateSnapshot::new(
+        namespace,
+        0..128,
+        EpochId(0),
+        "memory",
+        1,
+        b"h",
+    ));
     let error = io
         .writer
         .manifest(EpochId(0), &[&ack], &BTreeSet::new())

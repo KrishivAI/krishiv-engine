@@ -10,14 +10,15 @@ use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
     StreamJoinRange, StreamJoinSide, StreamSymmetricJoinPlan,
 };
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
 use super::bounds::{JoinStateBounds, SideBound, TimeEnd};
 use super::config::state_bucket_us;
 use super::symmetric::{
-    JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoinSpec, internal,
+    JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
 };
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// The field of a window that is its event time: Spark's window is `struct<start, end>`.
 const WINDOW_END: usize = 1;
@@ -27,8 +28,19 @@ const WINDOW_END: usize = 1;
 pub struct JoinState {
     /// The store.
     pub backend: Arc<dyn StateBackend>,
+    /// The places of the join's states ([`join_state_names`]).
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for new state.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
+}
+
+/// The names of the states of the operator that runs `plan`.
+///
+/// # Errors
+/// A key type that has no key encoding.
+pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<[String; 3]> {
+    let keys: Vec<DataType> = plan.keys.iter().map(|key| key.data_type.clone()).collect();
+    SymmetricJoin::state_names(&keys)
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
@@ -83,6 +95,7 @@ pub fn join_spec(
         residual: predicates.residual,
         bucket_us: state_bucket_us(conf)?,
         backend: state.backend,
+        layout: state.layout,
         restore: state.restore,
     })
 }

@@ -33,6 +33,8 @@ pub enum Command {
     PreparedClose,
     /// `DoPut(CommandStatementIngest)`.
     Ingest,
+    /// `DoPut(krishiv.ingest.v1.OpenStream)`, counted when the stream opened or was refused.
+    OpenStream,
     /// `GetCatalogs`.
     Catalogs,
     /// `GetDbSchemas`.
@@ -63,7 +65,7 @@ pub enum Command {
 
 impl Command {
     /// Every command, in label order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Handshake,
         Self::StatementQuery,
         Self::StatementUpdate,
@@ -73,6 +75,7 @@ impl Command {
         Self::PreparedUpdate,
         Self::PreparedClose,
         Self::Ingest,
+        Self::OpenStream,
         Self::Catalogs,
         Self::DbSchemas,
         Self::Tables,
@@ -101,6 +104,7 @@ impl Command {
             Self::PreparedUpdate => "prepared_update",
             Self::PreparedClose => "prepared_close",
             Self::Ingest => "ingest",
+            Self::OpenStream => "ingest_stream",
             Self::Catalogs => "catalogs",
             Self::DbSchemas => "db_schemas",
             Self::Tables => "tables",

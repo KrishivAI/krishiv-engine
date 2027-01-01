@@ -75,13 +75,27 @@ for member in plan.members:
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
 A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
-`refresh_reasons`. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`refresh_reasons`: in Python, in the CLI's `--json` and, as `refreshKind` and `refreshReasons`, in Node.js. The admin API
+leaves them out. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
 `full_recompute_only`.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces
 its rows**. A view, or a table of another pipeline, is refused with `KRISHIV_PIPELINE_TARGET_EXISTS` or
 `KRISHIV_PIPELINE_DATASET_OWNED`.
+
+The plan also says what a dataset runs and uses, so that a tool can decide on a deploy before it happens:
+
+| Field | Says |
+|---|---|
+| `user_code` | It runs a function or a data source a user wrote, directly or in a view it reads |
+| `auto_cdc` | An AUTO CDC flow writes it |
+| `check_actions` | The actions of the checks it declares: `warn`, `drop`, `fail`, `quarantine` |
+| `connections` | What it uses outside the catalog: the format of files read by path, the format of a sink, the scopes of secrets |
+
+A check is a pair of table properties, `krishiv.check.<name>.expr` and `krishiv.check.<name>.action`. A deploy refuses a
+check with a missing half or an unknown action. **Checks are not evaluated yet**: the plan lists them, a lint says so,
+and no row is tested.
 
 A pipeline can also be defined in code:
 
@@ -174,7 +188,7 @@ spark-pipelines run --remote sc://localhost:15002
 ## From the admin API
 
 The [admin API](../reference/admin-api.md) of `krishiv server` lists the deployed pipelines and runs, stops, pauses and
-resumes them. It does not create or change a definition.
+resumes them, and gives them to another owner. It does not create or change a definition.
 
 A caller sees the pipelines they own; `Manage` on the cluster shows all of them. Any other pipeline answers
 `KRISHIV_PIPELINE_NOT_FOUND`, exactly as one that does not exist.
@@ -189,3 +203,13 @@ A caller sees the pipelines they own; `Manage` on the cluster shows all of them.
 `fullRefresh` names datasets to rebuild and `fullRefreshAll` rebuilds every one. A repeated call with the same
 `requestId` answers with the first run, so a client can retry safely. The run uses the rights of the pipeline's owner,
 whoever asked for it. A paused or stopped pipeline answers `KRISHIV_PIPELINE_PAUSED` until it is resumed.
+
+`POST /api/admin/v1/pipelines/{pipeline_id}:transfer` gives a pipeline to another owner:
+
+```json
+{"ownerKind": "service", "ownerName": "etl"}
+```
+
+It needs `Manage` on the cluster; owning the pipeline is not enough. The current run ends, and nothing starts until the
+new owner resumes or runs the pipeline, as its runs then use the new owner's rights. An administrator cannot do that
+for them. The call does not check that the new owner exists, and it changes no grant.

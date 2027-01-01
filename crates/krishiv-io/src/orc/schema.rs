@@ -73,7 +73,7 @@ struct IcebergColumn {
 }
 
 /// The ORC attribute of a column's Iceberg field id.
-const ICEBERG_ID: &str = "iceberg.id";
+pub(crate) const ICEBERG_ID: &str = "iceberg.id";
 
 /// The ORC attribute (and Arrow field metadata key until the Spark schema is made) naming the
 /// Iceberg type a BINARY holds.

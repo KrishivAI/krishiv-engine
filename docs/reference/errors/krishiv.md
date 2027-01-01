@@ -588,6 +588,22 @@ SQLSTATE `42501`.
 This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
+## KRISHIV_INGEST_CONNECTION_LOST
+
+SQLSTATE `08006`.
+
+~~~text
+The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_FENCED
+
+SQLSTATE `55000`.
+
+~~~text
+Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+~~~
+
 ## KRISHIV_INGEST_HISTORY_GAP
 
 SQLSTATE `55000`.
@@ -596,12 +612,84 @@ SQLSTATE `55000`.
 The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
 ~~~
 
+## KRISHIV_INGEST_IDLE
+
+SQLSTATE `HY008`.
+
+~~~text
+No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
+~~~
+
+## KRISHIV_INGEST_INVALID_MESSAGE
+
+SQLSTATE `22023`.
+
+~~~text
+The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again.
+~~~
+
+## KRISHIV_INGEST_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there.
+~~~
+
+## KRISHIV_INGEST_MARK_EXPIRES
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new.
+~~~
+
+## KRISHIV_INGEST_MARK_LOST
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new.
+~~~
+
+## KRISHIV_INGEST_OFFSET
+
+SQLSTATE `22023`.
+
+~~~text
+A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_STREAM_ID
+
+SQLSTATE `22023`.
+
+~~~text
+An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, "_" or "-".
+~~~
+
+## KRISHIV_INGEST_TABLE_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
 ## KRISHIV_INGEST_TARGET_NOT_EMPTY
 
 SQLSTATE `55000`.
 
 ~~~text
 The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
+## KRISHIV_INGEST_UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have.
 ~~~
 
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
@@ -1746,6 +1834,14 @@ SQLSTATE `54000`.
 
 ~~~text
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
 ~~~
 
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT

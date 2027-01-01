@@ -173,6 +173,7 @@ pub async fn run_refresh(
     );
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, &checks).await?;
+    let backend = run.state.backend();
     let mut stateful = false;
     let result = match checks.assign(&started) {
         Ok(mut assignment) => {
@@ -182,7 +183,7 @@ pub async fn run_refresh(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
-            Box::pin(run_generation(
+            let result = Box::pin(run_generation(
                 run,
                 &log,
                 &metadata,
@@ -191,7 +192,13 @@ pub async fn run_refresh(
                 env,
                 on_started,
             ))
-            .await
+            .await;
+            // The tasks have dropped their state. Until it is closed it still writes to the view's folder, which the
+            // caller may delete as soon as the refresh is over.
+            if let Some(backend) = backend {
+                backend.settled().await;
+            }
+            result
         }
         Err(e) => Err(e),
     };
@@ -218,6 +225,7 @@ fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
+        layouts: BTreeMap::new(),
         eval: run.eval.clone(),
     };
     let mut scans = (0..).map(SourceId).zip(&run.sources);
@@ -502,6 +510,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },

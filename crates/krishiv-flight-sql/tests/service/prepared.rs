@@ -31,7 +31,7 @@ fn schema_of(bytes: &[u8]) -> Option<Schema> {
 }
 
 /// `CreatePreparedStatement(sql)`: the result and the session id set.
-async fn create(
+pub(super) async fn create(
     h: &mut Harness,
     token: &str,
     cookie: Option<&str>,
@@ -124,7 +124,11 @@ async fn run_update(
 }
 
 /// `GetFlightInfo(CommandPreparedStatementQuery)`.
-async fn prepared_info(h: &mut Harness, token: &str, handle: &[u8]) -> Result<FlightInfo, Status> {
+pub(super) async fn prepared_info(
+    h: &mut Harness,
+    token: &str,
+    handle: &[u8],
+) -> Result<FlightInfo, Status> {
     let cmd = CommandPreparedStatementQuery {
         prepared_statement_handle: handle.to_vec().into(),
     };

@@ -2,9 +2,10 @@
 //! Incremental view maintenance (P4-T040, design `0.4-M1-incrementalization.md`): whether a
 //! materialized view's query refreshes incrementally ([`classify`]), its rewrite to ΔQ
 //! ([`incrementalize`], over the total orders of [`total_order`]), the keys of its output
-//! ([`unique_keys`], [`output_key`]), the bounds of a filter over the clock ([`temporal_filter`]), the
-//! join order that keeps the least state ([`order_joins`]), the arrangements of a ΔQ that hold the same rows
-//! ([`arrangements`]) and whether the changes are so many that a full refresh is cheaper ([`refresh_cost`]).
+//! ([`unique_keys`], [`output_key`]), the bounds of a filter over the clock ([`temporal_filter`]), whose
+//! lost state may be computed again ([`state_is_rebuildable`]), the join order that keeps the least state
+//! ([`order_joins`]), the arrangements of a ΔQ that hold the same rows ([`arrangements`]) and whether the
+//! changes are so many that a full refresh is cheaper ([`refresh_cost`]).
 
 mod arrangements;
 mod classify;
@@ -13,6 +14,7 @@ mod join_condition;
 mod join_order;
 mod keys;
 mod ordered;
+mod rebuild;
 mod rewrite;
 mod scalar;
 mod temporal;
@@ -26,5 +28,6 @@ pub use join_condition::{MaintainedJoinCondition, maintained_join_condition};
 pub use join_order::order_joins;
 pub use keys::{output_key, unique_keys};
 pub use ordered::total_order;
+pub use rebuild::state_is_rebuildable;
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};
 pub use temporal::{BoundUnit, TemporalBound, TemporalFilter, temporal_filter};
