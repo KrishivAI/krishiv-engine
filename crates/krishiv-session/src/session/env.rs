@@ -35,6 +35,11 @@ pub(super) const PARSER_KEYS: [&str; 26] = [
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
 
+/// What [`Session::meaning_settings`] calls the session's Spark release (`4.2`), which is no setting: the release
+/// decides the grammar too, and what functions give.
+#[cfg(feature = "delta")]
+const RELEASE: &str = "spark.version";
+
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a statement `Session::sql` cannot run yet.
 pub(crate) fn unsupported_statement(what: &str) -> KrishivError {
     KrishivUnsupportedFeature {
@@ -105,7 +110,7 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 impl Session {
     /// The settings that say what the text of a query means, as its queries see them now: the parser's and name
     /// resolution's, with the defaults of the session's Spark release and the local time zone. The SQL path, also
-    /// one of `SET PATH`, is the value of `krishiv.sql.defaultPath`.
+    /// one of `SET PATH`, is the value of `krishiv.sql.defaultPath`; the release is that of [`RELEASE`].
     pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
         let config = self.state.conf.effective();
         let values = conf_values(&config, &PARSER_KEYS)
@@ -121,6 +126,7 @@ impl Session {
             SQL_DEFAULT_PATH.key.to_owned(),
             crate::sql_path::conf_text(&path),
         );
+        settings.insert(RELEASE.to_owned(), self.state.profile.line().to_owned());
         settings
     }
 
@@ -129,16 +135,24 @@ impl Session {
     /// [`Self::clone_session`] leaves behind.
     ///
     /// # Errors
-    /// The session is closed, or this version does not take one of the values.
+    /// The session is closed, or this version does not know the Spark release or take one of the values.
     pub(crate) fn with_meaning_settings(
         &self,
         settings: &BTreeMap<String, String>,
     ) -> Result<Self, KrishivError> {
-        let now = self.meaning_settings();
-        if now == *settings {
+        if self.meaning_settings() == *settings {
             return Ok(self.clone());
         }
-        let mut copy = self.clone_session()?;
+        // Settings recorded without a release keep the session's.
+        let profile = match settings.get(RELEASE) {
+            Some(line) => SparkProfile::from_line(line)
+                .ok_or_else(|| unsupported_statement(&format!("a view made under Spark {line}")))?,
+            None => self.state.profile,
+        };
+        let mut copy = self.copied(false, profile)?;
+        // The release has defaults of its own.
+        let mut now = copy.meaning_settings();
+        now.remove(RELEASE);
         copy.deadline = self.deadline;
         copy.query_start = self.query_start;
         copy.drain_exempt = self.drain_exempt;
@@ -152,7 +166,7 @@ impl Session {
             }
             for (key, value) in settings
                 .iter()
-                .filter(|(key, value)| now.get(*key) != Some(value))
+                .filter(|(key, value)| *key != RELEASE && now.get(*key) != Some(value))
             {
                 config.set(key, value)?;
             }

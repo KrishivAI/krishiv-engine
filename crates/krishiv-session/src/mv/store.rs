@@ -89,7 +89,7 @@ pub struct MvDefinition {
     /// `INCREMENTAL AUTO | ALWAYS | NEVER`, by its keyword.
     pub incremental: String,
     /// The session settings at `CREATE` that say what `query` means, by key: every refresh runs under them. The SQL
-    /// path then is the value of `krishiv.sql.defaultPath`.
+    /// path then is the value of `krishiv.sql.defaultPath`, and the session's Spark release that of `spark.version`.
     /// Empty for a view recorded without them, which is refreshed under the settings of the session that asks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, String>,

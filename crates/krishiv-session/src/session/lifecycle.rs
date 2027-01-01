@@ -742,7 +742,7 @@ impl Session {
     /// # Errors
     /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
     pub fn clone_session(&self) -> Result<Self, KrishivError> {
-        self.copied(false)
+        self.copied(false, self.state.profile)
     }
 
     /// A copy of this session that only reads (the data assistant's session): [`Self::clone_session`]
@@ -793,7 +793,7 @@ impl Session {
     /// # Errors
     /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
     pub fn clone_read_only(&self) -> Result<Self, KrishivError> {
-        self.copied(true)
+        self.copied(true, self.state.profile)
     }
 
     /// Lowers this session's `krishiv.query.maxScanBytes` to `bytes`, and returns the limit that now
@@ -825,12 +825,16 @@ impl Session {
         Ok(limit)
     }
 
-    /// The copy of [`Self::clone_session`], or with `read_only` of [`Self::clone_read_only`].
-    fn copied(&self, read_only: bool) -> Result<Self, KrishivError> {
+    /// The copy of [`Self::clone_session`], or with `read_only` of [`Self::clone_read_only`], under `profile`.
+    pub(super) fn copied(
+        &self,
+        read_only: bool,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Result<Self, KrishivError> {
         self.check_open()?;
         let state = &self.state;
         let mut parts = SessionParts {
-            profile: state.profile,
+            profile,
             principal: Arc::clone(&state.principal),
             policy: Arc::clone(&state.policy),
             grants: state.grants.clone(),
@@ -860,7 +864,10 @@ impl Session {
         };
         let sql_functions = state.sql_functions.copy();
         let catalog = state.catalog.copy();
-        let conf = state.conf.copy_onto(&state.runtime.current_config());
+        let conf = state
+            .conf
+            .copy_onto(&state.runtime.current_config())
+            .with_profile(profile);
         if read_only {
             conf.update(|c| c.set("spark.sql.variable.substitute", "false").map(drop))?;
         }
