@@ -3739,6 +3739,1009 @@
     "count": 5,
     "no-partition-9": 0
    }
+  },
+  {
+   "id": "metadata-options",
+   "what": "What `state-metadata` makes of its options, and a query over it.",
+   "observed": {
+    "{\"batchId\": \"0\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"2\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"99\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"-1\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"x\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"batchId\": \"\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"\""
+     }
+    },
+    "{\"batchId\": \"+1\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \" 1 \"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \" 1 \""
+     }
+    },
+    "{\"BATCHID\": \"x\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"unknownOption\": \"x\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"operatorId\": \"x\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "one-operator": [
+     "dedupe"
+    ],
+    "count": 2,
+    "collect-no-path": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    },
+    "collect-two-paths": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    }
+   }
+  },
+  {
+   "id": "metadata-stateless",
+   "what": "The metadata of the query `stateless`.",
+   "observed": {
+    "rows": [],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate",
+   "what": "The metadata of the query `aggregate`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate-no-key",
+   "what": "The metadata of the query `aggregate-no-key`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-window-aggregate",
+   "what": "The metadata of the query `window-aggregate`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-session-window",
+   "what": "The metadata of the query `session-window`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 1, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"sessionWindowStateStoreSaveExec\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-session-window-no-key",
+   "what": "The metadata of the query `session-window-no-key`.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": "STREAM_FAILED",
+    "sqlstate": "XXKST",
+    "parameters": {
+     "id": "<uuid>",
+     "message": "Global aggregation with session window in streaming query is not supported.",
+     "runId": "<uuid>"
+    },
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Global aggregation with session window in streaming query is not supported. SQLSTATE: XXKST"
+   }
+  },
+  {
+   "id": "metadata-inner-join",
+   "what": "The metadata of the query `inner-join`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyWithIndexToValue\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyWithIndexToValue\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-left-join",
+   "what": "The metadata of the query `left-join`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyWithIndexToValue\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyWithIndexToValue\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-limit",
+   "what": "The metadata of the query `limit`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"globalLimit\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate-after-dedup",
+   "what": "The metadata of the query `aggregate-after-dedup`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
   }
  ]
 }
