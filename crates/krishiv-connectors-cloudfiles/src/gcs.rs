@@ -236,7 +236,7 @@ fn notice(attributes: &BTreeMap<String, String>) -> NoticeBody {
         return NoticeBody::Malformed;
     };
     match event.as_str() {
-        "OBJECT_FINALIZE" => crate::message::of(vec![NotifiedFile {
+        "OBJECT_FINALIZE" => NoticeBody::Files(vec![NotifiedFile {
             bucket: bucket.clone(),
             key: key.clone(),
         }]),

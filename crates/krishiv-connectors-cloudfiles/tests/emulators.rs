@@ -76,7 +76,7 @@ fn names(notices: &[Notice]) -> Vec<NotifiedFile> {
     notices
         .iter()
         .flat_map(|notice| match &notice.body {
-            NoticeBody::Files(files) => files.clone(),
+            NoticeBody::Files(files) | NoticeBody::Mixed(files) => files.clone(),
             NoticeBody::Nothing => Vec::new(),
             other => panic!("a message was not understood: {other:?}"),
         })

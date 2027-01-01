@@ -117,8 +117,11 @@ pub struct Notice {
 /// The content of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoticeBody {
-    /// Files that were created.
+    /// Files that were created, and nothing else.
     Files(Vec<NotifiedFile>),
+    /// Files that were created, beside another event, such as a removed file. The files are loaded;
+    /// the message is not acknowledged, as the other event can be for another reader of the queue.
+    Mixed(Vec<NotifiedFile>),
     /// A valid message about something else, such as a test event or a removed file. It is not
     /// acknowledged: it can belong to another reader of the queue.
     Nothing,
@@ -148,7 +151,7 @@ pub struct NotificationCounts {
     /// not acknowledged, for the same reason.
     pub refused: u64,
     /// Files below the input path that are no input: hidden, or not matched by the pattern. A
-    /// message that names one of the second kind is not acknowledged either.
+    /// message that names one is not acknowledged either.
     pub ignored: u64,
     /// Files that were loaded already.
     pub duplicate: u64,

@@ -31,7 +31,7 @@ const LARGE_AT_ONCE: usize = 4;
 /// The longest receipt that is kept. SQS has up to 1024 characters; the other services have shorter ones.
 pub(crate) const MAX_RECEIPT_BYTES: usize = 4096;
 
-/// After this many failed requests in a row that remove messages, the rest of the batch is left in the queue.
+/// After this many failed requests that remove messages, the rest of the batch is left in the queue.
 const REMOVAL_FAILURES: usize = 16;
 
 const FIRST_PAUSE: Duration = Duration::from_millis(200);
@@ -151,7 +151,7 @@ pub(crate) fn receipt(receipt: Option<&str>) -> Result<&str, QueueError> {
         .ok_or(QueueError::Protocol("a message has no valid receipt"))
 }
 
-/// Counts the failed requests in a row while the messages of a batch are removed. A message that is not removed only comes
+/// Counts the failed requests while the messages of a batch are removed. A message that is not removed only comes
 /// back, so a service that is down is not worth a request, with its timeout, for each of thousands.
 #[derive(Default)]
 pub(crate) struct RemovalFailures(AtomicUsize);
@@ -164,9 +164,7 @@ impl RemovalFailures {
 
     /// Notes whether the service did its work, be it that it refused one message.
     pub(crate) fn note(&self, served: bool) {
-        if served {
-            self.0.store(0, Ordering::Relaxed);
-        } else {
+        if !served {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }

@@ -7,10 +7,11 @@
 //! fails again and again would let good messages expire into a dead-letter queue. Not earlier: a
 //! crash would lose the file until the next listing.
 //!
-//! Only a message whose files are all this stream's is acknowledged. One that names no file, has no
-//! known form, or names a file outside the input path or not matched by its pattern, can belong to
-//! another reader too: it is left alone, and the queue's own retention or dead-letter queue decides
-//! about it. What it names of this stream is loaded all the same, once.
+//! Only a message that is about new files of this stream and nothing else is acknowledged. One that
+//! names no file, has no known form, has another event too, or names a file that a listing would
+//! not give (outside the input path, not matched by its pattern, hidden, a directory marker) can
+//! belong to another reader: it is left alone, and the queue's own retention or dead-letter queue
+//! decides about it. What it names of this stream is loaded all the same, once.
 //!
 //! The lock of the log is always taken before the one of the state, and neither is held across an
 //! await.
@@ -37,9 +38,12 @@ const NOTICES_PER_REQUEST: usize = 10;
 /// files than this by itself goes over it, in a cut with no other file to ask for.
 const NOTICES_PER_CUT: usize = 10_000;
 
-/// After this many messages in a row that the queue did not remove, a cut removes no more: each try
-/// can cost a request that fails slowly.
+/// After this many messages that the queue did not remove, a cut removes no more: each try can cost
+/// a request that fails slowly.
 const FAILED_REMOVALS_PER_CUT: usize = 16;
+
+/// How many messages the queue is asked to remove at once; the failures are looked at in between.
+const REMOVALS_PER_CALL: usize = 100;
 
 /// How many files the store is asked for at the same time.
 const STATS_AT_ONCE: usize = 32;
@@ -79,7 +83,7 @@ struct State {
     /// What a message of the queue's last answer cost on average; 0 before the first. Fewer are
     /// asked for when they are expensive, as they would expire while they wait in `deferred`.
     usual_cost: usize,
-    /// Messages in a row that the queue did not remove in this cut.
+    /// Messages that the queue did not remove in this cut.
     failed_removals: usize,
     counts: NotificationCounts,
 }
@@ -87,7 +91,7 @@ struct State {
 /// How much of [`NOTICES_PER_CUT`] a message takes.
 fn cost(notice: &Notice) -> usize {
     match &notice.body {
-        NoticeBody::Files(files) => files.len().max(1),
+        NoticeBody::Files(files) | NoticeBody::Mixed(files) => files.len().max(1),
         NoticeBody::Nothing | NoticeBody::Malformed => 1,
     }
 }
@@ -288,31 +292,26 @@ impl Notified {
             for Notice { receipt, body } in notices {
                 counts.received += 1;
                 let mut paths = Vec::new();
+                // Whether the message is about this stream alone, which may remove it then.
+                let mut ours = matches!(&body, NoticeBody::Files(files) if !files.is_empty());
                 let files = match body {
-                    NoticeBody::Files(files) => files,
+                    NoticeBody::Files(files) | NoticeBody::Mixed(files) => files,
                     NoticeBody::Nothing => Vec::new(),
                     NoticeBody::Malformed => {
                         counts.malformed += 1;
                         Vec::new()
                     }
                 };
-                // Whether the message is about this stream alone, which may remove it then.
-                let mut ours = !files.is_empty();
                 for file in files {
-                    let place = self.scope.place(&file);
-                    ours &= match &place {
-                        Place::Input(path) => source.matches_pattern(path),
-                        // A pattern is for files: it does not say whose a directory marker is.
-                        Place::Ignored => source.options.path_glob.is_none(),
-                        Place::Refused => false,
-                    };
-                    let path = match place {
+                    let path = match self.scope.place(&file) {
                         Place::Input(path) if source.is_input(&path) => path,
                         Place::Input(_) | Place::Ignored => {
+                            ours = false;
                             counts.ignored += 1;
                             continue;
                         }
                         Place::Refused => {
+                            ours = false;
                             counts.refused += 1;
                             continue;
                         }
@@ -378,27 +377,19 @@ impl Notified {
     /// its files are in the log then. So are messages that are not tried after
     /// [`FAILED_REMOVALS_PER_CUT`] failures.
     async fn acknowledge(&self) {
-        let (receipts, give_up) = {
+        let receipts = self.lock().settled();
+        for some in receipts.chunks(REMOVALS_PER_CALL) {
+            let give_up = self.lock().failed_removals >= FAILED_REMOVALS_PER_CUT;
+            let failed = if give_up {
+                some.len()
+            } else {
+                let failed = self.queue.acknowledge(some).await;
+                failed.map_or(some.len(), |n| n.min(some.len()))
+            };
             let mut state = self.lock();
-            let give_up = state.failed_removals >= FAILED_REMOVALS_PER_CUT;
-            (state.settled(), give_up)
-        };
-        if receipts.is_empty() {
-            return;
+            state.counts.unacknowledged += failed as u64;
+            state.failed_removals = state.failed_removals.saturating_add(failed);
         }
-        let failed = if give_up {
-            receipts.len()
-        } else {
-            let failed = self.queue.acknowledge(&receipts).await;
-            failed.map_or(receipts.len(), |n| n.min(receipts.len()))
-        };
-        let mut state = self.lock();
-        state.counts.unacknowledged += failed as u64;
-        state.failed_removals = if failed < receipts.len() {
-            0
-        } else {
-            state.failed_removals.saturating_add(failed)
-        };
     }
 }
 

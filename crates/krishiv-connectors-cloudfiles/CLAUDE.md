@@ -27,10 +27,11 @@ only Pub/Sub client in the repo.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.
 - A failed acknowledgement is counted, not raised: the message comes back and the source drops it. Azure deletes with one attempt,
-  and after 16 failed requests in a row the rest of the batch is left in the queue (`transport.rs`, `RemovalFailures`). The source
-  stops removing for the rest of a cut after 16 messages in a row that stayed (`notified.rs`), whatever the size of the batches.
-- Only a message whose files are all the stream's own is acknowledged. One that is malformed, names no file, or names any file
-  outside the input path or not matched by its pattern, is left in the queue; the stream's files in it are loaded all the same.
+  and after 16 failed requests the rest of the batch is left in the queue (`transport.rs`, `RemovalFailures`). The source
+  stops removing for the rest of a cut after 16 messages that stayed (`notified.rs`), whatever the size of the batches.
+- Only a message that is about new input files of the stream and nothing else is acknowledged. One that is malformed, names no file,
+  has another event too (`NoticeBody::Mixed`), or names a file that a listing would not give (outside the input path, not matched by
+  its pattern, hidden, a directory marker), is left in the queue; the stream's files in it are loaded all the same.
 - Text from the service reaches the log only through `QueueError::log_detail`, which redacts and shortens it. An input path that is
   refused is not shown.
 - Limits: 500 events in a message, 4 KiB for a receipt, 128 bytes for an Azure message id, 1,000 elements in an XML document, `max` messages in an answer, and four

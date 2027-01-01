@@ -141,6 +141,8 @@ struct Messages {
     removals: usize,
     refuses_receive: bool,
     refuses_acknowledge: bool,
+    /// Removes only the first message of each call.
+    removes_one: bool,
 }
 
 /// A queue that hands a message out again only when the test says its visibility timeout is over.
@@ -209,11 +211,15 @@ impl NotificationQueue for Queue {
         if messages.refuses_acknowledge {
             return ready(Ok(receipts.len())).boxed();
         }
-        messages
-            .in_flight
-            .retain(|n| !receipts.contains(&n.receipt));
-        messages.acknowledged.extend(receipts.iter().cloned());
-        ready(Ok(0)).boxed()
+        let some = if messages.removes_one {
+            1
+        } else {
+            receipts.len()
+        };
+        let (gone, stay) = receipts.split_at(some.min(receipts.len()));
+        messages.in_flight.retain(|n| !gone.contains(&n.receipt));
+        messages.acknowledged.extend(gone.iter().cloned());
+        ready(Ok(stay.len())).boxed()
     }
 }
 
@@ -450,8 +456,8 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     running.cut()?;
     assert_eq!(running.loaded().len(), 0);
     assert_eq!(query.bucket.stats(), ["s3://bucket/data/gone"]);
-    // Only the message whose files are all below the input path, and hidden.
-    assert_eq!(query.queue.acknowledged(), ["r6"]);
+    // None is about files of this stream alone.
+    assert_eq!(query.queue.acknowledged().len(), 0);
     let counts = NotificationCounts {
         received: 7,
         malformed: 1,
@@ -464,28 +470,32 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     Ok(())
 }
 
-/// A message that names a file of this stream beside one of somebody else stays in the queue, and
-/// this stream's file is loaded once, however often the message comes back.
+/// A message that names a file of this stream beside one of somebody else, or beside another event,
+/// stays in the queue, and this stream's file is loaded once, however often the message comes back.
 #[test]
 fn a_message_shared_with_another_reader_stays_and_its_file_loads_once() -> TestResult {
     let query = Query::default();
     let mut running = query.started(&[])?;
     query.bucket.put("data/a", 1);
+    query.bucket.put("data/b", 2);
     query.queue.created(&["data/a", "other/x"]);
+    query
+        .queue
+        .send(NoticeBody::Mixed(files("bucket", &["data/b"])));
     for _ in 0..3 {
         running.cut()?;
         query.queue.end_visibility_timeout();
     }
-    assert_eq!(running.loaded(), [["data/a"]]);
+    assert_eq!(running.loaded(), [["data/a", "data/b"]]);
     assert_eq!(query.queue.acknowledged().len(), 0);
-    assert_eq!(running.counts().duplicate, 2);
+    assert_eq!(running.counts().duplicate, 4);
     Ok(())
 }
 
-/// A file that the input's pattern does not match can be another stream's, so its message stays. A
-/// hidden file that it matches is no other stream's.
+/// A file that this stream does not read can be another stream's, so its message stays: one that the
+/// pattern does not match, a hidden one, a directory marker, and an object named as the directory.
 #[test]
-fn a_message_for_a_file_outside_the_pattern_stays() -> TestResult {
+fn a_message_for_a_file_that_is_no_input_stays() -> TestResult {
     let query = Query {
         input: Some("s3://bucket/data/*.json"),
         ..Query::default()
@@ -495,12 +505,14 @@ fn a_message_for_a_file_outside_the_pattern_stays() -> TestResult {
     query.queue.created(&["data/a.csv"]);
     query.queue.created(&["data/a.json", "data/b.csv"]);
     query.queue.created(&["data/dir/"]);
-    let hidden = query.queue.created(&["data/_b.json"]);
+    query.queue.created(&["data/_b.json"]);
+    query.queue.created(&["data/_private/a.json"]);
+    query.queue.created(&["data"]);
     let own = query.queue.created(&["data/a.json"]);
     running.cut()?;
     assert_eq!(running.loaded(), [["data/a.json"]]);
-    assert_eq!(query.queue.acknowledged(), [hidden, own]);
-    assert_eq!(running.counts().ignored, 4);
+    assert_eq!(query.queue.acknowledged(), [own]);
+    assert_eq!(running.counts().ignored, 6);
     Ok(())
 }
 
@@ -524,6 +536,34 @@ fn a_cut_stops_removing_messages_that_stay() -> TestResult {
     running.cut()?;
     assert_eq!(query.queue.acknowledged().len(), 300);
     assert_eq!(running.counts().unacknowledged, 300);
+    Ok(())
+}
+
+/// The failures of a cut count together, whatever succeeded between them, and also in the one large
+/// removal after the files are in the log.
+#[test]
+fn a_cut_counts_all_messages_that_stay() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[("cloudFiles.fetchParallelism", "2")])?;
+    lock(&query.queue.0).removes_one = true;
+    for i in 0..300 {
+        query.queue.created(&[&format!("data/gone-{i}")]);
+    }
+    running.cut()?;
+    assert_eq!(query.queue.removals(), 1);
+    assert_eq!(running.counts().unacknowledged, 299);
+
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    lock(&query.queue.0).removes_one = true;
+    for i in 0..300 {
+        let key = format!("data/{i}");
+        query.bucket.put(&key, 1);
+        query.queue.created(&[&key]);
+    }
+    running.cut()?;
+    assert_eq!(query.queue.removals(), 1);
+    assert_eq!(running.counts().unacknowledged, 299);
     Ok(())
 }
 

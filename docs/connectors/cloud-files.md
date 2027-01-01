@@ -51,8 +51,9 @@ A new SNS subscription must be confirmed by you: Krishiv never opens a URL that 
 - **Backlogs.** While files found by a listing are waiting to be loaded, messages stay in the queue. Give messages a retention time that
   is longer than the longest backlog you expect.
 - **Messages are not trusted.** A message only names files. Their size and time come from the store, and a file outside the input path
-  is dropped. Krishiv removes a message only when every file it names belongs to this stream. One that names no file (a test event, a
-  deleted file), names a file outside the input path or not matched by its pattern, cannot be understood or is too large stays in the
+  is dropped. Krishiv removes a message only when it is about new files that this stream reads, and nothing else. One with another
+  event (a test, a deleted file), with a file that the stream does not read (outside the input path, not matched by its pattern, a
+  name or directory that starts with `_` or `.`, a directory marker), that cannot be understood or that is too large stays in the
   queue: it comes back after the visibility timeout until the queue's retention time or dead-letter queue takes it. So use a queue for
   this stream alone, send it only the events listed above, filter them to the prefix of the input path and the suffix of its pattern,
   and give it a dead-letter queue or a short enough retention.

@@ -16,10 +16,11 @@ const RENAMED: &str = "Microsoft.Storage.BlobRenamed";
 ///
 /// A renamed directory gives nothing here: its event does not list the files, so the next listing finds them.
 pub(crate) fn blob_notice(body: &str, container: &Container) -> NoticeBody {
-    files(body, container).map_or(NoticeBody::Malformed, of)
+    read(body, container).unwrap_or(NoticeBody::Malformed)
 }
 
-fn files(body: &str, container: &Container) -> Option<Vec<NotifiedFile>> {
+/// None when the message is of no known form.
+fn read(body: &str, container: &Container) -> Option<NoticeBody> {
     if body.len() > MAX_MESSAGE_BYTES {
         return None;
     }
@@ -38,11 +39,13 @@ fn files(body: &str, container: &Container) -> Option<Vec<NotifiedFile>> {
     if events.len() > MAX_EVENTS {
         return None;
     }
-    let mut found = Vec::new();
+    let (mut found, mut others) = (Vec::new(), false);
     for event in events {
-        found.extend(file(event, container)?);
+        let file = file(event, container)?;
+        others |= file.is_none();
+        found.extend(file);
     }
-    Some(found)
+    Some(of(found, others))
 }
 
 /// The file of an event: outer None for an event that cannot be read, inner None for one without a complete file.
@@ -188,6 +191,19 @@ mod tests {
                 read(&json!({"eventType": kind}).to_string()),
                 NoticeBody::Nothing
             );
+        }
+    }
+
+    #[test]
+    fn a_file_beside_another_event_is_told_apart() {
+        let url = "https://acct.blob.core.windows.net/in/a/1.csv";
+        let event = created("PutBlob", url, "a/1.csv");
+        let deleted = json!({"eventType": "Microsoft.Storage.BlobDeleted"});
+        let NoticeBody::Files(file) = found(AUTHORITY, "a/1.csv") else {
+            unreachable!()
+        };
+        for both in [json!([event, deleted]), json!([deleted, event])] {
+            assert_eq!(read(&both.to_string()), NoticeBody::Mixed(file.clone()));
         }
     }
 

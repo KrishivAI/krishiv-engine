@@ -52,7 +52,7 @@ fn s3_records(records: &[Value]) -> Option<NoticeBody> {
     if records.len() > MAX_EVENTS {
         return None;
     }
-    let mut files = Vec::new();
+    let (mut files, mut others) = (Vec::new(), false);
     for record in records {
         let event = text(record, "eventName")?;
         // The prefix is what stores compatible with S3 write.
@@ -63,9 +63,11 @@ fn s3_records(records: &[Value]) -> Option<NoticeBody> {
                 bucket: text(s3.get("bucket")?, "name")?.to_owned(),
                 key: decoded(text(s3.get("object")?, "key")?, b' ')?,
             });
+        } else {
+            others = true;
         }
     }
-    Some(of(files))
+    Some(of(files, others))
 }
 
 /// An EventBridge event. The page of its format does not say that the key is encoded, as the one of S3 events does, so
@@ -75,15 +77,18 @@ fn event_bridge(event: &Value) -> Option<NoticeBody> {
         return Some(NoticeBody::Nothing);
     }
     let detail = event.get("detail")?;
-    Some(of(vec![NotifiedFile {
+    Some(NoticeBody::Files(vec![NotifiedFile {
         bucket: text(detail.get("bucket")?, "name")?.to_owned(),
         key: text(detail.get("object")?, "key")?.to_owned(),
     }]))
 }
 
-pub(crate) fn of(files: Vec<NotifiedFile>) -> NoticeBody {
+/// What a message says that names `files`, and with `others` has an event too that names none.
+pub(crate) fn of(files: Vec<NotifiedFile>, others: bool) -> NoticeBody {
     if files.is_empty() {
         NoticeBody::Nothing
+    } else if others {
+        NoticeBody::Mixed(files)
     } else {
         NoticeBody::Files(files)
     }
@@ -198,8 +203,13 @@ mod tests {
         for how in ["Put", "Post", "Copy", "CompleteMultipartUpload"] {
             for prefix in ["", "s3:"] {
                 let name = format!("{prefix}ObjectCreated:{how}");
-                let message = json!({ "Records": [record(&name, "k"), record("ObjectRemoved:Delete", "gone")] });
+                let message = json!({ "Records": [record(&name, "k")] });
                 assert_eq!(notice(&message), files(&["k"]), "{name}");
+                let NoticeBody::Files(k) = files(&["k"]) else {
+                    unreachable!()
+                };
+                let message = json!({ "Records": [record(&name, "k"), record("ObjectRemoved:Delete", "gone")] });
+                assert_eq!(notice(&message), NoticeBody::Mixed(k), "{name}");
             }
         }
         assert_eq!(notice(&event("Object Deleted", "k")), NoticeBody::Nothing);
