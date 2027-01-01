@@ -368,6 +368,15 @@ async fn an_aggregate_without_keys_has_one_row_before_any_input() {
             run.epoch(&input, BarrierKind::Checkpoint).await,
             [json!({"c": 2, "s": 4})]
         );
+        // Epochs without rows give the row again, from the committed state and from the overlay.
+        for kind in [
+            BarrierKind::EpochOnly,
+            BarrierKind::EpochOnly,
+            BarrierKind::Checkpoint,
+            BarrierKind::Checkpoint,
+        ] {
+            assert_eq!(run.epoch(&[], kind).await, [json!({"c": 2, "s": 4})]);
+        }
         // The task that does not own the row's key group has none.
         let owner = EMPTY_KEY_GROUP;
         let others = if owner == 0 { 1..KEY_GROUPS } else { 0..owner };

@@ -230,6 +230,10 @@ name = "streaming_aggregation_goldens"
 required-features = ["streaming"]
 
 [[test]]
+name = "streaming_aggregate_goldens"
+required-features = ["streaming"]
+
+[[test]]
 name = "streaming_dedup_goldens"
 required-features = ["streaming"]
 

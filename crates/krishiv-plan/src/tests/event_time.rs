@@ -430,21 +430,6 @@ fn an_ambiguous_event_time_is_refused() {
     assert_eq!(e.error_class().name(), "AMBIGUOUS_REFERENCE");
 }
 
-/// The golden cases `nested_field`, `bigint` and `struct`, by their classes.
-#[test]
-fn an_event_time_is_a_top_level_timestamp() {
-    for (column, class) in [
-        ("s.ts", "EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN"),
-        ("n", "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE"),
-        ("s", "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE"),
-    ] {
-        let e = mark(stream(), column, "1 second")
-            .and_then(analyze)
-            .unwrap_err();
-        assert_eq!(e.error_class().name(), class, "{column}");
-    }
-}
-
 /// The golden case `temp_view`: a named definition's columns keep the mark where the name is read.
 #[test]
 fn a_common_table_expression_keeps_the_mark() {
