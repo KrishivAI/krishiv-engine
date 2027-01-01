@@ -408,6 +408,8 @@ impl Session {
         for t in held.iter().flatten() {
             dirs.extend(self.deletable_dir(t).await?);
         }
+        #[cfg(feature = "delta")]
+        let views = self.views_of(held.as_deref().unwrap_or_default())?;
         // Drops only if the namespace still holds the entries the policy was asked about: a table
         // another session made meanwhile is never removed on an answer about another one.
         match self
@@ -428,6 +430,10 @@ impl Session {
                     self.state.catalog.use_namespace(DEFAULT_NAMESPACE);
                 }
                 let mut first_error = None;
+                #[cfg(feature = "delta")]
+                if let Err(e) = self.forget_views(&views) {
+                    first_error = Some(e);
+                }
                 for dir in dirs {
                     if let Err(e) = remove_dir(&dir) {
                         first_error.get_or_insert(e);

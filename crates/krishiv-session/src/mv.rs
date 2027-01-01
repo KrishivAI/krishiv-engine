@@ -3,7 +3,7 @@
 
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
-mod choose;
+pub(crate) mod choose;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]

@@ -233,3 +233,38 @@ fn a_dropped_view_can_be_created_again() {
     w.ok(create);
     assert_eq!(w.ok("SELECT * FROM v"), 2);
 }
+
+/// The record goes with the table, whoever asks for the name next.
+#[test]
+fn a_dropped_view_leaves_no_record() {
+    let w = World::new();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    w.ok("DROP TABLE v");
+    w.assert_absent("v");
+
+    w.ok("CREATE SCHEMA other");
+    w.ok("CREATE MATERIALIZED VIEW other.v INCREMENTAL AUTO AS SELECT a FROM src");
+    let name = (w.session).mv_name(&["other".to_owned(), "v".to_owned()]);
+    let store = &w.session.runtime().mvs.store;
+    assert!(store.get(&name).unwrap().is_some());
+    w.ok("DROP SCHEMA other CASCADE");
+    assert!(store.get(&name).unwrap().is_none());
+}
+
+/// A temporary view made after the view hides its source: its rows never get into the view.
+#[test]
+fn a_refresh_does_not_read_a_temporary_view() {
+    for clauses in ["INCREMENTAL AUTO", "INCREMENTAL NEVER"] {
+        let w = World::new();
+        w.ok(&format!(
+            "CREATE MATERIALIZED VIEW v {clauses} AS SELECT a FROM src"
+        ));
+        w.ok("CREATE TEMPORARY VIEW src AS SELECT 7 AS a");
+        let refused = w.class("REFRESH MATERIALIZED VIEW v");
+        assert_eq!(refused.name(), "INVALID_TEMP_OBJ_REFERENCE");
+        assert_eq!(w.ok("SELECT * FROM v WHERE a = 7"), 0);
+        w.ok("DROP VIEW src");
+        w.ok("REFRESH MATERIALIZED VIEW v");
+        assert_eq!(w.ok("SELECT * FROM v"), 2);
+    }
+}

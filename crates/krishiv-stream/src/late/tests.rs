@@ -153,6 +153,29 @@ fn a_window_is_late_by_its_end_and_a_null_window_is_kept() {
     assert_eq!(out.kept.data().column(0), &want);
 }
 
+/// Any struct with a timestamp `end` can be the event time, wherever the field is.
+#[test]
+fn the_end_of_a_struct_is_found_by_its_name() {
+    let times = |us: [i64; 2]| {
+        Arc::new(TimestampMicrosecondArray::from(us.to_vec()).with_timezone("UTC")) as ArrayRef
+    };
+    let fields = ["end", "start"].map(|name| Field::new(name, ts_type(), true));
+    let turned = StructArray::new(
+        Fields::from(fields.to_vec()),
+        vec![times([10 * SEC, 30 * SEC]), times([90 * SEC, 0])],
+        None,
+    );
+    let out = late_filter(
+        &window_batch(turned),
+        WatermarkView::both(20 * SEC),
+        EventTimeColumn::WindowEnd(0),
+    )
+    .unwrap();
+    assert_eq!(out.dropped, 1);
+    let kept = out.kept.data().column(0).as_struct();
+    assert_eq!(kept.column(0), &times([30 * SEC, 0]).slice(0, 1));
+}
+
 #[test]
 fn weights_follow_the_kept_rows() {
     let batch = ts_batch(&[Some(SEC), Some(3 * SEC), Some(5 * SEC)]);

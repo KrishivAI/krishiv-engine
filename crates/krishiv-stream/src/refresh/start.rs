@@ -160,8 +160,27 @@ fn check_complete(operators: &[AssignedState], partitions: u32) -> Result<()> {
     Ok(())
 }
 
-/// The error of the plan check for operators that do not pair, whose parameters are Spark's.
+/// The error of a refresh that reads changes over a checkpoint without any epoch.
+pub(super) fn lost_checkpoint(operators: &[AssignedState]) -> KrishivError {
+    does_not_pair(
+        operators,
+        "the refresh reads only the changes of its tables, and the checkpoint that says what the view already holds \
+         is gone"
+            .to_owned(),
+    )
+}
+
 fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) -> KrishivError {
+    let why = format!(
+        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
+         operator for the rows before them",
+        of.descriptor.kind.spark_name()
+    );
+    does_not_pair(operators, why)
+}
+
+/// The error of the plan check for operators that do not pair, whose parameters are Spark's.
+fn does_not_pair(operators: &[AssignedState], why: String) -> KrishivError {
     let render = |operators: &mut dyn Iterator<Item = (usize, &OperatorDescriptor)>| {
         operators
             .map(|(at, op)| {
@@ -180,11 +199,7 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
         ops_in_metadata_seq: render(&mut stored),
         ops_in_cur_batch_seq: render(&mut plan),
     })
-    .with_cause(internal(format!(
-        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
-         operator for the rows before them",
-        of.descriptor.kind.spark_name()
-    )))
+    .with_cause(internal(why))
 }
 
 /// Whether `error` says that the checkpoint's state is not that of the plan: a full refresh, which starts with none,

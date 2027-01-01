@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use krishiv_common::error::{
     ColumnAlreadyExists, KrishivError, LocationAlreadyExists, TableOrViewAlreadyExists,
@@ -21,7 +22,7 @@ use krishiv_sql::ast::{
     RefreshSchedule, ViewMaintenance,
 };
 
-use super::refresh::{new_view_table, nullable_schema, unsupported};
+use super::refresh::{new_view_table, nullable_schema, resolved, unsupported};
 use super::store::{MvDefinition, MvEntry, MvFormat, MvStorage};
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
@@ -124,26 +125,7 @@ impl Session {
         crate::char_write::refuse_indeterminate_schema(analyzed)?;
         env.catalog.check_reference_options(analyzed.plan.root())?;
         let case_sensitive = env.analysis.conf.case_sensitive;
-        let plan = krishiv_sql::lower_identified(
-            query,
-            self.next_source_id(),
-            self.parser_options().case_sensitive,
-            &env.identifier_spans,
-        )
-        .map_err(|e| e.error)?;
-        if let Some(temp) = crate::catalog::reads_temporary(
-            &self.state.catalog,
-            plan.root(),
-            case_sensitive,
-            self.session_qualifier(),
-        ) {
-            return Err(crate::view_session_refs::refusal(
-                &name.quoted(),
-                temp.in_view(),
-                "VIEW",
-            ));
-        }
-        self.refuse_session_objects(&name.quoted(), plan.root(), env)
+        self.refuse_session_reads(&name.quoted(), query, env)
             .await?;
         for (i, column) in analyzed.output.iter().enumerate() {
             let repeated = analyzed
@@ -159,6 +141,37 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Refuses `query`, that of the view shown as `view`, when it reads something only this session
+    /// knows: a temporary view or function, or a session variable. A refresh asks again, since a temporary
+    /// view made after the view hides the table of the same name.
+    pub(super) async fn refuse_session_reads(
+        &self,
+        view: &str,
+        query: &Query,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let plan = krishiv_sql::lower_identified(
+            query,
+            self.next_source_id(),
+            self.parser_options().case_sensitive,
+            &env.identifier_spans,
+        )
+        .map_err(|e| e.error)?;
+        if let Some(temp) = crate::catalog::reads_temporary(
+            &self.state.catalog,
+            plan.root(),
+            env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
+        ) {
+            return Err(crate::view_session_refs::refusal(
+                view,
+                temp.in_view(),
+                "VIEW",
+            ));
+        }
+        self.refuse_session_objects(view, plan.root(), env).await
     }
 
     /// The record of the new view `name` in the engine's own directory `location`, once Delta is
@@ -225,6 +238,45 @@ impl Session {
         };
         if self.owns(&old.entry) && delta_location(&old.entry) == delta_location(entry) {
             store.remove(&entry.name)?;
+        }
+        Ok(())
+    }
+
+    /// The records of the materialized views whose tables `tables` are. Read before the tables are
+    /// dropped, for [`Self::forget_views`] after it.
+    pub(crate) fn views_of(
+        &self,
+        tables: &[Arc<CatalogTable>],
+    ) -> Result<Vec<MvEntry>, KrishivError> {
+        let store = &self.runtime().mvs.store;
+        let mut views = Vec::new();
+        for table in tables.iter().filter(|t| t.view.is_none()) {
+            let name = [
+                crate::catalog::CATALOG.to_owned(),
+                table.namespace.clone(),
+                table.name.clone(),
+            ];
+            let Some(stored) = store.get(&name)? else {
+                continue;
+            };
+            let stored_at = delta_location(&stored.entry)
+                .and_then(|location| url::Url::parse(location).ok())
+                .and_then(|url| url.to_file_path().ok());
+            if stored_at.is_some_and(|path| resolved(&path) == resolved(&table.location)) {
+                views.push(stored.entry);
+            }
+        }
+        Ok(views)
+    }
+
+    /// Removes the records `views` of dropped tables, whoever owned them, so that the names are free
+    /// again. A view created under the name since then has another id and stays.
+    pub(crate) fn forget_views(&self, views: &[MvEntry]) -> Result<(), KrishivError> {
+        let store = &self.runtime().mvs.store;
+        for view in views {
+            if (store.get(&view.name)?).is_some_and(|now| now.entry.id == view.id) {
+                store.remove(&view.name)?;
+            }
         }
         Ok(())
     }

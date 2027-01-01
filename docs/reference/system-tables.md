@@ -103,10 +103,16 @@ A caller sees the materialized views they own; MANAGE on the cluster sees all. A
 none. Both tables are empty in a build without the `delta` feature.
 
 `system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
-`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode`, `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
 `freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+
+- `refresh_mode` is how the next refresh runs: `incremental` when the view has saved state to go on from, else
+  `full`. A refresh can still find that it must recompute the view.
+- `last_refresh_kind`, and `kind` below, is `full` when the refresh recomputed the view, with the reason next to it.
+  It is `incremental` when the refresh applied the changes of the sources, or found none.
+- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,

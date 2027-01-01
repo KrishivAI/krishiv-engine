@@ -220,9 +220,9 @@ impl Session {
         };
         let ran = self.maintain(view.analysis, view.maintained, job).await?;
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
-        let committed = newest(&table, query_id).await?;
-        let committed = committed.as_ref().map(version_of).transpose()?;
+        self.view_written(&entry.name);
+        let newest = newest(&table, query_id).await?;
+        let committed = newest.as_ref().map(version_of).transpose()?;
 
         let query = entry.definition.query.clone();
         let state = &mut entry.state;
@@ -246,8 +246,10 @@ impl Session {
                 state.table_version = version;
                 state.row_sum = None;
             }
-            if let (Some(root), Some(epoch)) = (&mut state.root, ran.epoch) {
-                root.epoch = epoch;
+            if let Some(root) = &mut state.root {
+                // A run that only finished what an earlier one committed has no epoch of its own.
+                let epoch = ran.epoch.max(newest.map(|commit| commit.epoch));
+                root.epoch = epoch.map_or(root.epoch, |epoch| epoch.max(root.epoch));
             }
             state.source_versions = texts(&ran.reads);
             state.source_reads.clone_from(&ran.reads);

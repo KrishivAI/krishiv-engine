@@ -27,7 +27,7 @@ use krishiv_plan::ivm::reason::IncrementalMode;
 use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
-use krishiv_sql::ast::Statement;
+use krishiv_sql::ast::{Query, Statement};
 
 use crate::dataframe::{Analysis, DataFrame};
 use crate::mv::choose::{Choice, Found, choose, mode_of};
@@ -272,6 +272,9 @@ impl Session {
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
         let (df, analysis) = self.view_query(&entry.definition.query).await?;
+        let query = self.parsed_query(&entry.definition.query)?;
+        self.refuse_session_reads(&quoted(&entry.name), &query, &analysis.env)
+            .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
         self.settle_pending(&mut entry, &mut revision, mode, &inputs.plan_fp, &location)
@@ -377,7 +380,7 @@ impl Session {
             return Err(internal("a Delta commit reported another format's version"));
         };
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
+        self.view_written(&entry.name);
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
@@ -493,13 +496,30 @@ impl Session {
     /// The view's query as a frame of this session.
     async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
-        let statement = krishiv_sql::parse_statement(query, &self.parser_options())
-            .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        if !matches!(statement, Statement::Query(_)) {
-            return Err(unsupported("a materialized view that is not a query"));
-        }
+        self.parsed_query(query)?;
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
+    }
+
+    /// The syntax tree of a view's stored query.
+    fn parsed_query(&self, query: &str) -> Result<Query, KrishivError> {
+        let statement = krishiv_sql::parse_statement(query, &self.parser_options())
+            .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
+        match statement {
+            Statement::Query(query) => Ok(query),
+            _ => Err(unsupported("a materialized view that is not a query")),
+        }
+    }
+
+    /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed
+    /// files, and for a table of the session catalog its statistics and its version, as any write does.
+    pub(super) fn view_written(&self, name: &[String]) {
+        if let [catalog, namespace, view] = name
+            && catalog == crate::catalog::CATALOG
+        {
+            self.table_data_changed(namespace, view);
+        }
+        self.refresh_files();
     }
 
     /// Writes `entry` over `revision`, and returns the new revision.
@@ -514,7 +534,7 @@ impl Session {
 
 /// `path` with the links of its existing part resolved: a view's directory is made by its first
 /// refresh, so it may not exist yet.
-fn resolved(path: &Path) -> std::path::PathBuf {
+pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }
