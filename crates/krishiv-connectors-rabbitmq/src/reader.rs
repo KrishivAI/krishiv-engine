@@ -20,7 +20,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceOffset;
 use tokio::time::Instant;
 
-use crate::offset::{Position, decode_unit};
+use crate::offset::{Position, Seen, decode_unit};
 use crate::options::{client_error, internal};
 use crate::source::Shared;
 use crate::stream::client::{Step, Subscription};
@@ -57,12 +57,14 @@ pub(crate) struct StreamReader {
     finished: bool,
     /// Since when a read with an end has heard that the stream ends before it.
     short_since: Option<Instant>,
+    /// What the read still has to find in the stream before it hands out a message of it.
+    unchecked: Option<Seen>,
 }
 
 impl StreamReader {
     /// A reader of `unit`. It connects with the first call of `next`.
     pub(crate) fn open(shared: Arc<Shared>, schema: SchemaRef, unit: &ReadUnit) -> Result<Self> {
-        let (from, to) = decode_unit(unit)?;
+        let (from, to, seen) = decode_unit(unit)?;
         let stream = unit.split.to_string();
         let subscription = Subscription::new(
             Arc::clone(&shared.broker),
@@ -83,10 +85,18 @@ impl StreamReader {
             bytes: 0,
             finished: to.is_some_and(|to| to <= from.0),
             short_since: None,
+            unchecked: seen,
         })
     }
 
     async fn advance(&mut self) -> Result<SplitEvent> {
+        // A replay asks for no end of the stream before its read, so the read itself looks whether it is the same one.
+        if let Some(seen) = self.unchecked.filter(|_| !self.finished) {
+            self.shared
+                .check(&self.stream, self.position, Some(seen))
+                .await?;
+            self.unchecked = None;
+        }
         loop {
             // What has arrived already goes into the same batch.
             while !self.finished && self.rows.len() < BATCH_ROWS && self.bytes < BATCH_BYTES {

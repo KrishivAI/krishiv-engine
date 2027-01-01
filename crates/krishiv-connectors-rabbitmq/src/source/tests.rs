@@ -610,3 +610,62 @@ async fn a_limit_smaller_than_a_super_stream_reaches_every_partition() {
     }
     assert!(partitions.iter().all(|name| of(&from, name) == 2));
 }
+
+#[tokio::test]
+async fn a_replay_of_a_stream_that_was_created_again_is_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    let first = source(&fake, &[ORDERS]);
+    let end = cut(&first, &at(0)).await;
+    fake.delete("orders");
+    fake.stream("orders");
+    add(&fake, "orders", 9, &["c", "d"]);
+    // A restart replays the epoch without asking for an end first.
+    let restarted = source(&fake, &[ORDERS]);
+    let split = SplitId::new("orders");
+    let units = restarted
+        .read_units(
+            split.clone(),
+            at(0)[&split].clone(),
+            Some(end[&split].clone()),
+        )
+        .await
+        .unwrap();
+    let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
+    let mut reader = restarted.reader(unit).await.unwrap();
+    let error = reader.next().await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+}
+
+#[tokio::test]
+async fn a_start_has_what_was_seen_of_the_stream_before_the_position() {
+    let fake = orders().await;
+    add(&fake, "orders", 7, &["a", "b"]);
+    let latest = source(&fake, &[ORDERS]);
+    let start = starts(&latest).await.unwrap();
+    let (position, seen) = Position::decode_seen(&start[&SplitId::new("orders")]).unwrap();
+    assert_eq!((position, seen), (Position(2), Some((2, 7))));
+}
+
+#[tokio::test]
+async fn a_split_that_waits_for_its_share_keeps_what_was_seen_of_it() {
+    let fake = Fake::start().await;
+    fake.super_stream("events", &["events-0", "events-1"]);
+    add(&fake, "events-0", 1, &["a"]);
+    add(&fake, "events-1", 2, &["b"]);
+    let options = [
+        ("superStream", "events"),
+        EARLIEST,
+        ("maxOffsetsPerTrigger", "1"),
+    ];
+    let source = source(&fake, &options);
+    let start = starts(&source).await.unwrap();
+    let end = cut(&source, &start).await;
+    let waiting: Vec<_> = end
+        .values()
+        .map(|offset| Position::decode_seen(offset).unwrap())
+        .filter(|(position, _)| position.0 == 0)
+        .collect();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].1.is_some());
+}

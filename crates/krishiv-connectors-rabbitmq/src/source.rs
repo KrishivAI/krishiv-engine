@@ -177,9 +177,19 @@ impl Shared {
     /// The end of the stream `split`, of which the query has read up to `from`. `restored` is what the checkpoint says
     /// the query had seen.
     async fn end(&self, split: &str, from: Position, restored: Option<Seen>) -> Result<u64> {
+        let seen = lock(&self.seen).get(split).copied().or(restored);
+        self.check(split, from, seen).await
+    }
+
+    /// The end of the stream `split`, which has to be the one that the query read up to `from` and saw `seen` of.
+    pub(crate) async fn check(
+        &self,
+        split: &str,
+        from: Position,
+        seen: Option<Seen>,
+    ) -> Result<u64> {
         let (_, mut end, mut time) = self.bounds(split).await?;
         let replica = !self.options.advertised;
-        let seen = lock(&self.seen).get(split).copied().or(restored);
         // Offsets only grow, so the stream must reach the position and, on a replica, the end returned before.
         let wanted = seen.map_or(from.0, |(seen, _)| seen.max(from.0));
         // Without the advertised addresses a replica that is behind can answer, so it gets time. The call waits:
@@ -353,16 +363,15 @@ impl RabbitmqStreamSource {
             // A partition that was added later is read whole.
             Start::Earliest
         };
+        // The end first: a stream created again between the two questions then differs from what was seen, where the
+        // other order would name the new stream as the one the position is from.
+        let (_, end, time) = self.shared.bounds(split.as_str()).await?;
         let position = self
             .shared
             .resolve("startingOffsets", split.as_str(), start)
             .await?;
-        let mut seen = None;
         // At offset 0 a stream that was created again is read whole.
-        if position.0 > 0 {
-            let (_, end, time) = self.shared.bounds(split.as_str()).await?;
-            seen = time.map(|time| (end, time));
-        }
+        let seen = time.filter(|_| position.0 > 0).map(|time| (end, time));
         Ok(position.encode_seen(seen))
     }
 
@@ -403,8 +412,10 @@ impl RabbitmqStreamSource {
                     .as_ref()
                     .map_or(u64::MAX, |shares| from.saturating_add(shares[i]));
                 let to = end.min(most);
-                // A split that does not move keeps its bytes, so that it is not taken for new data.
-                let offset = if to == from {
+                // A split with nothing new keeps its bytes, so that it is not taken for new data. One that only waits for
+                // its share takes what was seen of it into the checkpoint: another split moves then.
+                // One that ends before the position was created again and goes back to its end.
+                let offset = if end == from {
                     start[&split].clone()
                 } else {
                     let seen = lock(&self.shared.seen).get(split.as_str()).copied();

@@ -36,6 +36,7 @@ impl Position {
         SourceOffset::new(VERSION, &bytes)
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(offset: &SourceOffset) -> Result<Self> {
         Ok(Self::decode_seen(offset)?.0)
     }
@@ -74,20 +75,31 @@ fn check_version(version: u16) -> Result<()> {
     )))
 }
 
-/// The read of `split` from `from` (included) to `to` (excluded), `None` when that is nothing.
+/// The read of `split` from `from` (included) to `to` (excluded), `None` when that is nothing. It carries what the
+/// query had seen of the stream, so that a replay notices a stream that was created again.
 pub(crate) fn unit(
     split: SplitId,
     from: &SourceOffset,
     to: Option<&SourceOffset>,
 ) -> Result<Option<ReadUnit>> {
-    let from = Position::decode(from)?;
-    let to = to.map(Position::decode).transpose()?;
+    let (from, mut seen) = Position::decode_seen(from)?;
+    let to = match to.map(Position::decode_seen).transpose()? {
+        Some((to, newer)) => {
+            seen = newer.or(seen);
+            Some(to)
+        }
+        None => None,
+    };
     if to.is_some_and(|to| to <= from) {
         return Ok(None);
     }
     let mut descriptor = from.0.to_be_bytes().to_vec();
     if let Some(to) = to {
         descriptor.extend(to.0.to_be_bytes());
+    }
+    if let Some((end, time)) = seen {
+        descriptor.extend(end.to_be_bytes());
+        descriptor.extend(time.to_be_bytes());
     }
     Ok(Some(ReadUnit {
         split,
@@ -97,15 +109,24 @@ pub(crate) fn unit(
     }))
 }
 
-/// The two ends of a [`unit`].
-pub(crate) fn decode_unit(unit: &ReadUnit) -> Result<(Position, Option<Position>)> {
+/// The two ends of a [`unit`] and what its query had seen.
+pub(crate) fn decode_unit(unit: &ReadUnit) -> Result<(Position, Option<Position>, Option<Seen>)> {
     check_version(unit.version)?;
-    let (from, to) = unit
+    let (from, rest) = unit
         .descriptor
         .split_at_checked(8)
         .ok_or_else(|| internal("a RabbitMQ read has no start"))?;
+    // The end takes eight bytes and what was seen sixteen, so the length tells which of the two are there.
+    let (to, seen) = rest.split_at(rest.len() % 16);
     let to = (!to.is_empty()).then(|| Position::from_bytes(to));
-    Ok((Position::from_bytes(from)?, to.transpose()?))
+    let seen = match seen.split_first_chunk() {
+        Some((end, time)) => {
+            let time = time.try_into().map_err(|_| length())?;
+            Some((u64::from_be_bytes(*end), i64::from_be_bytes(time)))
+        }
+        None => None,
+    };
+    Ok((Position::from_bytes(from)?, to.transpose()?, seen))
 }
 
 #[cfg(test)]
@@ -145,10 +166,18 @@ mod tests {
         let bounded = unit(split(), &one, Some(&five)).unwrap().unwrap();
         assert_eq!(
             decode_unit(&bounded).unwrap(),
-            (Position(1), Some(Position(5)))
+            (Position(1), Some(Position(5)), None)
         );
+        // The newer of what the two ends say was seen goes with the read.
+        let seen = Position(5).encode_seen(Some((6, 7)));
+        let old = Position(1).encode_seen(Some((2, 3)));
+        for (to, end) in [(Some(&seen), Some(Position(5))), (None, None)] {
+            let read = unit(split(), &old, to).unwrap().unwrap();
+            let had = if to.is_some() { (6, 7) } else { (2, 3) };
+            assert_eq!(decode_unit(&read).unwrap(), (Position(1), end, Some(had)));
+        }
         let open = unit(split(), &one, None).unwrap().unwrap();
-        assert_eq!(decode_unit(&open).unwrap(), (Position(1), None));
+        assert_eq!(decode_unit(&open).unwrap(), (Position(1), None, None));
         assert!(unit(split(), &five, Some(&five)).unwrap().is_none());
         assert!(unit(split(), &five, Some(&one)).unwrap().is_none());
     }
