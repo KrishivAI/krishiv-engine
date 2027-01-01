@@ -479,7 +479,7 @@ mod tests {
             (S::Float32(0.1), T::Float, json!(f64::from(0.1_f32))),
             (S::Float64(-1.5e300), T::Double, json!(-1.5e300)),
             (cents(-5), decimal.clone(), json!("-0.05")),
-            (cents(1420), decimal.clone(), json!("14.20")),
+            (cents(1420), decimal, json!("14.20")),
             (S::Date32(0), T::Date, json!("1970-01-01")),
             (S::Date32(-719_162), T::Date, json!("0001-01-01")),
             (S::Date32(11_016), T::Date, json!("2000-02-29")),

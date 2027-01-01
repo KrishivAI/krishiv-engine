@@ -33,22 +33,22 @@ fn contains() -> PushdownExpr {
     }
 }
 
-fn of(e: PushdownExpr) -> Option<Value> {
-    rest_filter([&e], &fields())
+fn of(e: &PushdownExpr) -> Option<Value> {
+    rest_filter([e], &fields())
 }
 
 #[test]
 fn the_older_form_is_sent() {
     assert_eq!(
-        of(long("a", CmpOp::LtEq, 5)),
+        of(&long("a", CmpOp::LtEq, 5)),
         Some(json!({"type": "lt-eq", "term": "a", "value": 5}))
     );
     assert_eq!(
-        of(PushdownExpr::IsNull(ColumnPath::new("s"))),
+        of(&PushdownExpr::IsNull(ColumnPath::new("s"))),
         Some(json!({"type": "is-null", "term": "s"}))
     );
     assert_eq!(
-        of(PushdownExpr::In {
+        of(&PushdownExpr::In {
             column: ColumnPath::new("k"),
             values: vec![
                 ScalarValue::Int32(1),
@@ -60,7 +60,7 @@ fn the_older_form_is_sent() {
         Some(json!({"type": "in", "term": "k", "values": [1, 2]}))
     );
     assert_eq!(
-        of(PushdownExpr::StartsWith {
+        of(&PushdownExpr::StartsWith {
             column: ColumnPath::new("s"),
             prefix: "ab".to_owned(),
             collation: Collation::Utf8Binary,
@@ -88,24 +88,24 @@ fn a_part_that_cannot_be_sent_is_left_out_of_an_and_and_drops_an_or() {
     let a = || long("a", CmpOp::Lt, 1);
     let sent = json!({"type": "lt", "term": "a", "value": 1});
     assert_eq!(
-        of(PushdownExpr::And(vec![a(), contains()])),
+        of(&PushdownExpr::And(vec![a(), contains()])),
         Some(sent.clone())
     );
-    assert_eq!(of(PushdownExpr::Or(vec![a(), contains()])), None);
+    assert_eq!(of(&PushdownExpr::Or(vec![a(), contains()])), None);
     assert_eq!(rest_filter([&contains(), &a()], &fields()), Some(sent));
     assert_eq!(rest_filter([], &fields()), None);
     // Under a `not` an `and` is an `or` of what it denies.
     let not = |e| PushdownExpr::Not(Box::new(e));
-    assert_eq!(of(not(PushdownExpr::And(vec![a(), contains()]))), None);
-    assert_eq!(of(long("unknown", CmpOp::Eq, 1)), None);
-    assert_eq!(of(cmp("s", CmpOp::Eq, ScalarValue::Int64(1))), None);
+    assert_eq!(of(&not(PushdownExpr::And(vec![a(), contains()]))), None);
+    assert_eq!(of(&long("unknown", CmpOp::Eq, 1)), None);
+    assert_eq!(of(&cmp("s", CmpOp::Eq, ScalarValue::Int64(1))), None);
 }
 
 #[test]
 fn no_not_is_sent() {
     let e = PushdownExpr::Not(Box::new(cmp("d", CmpOp::Lt, ScalarValue::Float64(1.5))));
     assert_eq!(
-        of(e),
+        of(&e),
         Some(json!({
             "type": "or",
             "left": {"type": "gt-eq", "term": "d", "value": 1.5},
@@ -118,7 +118,7 @@ fn no_not_is_sent() {
 fn a_comparison_with_zero_holds_both_zeros() {
     for zero in [0.0, -0.0] {
         assert_eq!(
-            of(cmp("d", CmpOp::Eq, ScalarValue::Float64(zero))),
+            of(&cmp("d", CmpOp::Eq, ScalarValue::Float64(zero))),
             Some(json!({
                 "type": "and",
                 "left": {"type": "gt-eq", "term": "d", "value": -f64::MIN_POSITIVE},
@@ -154,8 +154,8 @@ fn a_long_list_is_left_out() {
         values: vec![ScalarValue::Int32(1); n],
         collation: Collation::Utf8Binary,
     };
-    assert!(of(list(MAX_TERMS)).is_some());
-    assert_eq!(of(list(MAX_TERMS + 1)), None);
+    assert!(of(&list(MAX_TERMS)).is_some());
+    assert_eq!(of(&list(MAX_TERMS + 1)), None);
 }
 
 /// How a catalog compares floats: Java's total order, or no order at all for a NaN, which is what
