@@ -857,6 +857,8 @@ impl ScanRequest {
             self.mapping,
             FieldMapping::ByName {
                 case_sensitive: true
+            } | FieldMapping::ByNameChangedTypes {
+                case_sensitive: true
             }
         ))
     }

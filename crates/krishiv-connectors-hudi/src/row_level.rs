@@ -19,8 +19,9 @@ use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::Expr;
 
 use crate::address::{Addressed, has_address};
-use crate::error::unsupported;
+use crate::error::{refused, unsupported};
 use crate::sink::{Change, HudiWrite, Job, newest_instant};
+use crate::table::differ_in_case;
 use crate::target::{META, WritableHudiTable, ordering_fields, writer_name};
 
 /// The row-level statements of a Hudi table.
@@ -112,6 +113,13 @@ impl RowLevelTable for HudiRowLevel {
 
     fn rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
         let inner = &self.target.table.inner;
+        // The statements match the columns they set without case, and would set `a` with `A`.
+        if !matches!(self.op, RowLevelOperation::Delete) && differ_in_case(inner.stored.fields()) {
+            return Err(refused(
+                &inner.name,
+                "UPDATE or MERGE with columns that differ only in case",
+            ));
+        }
         Ok(Arc::new(HudiWrite::new(Job {
             tasks: self.target.tasks.clone(),
             times: crate::lock::Times::default(),

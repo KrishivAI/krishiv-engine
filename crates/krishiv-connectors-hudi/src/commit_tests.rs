@@ -13,6 +13,7 @@ use arrow_array::types::Int32Type;
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use async_trait::async_trait;
+use futures::StreamExt;
 use futures::stream::BoxStream;
 use hudi_core::table::ReadOptions;
 use hudi_core::table::builder::TableBuilder;
@@ -73,6 +74,8 @@ struct Held {
     inner: InMemory,
     gate: Mutex<Option<Gate>>,
     fail: Mutex<Option<Fail>>,
+    /// Lists fail.
+    no_lists: AtomicBool,
 }
 
 impl Held {
@@ -187,10 +190,16 @@ impl ObjectStore for Held {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
+        if self.no_lists.load(Ordering::SeqCst) {
+            return futures::stream::once(async { Err(no_answer()) }).boxed();
+        }
         self.inner.list(prefix)
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
+        if self.no_lists.load(Ordering::SeqCst) {
+            return Err(no_answer());
+        }
         self.inner.list_with_delimiter(prefix).await
     }
 
@@ -485,6 +494,57 @@ async fn a_commit_left_to_a_writer_that_stopped_is_not_reported_as_done() {
     go.send(()).unwrap();
     next.await.unwrap().unwrap();
     lake.goes_on(&[1, 2, 3]).await;
+}
+
+/// The holder cannot write its decided commit and cannot see who has the lock. The next writer has it and stops
+/// too, so the commit's file must be there for the writer after that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_is_not_taken_back_without_knowing_who_has_the_lock() {
+    for landed in [false, true] {
+        let lake = Lake::new().await;
+        let (came, go) = lake.store.hold(metadata_completion);
+        let (times, next_stops) = if landed {
+            // The next writer has written the files. The holder's lease is over, so it looks who has the lock.
+            let times = stalled_after_short_wait();
+            (times, (completion as Matches, Wait::Answer))
+        } else {
+            *lake.store.fail.lock().unwrap() = Some(Fail::Lost(metadata_completion));
+            (stalled(), (metadata_completion as Matches, Wait::Before))
+        };
+        let slept = lake.append("slept", 2, times, never());
+        came.await.unwrap();
+        let (came, next_goes) = lake.store.gate(next_stops.0, next_stops.1);
+        let next = lake.append("next", 3, stalled_after_short_wait(), never());
+        came.await.unwrap();
+        lake.store.no_lists.store(true, Ordering::SeqCst);
+        go.send(()).unwrap();
+        let ended = slept.await.unwrap();
+        *lake.store.fail.lock().unwrap() = None;
+        lake.store.no_lists.store(false, Ordering::SeqCst);
+        if landed {
+            ended.unwrap();
+        } else {
+            let error = ended.unwrap_err().to_string();
+            assert!(error.contains("it is not known"), "{error}");
+        }
+        // The next writer still has the lock: the one that failed did not release it.
+        let folder = Path::from("t/.hoodie/.krishiv_lock");
+        let listed = lake.store.list_with_delimiter(Some(&folder)).await.unwrap();
+        let files = listed.objects.into_iter().map(|file| file.location);
+        let newest = files.filter(|path| number(path.as_ref())).max().unwrap();
+        let text = lake.store.inner.get(&newest).await.unwrap();
+        let text = text.bytes().await.unwrap();
+        assert!(text.starts_with(b"next "), "{text:?}");
+        lake.append("third", 4, short(), never())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lake.ids().await, [1, 2, 4]);
+        next_goes.send(()).unwrap();
+        let error = next.await.unwrap().unwrap_err();
+        assert!(is_concurrent(&error), "{error}");
+        lake.goes_on(&[1, 2, 4]).await;
+    }
 }
 
 /// The next writer finished the commit and deleted its number, and a writer that had listed the numbers

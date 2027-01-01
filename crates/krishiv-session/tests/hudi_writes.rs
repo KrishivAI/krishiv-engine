@@ -936,6 +936,93 @@ fn columns_that_differ_in_case_are_not_confused() {
     assert_eq!(stored(&other), [(10, 20)]);
 }
 
+/// An UPDATE or MERGE would set `a` with `A`, so neither runs. A DELETE sets nothing.
+#[test]
+fn a_table_with_columns_that_differ_in_case_is_not_updated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = tmp.path().join("t");
+    let at = at.display();
+    let s = session();
+    run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+    let sql = format!(
+        "CREATE TABLE t (id INT, a INT, A INT) USING hudi LOCATION '{at}' TBLPROPERTIES (primaryKey = 'id')"
+    );
+    run(&s, &sql).unwrap();
+    run(&s, "INSERT INTO t VALUES (1, 10, 20), (2, 11, 21)").unwrap();
+    let stored = || -> Vec<Vec<i32>> {
+        let batches = run(&s, "SELECT id, a, A FROM t ORDER BY id").unwrap();
+        let rows = batches.iter().flat_map(|b| {
+            let of = |r: usize| {
+                let columns = b.columns().iter();
+                columns
+                    .map(|c| c.as_primitive::<Int32Type>().value(r))
+                    .collect()
+            };
+            (0..b.num_rows()).map(of).collect::<Vec<Vec<i32>>>()
+        });
+        rows.collect()
+    };
+    let before = stored();
+    assert_eq!(before, [[1, 10, 20], [2, 11, 21]]);
+    for sql in ["UPDATE t SET A = A + 1", "UPDATE t SET a = 5 WHERE id = 1"] {
+        let e = run(&s, sql).unwrap_err();
+        let refused = ErrorClass::UnsupportedFeatureTableOperation;
+        assert_eq!(e.error_class(), refused, "{sql}: {e}");
+        assert!(e.to_string().contains("differ only in case"), "{sql}: {e}");
+        assert_eq!(stored(), before, "{sql}");
+    }
+    // With the setting no MERGE runs at all, and without it the two names are one.
+    for sensitive in [true, false] {
+        run(&s, &format!("SET spark.sql.caseSensitive={sensitive}")).unwrap();
+        for action in [
+            "WHEN MATCHED THEN UPDATE SET A = 5",
+            "WHEN NOT MATCHED THEN INSERT (id, A) VALUES (k, 5)",
+        ] {
+            let source = "(SELECT explode(array(1, 3)) AS k)";
+            let sql = format!("MERGE INTO t USING {source} s ON t.id = s.k {action}");
+            run(&s, &sql).unwrap_err();
+            run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+            assert_eq!(stored(), before, "{sql}");
+            run(&s, &format!("SET spark.sql.caseSensitive={sensitive}")).unwrap();
+        }
+    }
+    run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+    run(&s, "DELETE FROM t WHERE A = 20").unwrap();
+    assert_eq!(stored(), [[2, 11, 21]]);
+}
+
+/// A table at the location has `a` and `A`, and a default is declared for `a` only.
+#[test]
+fn a_declared_default_is_for_one_of_two_columns_that_differ_in_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = tmp.path().join("t");
+    let at = at.display();
+    let sensitive = || {
+        let s = session();
+        run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+        s
+    };
+    let create = |s: &Session, columns: &str| {
+        let sql = format!(
+            "CREATE TABLE t ({columns}) USING hudi LOCATION '{at}' TBLPROPERTIES (primaryKey = 'id')"
+        );
+        run(s, &sql).unwrap();
+    };
+    create(&sensitive(), "id INT, a INT, A INT");
+    let s = sensitive();
+    create(&s, "id INT, a INT DEFAULT 1");
+    run(&s, "INSERT INTO t (id) VALUES (1)").unwrap();
+    let batches = run(&s, "SELECT a, A FROM t").unwrap();
+    let rows = batches.iter().flat_map(|b| {
+        let of = |i: usize| {
+            let values = b.column(i).as_primitive::<Int32Type>();
+            values.iter().collect::<Vec<_>>()
+        };
+        of(0).into_iter().zip(of(1))
+    });
+    assert_eq!(rows.collect::<Vec<_>>(), [(Some(1), None)]);
+}
+
 /// Spark 4.1.0 with Hudi 1.2.1 read these tables and added a row to each (`KRISHIV_HUDI_KEEP`).
 #[test]
 fn a_table_with_decimals_takes_every_write() {

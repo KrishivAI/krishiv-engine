@@ -169,6 +169,8 @@ fn columns_that_differ_in_case_are_found_when_the_table_says_so() {
     let read = |case_sensitive, names: &[&str], values: &[i32]| {
         let mut request = ScanRequest::all(schema(&["a", "A"]));
         request.mapping = FieldMapping::ByNameChangedTypes { case_sensitive };
+        // The requests made from this one keep the rule.
+        assert_eq!(request.names_case_sensitive(), case_sensitive);
         let file = schema(names);
         let mapper = SchemaMapper::new(&request, Arc::clone(&file), "f").ok()?;
         let arrays = values

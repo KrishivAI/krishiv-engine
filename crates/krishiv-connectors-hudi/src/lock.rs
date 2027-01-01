@@ -537,6 +537,9 @@ impl Lease {
         if matches!(claim, Claim::Lost | Claim::Passed) {
             return self.lost_with(state, name, files, error).await;
         }
+        let taken = matches!(claim, Claim::Taken);
+        // The number may be another writer's, so nothing is written to it or released in it from here on.
+        state.lost = !taken;
         let landed = match files.last() {
             Some((path, bytes)) => self.files.holds(path, bytes).await,
             None => Ok(None),
@@ -544,10 +547,13 @@ impl Lease {
         if matches!(landed, Ok(Some(true))) {
             return Ok(());
         }
-        let _ = self.files.delete_commit(name).await;
-        if matches!(claim, Claim::Taken) && landed.is_ok() {
-            return Err(error);
+        if taken {
+            let _ = self.files.delete_commit(name).await;
+            if landed.is_ok() {
+                return Err(error);
+            }
         }
+        // Without the number the commit's file stays: who has the lock may have to finish the commit from it.
         // The files of the write must stay, for the case that it is committed.
         state.lost = true;
         Err(self.unknown(&error))

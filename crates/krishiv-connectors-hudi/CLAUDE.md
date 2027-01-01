@@ -46,12 +46,14 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
   table with an ordering column under a taken key. Recorded in the cases `*_one_of_two` and `*_sql_merge_taken_key`.
 - The columns are compared under the lock (`same_columns`) with those the rows were made for: names with their case (`a` and `A` can be
   two columns), types as the engine has them (a short decimal has other bits in the files).
-- A table with columns that differ only in case is read by exact names (`differ_in_case`), any other without case.
+- A table with columns that differ only in case is read by exact names (`differ_in_case`), any other without case. UPDATE and MERGE
+  refuse it (`HudiRowLevel::rewriter`): the session matches the columns they set without case.
 - A write to a table with a decimal of fewer than 19 digits is refused (`refuse_short_decimals`): the library stores it as INT32 or INT64, and
   Spark with Hudi 1.2.1 then reads the table but cannot write to it. Longer ones were tried both ways. Needs a change in the fork.
 - That a MERGE only inserts is said by the statement (`INSERT_ONLY_OPTION`), never concluded from its rows.
 - A holder that lost the lock says that its write is done only when the commit's last file is there; it writes the missing ones itself
-  (`lost_with`). Another writer's name in a number proves nothing unless the number is the newest one (`Claim::Lost`).
+  (`lost_with`). One that cannot tell who has the lock (`Claim::Unknown`) leaves the commit's file and
+  releases nothing. Another writer's name in a number proves nothing unless the number is the newest one (`Claim::Lost`).
 - A table with a column named like one of the engine's address columns has no row addresses (`has_address`).
 - The cancel is asked for the last time just before the number is taken. A lease passed by while the writer slept reads the number's file to
   learn whether its own commit is the decided one.

@@ -632,12 +632,15 @@ impl Session {
         };
         // The files keep no default, comment or length of a column: those stay as declared.
         let declared = std::mem::take(&mut table.columns);
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let of = |c: TableColumn| {
-            // `a` and `A` can be two columns.
+            // `a` and `A` can be two columns, and a declaration is for one of them.
             let same = declared.iter().find(|d| d.name == c.name);
             let declared = same.or_else(|| {
+                let alike = |name: &String| name.eq_ignore_ascii_case(&c.name);
                 let mut declared = declared.iter();
-                declared.find(|d| d.name.eq_ignore_ascii_case(&c.name))
+                let only = names.iter().filter(|name| alike(name)).count() == 1;
+                declared.find(|d| only && alike(&d.name))
             });
             let plain = StoreColumn::plain(c.name, c.data_type, c.nullable);
             match declared {
