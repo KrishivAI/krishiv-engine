@@ -114,8 +114,8 @@ handle stay as long as the list names it.
 
 **Ended tasks after a restart in the same process.** Today a restart builds a new `EpochTracker`, and every task runs
 again from the checkpoint, so all handles are opened. But the tracker also has a `restart` that keeps the acks of ended
-tasks, and `carried_acks` goes on repeating them; so far only tests call it. With it, the store object would be a new one
-that knows none of the old provisional snapshots. So whoever first uses it must do this before the first new epoch:
+tasks, and `carried_acks` goes on repeating them; so far only tests call it. With it, the store object would be a new
+one that knows none of the old provisional snapshots. So whoever first uses it must do this before the first new epoch:
 replace the snapshots in every kept ack by those that the durable checkpoint names for the same operator and key
 groups. The checkpoint always has them, because only tasks that ended at or before it are kept; if one is missing, the
 restart fails. No handle is opened for such a task, so its rows are not in the new store's version. `seal` therefore
@@ -159,9 +159,16 @@ the query starts. (SlateDB reserves 8 MiB for each instance: 4.7 GiB for 600.) W
 the largest open buffers out as *spill files*. A later `seal` takes them into the manifest. Until then a crash leaves
 only garbage. When the budget is full, `flush` waits for uploads. A file is built whole in memory before its one
 create request (section 8), so 48 MiB of the budget are kept for that: two files at a time, each with 16 MiB of rows
-and up to 8 MiB of index, filter and cut parts, or the manifest, which is at most 16 MiB (section 6). The file entries in memory, which the versions share, count in the budget too.
-Its minimum is 128 MiB, so that both always fit. A single row that does not fit there asks the pool for its size, and
-a refusal is an error as below.
+and up to 8 MiB of index, filter and cut parts, or the manifest, which is at most 16 MiB (section 6). The file entries
+in memory, which the versions share, count in the budget too. Its minimum is 128 MiB, so that both always fit. A single
+row that does not fit there asks the pool for its size, and a refusal is an error as below.
+
+**A large row is not copied for its file.** Every value over 1 MiB stays where the buffer has it, and the file's bytes
+are a list of pieces that refers to it. Such a value is counted once, when it is put, and the 48 MiB are only for what
+is built new: small rows, index, filter and cut parts. So a file with a row of 50 MiB is one create request like any
+other, and after an unclear answer the same request is sent again under the same name (5.3). Spills and seals never
+upload in parts; only a merge does, because it has no buffer that holds the row (section 8). All spills and the seal
+of a store share the two places.
 
 `put` and `delete` cannot wait and cannot fail, and some operators (the aggregate) move all their changes into the
 handle without calling `flush`. So the budget alone is not a bound. Operators must call `flush` while they drain, each
@@ -208,11 +215,11 @@ end is the start of the next slot, or for slot 65,535 the two bytes of the next 
 this slot. For every other range `check_range` has made sure that it stays in one slot, so an upper end that is not a
 key of that slot becomes "end of slot". The cuts of retired slots have it too.
 
-**No stored bound is longer than a key.** In a range that is not empty, `check_range` refuses a `from` that is longer than
-a key may be, with `KRISHIV_STATE_KEY_TOO_LARGE`, as in the other two stores. `native` calls it first and keeps that
-error. `to` may have any length. No key has more than 65,535 bytes, so a longer `to` can be replaced by a short one that
-deletes the same rows: take its first 65,535 bytes, drop all `0xFF` at the end, and add one to the last byte that is
-left. Between the two lie only keys that would be too long. If nothing of the user key is left, the bound is "end of
+**No stored bound is longer than a key.** In a range that is not empty, `check_range` refuses a `from` that is longer
+than a key may be, with `KRISHIV_STATE_KEY_TOO_LARGE`, as in the other two stores. `native` calls it first and keeps
+that error. `to` may have any length. No key has more than 65,535 bytes, so a longer `to` can be replaced by a short one
+that deletes the same rows: take its first 65,535 bytes, drop all `0xFF` at the end, and add one to the last byte that
+is left. Between the two lie only keys that would be too long. If nothing of the user key is left, the bound is "end of
 slot". `delete_range` does this before it stores the bounds, so one cut always fits into the outputs of section 8.
 
 - **Writing.** One `delete_range` stays in one slot of one key group. The slot layout enforces this (`check_range`); on
@@ -462,13 +469,13 @@ Rule 3 changes the shared retention code, and the sweep's reading of the log is 
     made that directory and crashed before it synced the one above. If a sync fails, so does the action, and it can be
     called again;
   - **files of an earlier build need more, because that build never synced their bytes.** A directory sync makes only
-    the name durable, so after a power failure the file could be there and be empty. As long as the log has no start
-    entry with a checkpoint level (10.1) of a build with the durable create, the start syncs **every file that it goes
-    on using** and only then the directories: log entries, epoch records and cuts, generations, commit markers,
-    metadata, source and sink logs. It reads them and checks their checksums after the sync. Then it writes its start
-    entry, and later starts sync only the directories. An old process may add a file after that, so a run also syncs
-    the bytes of each file it finds later whose writer is not a start of the new level. SlateDB's own files are not
-    concerned: it has synced them all along.
+    the name durable, so after a power failure the file could be there and be empty. As long as the checkpoint level
+    found at the root (10.1) is lower than that of the first build with the durable create, the start syncs **every file
+    that it goes on using** and only then the directories: log entries, epoch records and cuts, generations, commit
+    markers, metadata, source and sink logs. It reads them and checks their checksums after the sync. Then it writes its
+    start entry, and later starts sync only the directories. An old process may add a file after that, so a run also
+    syncs the bytes of each file it finds later whose writer is not a start of the new level. SlateDB's own files are
+    not concerned: it has synced them all along.
 - **A write lands after we gave up.** It is in our directory and no manifest names it. A later sweep removes it.
 - **A delete lands late.** Names are never used again, so it cannot hit a new file.
 - **A delete fails.** It is tried again from a list in memory; after a crash the sweep finds the file.
@@ -535,11 +542,19 @@ blocks   about 16 KiB each, at most 32 KiB decoded: keys with shared prefixes re
 filter   Bloom filter parts, 10 bits a key, one part for about 64 KiB of rows; crc32c each
 cuts     optional: sorted cuts in pieces of about 16 KiB, each cut with its part and a fixed epoch
          or "this file's epoch"; crc32c each
-index    per block: first key, offset, length, mark "one row only"; per filter part and piece of cuts: offset; crc32c
+index    per block: first key, length, mark "one row only"; per filter part: first block, length;
+         per piece of cuts: length, first and last slot, first and last key group; crc32c
 footer   the file's own name (generation, uuid, number), crc32c of all bytes before the footer, offsets, row counts,
          largest block, block kind, hash id; then, at a fixed place from the end in every version:
          footer length, version u16, required features u32, crc32c, magic
 ```
+
+The parts follow each other without a gap, so the lengths in the index give every offset. **A piece of cuts has no key
+bounds in the index.** Its slots and key groups decide whether a reader or a merge opens it. That is enough for right
+results, and for cheap ones where each range lies in one key group, as with the rows of one wide key. Where many
+separate ranges of one slot each go over all key groups, a lookup in that slot reads all their pieces, from the cache
+after the first time, until a merge has applied them. Bounds would cost up to 130 bytes a piece, and every limit of
+section 8 would have to count them. They can come later as a new version.
 
 `block kind` leaves room for the columnar Arrow blocks of ADR 0019. Version 1 uses rows, because the trait passes opaque
 bytes and columns would gain nothing there. The **footer** decides on version and required features, because every
@@ -557,7 +572,8 @@ up or restored wrongly. It is no protection against someone who writes such file
 **Manifest**, version 1. A protobuf message inside an envelope (magic, version, required features, length, crc32c over
 all of it). It has query, generation, uuid, epoch, next file number, the list of files and the cuts. A file entry has
 path, size, footer checksum, `(epoch, part)`, level, key bounds, rows, the per-slot bounds, the version and required
-features of the data file, its largest block, the **charged size** of its cuts (section 8), and its **valid part**.
+features of the data file, its largest block, the **charged size** of its cuts (section 8), the epoch **up to which all
+cuts were applied** to its rows (section 4; 0, so none, for a file written from fragments), and its **valid part**.
 
 **Bounds are short.** A user key may have 65,535 bytes, so with exact first and last keys 300 files could already need
 37 MiB. An entry therefore keeps at most the first 64 bytes of each. A shortened last key has a mark that means "and
@@ -745,6 +761,20 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
   8 MiB for index, filter and cut parts. With that it writes files of 16 MiB. With very long keys the index can grow as
   fast as the rows, so an output also ends when one of these areas is full. A normal job asks the pool for 48 MiB more
   and then writes files of 64 MiB; if the pool refuses, it stays at 16 MiB, and a later merge joins them.
+- **Cuts of a job.** A job needs all newer cuts of the version that overlap its inputs, also from files that are not
+  inputs, and there can be far more than fit in memory. It asks the pool for them. If the pool refuses, it does not
+  hold them all:
+  - a job whose inputs all go up to a level below the top then only moves them up, unread, and leaves the cuts to a
+    later job;
+  - any other job works in **spans of keys**. For the rows, 32 MiB are then 12 MiB for the output, 6 MiB for the inputs,
+    4 MiB for cuts, and the rest for index, filter and cut parts. For each span it reads the cut pieces that can matter,
+    by their slots and key groups, one file at a time, and keeps the cuts that overlap the span. The span ends where
+    the 4 MiB are full. Cuts that older files still need are first copied, piece by piece, into files of their own.
+
+  So every job ends within its 32 MiB, however many cuts there are, and its output has all of them applied, as
+  section 4 needs it. The price is time: **each span reads the matching pieces again.** A span is as long as 4 MiB of
+  cuts allow, so the bytes read grow with the cuts twice, once by their size and once by the number of spans. At the
+  limit of the rule for applying below, that is slow. T1 has this case: every seal ends.
 - **Rows larger than a job's memory.** A row over 16 KiB is alone in its block (6), and the merge knows its key from
   the index. So the merge never decodes such a block: it copies the stored bytes in pieces of at most 1 MiB, and
   computes the block's checksum on the way. If the output with this row does not fit in the 16 MiB, it is **uploaded in
@@ -757,10 +787,12 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
   needs it too.
 - **The wait always ends.** The waiting seal does not depend on another seal: it takes finished results into the
   version it is building, starts the next job on that version, and goes on when at most 64 are left. For its job it
-  takes the oldest level-0 files in order, up to eight, for as long as the order rule allows it; here also files that
-  otherwise wait to be dropped, if they lie between. The rule does not always allow two. After a rescale an old level-0
-  file of A may be followed by a level-1 file of B and then by newer level-0 files with both; A's file must not be
-  merged past B's. **If fewer than two fit together, the oldest file moves to level 1 as it is,** without being read. A
+  takes the oldest level-0 **runs** in order, from up to eight places and of each place all runs that tie there, for as
+  long as the order rule allows it, and never a part of a run; here also runs that otherwise wait to be dropped, if they
+  lie between. The rule does not always allow two. After a rescale an old level-0
+  run of A may be followed by a level-1 run of B and then by newer level-0 runs with both; A's run must not be
+  merged past B's. **If fewer than two places fit together, the level-0 runs of the oldest place move to level 1 as they
+  are, with all their files,** without being read. A
   level is only a mark for choosing jobs, readers go by `(epoch, part)`, so that changes no order and is always
   allowed. Each step leaves at least one level-0 file less, so the wait ends. It goes before other queries' jobs, and
   the 32 MiB of one job are reserved when the store opens, so neither waiting writes nor the rest of the engine can
@@ -784,9 +816,9 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
     the largest number of separate group ranges that a slot has in the file's valid part. Both numbers are in the
     manifest. The charged size is an upper bound of the encoded bytes: each cut counts as if it stood in a piece of its
     own, with its two bounds, 32 bytes for its other fields at their longest, 4 for the piece's checksum and 24 for
-    the piece's index entry. Pieces of cuts are never compressed. So the sum does not depend on how cuts are packed,
-    and the sizes of several files add up. For a file that this process wrote the factor is 1. Only a rescale makes it
-    larger.
+    the piece's index entry, which is more than its five numbers (6) can take. Pieces of cuts are never compressed. So
+    the sum does not depend on how cuts are packed, and the sizes of several files add up. For a file that this process
+    wrote the factor is 1. Only a rescale makes it larger.
   - **Joining.** An output of 16 MiB keeps 64 KiB for its header, its footer and the fixed parts of its index;
     the rest is for the charged sizes. A cut file is **small** if its size is less than **half of that rest**. When
     there are eight small ones, a job joins the smallest first, as many as fit into the rest, up to eight. **Two always
@@ -797,18 +829,24 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
     next `seal` waits and joins; this wait ends, because two of them can always be joined. Larger cut files do not
     count here. No joining would make them fewer, so a wait for that might never end. Their bytes are limited by the
     next rule, and with that their number.
-  - **Applying.** If the sizes of all cut files together are more than 64 MiB, and more than a tenth of the bytes of the
-    older files that they overlap, a job rewrites the place whose files have the oldest "applied" epoch (section 4), and
-    of those the oldest: **all runs that tie there, alone**, even if it is only one. The output keeps its place and its
-    level, so the order rule always allows it. The next places follow, each once. After the last one no older file needs
-    these cuts, and they leave. If the cuts pass four times both numbers, the next `seal` waits for such jobs until they
-    are below that again. Each job rewrites one more place, and their number is finite, so this wait ends as well.
-  So each such rewrite is paid for by at least a tenth of its size in new cuts, and the number of files stays bounded
-  by the live rows, also if a query only deletes. After a rescale the factor can bring one such rewrite earlier than the
-  bytes alone would. It happens once, because the cuts are gone after it.
+  - **Applying.** This counts the cuts of **all** files, also of those with rows: a query that writes one row an epoch
+    makes no cut file at all, and its cuts would otherwise grow without a limit. A file counts as long as an older file
+    that overlaps it has not had its cuts applied. If these sizes together are more than 64 MiB, and more than a tenth
+    of the bytes of those older files, a job rewrites the place whose files have the oldest "applied" epoch (section 4),
+    and of those the oldest: **all runs that tie there, alone**, even if it is only one. The output keeps its place and
+    its level, so the order rule always allows it. The next places follow, each once. After the last one no older file
+    needs these cuts, and they leave. If the cuts pass four times both numbers, the next `seal` waits for such jobs
+    until they are below that again. Each job rewrites one more place, and their number is finite, so this wait ends as
+  well. So each such rewrite is paid for by at least a tenth of its size in new cuts, and the number of files stays
+  bounded by the live rows, also if a query only deletes. After a rescale the factor can bring one such rewrite earlier
+  than the bytes alone would. It happens once, because the cuts are gone after it.
+- **Whose memory.** A job runs in the 32 MiB of **its own store**, so a store has at most one job at a time, and two
+  slots always belong to two stores. A waiting seal's job uses the same 32 MiB: it waits for a running job of its store
+  first, whose result it can take. So no job runs on memory that nobody counts. The requests in flight, at most 16 in
+  the process, are counted with the job or read that sent them.
 - **Large jobs.** A job at the top level can rewrite the whole state, 10 GB in one job of some minutes. Only one job
-  with more than 1 GB of input runs at a time, so the other slot stays free for level 0. A waiting seal's job runs in
-  the memory reserved for it and needs no slot. If a run of level 0 is an input of a running job, it no longer counts
+  with more than 1 GB of input runs at a time, so the other slot stays free for level 0. A waiting seal's job
+  needs no slot. If a run of level 0 is an input of a running job, it no longer counts
   in the limit of 64, because the wait could do nothing for it.
 - **Failure.** A failed job is tried again with new file names, and by itself never fails the query. Only when a seal
   waits for it and it has failed three times in a row does the seal fail, with the job's error.
@@ -824,6 +862,14 @@ The index parts stay in the cache. After an unexplained crash the start asks for
 `Structure` start that may fall back owes a `Full` check in the background, and its files are pinned against release
 until it ends. Recovery is measured with this check, from process start to the first committed epoch, because filters
 load on first use.
+
+**Memory of the check, the open and the sweep.** `verify` asks the pool for 7 MiB for each file that it checks at once,
+at most eight. If the pool refuses, it takes the files one by one in the 16 MiB reserve of the narrow reads (7). `Full`
+asks for a large row in addition, and a refusal is the pool's error, never damage. A manifest's length is in the
+snapshot handle, so it is asked from the pool **before** the manifest is read, and manifests are read one at a time.
+What stays of them, the file entries, is counted as in 3.4. A sweep keeps of each retained manifest only the names of
+its files. If the pool refuses, the start fails with that error before it writes, and the sweep ends without a delete
+and comes again later.
 
 **Rescale.** Files are not split by key group. A new handle takes the parts of all snapshots that cover its groups;
 the file list is the union. Within one process a new partition count is only new views. Between workers, two may read
@@ -883,12 +929,16 @@ the checkpoint gets the release limit (5.2). An earlier build refuses newer vers
 come back after that, although the state format of SlateDB has not changed. Today `check_format` would not notice it. So
 there is a second number, the **checkpoint level**. It goes up with each change of a log entry, a checkpoint, a
 generation or restore record, an epoch record or cut, a commit marker, the metadata or a source or sink log that the
-previous build cannot read. The start entry records it; none means level 1, all builds until now. `check_format`
-compares **both** numbers before the start writes anything, also a generation record: the checkpoint level always, the
-state's level for the same store. With `stateFormatUpgrade=refuse`, which is the default with a writer token, either
-one is enough to refuse, and the error names which. The same kind of test as above compares the list with the constants
-of the code. This check must come **in the same change as the first new field**, so with the release limit and not
-later with the setting. The formats of the checkpoint that change get new version numbers, so that an old build
+previous build cannot read. The start entry **and the generation record** have it; none means level 1, all builds until
+now. A start takes the highest level among all generation records, the start entries it reads and the newest
+checkpoint, whose own version shows one too. The start entry alone is not enough: a later start reads the log only from
+a hint on, and the entry may lie before that. It is needed for a start that died before it wrote its generation record.
+The hint passes such an entry only after a later generation's checkpoint, and that generation has a record.
+`check_format` compares **both** numbers before the start writes anything, also a generation record: the checkpoint
+level always, the state's level for the same store. With `stateFormatUpgrade=refuse`, which is the default with a writer
+token, either one is enough to refuse, and the error names which. The same kind of test as above compares the list with
+the constants of the code. This check must come **in the same change as the first new field**, so with the release limit
+and not later with the setting. The formats of the checkpoint that change get new version numbers, so that an old build
 reports a version and not damage.
 
 **Operator actions write into the log too,** a fence and a seal, and they run without a start and without this check.
@@ -1057,7 +1107,7 @@ the fallback; that saves about 3 days.
 | B5 | Memory: reservations, shrinking, spill under pressure | 2 | A |
 | B6 | Rescale and restart through real queries, several manifests, the seal request to several workers | 2½ | A |
 | B7 | Faults: disk full, slow and failing store, real S3-compatible store | 2 | A |
-| B8 | Setting, new start order, format check before the first write, start entry version, checks per store, refusal, warning, documentation | 3½ | – |
+| B8 | Setting, new start order, format check before the first write, store name in the generation record, checks per store, refusal, warning, documentation | 3½ | – |
 | B9 | The full test scope of section 13 for **both** stores, the repeated comparison (14), and fixes | 6 | all |
 | **Total** | | **24** | |
 
@@ -1091,18 +1141,18 @@ memory backend.
 
 | # | Test | Pass |
 |---|---|---|
-| T1 | Conformance suite and the random-operations model | all cases, no exclusions. Includes two operators in one store whose lookups and scans never see each other's rows; a slot that becomes windowed between two compactions, once with the lower bound of the runtime's eviction (`StatePlace::expired`) and once with the soak's: from then on its rows are in files of their own (`native`); a run of eight overlapping files merged with one older file; two tasks that end in successive `EpochOnly` epochs; a spill cut away before each seal, 1,000 times, after which no more files are there than the manifests name; reads of the last four epochs during a sweep with a retention of one; two operators that ask for the same slot are refused, also if one of them only retires it, in both orders (`native`); a range delete to the end of slot 65,535 and of a slot whose user keys are all `0xFF`; a range delete whose lower bound is longer than a key: refused with `KRISHIV_STATE_KEY_TOO_LARGE`, or without effect if the range is empty; one whose upper bound has 20 MiB, and one whose upper bound is longer than a key and all `0xFF`, with rows of the longest keys just below and above: the same rows go as in the memory backend, and every seal ends while other users hold the rest of the pool; an empty range delete and a reversed one, inside a slot and from slot 2 to slot 1: no row goes; a checkpoint whose last write needs several files, then eight like it, merged: rows equal, no file of a run is left behind, also after a restore from two manifests, where the older one names a file of the run that the newer one has dropped and gives the others a lower level (`native`); one file with long-lived rows, then 100,000 epochs that only delete separate ranges with long bounds: never more files than the limits of section 8 allow, rows equal (`native`); 65 cut files of 15 MiB with separate cuts that do not compress, over 12 GiB of older rows (sizes and limits scaled down together), then 65 of 7 MiB, and then 65 of 7 MiB taken over with a valid part of 20 separate group ranges, each cut over all of them, while other users hold all the rest of the pool: every seal ends (`native`); on local disk SlateDB's collector over 1,000 manifests: at most the ones it must keep are left, and a writer that slept meanwhile fails; one epoch with 200 spilled files, then ten small ones, while other users hold all the rest of the pool, once with small rows and once with rows of 20 MiB: every seal ends, and at most 64 level-0 files are left before the last one adds its own (`native`); 300 files with keys of 65,535 bytes that differ only at the end, cuts with bounds as long, and 200 slots: rows equal, the manifest under 1 MiB (`native`); a handle that commits *n+1* before `seal(n)` ends, and then nobody writes: `seal(n+1)` holds its rows; 200 overlapping spilled files with rows of 20 MiB, scanned while the pool gives room for one such row only, and two such scans at once in one task: rows equal, the pool's limit kept, both end (`native`); 20 keys with incompressible rows of 20 MiB, each written again 300 times, while other users hold the rest of the pool: rows equal, never more than 100 files in the version after compaction has caught up, and jobs above level 0 have run (`native`); a retired slot: its rows are there before the first commit and gone after it, **also when the next `open` names the slot as live again**, and after compaction no data file holds a row of it (SlateDB: the same `open`, and a scan of the database without the slot check); after a rescale an old level-0 file, a level-1 file of another group and 70 newer level-0 files of both: the next seal ends, rows equal (`native`); 70 cut files each just under the limit for small ones, once with few cuts whose bounds are 65,535 random bytes and once with many short ones, while other users hold the rest of the pool: every seal ends, and no output is over 16 MiB (`native`) |
-| T2 | Crash at every await and every object-store request, before and after it, in a commit, seal, release, compaction, restore and sweep; several handles, one of them an epoch ahead with a spill; a task that has ended two checkpoints before, and one that ended in an epoch without a checkpoint, with more cuts than a manifest holds, already spilled; an epoch that aligns with a newly ended split and new late rows while the seal of the one before is held back, then a crash after that one's checkpoint; one task ends, two more checkpoints, a release, a restart; the same with a restart inside the process after the first of them, then two more checkpoints, a release, a sweep and a restart of the process, also for a task that ended in an epoch without a checkpoint; a seal that waits for compaction; a process that starts after an earlier one has removed old checkpoints, writes one checkpoint and is then idle: its first sweep ends and deletes, also if the earlier process removes the checkpoint at its limit *r* while that sweep reads; a process killed in the middle of a local create, for a spill, a compaction output (also one uploaded in parts) and a manifest; a local create that is held before its link or rename while a sweep removes its staging file and another create of the same name begins: the first one fails and publishes nothing; a clone that writes its pin into an older parent while the sweep runs; first start and restart | rows equal, no input skipped or read twice, no named file missing. Garbage is gone in bounded time: `native`, after the next generation's first complete sweep; SlateDB, after the first sweep that follows the release of the last checkpoint that needs the instance, itself or through a clone, because its sweep keeps or deletes whole instances. The test goes on until then, and it looks at the directory itself, because the store's listing hides staging files. A staging file goes in the first sweep after it is an hour old; the test sets a shorter time |
-| T3 | Two writers: the old one wakes at every step and writes, commits, releases and sweeps, also while the new one falls back to an older checkpoint and removes checkpoints itself; again with a larger `minEpochsToRetain` at each restart; again with a background `Full` check that takes longer than the retention and then finds damage; again with a store whose listings leave out entries that are added or removed while the listing runs, during a fall-back and a sweep; a sweep that stops after choosing its first number, while its own process adds a checkpoint, a new one falls back below both, takes over an old file, writes two checkpoints and removes the ones before: the sweep deletes nothing; again with a SlateDB root of an earlier build whose old process has a delete waiting: the start takes the newest checkpoint, and refuses if that one is damaged | the new one's rows equal and no file of it deleted; the old one fails |
+| T1 | Conformance suite and the random-operations model | all cases, no exclusions. Includes two operators in one store whose lookups and scans never see each other's rows; a slot that becomes windowed between two compactions, once with the lower bound of the runtime's eviction (`StatePlace::expired`) and once with the soak's: from then on its rows are in files of their own (`native`); a run of eight overlapping files merged with one older file; two tasks that end in successive `EpochOnly` epochs; a spill cut away before each seal, 1,000 times, after which no more files are there than the manifests name; reads of the last four epochs during a sweep with a retention of one; two operators that ask for the same slot are refused, also if one of them only retires it, in both orders (`native`); a range delete to the end of slot 65,535 and of a slot whose user keys are all `0xFF`; a range delete whose lower bound is longer than a key: refused with `KRISHIV_STATE_KEY_TOO_LARGE`, or without effect if the range is empty; one whose upper bound has 20 MiB, and one whose upper bound is longer than a key and all `0xFF`, with rows of the longest keys just below and above: the same rows go as in the memory backend, and every seal ends while other users hold the rest of the pool; an empty range delete and a reversed one, inside a slot and from slot 2 to slot 1: no row goes; a checkpoint whose last write needs several files, then eight like it, merged: rows equal, no file of a run is left behind, also after a restore from two manifests, where the older one names a file of the run that the newer one has dropped and gives the others a lower level (`native`); one file with long-lived rows, then 100,000 epochs that only delete separate ranges with long bounds: never more files than the limits of section 8 allow, rows equal (`native`); 65 cut files of 15 MiB with separate cuts that do not compress, over 12 GiB of older rows (sizes and limits scaled down together), then 65 of 7 MiB, and then 65 of 7 MiB taken over with a valid part of 20 separate group ranges, each cut over all of them, while other users hold all the rest of the pool: every seal ends (`native`); on local disk SlateDB's collector over 1,000 manifests: at most the ones it must keep are left, and a writer that slept meanwhile fails; one epoch with 200 spilled files, then ten small ones, while other users hold all the rest of the pool, once with small rows and once with rows of 20 MiB: every seal ends, and at most 64 level-0 files are left before the last one adds its own (`native`); 300 files with keys of 65,535 bytes that differ only at the end, cuts with bounds as long, and 200 slots: rows equal, the manifest under 1 MiB (`native`); a handle that commits *n+1* before `seal(n)` ends, and then nobody writes: `seal(n+1)` holds its rows; 200 overlapping spilled files with rows of 20 MiB, scanned while the pool gives room for one such row only, and two such scans at once in one task: rows equal, the pool's limit kept, both end (`native`); 20 keys with incompressible rows of 20 MiB, each written again 300 times, while other users hold the rest of the pool: rows equal, never more than 100 files in the version after compaction has caught up, and jobs above level 0 have run (`native`); a retired slot: its rows are there before the first commit and gone after it, **also when the next `open` names the slot as live again**, and after compaction no data file holds a row of it (SlateDB: the same `open`, and a scan of the database without the slot check); after a rescale an old level-0 file, a level-1 file of another group and 70 newer level-0 files of both: the next seal ends, rows equal (`native`); 70 cut files each just under the limit for small ones, once with few cuts whose bounds are 65,535 random bytes and once with many short ones, while other users hold the rest of the pool: every seal ends, and no output is over 16 MiB (`native`); 2,000 epochs that each write one short row and cuts with long bounds in one slot, over an old file of the same slot: the cuts are applied, the number of files stays within the limits of section 8, rows equal (`native`); one first write of 70 files in one run, then an older and a newer run beside it: the next seal ends, all 70 files have one level, rows equal (`native`); a row of 50 MiB and two of 20 MiB, spilled and sealed while other users hold the rest of the pool: the pool's limit kept, and each file is one create request (`native`); the 4,001st file, and a manifest over 16 MiB: the seal fails with the named error and writes no manifest (`native`) |
+| T2 | Crash at every await and every object-store request, before and after it, in a commit, seal, release, compaction, restore and sweep; several handles, one of them an epoch ahead with a spill; a task that has ended two checkpoints before, and one that ended in an epoch without a checkpoint, with more cuts than a manifest holds, already spilled; an epoch that aligns with a newly ended split and new late rows while the seal of the one before is held back, then a crash after that one's checkpoint; one task ends, two more checkpoints, a release, a restart; the same with a restart inside the process after the first of them, then two more checkpoints, a release, a sweep and a restart of the process, also for a task that ended in an epoch without a checkpoint; a seal that waits for compaction; a process that starts after an earlier one has removed old checkpoints, writes one checkpoint and is then idle: its first sweep ends and deletes, also if the earlier process removes the checkpoint at its limit *r* while that sweep reads; a process killed in the middle of a local create, for a spill, a compaction output (also one uploaded in parts) and a manifest; a local create that is held before its link or rename while a sweep removes its staging file and another create of the same name begins: the first one fails and publishes nothing; a clone that writes its pin into an older parent while the sweep runs; a worker that is lost while its seal runs, an answer to a seal that comes after the next generation has begun, and a worker that has only ended tasks left; a sweep for which one worker does not answer, and one in which a worker still reads an older file: it deletes nothing that could be needed; first start and restart | rows equal, no input skipped or read twice, no named file missing. Garbage is gone in bounded time: `native`, after the next generation's first complete sweep; SlateDB, after the first sweep that follows the release of the last checkpoint that needs the instance, itself or through a clone, because its sweep keeps or deletes whole instances. The test goes on until then, and it looks at the directory itself, because the store's listing hides staging files. A staging file goes in the first sweep after it is an hour old; the test sets a shorter time |
+| T3 | Two writers: the old one wakes at every step and writes, commits, releases and sweeps, also while the new one falls back to an older checkpoint and removes checkpoints itself; again with a larger `minEpochsToRetain` at each restart; again with a background `Full` check that takes longer than the retention and then finds damage; again with a store whose listings leave out entries that are added or removed while the listing runs, during a fall-back and a sweep; a sweep that stops after choosing its first number, while its own process adds a checkpoint, a new one falls back below both, takes over an old file, writes two checkpoints and removes the ones before: the sweep deletes nothing; again with a SlateDB root of an earlier build whose old process has a delete waiting: the start takes the newest checkpoint, and refuses if that one is damaged; again with the two newest checkpoints both unreadable: refused, nothing written | the new one's rows equal and no file of it deleted; the old one fails |
 | T4 | 6 hours, 600 instances, q5 and q8, a commit every second | event latency p99 under 1 s, no stall over 10 s, stored bytes at hour 6 at most 1.25 × hour 2, memory at most 1.10 × |
 | T5 | 10 GB recovery through a real query, killed at six points (random, before the first state write, after the checkpoint, before the sink commit, during compaction, during a recovery) | output rows exact, ready within 30 s, also after nine restarts in a row |
-| T6 | Rescale up and down (200 → 64 → 333) through a real query, also from an older checkpoint; with an ended task and an idle worker, so with snapshots of older epochs; a snapshot newer than the checkpoint; a checkpoint that lacks one snapshot of an operator, one that lacks all of them, and one with two that overlap, each with the old number and with one whose ranges lie inside the gap. Two operators that share files: their groups go to different workers, one deletes rows and compacts, then both come together again. Two manifests with 4,096 cuts each that do not join, and rows written after those cuts: the first seal, without new writes, then a compaction and a restart (`native`). Two runs that tie, one with groups 0 and 2 and one with group 1, and an older run of group 0: the older one is merged with the first, then both with the second, rows equal after each (`native`). An older run with eight groups before eight runs that tie with one group each, and more than 16 runs at that level: compaction gets on (`native`) | after each restart the open handles and the next checkpoint have the new number of key group ranges, so the test cannot pass without a rescale; rows equal, no deleted row comes back; the newer snapshot and the incomplete checkpoints refused, nothing written |
+| T6 | Rescale up and down (200 → 64 → 333) through a real query, also from an older checkpoint; with an ended task and an idle worker, so with snapshots of older epochs; a snapshot newer than the checkpoint; a checkpoint that lacks one snapshot of an operator, one that lacks all of them, and one with two that overlap, each with the old number and with one whose ranges lie inside the gap. Two operators that share files: their groups go to different workers, one deletes rows and compacts, then both come together again. Two manifests with 4,096 cuts each that do not join, and rows written after those cuts: the first seal, without new writes, then a compaction and a restart (`native`). Two runs that tie, one with groups 0 and 2 and one with group 1, and an older run of group 0: the older one is merged with the first, then both with the second, rows equal after each (`native`). An older run with eight groups before eight runs that tie with one group each, and more than 16 runs at that level: compaction gets on (`native`). Manifests that are each within the limits and together over 4,000 files, or over 16 MiB, for one process (`native`) | after each restart the open handles and the next checkpoint have the new number of key group ranges, so the test cannot pass without a rescale; rows equal, no deleted row comes back; the newer snapshot, the incomplete checkpoints and the manifests over a limit refused, nothing written |
 | T7 | Upgrade: a fixture of every released format (from the second release on), one of idle state that went through all of them without a rewrite, so that its newest checkpoint names files of the first; of the release candidate; an unknown newer version, and an unknown required feature (where the store has them), each in the manifest and in a data file (for SlateDB in its manifest and an SST, under a snapshot version that this build knows), with `Structure` and with `Full`, while the old process still runs; a build in which only the data file's version, or only a required feature, is newer, started with a writer token and with `stateFormatUpgrade=refuse` (`native`); a checkpoint of the build before the checkpoint level, with the state format unchanged, started in the same way, for each store; in a build that retires a version, a query that never gets input, with one ended task and one pinned checkpoint, once with a restart inside the process: the number of older files falls to those of the pinned one, to zero after it is let go, and the next build then starts (`native`, from the first retirement on). What an operator action of this build writes, into a log that only the build before has used: that build **reads** a fence and a seal of this one; after the fence it still starts, with the new writer token; after the seal it refuses with the error "the log is sealed", as for a seal of its own, and not with "unreadable" or a version error | all read; named version error for the unknown ones, and the upgrade refused for the last two; in each of these cases nothing written, and the old process goes on |
 | T8 | Disk full, during each kind of write: the store's own files, and the query's files that both stores share (log entry, epoch record, checkpoint) | last checkpoint usable, and after space is freed the query goes on or restarts from it, rows equal. **Shared files, with either store:** the create fails for good (5.3), the query ends with an error; for a checkpoint that is after SlateDB has committed, and the restart takes the checkpoint before. **The store's files:** `native`: an error with "no storage space" and the path in its chain of causes, also when the system words it differently ("No space left on device"). SlateDB: its commit waits and then goes on, and a warning with the same text comes within 30 s and then once a minute |
 | T9 | Slow store: ten times the delay for 5 minutes, and single requests of 60 s | no wrong rows, bounded memory, catches up after it |
 | T10 | Failing store: 1 % and 20 % errors, a 5-minute outage, writes that succeed but answer with an error; on local files a file sync that fails, and a directory sync that fails after the link or rename, for each kind of file in the checkpoint root and each kind of write (exclusive create, overwriting put, multipart upload; for SlateDB an SST under and over the size at which it changes to multipart), then a power loss at once, and again after a restart and one more checkpoint; a fence, a seal and a fence over a damaged entry whose directory sync fails: the action fails, and once a second call has answered with success, a power loss does not take the entry back; the same with a checkpoint location of which three directories do not exist yet, also with a first start that is killed after it made them and before it synced them; a root of an earlier build with bytes that were never synced, taken over by the new build, then a power loss after its first checkpoint; a raise of SlateDB's boundary whose directory sync fails after the rename, then another pass of the collector, then a power loss, then a writer that slept meanwhile: its write under a deleted manifest number fails and is never read as the newest manifest, although the object itself may appear and stay until the next pass; the first fence and the first seal on an empty log below directories that a killed process made and did not sync, then a power loss: the entry is still there | rows equal or a clean restart, never a lost epoch |
 | T11 | A real S3-compatible store: T1, a short T4 and T5 | as above; exclusive create, read after write and listing after create and delete checked; garbage is gone after a sweep |
-| T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full, compaction running; a full pool with more than 256 KiB of cuts not yet applied (`native`) | stays in the pool, no out-of-memory kill, refused at start if it cannot fit. Full pool: a read gives the right rows or an error that names the pool, a merge that is due by the rules of section 8 still runs, and once the pool has memory again the same read succeeds |
+| T12 | Memory: the smallest supported pool, 600 instances, cache and buffers full, compaction running; a full pool with more than 256 KiB of cuts not yet applied (`native`); a full pool during a start with `Full`, an open from several manifests of 10 MiB, a sweep over 100 retained ones, and jobs of two stores at once (`native`) | stays in the pool, no out-of-memory kill, refused at start if it cannot fit. Full pool: a read gives the right rows or an error that names the pool, a merge that is due by the rules of section 8 still runs, and once the pool has memory again the same read succeeds |
 | T13 | Damage: one changed byte in each kind of object, a missing object; a data file and a manifest replaced by a whole, valid one of the same size, the data file with the same keys and other values, with `Structure` and with `Full` (`native`); on local files a link put in the place of each directory below the checkpoint root, before a write, read, sync, release and sweep; a SlateDB manifest whose checkpoint entry names another kept manifest, at the restart and before the clone; one whose bytes changed but still decode; a SlateDB manifest whose parent path leads to another query's root below the same anchor, or through `..`, on local disk and on a remote store; a local root on a system without the anchored store, with each store and with the default | always a named error, and nothing is written, synced or deleted through the link or outside `state/` of the root, and nothing read there. Then, by case: setting `fail` (the default) or a source or plan that forbids it: refused. Fall-back allowed: older checkpoint, rows equal. The older one names the same file: refused. The store only failed for a moment: tried again, never treated as damage. No anchored store: refused, nothing written |
 | T14 | The other store's checkpoint; a mix of both; a store the build does not have | refusal of 10.1, nothing written |
 
@@ -1114,12 +1164,15 @@ part of T1 and T2**, which is every case except these, each of which needs the p
 
 - T1: the slot that becomes windowed (B2); 100,000 epochs that only delete, and the 65 cut files (B2); 200 spilled files
   and then ten small ones (B2, B5); 300 files with the longest keys (B4); the scans of 20 MiB rows while the pool is
-  full (B3, B5); 20 keys written 300 times (B2, B5); the old level-0 file with 70 newer ones after a rescale (B2);
-- T2: a seal that waits for compaction (B2), and the clone that writes its pin while the sweep runs (SlateDB alone, with
-  its sweep fix).
+  full (B3, B5); 20 keys written 300 times (B2, B5); the old level-0 file with 70 newer ones after a rescale (B2); the
+  two cases of 70 small cut files (B2, B5); the one row an epoch with long cuts (B2); the large first write of 70 files
+  (B2); of the range delete with an upper bound of 20 MiB only the half in which other users hold the rest of the pool
+  (B5); the limits of 4,000 files and 16 MiB at a seal (B4);
+- T2: a seal that waits for compaction (B2), the cases with several workers (B6), and the clone that writes its pin
+  while the sweep runs (SlateDB alone, with its sweep fix).
 
-The report names these as not run. No other case may be left out, also not because it fails. Before a release both stores
-pass the whole table, as said above, and the repeated comparison uses only such builds.
+The report names these as not run. No other case may be left out, also not because it fails. Before a release both
+stores pass the whole table, as said above, and the repeated comparison uses only such builds.
 
 ## 14. The comparison, fixed before anything is measured
 
@@ -1185,8 +1238,9 @@ The choice of the default, the one-release fallback and the exception to ADR 002
 update as soon as `native` ships in any role, because this design departs from its text in four places: files may hold
 several key groups and operators; several tasks share one writer and one manifest; blocks hold rows and not Arrow
 columns in version 1; and durability moves from `commit_epoch` to `seal`. ADR 0026's table gets the two new formats. The
-release limit in the checkpoint (5.2), the store name in the generation record and the checkpoint level in the start
-entry (10.1) change three formats of the query's own files, each with its own version, for both stores.
+release limit in the checkpoint (5.2), the store name in the generation record, and the checkpoint level in the start
+entry and the generation record (10.1) change three formats of the query's own files, each with its own version, for
+both stores.
 
 **Open:** (a) is 256 MiB for each query right when many small queries run in one process, or should small ones start
 lower and grow; (b) should local state be possible on systems that are not Unix, with an anchored store built for
