@@ -37,13 +37,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
   that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
   yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not
-  counted. A row is late by its **own** window, before the merge, also beside an open session; complete mode drops and
-  evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
+  counted. A row is late by its **own** window, before the merge, also beside an open session, in both modes (Spark filters where
+  it restores the sessions); complete mode evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
   `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
-  `[group][key][start]` -> header, end, partial row; `session_expiry_index` holds `[group][end][key][start]`. A session that grows deletes its old index entry, and its
+  `[group][key][start]` -> header, end, partial row; `session_expiry_index` holds `[group][end][key][start]` -> the size class of the
+  session's value, so that a barrier reserves the memory of the closing sessions before it reads them; the entry is
+  written again when the class changes. A session that grows deletes its old index entry, and its
   old session entry when the start moved, also when they are only in the overlay. The mode and the gap are not in the
   state, so both may change at a restart; what append mode emitted has left the state, so complete mode does not show it
-  after such a change. A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
+  after such a change (`restart_session_append_to_complete` is Spark's run of it). A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
   a prefetch holds only the stored sessions that a new window touches; the sessions one merge joins must fit in memory
   together. A barrier step that the pool refuses is tried with half the sessions, down to one.
   `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against a reference model, restores, two

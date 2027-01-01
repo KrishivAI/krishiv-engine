@@ -7,7 +7,7 @@ const GOLDEN: &str =
     include_str!("../../../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
 
 /// The runs that are replayed.
-const RUNS: [&str; 9] = [
+const RUNS: [&str; 10] = [
     "null_time_session_complete",
     "session_append",
     "session_append_dynamic_gap_expr",
@@ -15,6 +15,7 @@ const RUNS: [&str; 9] = [
     "session_append_noDataBatches_disabled",
     "session_complete",
     "session_complete_gap_column",
+    "session_complete_late",
     "session_complete_negative_gap_literal",
     "session_complete_zero_gap_literal",
 ];
@@ -30,8 +31,9 @@ const NOT_HERE: [&str; 7] = [
     "session_without_key_refused",
 ];
 
-/// The restart that this file replays on its own.
+/// The restarts that this file replays on their own.
 const RESTART: &str = "restart_session_gap_5s_to_10s";
+const TO_COMPLETE: &str = "restart_session_append_to_complete";
 
 fn goldens() -> Map<String, Value> {
     match serde_json::from_str(GOLDEN).expect("the goldens") {
@@ -199,7 +201,11 @@ fn every_session_golden_is_replayed_or_skipped_by_name() {
     let mut found: Vec<&str> = (cases.keys().map(String::as_str))
         .filter(|name| name.contains("session"))
         .collect();
-    let mut expected: Vec<&str> = RUNS.into_iter().chain(NOT_HERE).chain([RESTART]).collect();
+    let mut expected: Vec<&str> = RUNS
+        .into_iter()
+        .chain(NOT_HERE)
+        .chain([RESTART, TO_COMPLETE])
+        .collect();
     found.sort_unstable();
     expected.sort_unstable();
     assert_eq!(found, expected);
@@ -218,13 +224,38 @@ async fn a_query_restarts_with_another_gap() {
     let found = run
         .epoch((NEVER, NEVER), &rows(10), BarrierKind::Checkpoint)
         .await;
+    assert_eq!(found, after_the_restart(&cases[RESTART]));
+}
+
+/// Spark's complete mode does not show again what append mode emitted and evicted before the restart. The second run
+/// reads the same rows again: two of them are late for the watermark of the first, and are dropped in complete mode too.
+#[tokio::test]
+async fn a_query_restarts_from_append_in_complete_mode() {
+    let cases = goldens();
+    let rows = [("a", 1), ("b", 3), ("a", 12)].map(|(k, t)| row(k, t, 5, 1));
+    let mut run = Run::new(spec(&backend(), Append)).await;
+    run.epoch((NEVER, NEVER), &rows, BarrierKind::EpochOnly)
+        .await;
+    // The batch without data that the watermark, 12 - 1, asks for.
+    run.begin(NEVER, 11).await;
+    let (closed, mut run) = run.checkpoint_and_restart(Complete).await;
+    assert_eq!(closed, [session("a", 1, 6, 1, 1), session("b", 3, 8, 1, 1)]);
+    run.begin(11, 11).await;
+    run.push(&rows).await;
+    assert_eq!(late_groups(&run.late()), 2);
+    let found = json_rows(&run.barrier(BarrierKind::Checkpoint).await.batches);
+    assert_eq!(found, after_the_restart(&cases[TO_COMPLETE]));
+}
+
+/// The rows of the batch after the restart of `case`; each input row has the value 1 here, so the sum is the count.
+fn after_the_restart(case: &Value) -> Vec<Value> {
     let time = |value: &Value| {
         let text = value
             .as_str()
             .and_then(|t| t.strip_prefix("1970-01-01 00:00:"));
         text.expect("a time").parse::<i64>().expect("a number")
     };
-    let expected = (list(&cases[RESTART]["restart_batches"][0], "rows").iter())
+    let expected = (list(&case["restart_batches"][0], "rows").iter())
         .map(|row| {
             let window = &row["session_window"];
             let (start, end) = (time(&window["start"]), time(&window["end"]));
@@ -232,5 +263,5 @@ async fn a_query_restarts_with_another_gap() {
             session(row["k"].as_str().expect("a key"), start, end, c, c)
         })
         .collect();
-    assert_eq!(found, normal(expected));
+    normal(expected)
 }

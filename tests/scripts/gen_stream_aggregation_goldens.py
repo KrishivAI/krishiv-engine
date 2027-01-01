@@ -284,6 +284,14 @@ SLIDE_STEPS = [
     None,
 ]
 # Session gap 5s on key a / b, watermark delay 1s.
+# Complete mode, watermark delay 1s. A batch drops what was late for the watermark of the batch before it.
+SESSION_LATE_STEPS = [
+    [row("a", 1), row("b", 3)],
+    [row("a", 30)],  # wm after: 29
+    [row("a", 60)],  # wm after: 59
+    # late at 29: a@2 (beside the kept session [1, 6)), b@24 (ends at 29) and c@5; b@25 and a@31 are not
+    [row("a", 2), row("b", 24), row("c", 5), row("b", 25), row("a", 31)],
+]
 SESSION_STEPS = [
     [row("a", 1, 1), row("a", 4, 2), row("b", 2, 4)],  # a:[1,9) b:[2,7); wm after = 4-1 = 3
     [row("a", 8, 8)],  # extends a to [1,13); wm after = 7
@@ -341,6 +349,7 @@ def stream_cases():
     )
     for mode in ("append", "complete", "update"):
         c[f"session_{mode}"] = (b_session("5 seconds"), mode, SESSION_STEPS, None)
+    c["session_complete_late"] = (b_session("5 seconds"), "complete", SESSION_LATE_STEPS, None)
     c["session_append_dynamic_gap_expr"] = (
         lambda df: sess_fmt(
             wm(df, "1 second")
@@ -676,6 +685,15 @@ def ro_sess10(df):
     return df.groupBy("k", F.session_window("ts", "10 seconds")).agg(F.count("*").alias("c")), "complete"
 
 
+def ro_sess5_append(df):
+    out = df.withWatermark("ts", "1 second").groupBy("k", F.session_window("ts", "5 seconds"))
+    return out.agg(F.count("*").alias("c")), "append"
+
+
+def ro_sess5_complete(df):
+    return ro_sess5_append(df)[0], "complete"
+
+
 def ro_sess5_sum(df):
     return df.groupBy("k", F.session_window("ts", "5 seconds")).agg(
         F.count("*").alias("c"), F.sum("v").alias("s")
@@ -705,6 +723,9 @@ RESTART = [
     ("restart_session_to_tumbling", ro_sess5, ro_win10, {}),
     ("restart_session_gap_5s_to_10s", ro_sess5, ro_sess10, {}),
     ("restart_session_add_sum", ro_sess5, ro_sess5_sum, {}),
+    # The first run emits and evicts a@1 and b@3. The second reads the same rows again: a@1 and b@3 are late for the
+    # watermark 11 and are dropped, in complete mode too, so neither session is shown.
+    ("restart_session_append_to_complete", ro_sess5_append, ro_sess5_complete, {}),
     ("restart_plain_update_to_complete", ro_plain_k_update, ro_plain_k_complete, {}),
     ("restart_plain_count_to_count_distinct", ro_plain_k_update, ro_plain_count_distinct, {}),
 ]
