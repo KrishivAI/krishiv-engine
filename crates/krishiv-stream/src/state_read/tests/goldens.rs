@@ -51,7 +51,7 @@ async fn json_rows(read: &StateRead, source: &Arc<dyn SnapshotSource>) -> Vec<Va
     let exec = standalone_task_context().expect("a context");
     let mut rows = Vec::new();
     for partition in 0..read.partitions() {
-        let batches = read.open(partition, source, Arc::clone(exec.pool()));
+        let batches = read.open(partition, source, Arc::clone(exec.query().pool()));
         let batches: Vec<Batch> = batches.try_collect().await.expect("rows");
         for batch in &batches {
             let batch = batch.data();
