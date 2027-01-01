@@ -6205,6 +6205,318 @@
    }
   ]
  },
+ "session_complete_before_1970": {
+  "conf": {},
+  "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 8,
+        "ss": 3
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 1,
+        "se": 0,
+        "ss": -5
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": -15,
+        "ss": -20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -20,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": -5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 8,
+        "ss": 3
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 2,
+        "se": 1,
+        "ss": -5
+       },
+       {
+        "c": 2,
+        "k": "a",
+        "s": 2,
+        "se": -13,
+        "ss": -20
+       },
+       {
+        "c": 1,
+        "k": "c",
+        "s": 1,
+        "se": -25,
+        "ss": -30
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -18,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "c",
+      "t": -30,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": -4,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "session_complete_before_1970_watermark": {
+  "conf": {},
+  "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -20,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": -5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:02.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "b",
+        "s": 1,
+        "se": 1,
+        "ss": -4
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -18,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "c",
+      "t": -30,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": -4,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
  "session_complete_late": {
   "conf": {},
   "mode": "complete",

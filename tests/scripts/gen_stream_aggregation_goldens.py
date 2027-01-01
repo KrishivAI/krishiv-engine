@@ -283,7 +283,6 @@ SLIDE_STEPS = [
     [row(t=40)],
     None,
 ]
-# Session gap 5s on key a / b, watermark delay 1s.
 # Complete mode, watermark delay 1s. A batch drops what was late for the watermark of the batch before it.
 SESSION_LATE_STEPS = [
     [row("a", 1), row("b", 3)],
@@ -292,6 +291,13 @@ SESSION_LATE_STEPS = [
     # late at 29: a@2 (beside the kept session [1, 6)), b@24 (ends at 29) and c@5; b@25 and a@31 are not
     [row("a", 2), row("b", 24), row("c", 5), row("b", 25), row("a", 31)],
 ]
+# Sessions that end before 1970, at 1970 and after. A watermark starts at 0, so it drops the first two kinds from the
+# first batch on; a query without a watermark has no late rows.
+SESSION_EPOCH_STEPS = [
+    [row("a", -20), row("b", -5), row("a", 3)],
+    [row("a", -18), row("c", -30), row("b", -4)],
+]
+# Session gap 5s on key a / b, watermark delay 1s.
 SESSION_STEPS = [
     [row("a", 1, 1), row("a", 4, 2), row("b", 2, 4)],  # a:[1,9) b:[2,7); wm after = 4-1 = 3
     [row("a", 8, 8)],  # extends a to [1,13); wm after = 7
@@ -350,6 +356,8 @@ def stream_cases():
     for mode in ("append", "complete", "update"):
         c[f"session_{mode}"] = (b_session("5 seconds"), mode, SESSION_STEPS, None)
     c["session_complete_late"] = (b_session("5 seconds"), "complete", SESSION_LATE_STEPS, None)
+    c["session_complete_before_1970"] = (b_session("5 seconds", None), "complete", SESSION_EPOCH_STEPS, None)
+    c["session_complete_before_1970_watermark"] = (b_session("5 seconds"), "complete", SESSION_EPOCH_STEPS, None)
     c["session_append_dynamic_gap_expr"] = (
         lambda df: sess_fmt(
             wm(df, "1 second")
