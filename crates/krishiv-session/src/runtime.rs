@@ -1414,6 +1414,9 @@ impl EngineRuntime {
                 Some(slot.as_ref().map_or(0, SpillManager::used_bytes))
             })?;
         }
+        metrics.add_gauge("krishiv.iceberg.signer.calls", Vec::new(), || {
+            Some(krishiv_io::signer_calls::total())
+        })?;
         #[cfg(feature = "delta")]
         {
             use krishiv_connectors_delta::engine::pool::LogPool;
