@@ -11,13 +11,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
   the committed state),
   `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
-  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  evict whole buckets at every barrier, commit at a checkpoint; a slice reads up to 16 ranges at once, each with an equal
+  share of the budget left, then the rests of those that passed it one by one, and joins them in row order) with `symmetric/input.rs` (a side's key, event time and
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/probes.rs`: the reads of a slice run together and give what reading in turn gives.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
@@ -73,7 +75,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
 - `log_entry.rs` (+ `log_entry/tests.rs`): `log/<n>.json`, the numbered log that replaced `manifests/<e>.json`:
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
-  A slot is created once and never rewritten.
+  A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
+- `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
+  every start entry and generation record; a test fails when a format version rises without a new level.
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
@@ -89,6 +93,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, every read-only check, then the `start` entry at
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
+  A fall-back below the release limit (`Manifest::kept_from`, read by `retention::fall_back_limit`) is refused.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
@@ -108,15 +113,21 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
+  `recovery/recorded.rs` (+ `recovery/recorded/tests.rs`): `recorded_store`, the state store the newest checkpoint that
+  reads was written with; the caller hands it to `QueryState::choose`.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
-  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
+  `slatedb` and `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first
+  one that of `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is
+  refused; memory only without a location, never a silent fallback), `StateClaim` (instances, write buffers and the
+  engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the
+  caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
-  definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
+  definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
+  `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
   restart, unless `StatePlan::repartition` (tests only in 0.4: no setting reaches it) asks for another: then each partition
-  opens every snapshot that holds its key groups, and a fall-back at the same time is refused. `StateStart::assign` -> `StateAssignment` (operator ids, the snapshots each restores, the claim) is for
-  operators that open their own state; `give_back` returns the claim.
+  opens every snapshot that holds its key groups, and a fall-back at the same time is refused. `StateStart::assign` ->
+  `StateAssignment` (operator ids, each operator's layout and what it restores, the claim) is for operators that open
+  their own state; `give_back` returns the claim.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
@@ -126,7 +137,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
 - Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
-  `test-store` is for tests only.
+  `test-store` is for tests only and turns no backend on.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
   `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens
@@ -135,11 +146,24 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (own functions, arguments, outputs). A pipeline (`Lineage`) pairs by pinned `name`, then by hashes, and refuses a
   changed `detail`; a Spark-API query (`Ordinal`) ignores names, and a changed hash warns (`definition_changes`) or
   refuses (`OnDefinitionChange`, `krishiv.stream.restore.onDefinitionChange`). `check_plan_names`: 1 to 128
-  characters, unique.
+  characters, unique. States pair by name; a stored state the plan has only under another key format (`agg.k1`, now
+  `agg.k1.c1`; `norm_key::state_base`) is `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE`, also with the schema check off, never
+  one state dropped and one added. `StoredOperator.places`: the slot and value schema of each state, by name.
+- `state_layout.rs`: where an operator's states are in its one handle. `OperatorLayout::assign` keeps the slots the
+  manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
+  `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their
+  rows in the first commit). `open_state` opens the handle, from the `RestoreFrom` of its spec (the checkpoint's epoch
+  and snapshots; several after a rescale); every stateful operator uses it, commits it once at a checkpoint and returns
+  that one snapshot. The names an operator gives its states come from its `state_name(s)` and, for a plan node, from the
+  `*_state_name(s)` beside its `*_spec`. `StatePlace::start_value` / `read_value` write and check the first bytes of a
+  value: no TTL, then the schema id.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
-  lives only in the private `wire` module.
+  lives only in the private `wire` module. An operator's `states` hold `slot`, `value_schemas` and the
+  `value_schema_id` new values have; the decoder refuses as damage a missing slot, one used twice or not below
+  `next_state_slot`, an unlisted schema id, two snapshots of an operator that share key groups, and a snapshot whose
+  `epoch` is above the manifest's (one of an idle range is below it).
   `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
   run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read
@@ -193,6 +217,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
   `watermarks` are `EpochFacts::watermarks`.
+  A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
+  (`BatchSinkHook::call`), so its ack may hold a staged one; another sink's is still refused.
 - `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. Tells the loop which source each task reads (`LoopConfig::task_sources`), so
   `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`), and which of the query's
@@ -230,9 +256,19 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `BarrierKind::EpochOnly`, with no entry and no marker, and close one group at the first checkpoint past them.
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
-  of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
-  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. No product code spawns `run` yet
-  (the run driver will); krishiv-sim's kill test makes one pass per process.
+  of older generations no checkpoint from the release limit up names; the first pass waits for this generation's first checkpoint,
+  then one every `SWEEP_PERIOD`. It reads the entries by their number, never from a listing. An unreadable or missing entry stops
+  the pass, another writer's entry above this run's ends the run. `RunSweep`
+  is what `query.rs` makes of it for a query with durable state: `beside` sweeps in the coordinator's own task while the
+  epochs run and is dropped with them (the next sweep finishes a cut one), and `last` makes one pass, at most
+  `LAST_SWEEP_LIMIT`, after a run that finished its data before any sweep, so that repeated bounded runs do not pile up
+  state; a stopped or failed run makes none. A failure is a warning in the query's log, never its end.
+  krishiv-sim's kill test makes one pass per process.
+- `coordinator/log_position.rs` (+ `log_position/tests.rs`): `LogPosition`, where the run's checkpoints stand in the log and
+  which entry it is making; `query.rs` makes it, the loop moves it, the sweep reads it.
+- `coordinator/retention.rs` (+ `retention/tests.rs`): `Retention`, which checkpoints a run keeps and the release limit it
+  writes into each one: nothing is removed before the limit that allows it stands in a durable checkpoint that another follows.
+  A checkpoint that a fall-back skipped counts as unreadable (`passed_over`), also when only its state is damaged.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
 - `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).
@@ -247,6 +283,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
 - `sources/time_string.rs`: `time_string_ms`, Spark's `timeStringAsMs`; it accepts negative values, so a caller that needs a positive one checks.
 - `coordinator/io.rs` `CoordinatorIo::read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch (Kafka's `minPartitions`).
+- `coordinator/write.rs` seals a checkpoint before it encodes it: `CheckpointWriter::seal` (`coordinator/io.rs`) hands the snapshots of all tasks to
+  `QueryState::seal`, one checkpoint at a time and in epoch order. A snapshot that a later checkpoint names again (a task that ended) goes in as it was sealed.
+- `join/overlay.rs` `flush_when_full`: whoever hands a state handle many writes calls it after each, so that at most 1 MiB waits in the handle.
 - `ReadLimit::SourceDefault` (`source.rs`) lets the source apply its own limits; `ReadLimit::All` reads everything available whatever they are (Trigger.Once).
 - `key_load.rs` (+ `key_load/tests.rs`): `KeyLoad`, the hot and wide keys of one stateful operator in one epoch (S8 D6):
   taken from `StreamStateOp::take_key_load` at the barrier, after the operator emitted, into `BarrierAck::key_load`;
@@ -293,23 +332,23 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `propagate.rs` (+ `propagate/tests.rs`): `operator_views`, `PropNode`, `OutputWatermark`, `StatefulOpId` (S5 step B;
   each stateful operator's input watermark, Spark's `PropagateWatermarkSimulator`).
 - `delta_join.rs` (0.4 M1): `StreamDeltaJoin`, the inner join of two or more change streams on one key: an epoch's changes
-  are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one namespace and
-  one snapshot per input; writes wait in the join's overlay for a checkpoint. A barrier the pool refuses asks for memory and
+  are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one state
+  per input; writes wait in the join's overlay for a checkpoint. A barrier the pool refuses asks for memory and
   has changed nothing, so it runs again; the same holds for the three operators below. The residual sees net pairs only: a
   pair that no snapshot has never reaches it. `delta_join/lower.rs`: `delta_join_spec`, the
   plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
 - `match_join.rs` (0.4 M1): `StreamMatchJoin`, the outer, left semi, left anti and existence join of two change streams over
   the delta join's state: a preserved row is shown, padded or flagged by whether it has a match, read before the epoch's
-  changes are stored. A residual adds one namespace and one snapshot per preserved side, the match counts; other join types
+  changes are stored. A residual adds one state per preserved side, the match counts; other join types
   are refused. `match_join/lower.rs`: `match_join_spec`, the plan node to a `StreamMatchJoinSpec`. `match_join/tests.rs`:
   against a full join for every type and condition, restores, a full pool.
 - `recompute.rs` (0.4 M1): `StreamRecomputeGroups`, `GROUP BY` over a change stream with aggregates that cannot be inverted
   (`min`, `max`, a float `sum`): the groups an epoch touches are evaluated again from their stored rows at the barrier, a chunk
-  of rows at a time, a row with a large weight by doubling; two namespaces and two snapshots, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
+  of rows at a time, a row with a large weight by doubling; two states, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
   the plan node to a `StreamRecomputeSpec`. `recompute/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `aggregate/incremental.rs` (0.4 M1): `StreamIncAggregate`, `GROUP BY` over a change stream with aggregates that can take a
   row out (`count`, `sum`, `avg` and their `try_` forms, over exact types): a group's totals are changed at the barrier and
-  its old and new rows sent when they differ; one namespace, and one more for the spellings of a collated key. A late
+  its old and new rows sent when they differ; one state, and one more for the spellings of a collated key. A late
   retraction is an error under every policy. `aggregate/incremental/lower.rs`: `inc_aggregate_spec`, the plan node to a
   `StreamIncAggregateSpec`. `aggregate/incremental/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
@@ -323,7 +362,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   plan (`krishiv_exec::planner::plan_incremental`) to a `LoweredRefresh`: cut below every stateful operator, one edge per
   input, rows routed by the hash of the operator's keys, fragments numbered by position with the root last (`Sink`).
   `ChangeBinding` gives each scan its `ChangeSource` and `SourceRange` (`from: None` reads the whole table at `to`);
-  `RefreshState` the backend and the snapshots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
+  `RefreshState` the backend and each operator's layout and snapshots; `LoweredRefresh::tasks` gives a stateful task its key-group
   range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
   keys over several refreshes and task counts, against the rows' summed weights.
   `refresh/state.rs`: the descriptor of each stateful operator (`LoweredRefresh::operators`, the one nearest the view
@@ -331,7 +370,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   plan may order a join's inputs in another way; the hashes are stored, so a change of what is hashed needs a new
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
-  changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
+  changes change a hash, that `lower_refresh` finds every state named that an operator writes, and a refresh under an earlier plan's ids.
   `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one),
   `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
@@ -348,10 +387,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a
   view table in memory.
-- `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
-  releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
-  `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace
-  (aggregate, top-N, window, limit, dedup) uses it too.
+- `ivm_state.rs`: what these share: `Table` (a state's place and its overlay, entries whose value is a weight), and the changes of
+  an epoch as one set of columns (`concat`). The task owns the state handle and lends it to its tables: at a checkpoint
+  every table stages its writes, then one commit takes them all.
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).

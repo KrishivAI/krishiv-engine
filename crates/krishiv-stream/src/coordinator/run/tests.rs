@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
     TaskId, WatermarkId,
@@ -23,14 +24,15 @@ use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
-use crate::coordinator::retention::{Checkpoint, ManifestState, Retention};
+use crate::coordinator::log_position::Held;
+use crate::coordinator::retention::{Checkpoint, Inherited, ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::{decode_marker, marker_path};
 use crate::record::{RecordHeader, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -148,11 +150,18 @@ impl CheckpointWriter for FakeWriter {
         _ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
             engine_version: acks_note(acks.len()),
-            ..sample()
+            ..sample_at(epoch)
         })
+    }
+
+    fn seal(
+        &self,
+        _epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async { Ok(snapshots) })
     }
 
     fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -272,7 +281,11 @@ impl FakeHook {
 }
 
 impl BatchSinkHook for FakeHook {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
             self.note(format!("call {}", epoch.0));
             let during = self.during.lock().ok().and_then(|mut d| d.take());
@@ -1194,21 +1207,35 @@ async fn next_epoch(run: &mut EpochBatchedLoop<'_>, io: &FakeIo, n: u8) {
     );
 }
 
+/// The release limit the manifest of `epoch` records.
+fn kept_from(store: &MemoryCheckpointStore, epoch: u64) -> Option<EpochId> {
+    let entry = decode_entry(&store.get(&manifest_path(epoch))?).ok()?;
+    match entry.body {
+        Ok(EntryBody::Checkpoint(manifest)) => manifest.kept_from,
+        _ => None,
+    }
+}
+
 /// R16 (b): a manifest leaving retention is deleted, then its epoch is released to every live
-/// source task; the newest `minEpochsToRetain` manifests stay.
+/// source task; the newest `minEpochsToRetain` manifests stay. That happens once the checkpoint
+/// that records the limit is followed by another one.
 #[tokio::test]
 async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     let io = FakeIo::new(1);
     let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, [], Inherited::FRESH));
     next_epoch(&mut run, &io, 0).await;
     next_epoch(&mut run, &io, 1).await;
-    assert!(io.releases().is_empty());
     next_epoch(&mut run, &io, 2).await;
-    assert_eq!(store.get(&manifest_path(0)), None);
-    for e in [1, 2] {
-        assert!(store.get(&manifest_path(e)).is_some(), "{e}");
+    for (epoch, limit) in [(0, 0), (1, 0), (2, 1)] {
+        assert_eq!(kept_from(&store, epoch), Some(EpochId(limit)), "{epoch}");
     }
+    assert!(io.releases().is_empty());
+    next_epoch(&mut run, &io, 3).await;
+    assert_eq!(store.get(&manifest_path(0)), None);
+    assert_eq!(kept_from(&store, 1), Some(EpochId(0)));
+    assert_eq!(kept_from(&store, 2), Some(EpochId(1)));
+    assert_eq!(kept_from(&store, 3), Some(EpochId(2)));
     assert_eq!(
         io.releases(),
         vec![(task(0), EpochId(0)), (task(1), EpochId(0))]
@@ -1216,7 +1243,27 @@ async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     // Records and markers stay (they go with S7's cleanup, back to the oldest retained).
     assert!(store.get(&record_path(EpochId(0))).is_some());
     assert!(store.get(&marker_path(EpochId(0))).is_some());
-    assert_eq!(run.retention().oldest_retained(), Some(EpochId(1)));
+    assert_eq!(run.retention().oldest_retained(), Some(EpochId(2)));
+}
+
+/// What the sweep is told: the newest durable checkpoint and the oldest one a start may fall back
+/// to, before the entries below it are deleted.
+#[tokio::test]
+async fn the_log_position_follows_the_durable_checkpoints() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, [], Inherited::FRESH));
+    let position = run.log_position();
+    assert_eq!((position.held(), position.begun()), (None, START_SLOT));
+    for (n, oldest) in [(0_u8, 0_u64), (1, 0), (2, 1), (3, 2)] {
+        next_epoch(&mut run, &io, n).await;
+        let newest = checkpoint(u64::from(n)).slot;
+        let held = Held {
+            newest,
+            oldest: checkpoint(oldest).slot,
+        };
+        assert_eq!((position.held(), position.begun()), (Some(held), newest));
+    }
 }
 
 /// Writer-token design, hints: each durable checkpoint gets a hint named by its slot, and the
@@ -1227,7 +1274,7 @@ async fn a_durable_checkpoint_leaves_its_hint_and_the_one_before_it() {
     let store = MemoryCheckpointStore::new();
     let older = hint_path(0);
     store.put_if_absent(&older, b"").await.unwrap();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, [], Inherited::FRESH));
     let hints = || async { store.list("log-hints/").await.unwrap() };
     let hint = |e: u64| hint_path(checkpoint(e).slot);
     next_epoch(&mut run, &io, 0).await;
@@ -1239,30 +1286,33 @@ async fn a_durable_checkpoint_leaves_its_hint_and_the_one_before_it() {
     assert_eq!(hints().await, [hint(1), hint(2)]);
 }
 
-/// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a
-/// run that found manifests starts it just before the oldest.
+/// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`. A run
+/// that found manifests releases nothing before its own checkpoints allow it: the run it follows
+/// may not have recorded how far it removed state.
 #[tokio::test]
-async fn the_released_cell_rises_with_each_release_and_starts_before_the_oldest_manifest() {
+async fn the_released_cell_rises_with_each_release_and_not_at_a_start() {
     let io = FakeIo::new(1);
     let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, [], Inherited::FRESH));
     let released = run.core.config.released.clone();
-    next_epoch(&mut run, &io, 0).await;
-    next_epoch(&mut run, &io, 1).await;
-    assert_eq!(released.get(), None);
-    next_epoch(&mut run, &io, 2).await;
-    assert_eq!(released.get(), Some(EpochId(0)));
+    for n in 0..3 {
+        next_epoch(&mut run, &io, n).await;
+        assert_eq!(released.get(), None, "{n}");
+    }
     next_epoch(&mut run, &io, 3).await;
+    assert_eq!(released.get(), Some(EpochId(0)));
+    next_epoch(&mut run, &io, 4).await;
     assert_eq!(released.get(), Some(EpochId(1)));
 
     let found = [
         (checkpoint(7), ManifestState::Usable),
         (checkpoint(8), ManifestState::Usable),
     ];
-    let run = new_loop(&io, &store).with_retention(Retention::new(2, found));
-    assert_eq!(run.core.config.released.get(), Some(EpochId(6)));
-    let run = new_loop(&io, &store)
-        .with_retention(Retention::new(2, [(checkpoint(0), ManifestState::Usable)]));
+    let inherited = Inherited {
+        kept_from: EpochId(7),
+        recorded: true,
+    };
+    let run = new_loop(&io, &store).with_retention(Retention::new(2, found, inherited));
     assert_eq!(run.core.config.released.get(), None);
 }
 
@@ -1272,17 +1322,18 @@ async fn the_released_cell_rises_with_each_release_and_starts_before_the_oldest_
 async fn a_failed_manifest_delete_holds_the_release_until_it_is_deleted() {
     let io = FakeIo::new(1);
     let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, [], Inherited::FRESH));
     next_epoch(&mut run, &io, 0).await;
-    store.fail_delete(&manifest_path(0));
     next_epoch(&mut run, &io, 1).await;
+    store.fail_delete(&manifest_path(0));
+    next_epoch(&mut run, &io, 2).await;
     assert!(store.get(&manifest_path(0)).is_some());
     assert!(
         io.releases().is_empty(),
         "nothing released past a manifest still readable"
     );
     store.heal_delete(&manifest_path(0));
-    next_epoch(&mut run, &io, 2).await;
+    next_epoch(&mut run, &io, 3).await;
     for e in [0, 1] {
         assert_eq!(store.get(&manifest_path(e)), None, "{e}");
     }
@@ -1292,9 +1343,9 @@ async fn a_failed_manifest_delete_holds_the_release_until_it_is_deleted() {
     );
 }
 
-/// R16 (b): the settled listing's manifests count; an unreadable one takes no slot, is deleted
-/// once older than the oldest retained manifest, and is never released; a failed delete of it
-/// is tried again.
+/// R16 (b): the settled listing's manifests count; an unreadable one takes no slot and is deleted
+/// once the release limit passed it. It names nothing, so a failed delete of it holds no release;
+/// it is tried again.
 #[tokio::test]
 async fn listed_manifests_count_and_an_unreadable_one_is_only_deleted() {
     let io = FakeIo::new(1);
@@ -1309,27 +1360,25 @@ async fn listed_manifests_count_and_an_unreadable_one_is_only_deleted() {
         (checkpoint(0), ManifestState::Usable),
         (checkpoint(1), ManifestState::Unreadable),
     ];
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, found));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, found, Inherited::FRESH));
     store.fail_delete(&manifest_path(1));
-    // The run's first epoch (2, as after a restore at 1) pushes out 0 and then 1.
+    // The run's first epoch (2, as after a restore at 0) records that 0 and 1 may go.
     run.next = EpochId(2);
     log_after(&mut run, Some(EpochId(1)));
     next_epoch(&mut run, &io, 2).await;
+    assert!(store.get(&manifest_path(0)).is_some());
+    assert!(io.releases().is_empty());
+    next_epoch(&mut run, &io, 3).await;
     assert_eq!(store.get(&manifest_path(0)), None);
     assert!(store.get(&manifest_path(1)).is_some());
     assert_eq!(
         io.releases(),
-        vec![(task(0), EpochId(0)), (task(1), EpochId(0))]
+        vec![(task(0), EpochId(1)), (task(1), EpochId(1))]
     );
     store.heal_delete(&manifest_path(1));
-    next_epoch(&mut run, &io, 3).await;
+    next_epoch(&mut run, &io, 4).await;
     assert_eq!(store.get(&manifest_path(1)), None);
-    assert_eq!(
-        io.releases().last(),
-        Some(&(task(1), EpochId(2))),
-        "1 was never released"
-    );
-    assert!(!io.releases().iter().any(|(_, e)| *e == EpochId(1)));
+    assert_eq!(io.releases().last(), Some(&(task(1), EpochId(2))));
 }
 
 /// A store whose create of `trigger` reports a task lost while that create is in flight: the
@@ -1833,63 +1882,6 @@ async fn a_resumed_loop_takes_the_last_eviction_value_from_the_durable_record() 
     );
 }
 
-/// R8 for the operators the query itself runs: one that asks when the watermark moved gets a single epoch without
-/// data for a move, at the tracker's global value, and one that never asks gets none.
-#[tokio::test]
-async fn a_query_with_own_operators_asks_once_for_a_moved_watermark() {
-    for (asked, runs) in [
-        (vec![NoDataEpoch::OnWatermarkAdvance], true),
-        (vec![NoDataEpoch::Never], false),
-        (Vec::new(), false),
-    ] {
-        let io = FakeIo::new(5);
-        let store = MemoryCheckpointStore::new();
-        let mut first = new_loop(&io, &store);
-        assert_eq!(
-            first.run_epoch(10, &[]).await.ok(),
-            Some(EpochOutcome::Ran(EpochId(0)))
-        );
-        // The record of epoch 0 evicted at 0; the watermark has moved to 60 ms since.
-        let records = stored_records(&store, 0);
-        let mut tracker =
-            WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new());
-        tracker.restore(records[0].context.watermark, 60);
-        let mut rule = NoDataRule::new(true, false);
-        rule.ran();
-        let mut run = EpochBatchedLoop::new(
-            &io,
-            &store,
-            config(WriterId([7; 16])),
-            tracker,
-            rule,
-            EpochId::FIRST,
-        )
-        .with_no_data_epochs(asked.clone())
-        .resume(Resume {
-            records,
-            durable: Some(EpochId(0)),
-            ..Resume::default()
-        })
-        .unwrap_or_else(|e| panic!("{}", message(&e)));
-        log_after(&mut run, Some(EpochId(0)));
-        let expected = if runs {
-            EpochOutcome::Ran(EpochId(1))
-        } else {
-            EpochOutcome::NoData
-        };
-        assert_eq!(
-            run.run_epoch(20, &[]).await.ok(),
-            Some(expected),
-            "{asked:?}"
-        );
-        assert_eq!(
-            run.run_epoch(30, &[]).await.ok(),
-            Some(EpochOutcome::NoData),
-            "{asked:?}: the watermark has not moved again"
-        );
-    }
-}
-
 /// A committed epoch's acks are not kept for the rest of the run.
 #[tokio::test]
 async fn committed_epochs_are_forgotten() {
@@ -1961,6 +1953,7 @@ mod driven;
 mod facts;
 mod fall_back;
 mod groups;
+mod no_data;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

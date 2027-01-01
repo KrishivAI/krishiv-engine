@@ -8,6 +8,7 @@ use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
 mod operator;
+mod recorded;
 mod replay;
 mod sinks;
 #[cfg(feature = "slatedb")]
@@ -20,9 +21,11 @@ pub(crate) mod token;
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
+pub use krishiv_state::StateCache;
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };
+pub use recorded::{RecordedStore, recorded_store};
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
 pub(crate) use sinks::{floor as staged_floor, left_staged_warning};
@@ -32,6 +35,7 @@ pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
     start_named,
 };
+pub(crate) use state::SLATEDB;
 pub use state::{
     AssignedState, CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState,
     StateAssignment, StateClaim, StatePlan, StateStart, instance_budget,

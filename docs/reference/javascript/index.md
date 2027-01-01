@@ -316,15 +316,19 @@ close(): Promise<void>
 
 ```ts
 readonly conf: Conf
+readonly udf: UdfRegistration
 readonly pipelines: Pipelines
 read: Reader
 sql(text: string): DataFrame
+memoryUsage(): Promise<MemoryUsage | undefined>
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
 
+- `udf`: Registers JavaScript and TypeScript functions.
 - `pipelines`: Declarative pipelines: define, run and follow them.
 - `read`: A new reader, so the options of one read do not reach the next.
+- `memoryUsage`: The engine's own memory count, to read next to `process.memoryUsage()`: the engine allocates outside the V8 heap, so `heapUsed` does not include it. `undefined` in a remote session.
 
 ### `SessionBuilder`
 
@@ -341,6 +345,18 @@ getOrCreate(): Promise<Session>
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
 - `tokenFile`: A file holding the bearer token, read on every call, so a renewed token keeps the session. Without `token()` and `tokenFile()`, the file named by `KRISHIV_TOKEN_FILE` is used.
+
+### `UdfRegistration`
+
+JavaScript and TypeScript functions for SQL and DataFrames: `session.udf`.
+
+```ts
+register(name: string, fn: (...args: any[]) => unknown, options: UdfOptions): Promise<RegisteredUdf>
+register(name: string, body: string, options: UdfSourceOptions): Promise<RegisteredUdf>
+register(name: string, fn: string | ((...args: any[]) => unknown), options: UdfOptions | UdfSourceOptions): Promise<RegisteredUdf>
+```
+
+- `register`: Registers a function for this session under `name`, replacing one of that name, and returns a caller for DataFrames. The engine gets the source text of the function and runs it in its own sandbox: the function sees its arguments and the JavaScript language, but no variable around it, no import and no Node API. Registers a function body given as source text, as `CREATE FUNCTION ... AS $$ ... $$` does.
 
 ### `Window`
 
@@ -4565,8 +4581,11 @@ zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Co
 execute(sql: string, opts?: { signal?: AbortSignal }): Promise<ResultStream>
 setConf(key: string, value: string): Promise<void>
 getConf(key: string): Promise<string | undefined>
+memoryUsage(): Promise<MemoryUsage>
 close(): Promise<void>
 ```
+
+- `memoryUsage`: Only an engine in this process has a number to give; a remote backend leaves this out.
 
 ### `MemberPlan`
 
@@ -4581,6 +4600,10 @@ refreshReasons: string[]
 lints: string[]
 schema: unknown
 downstream: boolean
+userCode: boolean
+autoCdc: boolean
+checkActions: string[]
+connections: string[]
 ```
 
 - `change`: How the dataset differs from the deployed version.
@@ -4589,6 +4612,10 @@ downstream: boolean
 - `refreshReasons`: Why the next refresh is expected to recompute the dataset, if it is.
 - `schema`: The schema as Spark's schema JSON, `null` for a removed dataset.
 - `downstream`: Whether it is refreshed only because it reads a selected dataset.
+- `userCode`: Whether it runs a function or a data source a user wrote, directly or in a view it reads.
+- `autoCdc`: Whether an AUTO CDC flow writes it.
+- `checkActions`: The actions of the checks its table properties declare. The checks are not evaluated yet.
+- `connections`: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
 
 ### `MemberRun`
 
@@ -4598,9 +4625,26 @@ What a run did to one dataset.
 member: string
 status: string
 refreshId: string | null
+refreshKind: string | null
+refreshReasons: string[]
 errorClass: string | null
 downstream: boolean
 ```
+
+- `refreshKind`: What the refresh was: `initial`, `incremental` or `full`; `null` when the record does not say.
+- `refreshReasons`: Why, when it was not the first or an ordinary refresh, such as `full_refresh_requested`.
+
+### `MemoryUsage`
+
+The bytes the embedded engine's memory pool holds: what `krishiv.memory.limit` is checked against.
+
+```ts
+reservedBytes: number
+peakReservedBytes: number
+```
+
+- `reservedBytes`: Held now, by the queries still running or open.
+- `peakReservedBytes`: The highest `reservedBytes` has been since the session opened.
 
 ### `ObjectOptions`
 
@@ -4759,6 +4803,36 @@ readonly schema: Schema
 batches(): AsyncIterable<RecordBatch>
 ```
 
+### `UdfOptions`
+
+The types of a function registered from a JavaScript function. Types are SQL type names, such as `"ARRAY<INT>"`.
+
+```ts
+args: readonly string[]
+returns: string
+deterministic?: boolean
+```
+
+- `args`: The SQL type of each argument, in order.
+- `returns`: The SQL type of the result.
+- `deterministic`: False when equal arguments can give different results, for example with `Math.random()`. Default: true.
+
+### `UdfSourceOptions`
+
+The types of a function registered from source text.
+
+```ts
+args: Readonly<Record<string, string>>
+returns: string
+language?: "javascript" | "typescript"
+deterministic?: boolean
+```
+
+- `args`: The name and SQL type of each argument, in order. The body reads an argument by its name.
+- `returns`: The SQL type of the result.
+- `language`: The language of the source. TypeScript types are removed, not checked. Default: `"javascript"`.
+- `deterministic`: False when equal arguments can give different results, for example with `Math.random()`. Default: true.
+
 ## Type aliases
 
 ### `Cols`
@@ -4795,6 +4869,14 @@ Which pipeline a call is about: exactly one of its storage location, its name an
 
 ```ts
 type PipelineKey = { storage: string } | { name: string } | { id: string }
+```
+
+### `RegisteredUdf`
+
+Calls a registered function: a string argument is a column name, as in the built-in functions.
+
+```ts
+type RegisteredUdf = (...args: ColumnOrName[]) => Column
 ```
 
 ### `Row`

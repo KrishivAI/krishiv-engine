@@ -41,6 +41,51 @@ SQLSTATE `55000`.
 VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL.
 ~~~
 
+## DELTA_CANNOT_WRITE_EMPTY_SCHEMA
+
+SQLSTATE `428GU`.
+
+~~~text
+The Delta table is not writable because parts of the schema are not supported.
+Reason:
+~~~
+
+## DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_ALL_VOID_FIELDS
+
+SQLSTATE `428GU`.
+
+~~~text
+The Delta table is not writable because parts of the schema are not supported.
+Reason: The column <columnPath> is a struct where all fields have VOID type.
+~~~
+
+## DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_NO_FIELDS
+
+SQLSTATE `428GU`.
+
+~~~text
+The Delta table is not writable because parts of the schema are not supported.
+Reason: The column <columnPath> is a struct with no fields.
+~~~
+
+## DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS
+
+SQLSTATE `428GU`.
+
+~~~text
+The Delta table is not writable because parts of the schema are not supported.
+Reason: All columns in the table schema have VOID type.
+~~~
+
+## DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_NO_COLUMNS
+
+SQLSTATE `428GU`.
+
+~~~text
+The Delta table is not writable because parts of the schema are not supported.
+Reason: The table schema has no columns defined.
+~~~
+
 ## DELTA_CANNOT_WRITE_INTO_VIEW
 
 SQLSTATE `0A000`.

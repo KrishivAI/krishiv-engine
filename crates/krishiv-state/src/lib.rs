@@ -8,20 +8,24 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod cache;
 pub mod instances;
 pub mod key;
 pub mod memory;
+pub mod schema_id;
 #[cfg(feature = "slatedb")]
 pub mod slate;
 pub mod snapshot;
 pub mod verify;
 pub mod wide;
 
-pub use backend::{StateBackend, StateHandle, SweepReport};
+pub use backend::{StateBackend, StateHandle, StateSlots, SweepReport};
+pub use cache::{StateCache, StateCacheClaim, StateCacheStats};
 pub use instances::{InstanceBudget, InstanceReservation};
-pub use key::{KeyRef, MAX_KEY_BYTES};
+pub use key::{KeyRef, MAX_KEY_BYTES, StateSlot};
 pub use memory::MemoryBackend;
+pub use schema_id::{SCHEMA_ID_BYTES, ValueSchemaId, put_schema_id, take_schema_id};
 #[cfg(feature = "slatedb")]
 pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore};
-pub use snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot};
+pub use snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
 pub use verify::{VerifyDepth, VerifyError};

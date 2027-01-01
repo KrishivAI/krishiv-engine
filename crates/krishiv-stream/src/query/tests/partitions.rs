@@ -111,10 +111,8 @@ async fn gives_the_rows_of_one_partition(
 
         let manifest = newest_manifest(&many.1).await;
         assert_eq!(manifest.key_group_ranges, *count);
-        for (id, operator) in &manifest.operators {
-            let states = operator.descriptor.states.len();
-            let partitions = usize::try_from(*count).unwrap();
-            assert_eq!(manifest.state[id].len(), states * partitions);
+        for id in manifest.operators.keys() {
+            assert_eq!(manifest.state[id].len(), usize::try_from(*count).unwrap());
         }
         assert_eq!(many.0.budget.reserved(), 0);
         assert_eq!(many.0.pool.reserved(), 0);
@@ -143,7 +141,7 @@ async fn an_aggregate_goes_on_in_another_number_of_partitions() {
     a_count_per_key(Process::new).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_durable_aggregate_goes_on_in_another_number_of_partitions() {
     a_count_per_key(|| Process::durable(16)).await;
@@ -203,7 +201,7 @@ async fn a_deduplication_goes_on_in_another_number_of_partitions() {
     a_deduplication_within_the_watermark(Process::new).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_durable_deduplication_goes_on_in_another_number_of_partitions() {
     a_deduplication_within_the_watermark(|| Process::durable(16)).await;

@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{Principal, PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
 use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
+use crate::pipelines::record::Member;
+use crate::pipelines::refresh;
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
@@ -25,6 +27,8 @@ struct Recorder {
     jobs: Mutex<Vec<(String, RefreshKind, String)>>,
     fails: Mutex<Vec<&'static str>>,
     gate: Option<Gate>,
+    /// Computes every member in full, as the engine's refresher does.
+    full_only: bool,
 }
 
 struct Gate {
@@ -66,6 +70,18 @@ impl Recorder {
 }
 
 impl Refresher for Recorder {
+    fn effective(
+        &self,
+        member: &Member,
+        planned: RefreshKind,
+    ) -> (RefreshKind, Option<&'static str>) {
+        if self.full_only {
+            refresh::FullRefresher.effective(member, planned)
+        } else {
+            (planned, None)
+        }
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
         Box::pin(async move {
             let name = job.member.ident.last().unwrap().clone();
@@ -192,6 +208,48 @@ async fn a_run_records_why_each_member_was_refreshed_and_how() {
         "{}",
         events[0].message
     );
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs[0].members[0].refresh_kind, Some(RefreshKind::Full));
+    assert_eq!(runs[0].members[0].refresh_reasons, why);
+    assert_eq!(runs[1].members[0].refresh_kind, Some(RefreshKind::Initial));
+    assert!(runs[1].members[0].refresh_reasons.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_records_the_kind_of_refresh_that_happened() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder {
+        full_only: true,
+        ..Recorder::default()
+    });
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+
+    let mut events: Vec<RunEvent> = Vec::new();
+    let refresher: Arc<dyn Refresher> = Arc::<Recorder>::clone(&recorder);
+    run_with(
+        &f.session,
+        everything(&key),
+        &mut |event| events.push(event),
+        refresher,
+    )
+    .await
+    .unwrap();
+    let why = vec!["full_recompute_only".to_owned()];
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event.refresh_kind, Some(RefreshKind::Full));
+        assert_eq!(event.refresh_reasons, why);
+    }
+    assert!(
+        events[0].message.starts_with("full refresh of ")
+            && events[0].message.ends_with(" (full_recompute_only)"),
+        "{}",
+        events[0].message
+    );
+    assert_eq!(recorder.take()[1].1, RefreshKind::Full);
     let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
     assert_eq!(runs[0].members[0].refresh_kind, Some(RefreshKind::Full));
     assert_eq!(runs[0].members[0].refresh_reasons, why);
@@ -965,6 +1023,58 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+#[tokio::test]
+async fn a_new_owner_cannot_resume_over_the_previous_owners_code() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    let store = &f.session.state.runtime.catalog_store;
+    store.change_pipelines(|catalog| {
+        let owner = catalog.row(&status.pipeline_id).unwrap().owner.clone();
+        catalog.add_client_code_for_test(&status.pipeline_id, &owner);
+    });
+    let by_id = PipelineKey::Id(status.pipeline_id);
+    let moved = f
+        .session
+        .pipelines()
+        .transfer(&by_id, PrincipalKind::User, "heir")
+        .await
+        .unwrap();
+    assert_eq!(moved.owner, "heir");
+
+    let heir = f.as_user("heir", &[]);
+    let class = "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER";
+    fails_with(heir.pipelines().resume(&by_id).await, class);
+    let status = heir.pipelines().status(&by_id).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
+}
+
+/// A user, a service and a user of another tenant may share a name. Only one of them is the owner.
+#[tokio::test]
+async fn an_owner_is_not_everyone_of_that_name() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let as_principal = |principal| {
+        let policy = Arc::clone(&f.session.state.policy);
+        f.session.new_session_as(principal, policy)
+    };
+    let user = Principal::new("owner", PrincipalKind::User);
+    let service = Principal::new("owner", PrincipalKind::Service);
+    let mut elsewhere = user.clone();
+    elsewhere.tenant = Some("other".to_owned());
+    for (principal, owns) in [(user, true), (service, false), (elsewhere, false)] {
+        let session = as_principal(principal);
+        assert_eq!(session.pipelines().is_owner(&key).await.unwrap(), owns);
+    }
+    // Who may not see the pipeline is told that there is none.
+    let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
+    fails_with(
+        plain.pipelines().is_owner(&key).await,
+        "KRISHIV_PIPELINE_NOT_FOUND",
+    );
 }
 
 #[tokio::test]

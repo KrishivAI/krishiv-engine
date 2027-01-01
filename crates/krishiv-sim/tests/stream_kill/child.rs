@@ -14,14 +14,14 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::{
-    InstanceBudget, SlateDbBackend, SlateDbOptions, StateHandle, StateOperatorId, StateSnapshot,
-    StateStore,
+    InstanceBudget, SlateDbBackend, SlateDbOptions, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::cut::NoDataRule;
 use krishiv_stream::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use krishiv_stream::coordinator::retention::Retention;
 use krishiv_stream::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
 use krishiv_stream::coordinator::store::CheckpointStore as _;
 use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
@@ -46,7 +46,7 @@ use krishiv_types::stream::{
 use object_store::path::Path;
 
 use crate::kill::{FINISHED, Point, Trap, say};
-use crate::query::{Kind, ROWS, apply, operator};
+use crate::query::{Kind, ROWS, apply, operator, places};
 use crate::sink::{FileSink, Mode, PARTITIONS, sink_id};
 use crate::skipped_entry;
 use crate::store::{Files, KillStore, ROOT};
@@ -94,6 +94,7 @@ struct Io {
     trap: Trap,
     generation: u32,
     store: Arc<KillStore>,
+    state: QueryState,
     sink: Arc<FileSink>,
     ledger: SinkLedger,
     worker: tokio::sync::Mutex<Worker>,
@@ -110,20 +111,15 @@ impl Io {
     ) -> (Vec<Vec<String>>, Vec<StateSnapshot>) {
         let mut worker = self.worker.lock().await;
         let Worker { open, last, .. } = &mut *worker;
-        let mut by_partition: Vec<Vec<&mut Box<dyn StateHandle>>> =
-            (0..PARTITIONS).map(|_| Vec::new()).collect();
-        for handles in open.handles.values_mut() {
-            for (partition, handle) in by_partition.iter_mut().zip(handles) {
-                partition.push(handle);
-            }
-        }
+        let slots: Vec<_> = open.layouts[0].states.values().map(|p| p.slot).collect();
+        let handles = open.handles.get_mut(&StateOperatorId(0)).unwrap();
         let mut output = Vec::new();
-        for (p, handles) in (0..PARTITIONS).zip(by_partition) {
+        for (p, handle) in (0..PARTITIONS).zip(handles) {
             if p == PARTITIONS / 2 {
                 self.trap.at(Point::MidEpoch, epoch.0);
             }
             let groups = key_group_range(p, PARTITIONS);
-            output.push(apply(self.kind, handles, groups, *last, rows.clone()).await);
+            output.push(apply(self.kind, handle, &slots, groups, *last, rows.clone()).await);
         }
         self.store.committing(Some(epoch.0));
         let handles = open.handles.values_mut().flatten();
@@ -299,6 +295,7 @@ impl CheckpointWriter for Io {
             ordinal: 0,
             lineage_version: LINEAGE_VERSION,
             descriptor: operator(self.kind),
+            places: places(self.kind),
             ttl: None,
         };
         Ok(Manifest {
@@ -322,6 +319,7 @@ impl CheckpointWriter for Io {
             sinks: self.ledger.manifest_sinks(epoch, acks)?,
             operators: BTreeMap::from([(id, stored)]),
             next_operator_id: 1,
+            next_state_slot: u32::try_from(places(self.kind).len()).unwrap_or(u32::MAX),
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: BTreeSet::new(),
             source_identities: BTreeMap::new(),
@@ -331,7 +329,16 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -403,6 +410,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        ..SlateDbOptions::default()
     };
     let state = QueryState::slatedb(SlateDbBackend::new(
         StateStore::for_tests(Arc::clone(&store) as _),
@@ -443,6 +451,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         trap: job.trap,
         generation,
         store: Arc::clone(&store),
+        state,
         sink,
         ledger,
         worker: tokio::sync::Mutex::new(Worker {
@@ -480,6 +489,12 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         NoDataRule::new(true, false),
         EpochId::FIRST,
     )
+    // As the driver: else the sweep below reads no checkpoint of an earlier process.
+    .with_retention(
+        Retention::read(&log, 100, started.start_slot)
+            .await
+            .unwrap(),
+    )
     .resume(resume)
     .unwrap();
     let mut now = 1_000_000 * i64::from(generation);
@@ -492,8 +507,13 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         }
     }
     // The state of killed generations goes too, and what is left still restores (the next process checks that).
-    let backend = state.backend().unwrap();
-    let sweeper = Sweeper::new(Arc::new(Files(store)), backend, generation);
+    let backend = io.state.backend().unwrap();
+    let sweeper = Sweeper::new(
+        Arc::new(Files(store)),
+        backend,
+        generation,
+        epochs.log_position(),
+    );
     let swept = sweeper.sweep().await;
     // A damaged checkpoint stops every sweep while its entry is in the log: what it names is unknown.
     match (skipped_entry(dir), &swept) {

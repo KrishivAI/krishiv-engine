@@ -121,7 +121,10 @@ pub fn lower_assigned(
     let state = RefreshState {
         backend,
         restore: (assignment.operators.iter())
-            .map(|op| (OperatorId(op.id.0), op.restore.clone()))
+            .filter_map(|op| Some((OperatorId(op.id.0), op.restore.clone()?)))
+            .collect(),
+        layouts: (assignment.operators.iter())
+            .map(|op| (OperatorId(op.id.0), op.layout.clone()))
             .collect(),
         eval,
     };
@@ -142,16 +145,16 @@ pub fn lower_assigned(
     Ok(lowered)
 }
 
-/// Every state of every operator has a snapshot for each partition.
+/// Every operator with state has a snapshot for each partition, and the checkpoint knows all its states.
 fn check_complete(operators: &[AssignedState], partitions: u32) -> Result<()> {
-    let complete = |op: &AssignedState, name: &str| {
-        let found = (op.restore.iter())
-            .filter(|snapshot| &*snapshot.namespace.name == name)
-            .count();
-        u32::try_from(found) == Ok(partitions)
-    };
     for op in operators {
-        if let Some(name) = op.descriptor.states.keys().find(|name| !complete(op, name)) {
+        let found = op.restore.as_ref().map_or(0, |from| from.snapshots.len());
+        let missing = if u32::try_from(found) == Ok(partitions) {
+            op.new_states.first()
+        } else {
+            op.descriptor.states.keys().next()
+        };
+        if let Some(name) = missing {
             return Err(missing_state(operators, op, name));
         }
     }
@@ -171,7 +174,7 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
     };
     let all = || operators.iter().enumerate();
     let mut stored = all()
-        .filter(|(_, op)| !op.restore.is_empty())
+        .filter(|(_, op)| (op.restore.as_ref()).is_some_and(|from| !from.snapshots.is_empty()))
         .map(|(at, op)| (at, &op.descriptor));
     let mut plan = all().map(|(at, op)| (at, &op.descriptor));
     KrishivError::from(StreamingStatefulOperatorNotMatchInStateMetadata {

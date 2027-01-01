@@ -44,7 +44,9 @@ use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
     StreamWindowPlan, TableWriteRequest,
 };
-use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
+use krishiv_exec::planner::{
+    DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
+};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction, WindowPlan};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -152,6 +154,7 @@ registry! {
     (histogram_numeric, HistogramNumeric, POST_MIGRATION_READER_VERSION, Semantic, "The `histogram_numeric` aggregate (Spark's `NumericHistogram`, with its folded number of bins)."),
     (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
+    (ingest_mark, IngestMark, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the offset of a push ingest stream in the commit of its rows (the write option `krishiv.write.ingestMark`, design 0.4-push-ingest §4). A reader without it would write the rows and lose the offset, so a client that resumes would send them again."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
     (ivm_match_join_v1, IvmMatchJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's outer, semi, anti or existence join: two change streams, the join type and the condition that decides a match, with its stable operator id."),
     (ivm_v1, IvmV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream nodes of an incremental refresh (0.4 M1): a source's change feed between two table versions, the n-way delta join, the incremental and recompute-per-group aggregates and the distinct weight counter, each stateful one with its stable operator id."),
@@ -223,6 +226,7 @@ registry! {
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
     (variant_scan_request, VariantScanRequest, POST_MIGRATION_READER_VERSION, Semantic, "Variant extractions pushed into a scan (`ScanNode.variant_requests`, design 0.4-VS1 §3): the scan returns each named variant column as the struct of its extracted fields; a reader without it would return the variant itself, a different column type."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
+    (wasm_udf, WasmUdf, POST_MIGRATION_READER_VERSION, Semantic, "WebAssembly UDF calls (`WasmUdfFunction`, by name, registration version and content digest), evaluated by the `PythonEval` node; a worker without a WebAssembly runtime refuses the call."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
     (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
     (window_frame_offsets, WindowFrameOffsets, POST_MIGRATION_READER_VERSION, Semantic, "`ROWS` window frame bounds at an offset from the current row (`n PRECEDING`, `n FOLLOWING`)."),
@@ -320,6 +324,8 @@ pub enum Construct<'a> {
     FileSourceSchema,
     /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
     TableDeleteWhere,
+    /// An append that carries the mark of a push ingest stream (`INGEST_MARK_OPTION`).
+    IngestMark,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
     /// A row-level write's conflict filter and its columns.
@@ -736,6 +742,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
+        Construct::IngestMark => Some(Feature::IngestMark),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
@@ -919,6 +926,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::Function(id) => match id {
             FunctionId::Udf { .. } => Some(Feature::RustUdf),
             FunctionId::PythonUdf { .. } => Some(Feature::PythonUdf),
+            FunctionId::WasmUdf { .. } => Some(Feature::WasmUdf),
             FunctionId::Builtin(b) if b.is_analyzer_internal() => Some(Feature::IntervalTypes),
             FunctionId::Builtin(_) => None,
             // A future identity is baseline until it is classified
@@ -1045,6 +1053,13 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             visit_read_source(&table.source, f);
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
+            }
+            if let TableWriteRequest::Write(w) = request
+                && w.options
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
+            {
+                f(Construct::IngestMark);
             }
             if let TableWriteRequest::RowLevel(r) = request
                 && r.options.contains_key(DELETE_WHERE_OPTION)

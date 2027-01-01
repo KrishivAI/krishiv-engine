@@ -75,6 +75,31 @@ impl Instantiation<'_> {
             .into());
         }
         let provider = self.worker.tables.provider(table)?;
+        // A connector that does not know the mark would write the rows and lose it, so a client that
+        // resumes would send them again.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && !(matches!(w.mode, crate::planner::WriteMode::Append)
+                && provider.capabilities().ingest_marks)
+        {
+            return Err(krishiv_common::error::KrishivIngestUnsupportedTable {
+                table_name: w.table_name.clone(),
+            }
+            .into());
+        }
+        // The key would make a later group a duplicate that writes nothing. Checked on the
+        // request itself: a `SET` can come after push ingest has looked at the session.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && w.idempotency_key().is_some()
+        {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "krishiv.write.idempotencyKey with push ingest, which deduplicates by \
+                          offset; unset it"
+                    .to_owned(),
+            }
+            .into());
+        }
         let sink = match request {
             TableWriteRequest::Write(w) => {
                 // The table may ask for the rows of one partition on one driver.

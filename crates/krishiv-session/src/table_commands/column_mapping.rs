@@ -416,7 +416,7 @@ impl crate::Session {
             .with_locals(Vec::new())
             .nested_frame(&format!("SELECT * FROM {}", m.target))
             .await?;
-        let on = crate::functions::expr_with(&m.on, &env.parser)?;
+        let on = m.on.column(&env.parser)?;
         let mut items: Vec<Column> = probe_items(clauses)
             .enumerate()
             .map(|(i, e)| Column::new(e.clone()).alias(&format!("c{i}")))

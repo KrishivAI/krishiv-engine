@@ -33,6 +33,7 @@ krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["unstable-ir", "tls"] }
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-pool = { path = "../krishiv-udf-pool", version = "=0.3.0" }
 getrandom.workspace = true
@@ -71,6 +72,8 @@ tonic-prost.workspace = true
 [features]
 # Persisted Python UDFs in the embedded SQLite catalog (P3-T072c): `SqliteFunctionStore`. A C build (bundled SQLite).
 function-catalog = ["dep:krishiv-catalogs"]
+# Structured Streaming over Connect (P4 S20).
+streaming = ["krishiv-session/streaming"]
 # Signed act-as assertions (`x-krishiv-act-as-token`, P3-T061 I3): `krishiv-session`'s verifier.
 oidc = ["krishiv-session/oidc"]
 

@@ -16,6 +16,7 @@ use krishiv_state::{KeyRef, StateHandle, StateSnapshot};
 use krishiv_types::stream::EpochId;
 
 use crate::ReleasedThrough;
+use crate::join::overlay::flush_when_full;
 
 /// What an entry of the overlay costs besides its bytes.
 const ENTRY_OVERHEAD: usize = 96;
@@ -183,15 +184,18 @@ impl Store {
         Ok(page)
     }
 
-    /// Writes everything to the handle, commits `epoch` and releases the snapshots of departed epochs.
+    /// Writes everything to the handle, commits `epoch` and releases the snapshots of departed epochs. The writes
+    /// leave this overlay only after the commit: a failed one, which ends the task, loses none of them here.
     pub(super) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        for (key, value) in std::mem::take(&mut self.writes) {
+        for (key, value) in &self.writes {
             match value {
-                Some(value) => self.handle.put(key, value),
-                None => self.handle.delete(key),
+                Some(value) => self.handle.put(key.clone(), value.clone()),
+                None => self.handle.delete(key.clone()),
             }
+            flush_when_full(self.handle.as_mut()).await?;
         }
         let snapshot = self.released.commit(self.handle.as_mut(), epoch).await?;
+        self.writes.clear();
         self.memory.shrink(std::mem::take(&mut self.held));
         Ok(snapshot)
     }

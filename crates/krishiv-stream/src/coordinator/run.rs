@@ -52,8 +52,9 @@ use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_star
 use super::data_time::DataTime;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
+use super::log_position::LogPosition;
 use super::loop_core::{Generation, LoopCore, internal, raced};
-use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
+use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Inherited, Retention};
 use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
@@ -328,7 +329,7 @@ impl<'a> EpochBatchedLoop<'a> {
                 store,
                 config,
                 1,
-                Retention::new(DEFAULT_MIN_EPOCHS_TO_RETAIN, []),
+                Retention::new(DEFAULT_MIN_EPOCHS_TO_RETAIN, [], Inherited::FRESH),
             ),
             watermarks,
             no_data,
@@ -612,6 +613,20 @@ impl<'a> EpochBatchedLoop<'a> {
     pub fn with_retention(mut self, retention: Retention) -> Self {
         self.core.set_retention(retention);
         self
+    }
+
+    /// Has the loop move `position` in place of its own: for a [`Sweeper`](super::sweep::Sweeper)
+    /// made before the loop. Call it before the first epoch.
+    #[must_use]
+    pub fn with_log_position(mut self, position: LogPosition) -> Self {
+        self.core.set_position(position);
+        self
+    }
+
+    /// Where the run's checkpoints stand in the log, for its [`Sweeper`](super::sweep::Sweeper).
+    #[must_use]
+    pub fn log_position(&self) -> LogPosition {
+        self.core.position.clone()
     }
 
     /// The run's manifest retention (R16 (b)).

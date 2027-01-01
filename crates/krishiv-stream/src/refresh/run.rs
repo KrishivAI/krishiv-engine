@@ -32,6 +32,7 @@ use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
+use crate::coordinator::retention::{Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::delta_scan::version_of;
 use crate::generation::EndReason;
@@ -39,9 +40,7 @@ use crate::ivm_state::internal;
 use crate::local::{LocalCancel, LocalInput, LocalQuery, ManifestFacts};
 use crate::lower::TaskRun;
 use crate::metadata::CheckpointMetadata;
-use crate::query::{
-    Stored, local_start, no_data_batches, retention, stored_operators, watermarks, write_end,
-};
+use crate::query::{Stored, local_start, no_data_batches, stored_operators, watermarks, write_end};
 use crate::recovery::{
     QueryState, StartConfig, Started, StateAssignment, StateStart, left_staged_warning, start,
 };
@@ -211,6 +210,7 @@ fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
+        layouts: BTreeMap::new(),
         eval: run.eval.clone(),
     };
     let mut scans = (0..).map(SourceId).zip(&run.sources);
@@ -465,6 +465,7 @@ async fn run_generation(
         executor: run.executor,
         clock: run.clock,
         store: Arc::new(root),
+        backend: assignment.backend.clone(),
         manifest: ManifestFacts {
             query_id: metadata.query_id,
             generation: started.generation,
@@ -474,6 +475,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },
@@ -502,7 +506,9 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(Profile::Triggered(TriggeredKind::Once).kind())
-        .with_retention(retention(log, &settings, None).await?)
+        .with_retention(
+            Retention::read(log, min_epochs_to_retain(&settings)?, started.start_slot).await?,
+        )
         .resume(stored.resume(&io.inner, restored, &started.replay).await?)?;
         let result = run_epoch(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;

@@ -1,0 +1,44 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [item_sk#127 ASC NULLS FIRST, d_date#128 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [item_sk#127 ASC NULLS FIRST, d_date#128 ASC NULLS FIRST]
+      +- Project [item_sk#127, d_date#128, web_sales#129, store_sales#130, _we0#133 AS web_cumulative#131, _we1#134 AS store_cumulative#132]
+         +- Filter (_we0#133 > _we1#134)
+            +- Window [_we0, _we1], partition=[item_sk#127], order=[d_date#128 ASC NULLS FIRST]
+               +- Sort [item_sk#127 ASC NULLS FIRST, d_date#128 ASC NULLS FIRST]
+                  +- Exchange hashpartitioning(item_sk#127)
+                     +- Project [CASE WHEN isnotnull(item_sk#121) THEN item_sk#121 ELSE item_sk#124 END AS item_sk#127, CASE WHEN isnotnull(d_date#122) THEN d_date#122 ELSE d_date#125 END AS d_date#128, cume_sales#123 AS web_sales#129, cume_sales#126 AS store_sales#130]
+                        +- HashJoin FullOuter, [item_sk#121, d_date#122] = [item_sk#124, d_date#125]
+                           :- Project [item_sk#197 AS item_sk#121, d_date#171 AS d_date#122, cume_sales#198 AS cume_sales#123]
+                           :  +- Project [item_sk#62, d_date#36, _we0#65 AS cume_sales#63] (ids +135)
+                           :     +- Window [_we0], partition=[item_sk#62], order=[d_date#36 ASC NULLS FIRST]
+                           :        +- Sort [item_sk#62 ASC NULLS FIRST, d_date#36 ASC NULLS FIRST]
+                           :           +- Exchange hashpartitioning(item_sk#62)
+                           :              +- Project [ws_item_sk#3 AS item_sk#62, d_date#36, sum(ws_sales_price#21)#4611686018427387960 AS sum(ws_sales_price)#64]
+                           :                 +- HashAggregate keys=[ws_item_sk#3, d_date#36], functions=[sum(ws_sales_price#21)]
+                           :                    +- Exchange hashpartitioning(ws_item_sk#3, d_date#36)
+                           :                       +- PartialHashAggregate keys=[ws_item_sk#3, d_date#36], functions=[sum(ws_sales_price#21)]
+                           :                          +- Project [ws_item_sk#3, ws_sales_price#21, d_date#36]
+                           :                             +- HashJoin Inner, [ws_sold_date_sk#0] = [d_date_sk#34], RuntimeFilter #1: ws_sold_date_sk#0 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                           :                                :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_sales_price#21], PushedFilters: [(isnotnull(ws_item_sk#3) and isnotnull(ws_sold_date_sk#0))]
+                           :                                +- BroadcastExchange
+                           :                                   +- Project [d_date_sk#34, d_date#36]
+                           :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#34, d_date#36, d_month_seq#37], PushedFilters: [(((d_month_seq#37 >= 1200) and (d_month_seq#37 <= 1211)) and isnotnull(d_date_sk#34))]
+                           +- Project [item_sk#318 AS item_sk#124, d_date#292 AS d_date#125, cume_sales#319 AS cume_sales#126]
+                              +- Project [item_sk#117, d_date#91, _we0#120 AS cume_sales#118] (ids +201)
+                                 +- Window [_we0], partition=[item_sk#117], order=[d_date#91 ASC NULLS FIRST]
+                                    +- Sort [item_sk#117 ASC NULLS FIRST, d_date#91 ASC NULLS FIRST]
+                                       +- Exchange hashpartitioning(item_sk#117)
+                                          +- Project [ss_item_sk#68 AS item_sk#117, d_date#91, sum(ss_sales_price#79)#4611686018427388008 AS sum(ss_sales_price)#119]
+                                             +- HashAggregate keys=[ss_item_sk#68, d_date#91], functions=[sum(ss_sales_price#79)]
+                                                +- Exchange hashpartitioning(ss_item_sk#68, d_date#91)
+                                                   +- PartialHashAggregate keys=[ss_item_sk#68, d_date#91], functions=[sum(ss_sales_price#79)]
+                                                      +- Project [ss_item_sk#68, ss_sales_price#79, d_date#91]
+                                                         +- HashJoin Inner, [ss_sold_date_sk#66] = [d_date_sk#89], RuntimeFilter #2: ss_sold_date_sk#66 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                                                            :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#66, ss_item_sk#68, ss_sales_price#79], PushedFilters: [(isnotnull(ss_item_sk#68) and isnotnull(ss_sold_date_sk#66))]
+                                                            +- BroadcastExchange
+                                                               +- Project [d_date_sk#89, d_date#91]
+                                                                  +- Scan spark_catalog.default.date_dim [d_date_sk#89, d_date#91, d_month_seq#92], PushedFilters: [(((d_month_seq#92 >= 1200) and (d_month_seq#92 <= 1211)) and isnotnull(d_date_sk#89))]

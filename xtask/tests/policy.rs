@@ -634,25 +634,25 @@ fn ci_policy_wiring() {
         );
     }
     // Shorter queue runs (owner 2026-12-27): the image and npm builds do not decide a merge, so they run on
-    // every push to main instead, and `test` no longer waits for them.
+    // night instead, and `test` no longer waits for them.
     assert!(
         job(&ci, "test").contains("    needs: [changes, test-shard, test-extra]\n"),
         "test waits for the shards only"
     );
-    let pushed = read(".github/workflows/main-push.yml");
+    let nightly = read(".github/workflows/nightly.yml");
     for name in ["docker", "js-packages"] {
         assert!(
             !ci.contains(&format!("\n  {name}:\n")),
             "{name} does not run in ci.yml"
         );
         assert!(
-            pushed.contains(&format!("\n  {name}:\n")),
-            "{name} runs on a push to main"
+            nightly.contains(&format!("\n  {name}:\n")),
+            "{name} runs every night"
         );
     }
     // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
     assert!(
-        job(&pushed, "js-packages").contains("      id-token: write\n"),
+        job(&nightly, "js-packages").contains("      id-token: write\n"),
         "js-packages grants what the npm release job asks for"
     );
     let wheels_if = job(&ci, "wheels")
@@ -765,7 +765,7 @@ fn ci_policy_wiring() {
             "diff-coverage: a step runs without the CI split decision: {step}"
         );
     }
-    // Tier D: CodeQL and the full wheel matrix with the publish dry run on each push to main (and nightly).
+    // Tier D: CodeQL on each push to main and nightly; the wheel matrix and the publish dry run nightly and by hand.
     let codeql = read(".github/workflows/codeql.yml");
     assert!(
         codeql.contains("  push:\n    branches: [main]\n  schedule:")
@@ -774,14 +774,15 @@ fn ci_policy_wiring() {
     );
     let main_push = read(".github/workflows/main-push.yml");
     assert!(
-        main_push.contains("  push:\n    branches: [main]\n")
+        !main_push.contains("  push:\n")
+            && main_push.contains("  workflow_dispatch:\n")
             && main_push.contains("    uses: $/.github/workflows/wheels.yml\n")
             && main_push.contains("      - run: .github/scripts/publish-dry-run.sh\n")
             && !main_push.contains("pull_request")
             && !main_push.contains("merge_group"),
-        "main-push.yml builds the wheel matrix and runs the publish dry run on main only"
+        "main-push.yml builds the wheel matrix and runs the publish dry run by hand only"
     );
-    // The nightly and the push run must not cancel each other, and a nightly failure is reported.
+    // Runs of different events must not cancel each other, and a nightly failure is reported.
     assert!(
         ci.contains("group: ci-${{ github.workflow }}-${{ github.event_name }}-"),
         "the concurrency group must include the event"
@@ -2009,8 +2010,9 @@ fn release_publishing_is_manual_and_gated() {
     // which depends on krishiv-state. krishiv-metadata is listed because krishiv-cli depends on it
     // (release 0.4, `raft-log-one`). krishiv-connectors-jdbc and krishiv-format-vortex are listed
     // because krishiv-session depends on them (#1630, V5). krishiv-connectors-kafka is listed because the
-    // krishiv crate depends on it (owner 2026-12-30).
-    assert_eq!(listed.len(), 38, "the release publishes 38 crates");
+    // krishiv crate depends on it (owner 2026-12-30). krishiv-ext-wasm, krishiv-ext-js and the guest
+    // library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner 2026-12-29).
+    assert_eq!(listed.len(), 41, "the release publishes 41 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));

@@ -8,6 +8,8 @@ on:
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
   # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
+  # A manual run is the full run; dev-branch-daily.yml starts one on each `dev/*` branch, which has no merge queue.
+  workflow_dispatch:
   workflow_call:
 
 concurrency:
@@ -1267,7 +1269,7 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    # Nightly and release branches; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1502,7 +1504,7 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --features arrow-59 --locked
       - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
@@ -1782,8 +1784,8 @@ jobs:
           # publish no free-threaded wheels yet, so on cp314t a missing one
           # skips its tests (with a notice) instead of failing the leg.
           # Versions come from python/ci-interop-constraints.txt (pinned).
-          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas.
-          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy"; do
+          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas. plotly: DataFrame.plot.
+          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly"; do
             if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: \
                 --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" "$dep"; then
               if [ "$COVERAGE" = "true" ]; then exit 1; fi

@@ -29,6 +29,7 @@ use krishiv_exec::{
     Source, TaskContext,
 };
 use krishiv_io::{ColumnPath, FilterId};
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
 
 use crate::session::internal;
@@ -343,29 +344,45 @@ struct Keyed {
     schema: SchemaRef,
 }
 
+/// A driver's state: the read's, and the memory of the keys while they are computed.
+struct KeyedLocal {
+    inner: LocalState,
+    memory: Reservation,
+}
+
 impl Keyed {
-    fn add(&self, batch: Batch) -> krishiv_exec::Result<Batch> {
+    /// `batch` with the computed columns. `memory` holds what the transforms allocate until the
+    /// batch is done; from then on it is downstream's to count, as every batch of a scan is.
+    async fn add(&self, batch: Batch, memory: &mut Reservation) -> krishiv_exec::Result<Batch> {
         if !batch.is_unweighted() {
             return Err(internal("a rewrite reads rows of weight 1".to_owned()));
         }
         let split = batch.split();
         let (data, _) = batch.into_parts();
+        let sources_of = |sources: &[usize]| -> Vec<_> {
+            sources
+                .iter()
+                .map(|i| Arc::clone(data.column(*i)))
+                .collect()
+        };
+        let need = self.columns.iter().fold(0_usize, |n, c| match c {
+            Output::Read(_) => n,
+            Output::Key(sources, transform) => {
+                n.saturating_add(transform.memory_bytes(&sources_of(sources)))
+            }
+        });
+        memory.grow(need).await?;
         let columns = self
             .columns
             .iter()
             .map(|c| match c {
                 Output::Read(i) => Ok(Arc::clone(data.column(*i))),
-                Output::Key(sources, transform) => {
-                    let sources: Vec<_> = sources
-                        .iter()
-                        .map(|i| Arc::clone(data.column(*i)))
-                        .collect();
-                    transform.apply(&sources)
-                }
+                Output::Key(sources, transform) => transform.apply(&sources_of(sources)),
             })
             .collect::<krishiv_exec::Result<Vec<_>>>()?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns)
             .map_err(|e| internal(format!("a rewrite's sort keys: {e}")))?;
+        memory.shrink(usize::MAX);
         Ok(Batch::new(data).with_split(split))
     }
 }
@@ -400,7 +417,12 @@ impl Source for Keyed {
         ctx: &TaskContext,
         global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
-        self.inner.local_state(ctx, global)
+        let consumer =
+            ConsumerHandle::register(Arc::clone(ctx.query().pool()), "rewrite-keys", None);
+        Ok(Box::new(KeyedLocal {
+            inner: self.inner.local_state(ctx, global)?,
+            memory: consumer.reservation(),
+        }))
     }
 
     fn get_data<'a>(
@@ -409,19 +431,102 @@ impl Source for Keyed {
         global: &'a GlobalState,
     ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
         Box::pin(async move {
-            self.inner
-                .get_data(local, global)
-                .await?
-                .map(|b| self.add(b))
-                .transpose()
+            let local = local
+                .downcast_mut::<KeyedLocal>()
+                .ok_or_else(|| internal("wrong local state for a rewrite's read".to_owned()))?;
+            match self.inner.get_data(&mut local.inner, global).await? {
+                Some(b) => Ok(Some(self.add(b, &mut local.memory).await?)),
+                None => Ok(None),
+            }
         })
     }
 
     fn morsels_claimed(&self, local: &LocalState) -> u64 {
-        self.inner.morsels_claimed(local)
+        local
+            .downcast_ref::<KeyedLocal>()
+            .map_or(0, |l| self.inner.morsels_claimed(&l.inner))
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
         self.inner.extra_metrics()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::{ArrayRef, Int64Array};
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+
+    use super::*;
+
+    const KEYS: usize = 48 << 20;
+
+    /// A key that takes [`KEYS`] bytes and sees whether they fit beside it.
+    #[derive(Debug)]
+    struct Wide {
+        pool: Arc<dyn MemoryPool>,
+        applied: AtomicUsize,
+    }
+
+    impl RewriteTransform for Wide {
+        fn data_type(&self) -> krishiv_types::DataType {
+            krishiv_types::DataType::Long
+        }
+
+        fn memory_bytes(&self, _: &[ArrayRef]) -> usize {
+            KEYS
+        }
+
+        fn apply(&self, columns: &[ArrayRef]) -> krishiv_exec::Result<ArrayRef> {
+            assert!(!fits(&self.pool), "reserved while the keys are computed");
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::clone(&columns[0]))
+        }
+    }
+
+    /// Whether another consumer of `pool` gets [`KEYS`] bytes.
+    fn fits(pool: &Arc<dyn MemoryPool>) -> bool {
+        let consumer = ConsumerHandle::register(Arc::clone(pool), "sort", None);
+        consumer.reservation().try_grow(KEYS).is_ok()
+    }
+
+    /// The sort above reserves a batch before it asks for the next one: the memory the keys took
+    /// has to be free by then.
+    #[test]
+    fn the_memory_of_the_keys_is_free_once_the_batch_is_returned() {
+        let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            limit: Some(64 << 20),
+            resident_guard: false,
+            ..MemoryConfig::default()
+        });
+        let ids = Arc::new(Schema::new(vec![Field::new(
+            "id",
+            arrow_schema::DataType::Int64,
+            true,
+        )]));
+        let wide = Arc::new(Wide {
+            pool: Arc::clone(&pool),
+            applied: AtomicUsize::new(0),
+        });
+        let transform: Arc<dyn RewriteTransform> = Arc::clone(&wide) as _;
+        let keyed = Keyed {
+            inner: krishiv_exec::testing::Batches::new(Arc::clone(&ids), Vec::new()),
+            columns: vec![Output::Key(vec![0], transform)],
+            schema: Arc::clone(&ids),
+        };
+        let consumer = ConsumerHandle::register(Arc::clone(&pool), "rewrite-keys", None);
+        let mut memory = consumer.reservation();
+        for _ in 0..2 {
+            let data =
+                RecordBatch::try_new(Arc::clone(&ids), vec![Arc::new(Int64Array::from(vec![1]))])
+                    .unwrap();
+            let out = futures::executor::block_on(keyed.add(Batch::new(data), &mut memory));
+            assert_eq!(out.unwrap().num_rows(), 1);
+            assert_eq!(memory.size(), 0);
+            assert!(fits(&pool), "free for the sort");
+        }
+        assert_eq!(wide.applied.load(Ordering::Relaxed), 2);
     }
 }

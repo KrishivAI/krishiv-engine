@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::log_entry::{OperatorBody, StartBody, encode_entry};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 
 const W: WriterId = WriterId([7; 16]);
 
@@ -29,14 +30,14 @@ impl Log {
         let body = StartBody {
             update_id: None,
             expected_checkpoint: None,
+            checkpoint_level: CHECKPOINT_LEVEL,
         };
         self.add(header, &EntryBody::Start(body))
     }
 
     fn checkpoint(&mut self, epoch: u64) -> u64 {
         let prev = self.head.clone().unwrap();
-        let mut m = sample();
-        m.epoch = EpochId(epoch);
+        let mut m = sample_at(EpochId(epoch));
         m.generation = prev.max_generation.unwrap();
         let header = EntryHeader::checkpoint(&prev, None, m.generation, m.epoch);
         self.add(header, &EntryBody::Checkpoint(Box::new(m)))
@@ -110,6 +111,28 @@ fn the_head_gives_the_next_numbers_and_only_checkpoints_are_candidates() {
     assert_eq!(view.next_start(), Ok((6, 4)));
     assert_eq!(view.highest_epoch(), Ok(Some(EpochId(9))));
     assert_eq!(epochs(&view), [(3, Some(9), true), (1, Some(4), true)]);
+}
+
+/// Entries the listing missed take their place among those read, whatever the order.
+#[test]
+fn an_entry_the_listing_missed_takes_its_place() {
+    let mut log = Log::default();
+    log.start(0);
+    for epoch in 1..=4 {
+        log.checkpoint(epoch);
+    }
+    let mut view = LogView::new(vec![0, 2, 4], None);
+    log.read(&mut view, 1);
+    view.push_unlisted(1, &log.files[1].1);
+    assert!(!view.lists(1), "2 was not read yet");
+    log.read(&mut view, 2);
+    for slot in [1_usize, 3] {
+        view.push_unlisted(slot as u64, &log.files[slot].1);
+        view.push_unlisted(slot as u64, b"again");
+    }
+    let whole = log.view();
+    assert_eq!(epochs(&view), epochs(&whole));
+    assert_eq!((view.next_unread(), view.entries().count()), (None, 5));
 }
 
 #[test]
