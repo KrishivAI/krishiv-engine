@@ -640,7 +640,6 @@ mod restart;
 #[cfg(feature = "test-store")]
 mod durable {
     use futures::TryStreamExt as _;
-    use object_store::ObjectStore as _;
 
     use super::*;
 
@@ -728,6 +727,43 @@ mod durable {
         assert_eq!(budget.reserved(), 4);
         drop(open.close().await);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The state of an anchored location goes into the given store, below the checkpoint's directory, and a second
+    /// backend of the same location restores it.
+    #[tokio::test]
+    async fn an_anchored_location_keeps_its_state_in_the_given_store() {
+        let store = Arc::new(InMemory::new());
+        let location = CheckpointLocation::Anchored {
+            store: Arc::clone(&store) as _,
+            dir: Path::from("srv/q"),
+        };
+        let choose =
+            || QueryState::choose(Some(&location), true, &Config::default(), None).unwrap();
+        let state = choose();
+        assert_eq!(state.names(), ["slatedb"]);
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+        drop(open.close().await);
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let below = Path::from("srv/q/state");
+        assert!(!files.is_empty());
+        for file in &files {
+            assert!(file.location.prefix_matches(&below), "{}", file.location);
+        }
+
+        let state = choose();
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(4, 1));
+        drop(open.close().await);
     }
 
     /// A restart whose operator has a further state: the stored one keeps its rows, the new one is
@@ -827,6 +863,46 @@ mod durable {
         }
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Files of a newer build: the start is refused before it writes, so the run that can read them goes on. A
+    /// damaged file is not a newer one.
+    #[tokio::test]
+    async fn state_files_of_a_newer_build_refuse_the_start_before_it_writes() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        let m = manifest(1, started.generation, 4, snapshots);
+        append(&log, &m).await;
+        drop(open.close().await);
+        let slots = log.slots(None).await.unwrap();
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let file = (files.into_iter().map(|f| f.location))
+            .find(|f| f.extension() == Some("sst"))
+            .unwrap();
+        let whole = store.get(&file).await.unwrap().bytes().await.unwrap();
+        let end = whole.len() - 2;
+        let newer = [&whole[..end], &3_u16.to_be_bytes()].concat();
+        store.put(&file, newer.into()).await.unwrap();
+
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::CannotLoadStateStoreUnexpectedVersion)
+        );
+        assert_eq!(log.slots(None).await.unwrap(), slots);
+
+        store
+            .put(&file, whole.slice(..end / 2).into())
+            .await
+            .unwrap();
+        assert!(checks.check_formats(&m).await.is_ok());
     }
 
     /// The claim is taken, then a later check of the start refuses it.

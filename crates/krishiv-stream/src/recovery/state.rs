@@ -31,6 +31,8 @@ use krishiv_state::{
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
+use object_store::ObjectStore;
+use object_store::path::Path;
 
 use super::recorded::RecordedStore;
 use super::source_check::{SourceFacts, check_sources, source_warning};
@@ -50,11 +52,23 @@ const DEFAULT_STORE: &str = SLATEDB;
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
 
+/// Snapshots whose file versions one start reads at the same time.
+#[cfg(feature = "slatedb")]
+const FORMATS_AT_ONCE: usize = 32;
+
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
-    /// A directory of this machine that exists.
+    /// A directory of this machine that exists, opened by its name: only for a directory of the engine's own.
     Directory(PathBuf),
+    /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
+    /// Whoever builds it promises that a completed write is on disk, the file and its directories.
+    Anchored {
+        /// The store.
+        store: Arc<dyn ObjectStore>,
+        /// The checkpoint root in `store`.
+        dir: Path,
+    },
     /// An object store location.
     Remote {
         /// Builds the store.
@@ -69,6 +83,7 @@ impl fmt::Debug for CheckpointLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            Self::Anchored { dir, .. } => f.debug_tuple("Anchored").field(dir).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -136,6 +151,11 @@ impl QueryState {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::Anchored { store, dir } => SlateDbBackend::new(
+                StateStore::anchored(Arc::clone(store), dir.clone()),
+                Path::default(),
+                &options,
+            ),
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
@@ -665,6 +685,26 @@ impl StartChecks for StateStart {
         let partitions = self.partitions(Some(manifest));
         self.claim(partitions)?;
         self.openings(&ids, partitions, Some(manifest)).map(drop)
+    }
+
+    async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        match &self.state.inner {
+            Inner::Stateless | Inner::Memory(_) => {
+                let _ = manifest;
+                Ok(())
+            }
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(backend) => {
+                use futures::TryStreamExt as _;
+                let checks: Vec<_> = (manifest.state.values().flatten())
+                    .map(|snapshot| backend.check_formats(snapshot))
+                    .collect();
+                futures::stream::iter(checks)
+                    .buffer_unordered(FORMATS_AT_ONCE)
+                    .try_collect()
+                    .await
+            }
+        }
     }
 
     fn check_fresh(&self) -> Result<(), KrishivError> {

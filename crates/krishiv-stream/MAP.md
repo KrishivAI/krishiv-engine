@@ -115,9 +115,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first one that of
   `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is refused; memory
-  only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  only without a location, never a silent fallback), `CheckpointLocation` (a local directory a user named is `Anchored`,
+  in a store that never looks it up by name again), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
+  of a start that restores nothing; `check_formats` reads the versions inside the state files before the start writes;
+  `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
   restart.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use futures::future::{BoxFuture, join_all};
-use object_store::{ObjectStore as _, PutMode};
+use object_store::PutMode;
 use tokio::sync::{Notify, mpsc};
 
 use super::durable::{PER_INSTANCE, durable};
