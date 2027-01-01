@@ -107,8 +107,11 @@ for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writ
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
 and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
-through the catalog's signer under vended storage; writing it or running a procedure on it is refused
-with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
+and written through the catalog's signer under vended storage: `INSERT`, `DELETE`, `UPDATE`, `MERGE`, `ALTER TABLE` and
+the maintenance procedures ask the signer for every storage request, one per part of a large file. Two limits apply: the
+signer must be on the catalog's own origin, and a table whose `write.data.path` or `write.metadata.path` is outside its
+location is refused (`KRISHIV_CATALOG_LOCATION_REFUSED`). The metric `krishiv.iceberg.signer.calls` counts the requests
+to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
@@ -125,7 +128,8 @@ A vended answer's `s3.endpoint` is not used: against an S3-compatible store that
 | `allowInsecure` | allows an `http://` uri, server mode only |
 
 With `auth = delegated` every request to the catalog carries the calling user's identity, so the catalog decides what
-that user may see. Declaring a catalog never connects: a catalog that is down does not stop the server. The names
+that user may see. For a server several people use, and for the setups in which the catalog's rights do not hold per user, see
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read). Declaring a catalog never connects: a catalog that is down does not stop the server. The names
 `delegation` and `vended` are reserved for engine settings. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and
 `maxColumns` bound one request, one piece of metadata and one schema.
 
@@ -177,8 +181,9 @@ A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with
 `system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
 `option.write = true` on the catalog, like any change to a table; without it the call is refused as read-only. It runs
 with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-catalog), and with vended credentials (the
-default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
-table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. On a
+table that asks for remote signing, the catalog's signer signs each storage request. `remove_orphan_files` lists the
+table's folders, which a signer may refuse: the call then fails with an error that names the signer.
 
 <!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql

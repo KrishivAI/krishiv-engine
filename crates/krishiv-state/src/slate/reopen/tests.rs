@@ -2,6 +2,7 @@
 //! Going on in place: when a restore reuses the instance, when it clones instead, and what a close says.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use krishiv_types::stream::QueryId;
@@ -157,16 +158,63 @@ async fn release_also_deletes_the_checkpoints_of_the_runs_before() {
     let s4 = commit(&mut h, 4, "b").await;
     h.release(EpochId(3)).await;
     let path = Path::from(handle_of(&s4).path);
-    let mut left: Vec<_> = b
-        .admin(b.full(&path))
-        .list_checkpoints(None)
+    let admin = b.admin(b.full(&path));
+    // A release deletes in the background.
+    let deleted = async {
+        loop {
+            let left = admin
+                .list_checkpoints(None)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let left: Vec<_> = left.into_iter().filter_map(|c| c.name).collect();
+            if left == ["e4"] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), deleted)
         .await
-        .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .filter_map(|c| c.name)
-        .collect();
-    left.sort();
-    assert_eq!(left, ["e4"]);
+        .unwrap_or_else(|_| panic!("checkpoints of the run before are left"));
+}
+
+/// The instance still holds rows of a range whose deletion is spread over epochs: no run may see them again.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_an_unfinished_range_delete_stay_hidden() {
+    let b = SlateDbBackend::new(
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
+        &SlateDbOptions {
+            range_deletes_per_commit: 1,
+            ..SlateDbOptions::default()
+        },
+    );
+    let names = ["a", "b", "c", "d", "e"];
+    let mut h = open(&b, 1, 0..16, None).await;
+    for k in names {
+        h.put(key(1, k), Bytes::from_static(b"old"));
+    }
+    idle(&mut h, 1).await;
+    h.delete_range(KeyRef(&key(1, "")), KeyRef(&key(1, "z")));
+    let s2 = idle(&mut h, 2).await;
+    assert!(!handle_of(&s2).pending.is_empty(), "rows are left");
+    assert_eq!(h.close().await.as_ref(), Some(&s2));
+
+    let mut h = go_on(&b, 2, &s2).await;
+    assert_eq!(has(&*h, 2, &names).await, [false; 5]);
+    // A new row inside the range stays, whatever later commits still delete.
+    let mut last = commit(&mut h, 3, "d").await;
+    assert_eq!(handle_of(&last).path, handle_of(&s2).path);
+    for epoch in 4..=8 {
+        last = idle(&mut h, epoch).await;
+    }
+    assert_eq!(h.close().await.as_ref(), Some(&last));
+    let h = go_on(&b, 3, &last).await;
+    let at = handle_of(&last).epoch.0;
+    assert_eq!(
+        has(&*h, at, &names).await,
+        [false, false, false, true, false]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -11,6 +11,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ::slatedb::VersionedManifest;
 use krishiv_types::stream::EpochId;
@@ -19,7 +20,7 @@ use uuid::Uuid;
 
 use super::handle_bytes::SlateHandle;
 use super::retention::generation_of;
-use super::{SLATEDB_FORMAT_VERSION, STATE_DIR, SlateDbBackend, SlateDbHandle, Unflushed};
+use super::{SLATEDB_FORMAT_VERSION, STATE_DIR, SlateDbBackend, SlateDbHandle, Unflushed, View};
 use crate::backend::StateSlots;
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
@@ -68,7 +69,7 @@ impl SlateDbBackend {
             return None;
         }
         let rel = own_instance(ns, groups, &src.path)?;
-        let admin = self.admin(self.full(&rel));
+        let admin = Arc::new(self.admin(self.full(&rel)));
         // A writer creates an instance that is not there, so look before.
         let found = admin.read_manifest(None).await.ok()??;
         if !self.goes_on(&found, src.checkpoint) {
@@ -89,20 +90,27 @@ impl SlateDbBackend {
             .filter(|(e, _)| *e <= epoch)
             .collect();
         checkpoints.sort_unstable_by_key(|(e, _)| *e);
+        // The instance still holds the rows of these ranges: without them, deleted rows would come back.
+        let pending = src.pending.clone();
+        let hidden = Arc::new(pending.clone());
         Some(SlateDbHandle {
             db,
             admin,
+            releasing: None,
             rel,
             ns: ns.clone(),
             groups: groups.clone(),
             slots: slots.clone(),
             retire: true,
-            snapshots: VecDeque::from([(epoch, snap)]),
+            snapshots: VecDeque::from([(epoch, View { snap, hidden })]),
             called: VecDeque::from([epoch]),
             stored: Some(snapshot.clone()),
             checkpoints: checkpoints.into(),
             history_complete: false,
             depth: src.depth,
+            pending,
+            range_deletes: self.range_deletes_per_commit,
+            min_range_deletes: self.range_deletes_per_commit,
             buffer: Vec::new(),
             buffered: 0,
             unflushed: Unflushed {

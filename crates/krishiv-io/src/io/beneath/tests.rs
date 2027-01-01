@@ -649,6 +649,26 @@ async fn a_swept_upload_fails_and_never_publishes_the_next_ones_bytes() {
     }
 }
 
+/// The staging name is longer than the file's, and both have to fit in a name of the file system.
+#[tokio::test]
+async fn a_file_with_a_long_name_is_written() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        for len in [200, 233, 240, 252] {
+            let name = "n".repeat(len);
+            put(&s, &obj(&f, &format!("t/{name}")), b"new")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read(f.root.join("a/t").join(name)).unwrap(),
+                b"new"
+            );
+        }
+        assert_eq!(std::fs::read_dir(f.root.join("a/t")).unwrap().count(), 4);
+    }
+}
+
 #[tokio::test]
 async fn a_hard_link_at_the_final_name_keeps_the_outside_file() {
     for components in [false, true] {

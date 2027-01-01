@@ -13,18 +13,35 @@ pub(super) const BLOCK: usize = 256 << 10;
 /// The zstd level of ORC's Java writer (`orc.compression.zstd.level`).
 const ZSTD_LEVEL: i32 = 3;
 
-/// Appends `data` to `out`, compressed with `codec` (`None`: as is, without chunk headers).
-pub(super) fn compress(
-    codec: Option<CompressionType>,
-    data: &[u8],
-    out: &mut Vec<u8>,
-) -> FormatResult<()> {
-    let Some(codec) = codec else {
+/// The zlib level of ORC's Java writer when it favours size.
+pub(super) const ZLIB_LEVEL: u32 = 6;
+
+/// How the streams of a file are compressed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Codec {
+    /// `None`: not compressed.
+    pub(super) kind: Option<CompressionType>,
+    /// The level of zlib; the other codecs have one of their own.
+    pub(super) zlib_level: u32,
+}
+
+impl From<Option<CompressionType>> for Codec {
+    fn from(kind: Option<CompressionType>) -> Self {
+        Self {
+            kind,
+            zlib_level: ZLIB_LEVEL,
+        }
+    }
+}
+
+/// Appends `data` to `out`, compressed with `codec` (none: as is, without chunk headers).
+pub(super) fn compress(codec: Codec, data: &[u8], out: &mut Vec<u8>) -> FormatResult<()> {
+    let Some(kind) = codec.kind else {
         out.extend_from_slice(data);
         return Ok(());
     };
     for block in data.chunks(BLOCK) {
-        let packed = compress_block(codec, block)?;
+        let packed = compress_block(kind, codec.zlib_level, block)?;
         // A block that does not shrink is stored as is: readers size their buffer by the block.
         let (bytes, original) = if packed.len() < block.len() {
             (packed.as_slice(), 0)
@@ -38,13 +55,13 @@ pub(super) fn compress(
     Ok(())
 }
 
-fn compress_block(codec: CompressionType, block: &[u8]) -> FormatResult<Vec<u8>> {
+fn compress_block(codec: CompressionType, zlib_level: u32, block: &[u8]) -> FormatResult<Vec<u8>> {
     let failed = |e: String| FormatError::WriteFailed(format!("ORC {codec} compression: {e}"));
     match codec {
         CompressionType::Zlib => {
             let mut w = flate2::write::DeflateEncoder::new(
                 Vec::with_capacity(block.len() / 2),
-                flate2::Compression::default(),
+                flate2::Compression::new(zlib_level),
             );
             w.write_all(block).map_err(|e| failed(e.to_string()))?;
             w.finish().map_err(|e| failed(e.to_string()))
@@ -67,7 +84,7 @@ mod tests {
     #[test]
     fn a_block_that_does_not_shrink_is_stored_as_is() {
         let mut out = Vec::new();
-        compress(Some(CompressionType::Zstd), &[7], &mut out).unwrap();
+        compress(Some(CompressionType::Zstd).into(), &[7], &mut out).unwrap();
         assert_eq!(out, [3, 0, 0, 7]);
     }
 
@@ -80,7 +97,7 @@ mod tests {
             CompressionType::Zstd,
         ] {
             let mut out = Vec::new();
-            compress(Some(codec), &vec![1; BLOCK + 1], &mut out).unwrap();
+            compress(Some(codec).into(), &vec![1; BLOCK + 1], &mut out).unwrap();
             let header = u32::from_le_bytes([out[0], out[1], out[2], 0]);
             assert_eq!(header & 1, 0, "{codec}: the first block shrinks");
             let second = 3 + (header >> 1) as usize;
@@ -91,7 +108,7 @@ mod tests {
     #[test]
     fn no_codec_means_no_chunks() {
         let mut out = vec![9];
-        compress(None, &[1, 2], &mut out).unwrap();
+        compress(None.into(), &[1, 2], &mut out).unwrap();
         assert_eq!(out, [9, 1, 2]);
     }
 }

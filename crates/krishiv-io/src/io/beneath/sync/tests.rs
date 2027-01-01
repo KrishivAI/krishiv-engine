@@ -114,6 +114,27 @@ async fn a_store_that_is_not_durable_syncs_nothing() {
 }
 
 #[tokio::test]
+async fn a_failed_sync_and_a_link_on_the_path_are_final_and_a_missing_file_is_not() {
+    let (f, s) = fixture();
+    std::fs::create_dir_all(f.base.join("t/log")).unwrap();
+    symlink(f.base.join("t"), f.base.join("t/link")).unwrap();
+    let file = obj(&f, "t/log/0");
+    let missing = s.get_opts(&file, GetOptions::default()).await;
+    assert!(!BeneathStore::is_final_error(&missing.unwrap_err()));
+    let file = obj(&f, "t/link/log/0");
+    let linked = s.get_opts(&file, GetOptions::default()).await.unwrap_err();
+    assert!(BeneathStore::is_final_error(&linked), "{linked}");
+    let wrapped = object_store::Error::Generic {
+        store: "test",
+        source: Box::new(linked),
+    };
+    assert!(BeneathStore::is_final_error(&wrapped));
+    fail_next(&s, &f.base.join("t/log"));
+    let failed = create(&s, &obj(&f, "t/log/1")).await.unwrap_err();
+    assert!(BeneathStore::is_final_error(&failed), "{failed}");
+}
+
+#[tokio::test]
 async fn a_directory_sync_that_fails_after_the_link_is_final() {
     for broken in ["", "t", "t/log"] {
         let (f, s) = fixture();

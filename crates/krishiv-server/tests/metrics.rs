@@ -76,6 +76,7 @@ fn full_registry() -> Arc<MetricsRegistry> {
     // The Delta gauges, as a runtime built with the session's `delta` feature registers them,
     // so the exporter's text for them is checked in every build.
     for (name, value) in [
+        ("krishiv.iceberg.signer.calls", 4),
         ("krishiv.delta.log_pool.wait_ms", 5),
         ("krishiv.delta.snapshot_cache.hits", 3),
         ("krishiv.delta.snapshot_cache.misses", 1),
@@ -441,6 +442,7 @@ async fn metrics_serves_every_sourced_catalogue_metric() {
     assert!(parsed.contains_key("krishiv_query_count_total"));
     // The Delta gauges report the fixture's fixed values.
     for (metric, value) in [
+        ("krishiv.iceberg.signer.calls", 4.0),
         ("krishiv.delta.log_pool.wait_ms", 5.0),
         ("krishiv.delta.snapshot_cache.hits", 3.0),
         ("krishiv.delta.snapshot_cache.misses", 1.0),

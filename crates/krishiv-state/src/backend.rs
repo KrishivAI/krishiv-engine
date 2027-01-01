@@ -198,7 +198,10 @@ pub trait StateHandle: Send + Sync {
 
     /// Lets go of this handle's own snapshots that only checkpoints of epochs up to `through` name: those
     /// checkpoints are gone. The newest snapshot at or before `through + 1` stays, because the checkpoint
-    /// of a later epoch names it when nothing changed in between. It cannot fail: what could not be removed is tried again at the next call, and the
+    /// of a later epoch names it when nothing changed in between.
+    ///
+    /// It cannot fail, and it may return before the snapshots are gone: a backend removes them in the background,
+    /// so that an epoch does not wait. What could not be removed is tried again at the next call, and the
     /// [`sweep`](StateBackend::sweep) of a later generation removes the rest.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
 

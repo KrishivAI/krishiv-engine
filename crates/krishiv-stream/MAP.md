@@ -75,8 +75,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
   A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
 - `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
-  every start entry and generation record; a test fails when a format version rises without a new level. Level 3 is
-  `GenerationEnd::closed_at`.
+  every start entry and generation record; a test fails when a format version rises without a new level. Level 3 has the
+  formats of level 2 and says that every file on a local disk was synced (`SYNCED_LEVEL`); level 4 is
+  `GenerationEnd::closed_at`. `SAME_FORMATS_LEVEL`: a start with a token needs no permission to rise from there on.
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
@@ -121,15 +122,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/recorded.rs` (+ `recovery/recorded/tests.rs`): `recorded_store`, the state store the newest checkpoint that
   reads was written with; the caller hands it to `QueryState::choose`.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first one that of
-  `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is refused; memory
-  only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named is `Anchored`,
-  in a store that never looks it up by name again, or `Unprotected` where that does not exist (Windows), which refuses
-  state with every store; `OwnDirectory` is the engine's own), `StateClaim` (instances and memory reserved before
-  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing; `check_formats` reads the versions inside the state files before the start writes;
-  `definition_warning` the text a Spark-API restart warns with when an operator's definition changed, for the run
-  driver to log) and `open` -> `OpenState` (one handle per operator and partition;
+  `slatedb` and `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first
+  one that of `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is
+  refused; memory only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named
+  is `Anchored`, in a store that never looks it up by name again, or `Unprotected` where that does not exist (Windows),
+  which refuses state with every store; `OwnDirectory` is the engine's own), `StateClaim` (instances, write buffers and
+  the engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the
+  caller's `StartChecks`; `check_fresh` is the check of a start that restores nothing; `check_formats` reads the versions
+  inside the state files before the start writes; `definition_warning` the text a Spark-API restart warns with when an
+  operator's definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and
+  partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
   restart. `OpenState::close_at(newest manifest)` gives the epoch for `GenerationEnd::closed_at`, or `None` unless
   every handle is here and closed with exactly the manifest's snapshots. Open a `Started` once. A run that removes its
@@ -143,7 +145,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
 - Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
-  `test-store` is for tests only.
+  `test-store` is for tests only and turns no backend on.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
   `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens
