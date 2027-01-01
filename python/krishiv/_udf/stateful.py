@@ -10,17 +10,24 @@ The server drives the task call by call: ``open`` once, then for each epoch ``in
 starts a Python runner for every micro-batch, so nothing kept on ``self`` outlives an epoch. State is read and written
 by PySpark's own ``StatefulProcessorApiClient`` over a socket the server hands to the worker; ``GroupState`` travels
 with the calls instead (:meth:`Calls.states`, :meth:`Calls.changes`).
+
+An embedded session runs the same tasks on a thread of its own process. The state client is then the copy of PySpark's
+in ``krishiv.sql.streaming``, its requests are calls of the engine (:class:`InProcessStateful`, :func:`run_in_process`),
+and a :class:`_Snapshot` of the function stands in for its pickle.
 """
 
 from __future__ import annotations
 
+import importlib
+import io
 import os
+import pickle
 import socket
 import types
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Protocol
 
-from krishiv._udf._host import PySparkRuntimeError, PySparkTypeError
+from krishiv._udf._host import IN_WORKER, PySparkRuntimeError, PySparkTypeError
 from krishiv._udf.relations import (
     FrameError,
     _engine_schema,
@@ -29,6 +36,7 @@ from krishiv._udf.relations import (
     _spark_batch,
     _to_pandas,
 )
+from krishiv._udf.types import Row, StructType
 from krishiv._udf.worker import RunnerConf, _runner_conf, fail_on_stopiteration
 
 GROUP_STATE = 208
@@ -84,6 +92,76 @@ class Stateful:
         return func, return_type
 
 
+class _Snapshot:
+    """A function with the objects it holds, as they were when this was made; :meth:`load` makes a new copy.
+
+    What ``cloudpickle`` does for a worker, within one process: functions, classes and modules are shared rather than
+    copied, so a function's globals and closure are the session's own, unlike in Spark.
+    """
+
+    _SHARED = (types.FunctionType, types.BuiltinFunctionType, types.ModuleType, type)
+
+    def __init__(self, value: Any) -> None:
+        shared: list[Any] = []
+
+        class Pickler(pickle.Pickler):
+            def persistent_id(self, obj: Any) -> int | None:
+                if not isinstance(obj, _Snapshot._SHARED):
+                    return None
+                shared.append(obj)
+                return len(shared) - 1
+
+        data = io.BytesIO()
+        Pickler(data, pickle.HIGHEST_PROTOCOL).dump(value)
+        self._data = data.getvalue()
+        self._shared = shared
+
+    def load(self) -> Any:
+        shared = self._shared
+
+        class Unpickler(pickle.Unpickler):
+            def persistent_load(self, pid: int) -> Any:
+                return shared[pid]
+
+        return Unpickler(io.BytesIO(self._data)).load()
+
+
+class InProcessStateful:
+    """A stateful function of an embedded session: each epoch runs its own copy of it."""
+
+    def __init__(self, func: Callable[..., Any], return_type: Any, eval_type: int) -> None:
+        self._snapshot = _Snapshot(func)
+        self._return_type = return_type
+        self.eval_type = eval_type
+
+    def load(self) -> tuple[Callable[..., Any], Any]:
+        return self._snapshot.load(), self._return_type
+
+
+def _streaming(module: str) -> Any:
+    """``pyspark.sql.streaming.<module>`` in a pool worker, this package's copy of it in an embedded session."""
+    return importlib.import_module(f"{'pyspark' if IN_WORKER else 'krishiv'}.sql.streaming.{module}")
+
+
+def _serializer() -> Any:
+    if IN_WORKER:
+        from pyspark.serializers import CPickleSerializer  # ty: ignore[unresolved-import]  # pool workers only
+    else:
+        from krishiv.sql.streaming._state_io import CPickleSerializer
+    return CPickleSerializer()
+
+
+def _to_internal(schema: Any, value: Any) -> Any:
+    if IN_WORKER:
+        return schema.toInternal(value)
+    from krishiv.sql.streaming._state_io import to_internal
+
+    return to_internal(schema, value)
+
+
+AnyStateful = Stateful | InProcessStateful
+
+
 class _HandedSocket(socket.socket):
     """The state socket the server handed over, already connected."""
 
@@ -91,16 +169,17 @@ class _HandedSocket(socket.socket):
         pass
 
 
-def _state_client(handed: socket.socket, key_schema: Any) -> Any:
-    """PySpark's state client over ``handed``. The client opens its own socket from a path or a port, and a sandboxed
-    worker may do neither, so the module's ``socket`` is replaced while the client is made."""
-    from pyspark.sql.streaming import (  # ty: ignore[unresolved-import]  # pool workers only
-        stateful_processor_api_client as api,
-    )
+def _state_client(state: Any, key_schema: Any) -> Any:
+    """The state client over ``state``: the socket handed to a worker, or an embedded session's ``StateChannel``.
 
+    PySpark's client opens its own socket from a path or a port, and a sandboxed worker may do neither, so the
+    module's ``socket`` is replaced while the client is made."""
+    api = _streaming("stateful_processor_api_client")
+    if not IN_WORKER:
+        return api.StatefulProcessorApiClient(state, key_schema)
     real = api.socket
     api.socket = types.SimpleNamespace(
-        socket=lambda *_args, **_kwargs: handed,
+        socket=lambda *_args, **_kwargs: state,
         AF_UNIX=socket.AF_UNIX,
         SOCK_STREAM=socket.SOCK_STREAM,
     )
@@ -237,8 +316,6 @@ def _tuples_frame(batch: Any, conf: RunnerConf) -> Any:
 
 
 def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
-    from pyspark.sql import Row  # ty: ignore[unresolved-import]  # pool workers only
-
     batch = _spark_batch(batch, conf.timezone)
     row = Row(*batch.schema.names)
     # Cell by cell, as PySpark does: the user's code may read only the first rows of a large batch.
@@ -249,12 +326,12 @@ def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
 class _Processor:
     """One epoch of a ``transformWithState`` processor: its object and its state client."""
 
-    def __init__(self, udf: Stateful, handed: socket.socket, key_schema: Any, calls: Calls, max_rows: int) -> None:
+    def __init__(self, udf: AnyStateful, state: Any, key_schema: Any, calls: Calls, max_rows: int) -> None:
         func, return_type = udf.load()
         self._conf = _runner_conf()
         self._processor = getattr(getattr(func, "__self__", None), "_stateful_processor", None)
         self._func = fail_on_stopiteration(func)
-        self._client = _state_client(handed, key_schema)
+        self._client = _state_client(state, key_schema)
         # PySpark names a call's key to the server by what it shows the function, where a null can be ``nan``.
         self._set_key = self._client.set_implicit_key
         self._client.set_implicit_key = lambda key: self._set_key(self._real if key is self._shown else key)
@@ -272,23 +349,14 @@ class _Processor:
 
     def open(self) -> None:
         """Runs the processor's ``init`` before any key, so that its errors and state schemas show at the start."""
-        from pyspark.sql.streaming.stateful_processor import (  # ty: ignore[unresolved-import]  # pool workers only
-            StatefulProcessorHandle,
-        )
-        from pyspark.sql.streaming.stateful_processor_api_client import (  # ty: ignore[unresolved-import]
-            StatefulProcessorHandleState,
-        )
-
         if self._processor is None:
             raise TypeError("the function of a transformWithState call is not PySpark's: it has no stateful processor")
-        self._processor.init(StatefulProcessorHandle(self._client))
-        self._client.set_handle_state(StatefulProcessorHandleState.INITIALIZED)
+        self._processor.init(_streaming("stateful_processor").StatefulProcessorHandle(self._client))
+        states = _streaming("stateful_processor_api_client").StatefulProcessorHandleState
+        self._client.set_handle_state(states.INITIALIZED)
 
     def run(self, call: dict[str, Any]) -> None:
-        from pyspark.sql.streaming.stateful_processor_util import (  # ty: ignore[unresolved-import]  # pool workers only
-            TransformWithStateInPandasFuncMode as Mode,
-        )
-
+        Mode = _streaming("stateful_processor_util").TransformWithStateInPandasFuncMode
         mode = call["mode"]
         if mode == "timers":
             self._results.add(self._func(self._client, Mode.PROCESS_TIMER, None, iter([])))
@@ -330,9 +398,7 @@ class _Processor:
                 yield _tuples_frame(batch, self._conf)
 
 
-def _run_processor(udf: Stateful, spec: dict[str, Any], state: socket.socket, calls: Calls, max_rows: int) -> None:
-    from pyspark.sql.types import StructType  # ty: ignore[unresolved-import]  # pool workers only
-
+def _run_processor(udf: AnyStateful, spec: dict[str, Any], state: Any, calls: Calls, max_rows: int) -> None:
     key_schema = StructType.fromJson(spec["key"])
     epoch: _Processor | None = None
     while (call := calls.next_call()) is not None:
@@ -431,17 +497,14 @@ def _verified(result: Any, return_type: Any) -> Iterator[Any]:
 class _GroupStates:
     """An ``applyInPandasWithState`` function."""
 
-    def __init__(self, udf: Stateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
-        from pyspark.serializers import CPickleSerializer  # ty: ignore[unresolved-import]  # pool workers only
-        from pyspark.sql.types import StructType  # ty: ignore[unresolved-import]  # pool workers only
-
+    def __init__(self, udf: AnyStateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
         func, self._return_type = udf.load()
         self._func = fail_on_stopiteration(func)
         self._conf = _runner_conf()
         self._state_schema = StructType.fromJson(spec["state"])
         self._timeout: str = spec["timeout"]
         self._names: list[str] = spec["columns"]
-        self._pickle = CPickleSerializer()
+        self._pickle = _serializer()
         self._results = _PandasResults(calls, self._return_type, self._conf)
         self._calls = calls
         self._max_rows = max_rows
@@ -479,10 +542,8 @@ class _GroupStates:
         return list(zip(*columns, strict=True)) if columns else [()] * keys.num_rows
 
     def _state(self, call: dict[str, Any], pickled: bytes | None) -> Any:
-        from pyspark.sql.streaming.state import GroupState  # ty: ignore[unresolved-import]  # pool workers only
-
         value = None if pickled is None else self._pickle.loads(pickled)
-        return GroupState(
+        return _streaming("state").GroupState(
             optionalValue=value,
             batchProcessingTimeMs=call["batch_ms"],
             eventTimeWatermarkMs=call["watermark_ms"],
@@ -502,12 +563,12 @@ class _GroupStates:
         if state._removed:
             changes.add(index, REMOVE, None, timeout)
         elif state._updated:
-            changes.add(index, SET, self._pickle.dumps(state._value_schema.toInternal(state._value)), timeout)
+            changes.add(index, SET, self._pickle.dumps(_to_internal(state._value_schema, state._value)), timeout)
         else:
             changes.add(index, TIMEOUT_ONLY, None, timeout)
 
 
-def _run_group_states(udf: Stateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
+def _run_group_states(udf: AnyStateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
     function = _GroupStates(udf, spec, calls, max_rows)
     while (call := calls.next_call()) is not None:
         if call["mode"] != "open":
@@ -523,3 +584,15 @@ def run(udf: Stateful, spec: dict[str, Any], state_fd: int, calls: Calls, max_ro
         return
     with _HandedSocket(fileno=os.dup(state_fd)) as state:
         _run_processor(udf, spec, state, calls, max_rows)
+
+
+def run_in_process(
+    udf: InProcessStateful, spec: dict[str, Any], ask: Callable[[bytes], bytes], calls: Calls, max_rows: int
+) -> None:
+    """Runs a stateful task of an embedded session; ``ask`` answers one request of the state client."""
+    if udf.eval_type == GROUP_STATE:
+        _run_group_states(udf, spec, calls, max_rows)
+        return
+    from krishiv.sql.streaming._state_io import StateChannel
+
+    _run_processor(udf, spec, StateChannel(ask), calls, max_rows)

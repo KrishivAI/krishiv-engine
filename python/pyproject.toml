@@ -110,6 +110,17 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
     "F811",
     "F841",
 ]
+# The state classes of `transformWithState`, from PySpark 4.2.0 in the same way.
+"krishiv/sql/streaming/{state,stateful_processor*,value_state_client,list_state_client,map_state_client}.py" = [
+    "E",
+    "W",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+    "RUF",
+    "F401",
+]
 # The plotting package, ported from PySpark 4.2.1 in the same way.
 "krishiv/sql/plot/*.py" = ["E", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
 "tests/test_plot.py" = ["I", "PT", "RUF"]
@@ -122,6 +133,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
 [tool.ruff.format]
 exclude = [
     "krishiv/sql/plot/*.py",
+    "krishiv/sql/streaming/{state,stateful_processor*,value_state_client,list_state_client,map_state_client}.py",
     "tests/test_plot.py",
     "krishiv/_udf/{conversion,pandas_types,pandas_utils,typehints,loose_version}.py",
     "tests/pyspark_udf/{test_udf,test_pandas_udf_scalar,test_arrow_python_udf,goldenutils}.py",
@@ -140,6 +152,13 @@ exclude = [
     "krishiv/_udf/typehints.py",
     "krishiv/_udf/loose_version.py",
     "krishiv/sql/plot",
+    "krishiv/sql/streaming/state.py",
+    "krishiv/sql/streaming/stateful_processor.py",
+    "krishiv/sql/streaming/stateful_processor_api_client.py",
+    "krishiv/sql/streaming/stateful_processor_util.py",
+    "krishiv/sql/streaming/value_state_client.py",
+    "krishiv/sql/streaming/list_state_client.py",
+    "krishiv/sql/streaming/map_state_client.py",
     # The adapted PySpark tests (tests/pyspark_udf/README.md) are dynamically typed in Spark's way.
     "tests/pyspark_udf/test_udf.py",
     "tests/pyspark_udf/test_pandas_udf_scalar.py",
