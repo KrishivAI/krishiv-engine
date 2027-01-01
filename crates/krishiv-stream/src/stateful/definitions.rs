@@ -5,8 +5,9 @@
 //! They are in the first key group of the task that wrote them. A task that takes over the groups of several finds
 //! them all; one that takes over a later part of a task's groups does not, so a rescale to more tasks (which no
 //! query with state does yet) has to bring them along. A definition is
-//! `[version 0x01][kind][length of the value schema, u32 BE][value schema][key schema]`, each schema as the Arrow IPC
-//! stream of no batches; only a map has a key schema.
+//! `[version 0x01][kind][TTL in milliseconds, i64 BE][length of the value schema, u32 BE][value schema][key schema]`,
+//! each schema as the Arrow IPC stream of no batches; only a map has a key schema. The TTL is 0, none: no variable
+//! can have one yet.
 //!
 //! Next to them are the modes of `transformWithState`, `[version 0x01][time mode][output mode]`, which a restart may
 //! not change.
@@ -32,6 +33,8 @@ use super::{ProcessorKind, TimeMode};
 
 /// The version of a stored definition.
 const DEFINITION_V1: u8 = 0x01;
+/// The TTL of a variable whose values do not expire.
+const NO_TTL: i64 = 0;
 /// The version of the stored modes.
 const MODES_V1: u8 = 0x01;
 
@@ -200,6 +203,7 @@ pub(super) fn encode(definition: &VariableDefinition) -> Result<Bytes> {
         VariableKind::Map => 3,
     };
     let mut out = vec![DEFINITION_V1, kind];
+    out.extend_from_slice(&NO_TTL.to_be_bytes());
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(&value);
     if let Some(key) = &definition.key_schema {
@@ -211,13 +215,19 @@ pub(super) fn encode(definition: &VariableDefinition) -> Result<Bytes> {
 /// The definition of `name` from its stored form.
 pub(super) fn decode(name: String, stored: &[u8]) -> Result<VariableDefinition> {
     let wrong = || corrupt("the stored definition of a state variable is damaged");
-    let (head, rest) = stored.split_first_chunk::<6>().ok_or_else(wrong)?;
-    let [version, kind, len @ ..] = *head;
+    let (&[version, kind], rest) = stored.split_first_chunk().ok_or_else(wrong)?;
     if version != DEFINITION_V1 {
         return Err(corrupt(format!(
             "version {version} of a state variable's definition is not known"
         )));
     }
+    let (&ttl, rest) = rest.split_first_chunk().ok_or_else(wrong)?;
+    if i64::from_be_bytes(ttl) != NO_TTL {
+        return Err(corrupt(
+            "a state variable with a TTL, which this version does not know",
+        ));
+    }
+    let (&len, rest) = rest.split_first_chunk().ok_or_else(wrong)?;
     let len = usize::try_from(u32::from_be_bytes(len)).map_err(|_| wrong())?;
     let (value, key) = rest.split_at_checked(len).ok_or_else(wrong)?;
     let kind = match kind {
@@ -398,7 +408,7 @@ mod tests {
         for len in 0..stored.len().min(40) {
             assert!(decode("v".to_owned(), &stored[..len]).is_err(), "{len}");
         }
-        for (at, byte) in [(0, 2), (1, 1), (1, 9)] {
+        for (at, byte) in [(0, 2), (1, 1), (1, 9), (9, 5)] {
             let mut other = stored.to_vec();
             other[at] = byte;
             assert!(decode("v".to_owned(), &other).is_err(), "byte {at}");

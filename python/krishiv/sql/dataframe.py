@@ -28,7 +28,6 @@ from krishiv.errors import (
     PySparkValueError,
     classic_only_attribute,
     not_expected_type,
-    not_implemented,
     unsupported_attribute,
     unsupported_feature,
 )

@@ -166,12 +166,15 @@ fn rows(rows: &[(&str, i64)]) -> RecordBatch {
     .expect("rows")
 }
 
+/// The initial rows and the input rows of one group.
+type GroupRows<'a> = (&'a [(&'a str, i64)], &'a [(&'a str, i64)]);
+
 /// The log of one task over `groups` (each with its initial rows, when the call has an initial state).
 async fn run(
     udfs: &SessionUdfs,
     payload: PythonPayload,
     mode: TimeMode,
-    groups: &[(&[(&str, i64)], &[(&str, i64)])],
+    groups: &[GroupRows<'_>],
     context: Arc<TaskContext>,
 ) -> Result<Vec<String>, KrishivError> {
     let initial = payload.eval_type == 212;
@@ -217,11 +220,7 @@ async fn run(
             }
             let batch = rows(data);
             let side = u8::from(initial);
-            task.send(Frame::Batch {
-                side: side.into(),
-                batch,
-            })
-            .await?;
+            task.send(Frame::Batch { side, batch }).await?;
             task.send(Frame::EndGroup).await?;
         }
         task.send(Frame::End).await
@@ -255,8 +254,7 @@ fn context() -> Arc<TaskContext> {
 }
 
 /// The generator's rows: `("a", 1), ("b", 2), ("a", 3)`, grouped.
-const GROUPS: &[(&[(&str, i64)], &[(&str, i64)])] =
-    &[(&[], &[("a", 1), ("a", 3)]), (&[], &[("b", 2)])];
+const GROUPS: &[GroupRows<'static>] = &[(&[], &[("a", 1), ("a", 3)]), (&[], &[("b", 2)])];
 
 /// The lines of the golden case for the time mode `mode`.
 fn golden(mode: &str) -> Vec<String> {
@@ -328,7 +326,7 @@ async fn an_initial_state_comes_before_the_rows() {
         true,
     );
     // `a` has both, `b` only rows and `c` only an initial state.
-    let groups: &[(&[(&str, i64)], &[(&str, i64)])] = &[
+    let groups: &[GroupRows<'_>] = &[
         (&[("a", 10), ("a", 20)], &[("a", 1)]),
         (&[], &[("b", 2)]),
         (&[("c", 5)], &[]),
