@@ -73,6 +73,7 @@ mod traits;
 #[cfg(feature = "unstable-ir")]
 pub use lifecycle::{SqlOutcome, SqlQuery};
 pub(crate) use mode::SessionMode;
+use mode::SessionParts;
 #[cfg(test)]
 mod run_task;
 
@@ -165,6 +166,8 @@ pub(crate) struct SessionState {
     pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// What the declared catalogs told a check session (ADR 0077).
+    pub(crate) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
     /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
     /// made from it for the same principal.
     pub(crate) hides_history: bool,
@@ -196,6 +199,8 @@ pub(crate) struct SessionState {
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
     pub(crate) closed: AtomicBool,
+    /// The platform's grant (SES-E1b); ends with the session.
+    pub(crate) grant: crate::session_grant::GrantHolder,
     /// What `system.sessions` shows that changes per call.
     pub(crate) activity: crate::sessions::Activity,
     /// The session's memory pool: the runtime's root, or a pool of its own
@@ -453,16 +458,19 @@ impl SessionBuilder {
             }
             .into());
         }
+        let principal = self.principal.unwrap_or_else(Principal::local_user);
+        let policy = self.policy.unwrap_or_else(|| Arc::new(AllowAll));
         let parts = SessionParts {
             profile: self.profile,
-            principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::app_policy(&principal, policy),
+            principal: Arc::new(principal),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
             data_only: false,
             managed: None,
+            check: None,
             hides_history: false,
         };
         // With declared catalogs an unknown default already stopped the runtime.
@@ -483,21 +491,6 @@ impl SessionBuilder {
         }
         Ok(session)
     }
-}
-
-/// What a session keeps from its builder, and a child session from its
-/// parent ([`Session::new_session`]).
-struct SessionParts {
-    profile: SparkProfile,
-    principal: Arc<Principal>,
-    policy: Arc<dyn AccessPolicy>,
-    grants: Option<Arc<crate::grants::GrantsPolicy>>,
-    functions: Option<Arc<dyn FunctionRegistry>>,
-    admission: Option<Arc<dyn AdmissionController>>,
-    mode: SessionMode,
-    data_only: bool,
-    managed: Option<Arc<crate::grants::ManagedDirs>>,
-    hides_history: bool,
 }
 
 impl Session {
@@ -1449,9 +1442,6 @@ impl Session {
         // Views inline as subqueries, so the analyzer sees one plan however the view was made.
         let plan = &crate::read_files_call::rewrite_calls(plan)?;
         let mut expansion = self.expand_plan(plan, env).await?;
-        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
-        // without one comes back as the same nodes (views are trusted by node identity).
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
@@ -1473,6 +1463,25 @@ impl Session {
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
         }
+        // Only now, so a principal who may not read a view learns nothing from a LeRobot read in
+        // its text. After the views, so a temporary view over such a read is rewritten too; only one
+        // with a default collation is refused, as a permanent view is. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        crate::lerobot::refuse_in_views(
+            (expansion.stored_reads.iter().map(|r| &r.query))
+                .chain(expansion.definers.iter().filter_map(|d| d.query.as_ref()))
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
+                .chain(
+                    (expansion.temp_collations.iter())
+                        .filter(|(c, _)| *c != krishiv_types::Collation::UTF8_BINARY)
+                        .map(|(_, query)| query),
+                ),
+        )?;
+        let mut rebuilt = Vec::new();
+        expansion.plan = self
+            .expand_lerobot(&expansion.plan, env, &mut rebuilt)
+            .await?;
+        crate::lerobot::follow_rebuilt(&mut expansion, &rebuilt);
         // A change-feed conflict can name a table in a view's text: raised only now.
         #[cfg(feature = "delta")]
         if let Some(e) = feed_conflict {

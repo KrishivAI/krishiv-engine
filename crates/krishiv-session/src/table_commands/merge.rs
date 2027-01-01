@@ -422,8 +422,16 @@ impl Session {
             }
             .into());
         }
-        let evolve =
-            m.with_schema_evolution || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true));
+        // An app session changes no schema (DP-E2): a statement that asks for it is refused, and a
+        // server-wide default does not apply to it.
+        if m.with_schema_evolution {
+            self.refuse_app(
+                krishiv_sql::StatementClass::Write,
+                "a write that changes the table's schema",
+            )?;
+        }
+        let evolve = m.with_schema_evolution
+            || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true) && !self.is_app());
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output

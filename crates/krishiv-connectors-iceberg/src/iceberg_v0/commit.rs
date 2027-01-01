@@ -108,7 +108,7 @@ use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    ErrorClass, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
     KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
     KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
@@ -222,7 +222,9 @@ pub(crate) trait CommitTable: Send + Sync {
     /// snapshot (REST `snapshots=all`), not only those refs point at.
     ///
     /// # Errors
-    /// The load's failure; the loop counts it as "still unknown".
+    /// The load's failure; the loop counts it as "still unknown" and asks again, except for
+    /// `KRISHIV_UNSUPPORTED_FEATURE` and `KRISHIV_CATALOG_TABLE_UNSUPPORTED`: the table was read and may not be
+    /// written, so no request follows.
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError>;
 
     /// [`Self::load`] with the answer's `metadata-location`, `None` when it names none (the
@@ -368,6 +370,14 @@ pub(crate) async fn commit_validated(
         }
         Err(end) => Err(run.finish(end, new).await),
     }
+}
+
+/// Whether a load failed because the table it read may not be written ([`CommitTable::load`]).
+fn may_not_write(e: &KrishivError) -> bool {
+    matches!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature | ErrorClass::KrishivCatalogTableUnsupported
+    )
 }
 
 /// Why the loop stopped without a commit.
@@ -761,7 +771,7 @@ impl Loop<'_> {
                 Ok(m) => return Ok(m),
                 Err(e) => {
                     failures += 1;
-                    if failures > self.budget.status_checks {
+                    if may_not_write(&e) || failures > self.budget.status_checks {
                         return Err(End::Error(e));
                     }
                     self.wait(self.budget.status, failures).await?;
@@ -780,9 +790,12 @@ impl Loop<'_> {
             if n > 0 {
                 self.wait(self.budget.status, n).await?;
             }
-            let Ok(m) = self.table.load(true).await else {
+            let m = match self.table.load(true).await {
+                Ok(m) => m,
+                // A resend could commit to a table that may no longer be written.
+                Err(e) if may_not_write(&e) => return Err(End::Error(e)),
                 // A failed probe is "still unknown" (§7.2.1 step 1).
-                continue;
+                Err(_) => continue,
             };
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));

@@ -5,7 +5,12 @@ use std::path::Path;
 
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
-use krishiv_session::{DataFrame, Session};
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, DataFrame, Principal, PrincipalKind, Privilege, Securable,
+    Session,
+};
 
 const CAMERA: &str = "observation.images.top";
 
@@ -147,10 +152,24 @@ fn an_unknown_version_and_an_unknown_table_are_refused() {
         r#"{"codebase_version":"v4.0"}"#,
     )
     .unwrap();
-    for table in ["frames", "videos"] {
-        let error = block_on(read(&s, base.path(), table).collect()).unwrap_err();
-        assert!(error.to_string().contains("LeRobot dataset"), "{error}");
-    }
+    let refused = |root: &Path, table: &str, reason: &str| {
+        let error = block_on(read(&s, root, table).collect()).unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        let message = format!("LeRobot dataset: {reason}");
+        assert!(error.to_string().contains(&message), "{error}");
+    };
+    refused(
+        base.path(),
+        "frames",
+        "codebase_version v4.0 is not supported (v2.0, v2.1 and v3.0 are)",
+    );
+    let supported = base.path().join("ds");
+    dataset_v3(&s, &supported);
+    refused(
+        &supported,
+        "videos",
+        "`table` must be frames, episodes, tasks or info",
+    );
 }
 
 /// The dataset of `dataset_v3` in the v2.1 layout: one data file per episode, JSON lines metadata.
@@ -230,8 +249,9 @@ fn a_filter_on_the_episode_reads_fewer_rows() {
     let s = Session::new().unwrap();
     dataset_v2(&s, &root);
     block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
-    let scanned = |marker: &str, filter: &str| -> i64 {
-        strings(&s, &format!("SELECT task AS {marker} FROM frames {filter}"));
+    let scanned = |marker: &str, filter: &str| -> (Vec<String>, i64) {
+        let mut tasks = strings(&s, &format!("SELECT task AS {marker} FROM frames {filter}"));
+        tasks.sort();
         let rows = strings(
             &s,
             &format!(
@@ -239,11 +259,61 @@ fn a_filter_on_the_episode_reads_fewer_rows() {
                  WHERE query_text LIKE 'SELECT task AS {marker} %'"
             ),
         );
-        rows[0].parse().unwrap()
+        (tasks, rows[0].parse().unwrap())
     };
-    let all = scanned("every_episode", "");
-    let one = scanned("one_episode", "WHERE episode_index = 1");
+    let (every, all) = scanned("every_episode", "");
+    let (second, one) = scanned("one_episode", "WHERE episode_index = 1");
+    assert_eq!(every, ["pick", "pick", "pick", "place", "place"]);
+    assert_eq!(second, ["place", "place"]);
     assert!(one < all, "{one} of {all} rows");
+}
+
+/// Allows everything but managing the server.
+struct NoManage;
+
+impl AccessPolicy for NoManage {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = match securable {
+            Securable::System(_) => AccessDecision::Deny {
+                reason: "no manage".to_owned(),
+            },
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The metadata is read with the read's store options, so they are checked before it: the path
+/// does not exist, and the refusal is the policy's, not the missing path's.
+#[test]
+fn a_store_option_is_authorized_before_the_metadata_is_read() {
+    let base = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(std::sync::Arc::new(NoManage))
+        .build()
+        .unwrap();
+    let read = s
+        .read()
+        .format("lerobot")
+        .option("table", "frames")
+        .option("fs.s3a.endpoint", "http://127.0.0.1:1")
+        .load([base.path().join("missing").display().to_string()]);
+    let error = block_on(read.collect()).unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{error}"
+    );
 }
 
 #[test]
@@ -260,4 +330,91 @@ fn a_read_keeps_its_references_and_is_expanded_inside_a_subquery() {
     block_on(frames.create_or_replace_temp_view("frames")).unwrap();
     let counted = strings(&s, "SELECT CAST((SELECT count(*) FROM frames) AS STRING)");
     assert_eq!(counted, [all.to_string()]);
+}
+
+/// A temporary view keeps the expanded plan, so an SQL view over one is an ordinary view, and a
+/// permanent view over one is refused when it is created, not when it is read.
+#[test]
+fn views_over_a_temporary_view_of_a_read() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
+    strings(&s, "CREATE TEMPORARY VIEW again AS SELECT task FROM frames");
+    assert_eq!(
+        strings(&s, "SELECT CAST(count(*) AS STRING) FROM again"),
+        ["5"]
+    );
+    let error = block_on(async {
+        s.sql("CREATE VIEW kept AS SELECT task FROM frames")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "INVALID_TEMP_OBJ_REFERENCE",
+        "{error}"
+    );
+}
+
+#[test]
+fn views_over_a_path_read_in_sql() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    let path = format!("SELECT * FROM lerobot.`{}`", root.display());
+    strings(&s, &format!("CREATE TEMPORARY VIEW t AS {path}"));
+    assert_eq!(strings(&s, "SELECT CAST(count(*) AS STRING) FROM t"), ["5"]);
+    // A permanent view could not be read, so none is stored and the one there stays.
+    strings(&s, "CREATE VIEW kept AS SELECT 'a' AS c");
+    for sql in [
+        format!("CREATE VIEW p AS {path}"),
+        format!("CREATE OR REPLACE VIEW kept AS {path}"),
+        format!("ALTER VIEW kept AS {path}"),
+        format!("CREATE TEMPORARY VIEW c DEFAULT COLLATION UTF8_LCASE AS {path}"),
+    ] {
+        let error = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{sql}: {error}"
+        );
+    }
+    assert_eq!(strings(&s, "SELECT c FROM kept"), ["a"]);
+}
+
+#[test]
+fn a_temporary_view_of_a_read_stays_a_view() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    let fails = |sql: &str| {
+        let result = block_on(async { s.sql(sql).await?.collect().await });
+        result.expect_err(sql).error_class().name().to_owned()
+    };
+    let path = format!("SELECT * FROM lerobot.`{}`", root.display());
+    strings(&s, &format!("CREATE TEMPORARY VIEW by_path AS {path}"));
+    // The files' hidden columns stop at the view, also where it is read twice.
+    strings(
+        &s,
+        "SELECT CAST(count(*) AS STRING) FROM by_path a CROSS JOIN by_path b",
+    );
+    assert_eq!(
+        fails("SELECT _metadata.file_path FROM by_path"),
+        "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+    );
+    // A view with a default collation over such a view could not be read.
+    strings(&s, "CREATE TEMPORARY VIEW c AS SELECT 'a' AS x");
+    assert_eq!(
+        fails(
+            "CREATE OR REPLACE TEMPORARY VIEW c DEFAULT COLLATION UTF8_LCASE AS SELECT * FROM by_path"
+        ),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(strings(&s, "SELECT x FROM c"), ["a"]);
 }
