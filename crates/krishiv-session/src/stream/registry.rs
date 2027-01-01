@@ -287,6 +287,12 @@ fn unregister(q: &Arc<Inner>) {
     lock(&ACTIVE).retain(|a| !Arc::ptr_eq(a, q));
 }
 
+/// Takes `query` off this process's list, as a query that another process runs: a start with its id does not stop it.
+#[cfg(test)]
+pub(super) fn run_elsewhere(query: &StreamingQuery) {
+    unregister(&query.0);
+}
+
 /// Stops the query if the caller of `start()` gives up before it returned.
 struct Abandoned<'a>(Option<&'a Inner>);
 

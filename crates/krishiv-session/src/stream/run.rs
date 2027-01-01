@@ -278,7 +278,7 @@ pub(super) async fn start(
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut start = start_config(&config, started_at_ms);
     if let Some(flow) = &flow {
-        start.claim = flow.claim();
+        start.claim = flow.claim(&start.claim);
     }
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);

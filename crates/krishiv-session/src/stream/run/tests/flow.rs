@@ -9,6 +9,11 @@ use crate::pipelines::RunWriter;
 use crate::pipelines::run_record::{EntryWrite, FlowRun};
 use crate::pipelines::store::runs::tests::{finish_in, run_in, run_now};
 use crate::pipelines::{RunStatus, flow_start::FlowStart};
+use crate::stream::registry::run_elsewhere;
+use crate::stream::within;
+
+/// Far more than any wait here needs: a test that would wait for ever fails instead.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// A server with a run of its own copy of the pipeline.
 struct Server {
@@ -29,16 +34,20 @@ impl Server {
         Self { _dir: dir, session }
     }
 
-    /// Starts `new` as the flow `f` of the run.
+    /// Starts `new` as the flow `f` of the run. The other servers of a test do not see the query: in one process a
+    /// start with the same checkpoint would stop it, and never come to the log's checks.
     fn start(&self, mut new: Starting) -> Result<StreamingQuery, KrishivError> {
         let run = run_now(&self.session);
-        new.flow = Some(FlowStart::new(&self.session, &run, "f".to_owned()).unwrap());
-        block_on(start(&self.session.state, new))
+        new.flow = Some(FlowStart::new(&self.session, &run, "f".to_owned())?);
+        let query = block_on(within(LIMIT, start(&self.session.state, new)))?
+            .expect("the start did not return")?;
+        run_elsewhere(&query);
+        Ok(query)
     }
 
     /// Runs `new` to its end.
     fn run(&self, new: Starting) -> Result<(), KrishivError> {
-        block_on(self.start(new)?.await_termination()).map(drop)
+        ended(&self.start(new)?)
     }
 
     fn flow(&self) -> FlowRun {
@@ -46,6 +55,13 @@ impl Server {
         assert_eq!(run.flows.len(), 1);
         run.flows[0].clone()
     }
+}
+
+/// The end of `query`, which comes by itself.
+fn ended(query: &StreamingQuery) -> Result<(), KrishivError> {
+    let end = block_on(query.await_termination_timeout(LIMIT))?;
+    assert!(end, "the query did not end");
+    Ok(())
 }
 
 /// A source with one batch per value, so that two servers count the same offsets.
@@ -70,9 +86,16 @@ fn entries(location: &tempfile::TempDir) -> usize {
         .count()
 }
 
+/// Checks that `error` refused a start.
 fn fenced(error: &KrishivError) {
     let text = format!("{error} {error:?}");
     assert!(text.contains("KRISHIV_STREAM_WRITER_FENCED"), "{text}");
+}
+
+/// Checks that `error` ended the query and quotes `cause`.
+fn stopped_by(error: &KrishivError, cause: &str) {
+    assert_eq!(error.error_class().name(), "STREAM_FAILED", "{error}");
+    assert!(error.to_string().contains(cause), "{error}");
 }
 
 #[test]
@@ -124,7 +147,10 @@ fn a_newer_run_on_another_server_stops_the_older_ones_next_epoch() {
     assert_eq!(newer.flow().entry, EntryWrite::Written);
 
     add(&old_rows, 2);
-    fenced(&block_on(query.await_termination()).unwrap_err());
+    // The older run's first write of the epoch is its record, whose name the newer one took.
+    let taken = "[CONCURRENT_STREAM_LOG_UPDATE] Concurrent update to the log. Multiple streaming jobs detected for \
+                 epochs/1.json.";
+    stopped_by(&ended(&query).unwrap_err(), taken);
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1]), (1, vec![2])]);
     assert_eq!(old.flow().start_slot, Some(0));
 }
@@ -152,7 +178,7 @@ fn a_run_replaced_between_its_commit_and_its_checkpoint_saves_nothing() {
         )))
     });
     let query = old.start(new).unwrap();
-    assert_eq!(inside.recv().unwrap(), 0);
+    assert_eq!(inside.recv_timeout(LIMIT).unwrap(), 0);
 
     let newer = Server::new(2, "q2");
     let now = StreamTrigger::AvailableNow;
@@ -160,7 +186,9 @@ fn a_run_replaced_between_its_commit_and_its_checkpoint_saves_nothing() {
     newer.run(new).unwrap();
     let after = entries(&location);
     go.send(()).unwrap();
-    fenced(&block_on(query.await_termination()).unwrap_err());
+    // The text of `KRISHIV_STREAM_WRITER_FENCED.REPLACED`: a query's failure quotes a Krishiv class without its name.
+    let replaced = "replaced this run, which has the token 1.";
+    stopped_by(&ended(&query).unwrap_err(), replaced);
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
     assert_eq!(entries(&location), after, "the older run added an entry");
 }
