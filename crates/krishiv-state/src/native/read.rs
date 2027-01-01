@@ -406,8 +406,29 @@ impl Reader {
         Ok(out)
     }
 
-    /// The values of `keys` (sorted) in `version`.
+    /// The values of `keys` in `version`, in the order of `keys`, which may be any and may name a key twice.
     pub(crate) async fn get(
+        &self,
+        version: &Version,
+        keys: &[&[u8]],
+    ) -> Result<Vec<Option<Bytes>>, StoreError> {
+        if keys.is_sorted() {
+            return self.get_sorted(version, keys).await;
+        }
+        // Everything below searches the keys by halves: out of order, a row would be missed without an error, and a
+        // range delete would not hide its rows.
+        let (sorted, places) = in_order(keys);
+        let found = self.get_sorted(version, &sorted).await?;
+        (places.into_iter())
+            .map(|at| {
+                let value = found.get(at).cloned();
+                value.ok_or_else(|| internal("a state read lost a key".to_owned()).into())
+            })
+            .collect()
+    }
+
+    /// [`get`](Self::get) for keys in order.
+    async fn get_sorted(
         &self,
         version: &Version,
         keys: &[&[u8]],
@@ -675,6 +696,24 @@ struct Asks<'a> {
     keys: &'a [&'a [u8]],
     hidden: &'a [Option<Stamp>],
     found: Vec<Option<Option<Bytes>>>,
+}
+
+/// `keys` in order, each once, and for each of `keys` its place there.
+fn in_order<'a>(keys: &[&'a [u8]]) -> (Vec<&'a [u8]>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_unstable_by_key(|n| keys.get(*n));
+    let mut sorted: Vec<&[u8]> = Vec::with_capacity(keys.len());
+    let mut places = vec![0; keys.len()];
+    for n in order {
+        let (Some(key), Some(place)) = (keys.get(n), places.get_mut(n)) else {
+            continue;
+        };
+        if sorted.last() != Some(key) {
+            sorted.push(key);
+        }
+        *place = sorted.len() - 1;
+    }
+    (sorted, places)
 }
 
 /// About what a cut takes in a list and its index.

@@ -183,6 +183,53 @@ async fn reads_see_committed_epochs_only() {
     }
 }
 
+/// A caller that orders its keys without their key group asks in no order of the encoded keys. It must neither miss a
+/// row nor get one that a range delete covers.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_in_any_order_get_their_own_values() {
+    for (name, be) in backends() {
+        let mut h = open(&*be, 0..16, None).await;
+        // Each epoch has keys of its own in every group, so its files overlap those of the others.
+        for epoch in 1..=4_u8 {
+            for group in 0..16 {
+                for k in (0..40).filter(|k| k % 4 == epoch - 1) {
+                    h.put(mkey(group, k), Bytes::from(vec![epoch, k]));
+                }
+            }
+            checkpoint(&*be, &mut *h, u64::from(epoch)).await;
+        }
+        for group in (0..16).step_by(3) {
+            h.delete(mkey(group, 1));
+            h.delete_range(KeyRef(&mkey(group, 10)), KeyRef(&mkey(group, 20)));
+        }
+        checkpoint(&*be, &mut *h, 5).await;
+
+        let expected = |group: u32, k: u8| {
+            let deleted = group.is_multiple_of(3) && (k == 1 || (10..20).contains(&k));
+            (k < 40 && !deleted).then(|| Bytes::from(vec![k % 4 + 1, k]))
+        };
+        // By user key first and by group second, some keys that were never written, and the first ones again.
+        let by_user = (0..42).flat_map(|k| (0..16).map(move |group| (group, k)));
+        let mut asked: Vec<(u32, u8)> = by_user.collect();
+        asked.extend_from_within(..20);
+        for _ in 0..2 {
+            let keys: Vec<Bytes> = asked.iter().map(|(group, k)| mkey(*group, *k)).collect();
+            let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
+            let found = h.multi_get(&refs, EpochId(5)).await;
+            let found = found.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(found.len(), asked.len(), "{name}");
+            for ((group, k), found) in asked.iter().zip(found) {
+                assert_eq!(
+                    found,
+                    expected(*group, *k),
+                    "{name}: group {group}, key {k}"
+                );
+            }
+            asked.reverse();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn restore_returns_to_the_snapshot_epoch() {
     for (name, be) in backends() {
