@@ -1927,7 +1927,7 @@ use writes::*;
 
 mod ops;
 
-mod planning;
+pub(crate) mod planning;
 pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
