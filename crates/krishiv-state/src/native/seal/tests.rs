@@ -15,6 +15,7 @@ use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, slot_end, slot_start};
 use crate::native::files::StateFiles;
 use crate::native::plain::PlainFiles;
+use crate::native::types::KeyEnd;
 use crate::native::{NativeBackend, NativeOptions, spill};
 use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
@@ -382,5 +383,88 @@ proptest! {
     fn reads_match_a_map_over_commits_spills_and_seals(steps in prop::collection::vec(step(), 1..60)) {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         rt.block_on(check(steps));
+    }
+}
+
+/// `count` files of an old merge that hold nothing the tests read, each valid in the key groups that `valid` gives it.
+fn old_files(shared: &Shared, count: u32, valid: impl Fn(u32) -> Valid) -> Vec<Arc<FileEntry>> {
+    let file = |n: u32| {
+        let only = key(100, SLOTS[0], &format!("{n:05}"));
+        Arc::new(FileEntry {
+            name: shared.dir.data_file(1_000_000 + u64::from(n)),
+            size: 16 << 20,
+            footer_crc: 0,
+            at: Stamp {
+                epoch: EpochId(0),
+                part: 0,
+            },
+            level: 2,
+            first: only.clone(),
+            last: KeyEnd {
+                bytes: only,
+                open: false,
+            },
+            rows: 1,
+            cuts: 0,
+            slots: Arc::from([]),
+            version: 0,
+            features: 0,
+            largest_block: 1 << 15,
+            valid: valid(n),
+            cuts_applied: EpochId(0),
+            cut_bytes: 0,
+        })
+    };
+    (0..count).map(file).collect()
+}
+
+/// A seal whose manifest would be too large fails with an error that says so, writes no manifest, and ends the store.
+#[tokio::test]
+async fn a_seal_over_the_limits_of_the_manifest_is_refused() {
+    // Nearly 2,000 key groups that do not touch, without two that differ from file to file: no list is stored twice.
+    let scattered = |n: u32| {
+        let without = [n % 2_000, n / 2_000 * 7 + 3];
+        let groups = (0..2_000).filter(|i| !without.contains(i));
+        let groups = groups.map(|i| 50 + 2 * i);
+        let groups = groups.map(|g| g..g + 1).collect();
+        Valid::Slots(Arc::from([(SLOTS[0], groups)]))
+    };
+    for (bytes, limit) in [(false, "4001 files"), (true, "the limit is 16777216")] {
+        let (backend, files) = setup();
+        let mut h = open(&backend, 0..4).await;
+        h.put(k(0, "a"), v("1"));
+        let one = h.commit_epoch(EpochId(1)).await.unwrap();
+        backend.seal(EpochId(1), vec![one]).await.unwrap();
+
+        let shared = backend.shared().unwrap();
+        let more = if bytes {
+            old_files(&shared, 3_000, scattered)
+        } else {
+            // With the file of epoch 1 and that of epoch 2: as many as a manifest may have.
+            old_files(&shared, 3_998, |_| Valid::All)
+        };
+        {
+            let mut inner = lock(&shared.inner);
+            let mut base = (*inner.base).clone();
+            base.files.extend(more);
+            inner.base = shared.uses.version(base);
+        }
+        let mut epoch = 2;
+        if !bytes {
+            h.put(k(0, "a"), v("2"));
+            let two = h.commit_epoch(EpochId(2)).await.unwrap();
+            backend.seal(EpochId(2), vec![two]).await.unwrap();
+            assert_eq!(lock(&shared.inner).base.files.len(), 4_000);
+            epoch = 3;
+        }
+        h.put(k(0, "b"), v("3"));
+        let given = h.commit_epoch(EpochId(epoch)).await.unwrap();
+        let why = backend.seal(EpochId(epoch), vec![given]).await.unwrap_err();
+        assert!(why.to_string().contains(limit), "{why}");
+        let listed: Vec<_> = files.list("state").try_collect().await.unwrap();
+        let manifest = shared.dir.manifest(EpochId(epoch));
+        assert!(listed.iter().all(|f| f.name != manifest));
+        h.put(k(0, "c"), v("4"));
+        assert!(h.commit_epoch(EpochId(epoch + 1)).await.is_err());
     }
 }
