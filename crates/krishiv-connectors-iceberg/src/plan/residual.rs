@@ -12,7 +12,9 @@
 //! - `false` says that no row of the file matches: the file is not read.
 //!
 //! Comparisons are the same when their operator, column and literals are; a literal is compared as
-//! a value of the column's type, since catalogs write dates and decimals in more than one way.
+//! a value of the column's type, since catalogs write dates and decimals in more than one way. Both
+//! forms of the spec are read: `left` and `right`, or `child`, with a reference by name or field id,
+//! and the older `term` and `value`, which Java's client library writes.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -112,10 +114,17 @@ enum Left {
     Filter(Tree<Compare>),
 }
 
+/// How a comparison names its column.
+enum Column {
+    /// By its name in the snapshot's schema.
+    Name(String),
+    Id(i32),
+}
+
 /// A comparison as the catalog wrote it.
 struct Compare {
     op: String,
-    term: String,
+    column: Column,
     values: Vec<Value>,
 }
 
@@ -151,40 +160,54 @@ fn parse(v: &Value) -> Option<Left> {
             };
             Some(tree.map_or(Left::Const(!decides), Left::Filter))
         }
-        "is-null" | "not-null" | "is-nan" | "not-nan" => compare(&op, v, Vec::new()),
+        "is-null" | "not-null" | "is-nan" | "not-nan" => {
+            Some(compare(op, column(v, "child")?, Vec::new()))
+        }
         "lt" | "lt-eq" | "gt" | "gt-eq" | "eq" | "not-eq" | "starts-with" | "not-starts-with" => {
-            let value = literal(v.get("value")?);
-            compare(&op, v, vec![value])
+            let column = column(v, "left")?;
+            // The literal is in the form of the column.
+            let value = match (v.get("right"), v.get("value")) {
+                (Some(value), None) if v.get("left").is_some() => value,
+                (None, Some(value)) if v.get("term").is_some() => value,
+                _ => return None,
+            };
+            Some(compare(op, column, vec![literal(value)]))
         }
         "in" => {
-            let values: Vec<_> = v.get("values")?.as_array()?.iter().map(literal).collect();
-            compare(&op, v, values)
+            let values = v.get("values")?;
+            let values = match values.get("type") {
+                Some(ty) if ty == "literals" => values.get("values")?,
+                _ => values,
+            };
+            let values = values.as_array()?.iter().map(literal).collect();
+            Some(compare(op, column(v, "child")?, values))
         }
         _ => None,
     }
 }
 
-fn compare(op: &str, v: &Value, values: Vec<Value>) -> Option<Left> {
-    let term = v.get("term")?;
-    let term = match term.as_str() {
-        Some(name) => name,
-        None if term.get("type")?.as_str()? == "reference" => term.get("term")?.as_str()?,
-        None => return None,
-    };
-    let op = single(op, &values).to_owned();
-    Some(Left::Filter(Tree::Leaf(Compare {
-        op,
-        term: term.to_owned(),
-        values,
-    })))
+fn compare(op: String, column: Column, values: Vec<Value>) -> Left {
+    Left::Filter(Tree::Leaf(Compare { op, column, values }))
 }
 
-/// `in` of one value is `eq`.
-fn single<'a>(op: &'a str, values: &[Value]) -> &'a str {
-    if op == "in" && values.len() == 1 {
-        "eq"
-    } else {
-        op
+/// The column of the predicate `v`: a reference under `key`, or in the older form a name or a
+/// reference under `term`. A predicate with both says two things.
+fn column(v: &Value, key: &str) -> Option<Column> {
+    let reference = match (v.get(key), v.get("term")) {
+        (None, Some(Value::String(name))) => return Some(Column::Name(name.clone())),
+        (Some(reference), None) | (None, Some(reference)) => reference,
+        _ => return None,
+    };
+    if reference.get("type")?.as_str()? != "reference" {
+        return None;
+    }
+    // Java's client library calls the name `term`.
+    match ["name", "term", "id"].map(|k| reference.get(k)) {
+        [Some(name), None, None] | [None, Some(name), None] => {
+            Some(Column::Name(name.as_str()?.to_owned()))
+        }
+        [None, None, Some(id)] => Some(Column::Id(i32::try_from(id.as_i64()?).ok()?)),
+        _ => None,
     }
 }
 
@@ -238,9 +261,16 @@ impl Proof<'_> {
             Some(Value::Array(vs)) => vs.as_slice(),
             Some(v) => std::slice::from_ref(v),
         };
+        let column = match &left.column {
+            Column::Name(name) => *name == atom.term,
+            Column::Id(id) => *id == atom.field_id,
+        };
+        // `eq` is an `in` of one value, which a list may repeat.
+        let any_of = |op: &str| matches!(op, "eq" | "in");
+        let sets = any_of(atom.op) && any_of(&left.op);
         if !self.step(1)
-            || atom.term != left.term
-            || single(atom.op, values) != left.op
+            || !column
+            || !(sets || atom.op == left.op)
             || !self.step(values.len().saturating_add(left.values.len()))
         {
             return false;
@@ -255,7 +285,7 @@ impl Proof<'_> {
             return false;
         };
         theirs == values
-            || (left.op == "in"
+            || (sets
                 && values.iter().collect::<HashSet<_>>() == theirs.iter().collect::<HashSet<_>>())
     }
 

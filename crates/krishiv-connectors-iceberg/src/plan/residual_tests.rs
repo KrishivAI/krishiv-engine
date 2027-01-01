@@ -70,7 +70,7 @@ fn read(sent: &PushdownExpr, file: &Value, residual: Value) -> Result<usize, Str
     let mut tasks = json!({ "file-scan-tasks": [{ "data-file": file }] });
     tasks["file-scan-tasks"][0]["residual-filter"] = residual;
     let tasks: ScanTasks = serde_json::from_value(tasks).map_err(|e| e.to_string())?;
-    let mut builder = PlanBuilder::new(&table, Some(sent));
+    let mut builder = PlanBuilder::new(&table, &[], Some(sent));
     builder.add(Vec::new(), tasks.file_scan_tasks.unwrap())?;
     Ok(builder.finish().0.tasks.len())
 }
@@ -206,6 +206,17 @@ fn a_form_that_is_not_known_is_refused() {
         json!({ "type": "like", "term": "id", "value": 1 }),
         json!({ "type": "eq", "term": { "type": "transform", "transform": "bucket[4]", "term": "id" }, "value": 1 }),
         json!({ "type": "eq", "term": "id" }),
+        // The two forms of the spec in one predicate.
+        json!({ "type": "eq", "term": "id", "value": 1, "right": 1 }),
+        json!({ "type": "eq", "term": "id", "right": 1 }),
+        json!({ "type": "eq", "left": { "type": "reference", "name": "id" }, "value": 1 }),
+        json!({ "type": "not-null", "term": "id", "child": { "type": "reference", "id": 1 } }),
+        // No reference, or one that says two things.
+        json!({ "type": "eq", "left": "id", "right": 1 }),
+        json!({ "type": "eq", "left": 1, "right": { "type": "reference", "name": "id" } }),
+        json!({ "type": "eq", "left": { "type": "reference", "name": "id", "id": 1 }, "right": 1 }),
+        json!({ "type": "eq", "left": { "type": "apply", "func-name": "abs", "arguments": [] }, "right": 1 }),
+        json!({ "type": "in", "term": "id", "values": { "type": "literals" } }),
         json!({}),
         json!("true"),
         json!(1),
@@ -242,26 +253,98 @@ fn literals_are_compared_as_values_of_the_column() {
     let values = |v: &[i32]| json!({ "type": "in", "term": "id", "values": v });
     accepted(&list(&[1, 2, 3]), &file, values(&[3, 1, 2]));
     refused(&list(&[1, 2, 3]), &file, values(&[1, 2]), NOT_SENT);
-    accepted(&list(&[1]), &file, leaf("eq", "id", json!(1)));
+    // A repeated value is one value.
+    for one in [list(&[1]), list(&[1, 1]), id(CmpOp::Eq, 1)] {
+        accepted(&one, &file, leaf("eq", "id", json!(1)));
+        accepted(&one, &file, values(&[1]));
+        accepted(&one, &file, values(&[1, 1]));
+        refused(&one, &file, values(&[1, 2]), NOT_SENT);
+        refused(&one, &file, values(&[]), NOT_SENT);
+    }
+    accepted(&list(&[1, 2, 1]), &file, values(&[2, 2, 1]));
+    refused(&list(&[1, 2]), &file, leaf("eq", "id", json!(1)), NOT_SENT);
 }
 
-/// The work for one file is bounded, whatever the answer holds.
+/// The spec's newer predicates: `left` and `right`, or `child`, and references by name or field id.
+#[test]
+fn both_forms_of_a_predicate_are_read() {
+    let file = data("a");
+    let by_name = |name: &str| json!({ "type": "reference", "name": name });
+    let by_id = |id: i32| json!({ "type": "reference", "id": id });
+    let day = cmp("day", CmpOp::GtEq, ScalarValue::Date32(19_723));
+    let day_is =
+        |left: Value, right: Value| json!({ "type": "gt-eq", "left": left, "right": right });
+    let typed = json!({ "type": "literal", "value": "2024-01-01", "data-type": "date" });
+    for right in [json!("2024-01-01"), typed] {
+        accepted(&day, &file, day_is(by_name("day"), right.clone()));
+        accepted(&day, &file, day_is(by_id(3), right.clone()));
+        refused(&day, &file, day_is(by_name("at"), right.clone()), NOT_SENT);
+        refused(&day, &file, day_is(by_id(5), right), NOT_SENT);
+    }
+    refused(&day, &file, day_is(by_id(3), json!("2024-01-02")), NOT_SENT);
+
+    let not_null = PushdownExpr::IsNotNull(ColumnPath::new("id"));
+    accepted(
+        &not_null,
+        &file,
+        json!({ "type": "not-null", "child": by_name("id") }),
+    );
+    accepted(
+        &not_null,
+        &file,
+        json!({ "type": "not-null", "child": by_id(1) }),
+    );
+    refused(
+        &not_null,
+        &file,
+        json!({ "type": "not-null", "child": by_id(2) }),
+        NOT_SENT,
+    );
+
+    let list = PushdownExpr::In {
+        column: ColumnPath::new("id"),
+        values: vec![ScalarValue::Int32(1), ScalarValue::Int32(2)],
+        collation: Collation::Utf8Binary,
+    };
+    let typed = |v: &[i32]| json!({ "type": "literals", "values": v, "data-type": "int" });
+    for values in [json!([2, 1]), typed(&[1, 2])] {
+        accepted(
+            &list,
+            &file,
+            json!({ "type": "in", "child": by_id(1), "values": values.clone() }),
+        );
+        accepted(
+            &list,
+            &file,
+            json!({ "type": "in", "term": "id", "values": values }),
+        );
+    }
+    refused(
+        &list,
+        &file,
+        json!({ "type": "in", "child": by_id(1), "values": typed(&[1]) }),
+        NOT_SENT,
+    );
+}
+
+/// The work for one file is bounded, whatever the answer holds: a residual filter that does follow
+/// is refused when the proof is too long.
 #[test]
 fn a_residual_filter_that_takes_too_long_is_refused() {
-    let many = |op: fn(Vec<PushdownExpr>) -> PushdownExpr, from: i32| {
-        op((from..from + 900).map(|v| id(CmpOp::Eq, v)).collect())
-    };
-    let sent = PushdownExpr::And(vec![
-        many(PushdownExpr::Or, 0),
-        many(PushdownExpr::Or, 10_000),
-    ]);
-    let mut left = leaf("eq", "id", json!(-1));
-    for v in 2..60 {
-        left = node("or", left, leaf("eq", "id", json!(-v)));
+    fn any_of(values: &[i32]) -> Value {
+        match values {
+            [v] => leaf("eq", "id", json!(v)),
+            _ => {
+                let (left, right) = values.split_at(values.len() / 2);
+                node("or", any_of(left), any_of(right))
+            }
+        }
     }
-    let mut all = left.clone();
-    for _ in 0..60 {
-        all = node("and", all, left.clone());
-    }
-    refused(&sent, &data("a"), all, NOT_SENT);
+    let values: Vec<i32> = (0..900).collect();
+    let sent = PushdownExpr::Or(values.iter().map(|v| id(CmpOp::Eq, *v)).collect());
+    // Each value is looked for among all of them, once per part of the `and`.
+    let part = any_of(&values);
+    let times = |n: usize| (1..n).fold(part.clone(), |all, _| node("and", all, part.clone()));
+    accepted(&sent, &data("a"), times(2));
+    refused(&sent, &data("a"), times(12), NOT_SENT);
 }

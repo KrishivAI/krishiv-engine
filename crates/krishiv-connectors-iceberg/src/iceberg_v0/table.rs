@@ -255,10 +255,10 @@ impl IcebergMetadata {
             .and_then(|id| self.0.snapshot_by_id(id)?.schema_id())
             .and_then(|id| self.0.schema_by_id(id));
         match (self.0.schema_by_id(read.schema_id), recorded) {
-            (Some(read), Some(recorded)) => PlanRequest::with_names(SnapshotNames::new(
-                scan::named_fields(read),
-                scan::named_fields(recorded),
-            )),
+            (Some(read), Some(recorded)) => PlanRequest::with_names(
+                SnapshotNames::new(scan::named_fields(read), scan::named_fields(recorded)),
+                &scan::schema_fields(recorded),
+            ),
             _ => PlanRequest::default(),
         }
     }

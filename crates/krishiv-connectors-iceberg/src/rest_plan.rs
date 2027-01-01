@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use crate::plan::rest_filter::{Atom, SnapshotNames, Tree, rest_filter};
 use crate::plan::server_plan::{PlanBuilder, ScanTasks};
+use crate::plan::types::SchemaField;
 use crate::plan::{DeleteIndex, ScanPlan, TableSnapshot};
 
 /// The longest text of a catalog's own message an error repeats.
@@ -104,7 +105,7 @@ impl PlanLimits {
 
 /// What one scan asks a catalog to plan, next to the snapshot.
 ///
-/// Made by [`IcebergTable::plan_request`](crate::IcebergTable::plan_request). The default asks for every
+/// Made by [`IcebergMetadata::plan_request`](crate::IcebergMetadata::plan_request). The default asks for every
 /// file and every column: names are only sent when the schema the catalog resolves them in is known, which
 /// is the one recorded with the snapshot. The table's current schema can have moved on since the table was
 /// loaded, and a name can be another column in it.
@@ -113,6 +114,8 @@ impl PlanLimits {
 #[derive(Clone, Default)]
 pub struct PlanRequest {
     names: Option<Arc<SnapshotNames>>,
+    /// The columns of the schema recorded with the snapshot, whose types the answer's values have.
+    recorded: Arc<[SchemaField]>,
     filter: Option<Tree<Atom>>,
     select: Option<Vec<String>>,
 }
@@ -129,10 +132,11 @@ impl std::fmt::Debug for PlanRequest {
 
 impl PlanRequest {
     /// A request for every file of the snapshot and all its columns, in the snapshot's own schema, which
-    /// calls the columns read `names`.
-    pub(crate) fn with_names(names: SnapshotNames) -> Self {
+    /// calls the columns read `names` and has the columns `recorded`.
+    pub(crate) fn with_names(names: SnapshotNames, recorded: &[SchemaField]) -> Self {
         Self {
             names: Some(Arc::new(names)),
+            recorded: recorded.into(),
             filter: None,
             select: None,
         }
@@ -249,7 +253,7 @@ impl ServerPlan {
         request: PlanRequest,
         limits: &PlanLimits,
     ) -> Result<Self, KrishivError> {
-        let mut builder = PlanBuilder::new(snapshot, request.filter.clone());
+        let mut builder = PlanBuilder::new(snapshot, &request.recorded, request.filter.clone());
         let Some(snapshot_id) = snapshot.snapshot_id else {
             let (plan, index) = builder.finish();
             return Ok(Self {

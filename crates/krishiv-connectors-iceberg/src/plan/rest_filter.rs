@@ -88,6 +88,8 @@ pub(crate) struct Atom {
     pub(crate) value: Option<Value>,
     /// The column in the schema read.
     pub(crate) column: ColumnPath,
+    /// The column's field id, the same in both schemas.
+    pub(crate) field_id: i32,
     /// What the comparison keeps, or more.
     pub(crate) leaf: Leaf,
     /// The column's type, the same in both schemas.
@@ -254,6 +256,7 @@ fn sent_leaf(name: &str, field: &SchemaField, leaf: &Leaf) -> Option<Tree<Atom>>
             term: name.to_owned(),
             value,
             column: field.path.clone(),
+            field_id: field.id,
             leaf,
             ty: ty.clone(),
         })

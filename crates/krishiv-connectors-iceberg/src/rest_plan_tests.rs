@@ -136,12 +136,13 @@ async fn the_filter_and_the_columns_are_sent() {
     let snapshot = snapshot();
     let column = snapshot.fields[0].path.clone();
     let name = column.0.join(".");
-    let request = PlanRequest::with_names(SnapshotNames::unchanged(&snapshot.fields))
-        .with_filters(
-            &snapshot,
-            &[krishiv_io::PushdownExpr::IsNotNull(column.clone())],
-        )
-        .with_columns(&[column.clone(), column]);
+    let request =
+        PlanRequest::with_names(SnapshotNames::unchanged(&snapshot.fields), &snapshot.fields)
+            .with_filters(
+                &snapshot,
+                &[krishiv_io::PushdownExpr::IsNotNull(column.clone())],
+            )
+            .with_columns(&[column.clone(), column]);
     let filter = json!({ "type": "not-null", "term": name });
     assert_eq!(request.filter_text(), Some(filter.to_string()));
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;

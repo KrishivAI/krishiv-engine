@@ -18,6 +18,11 @@
 //! so the task is refused (`residual.rs`); with no filter sent, nothing but
 //! `true` can be left. A task whose residual filter is `false` is not read.
 //!
+//! Partition values and bounds are read with the types of the snapshot's own
+//! schema, and keep their width: a `float` column the read knows as `double`
+//! says `0.1` for 0.10000000149011612, and as a `double` that would be a lower
+//! value than the file holds.
+//!
 //! Two forms are read where the spec and Java's client library differ: a
 //! partition tuple as an array in spec order or an object keyed by partition
 //! field id, and names in either case (`position-deletes`, `POSITION_DELETES`).
@@ -37,7 +42,7 @@ use super::residual::{SentFilter, still_read};
 use super::rest_filter::{Atom, Tree};
 use super::single_value::{bound, partition_value};
 use super::snapshot::TableSnapshot;
-use super::types::{IcebergType, PartitionSpecs};
+use super::types::{IcebergType, PartitionFieldInfo, PartitionSpecs, SchemaField};
 
 /// `ScanTasks`: what a completed plan, a finished poll and a `tasks` answer hold.
 #[derive(Debug, Default, Deserialize)]
@@ -120,6 +125,7 @@ type DeleteKey = (String, Option<i64>);
 pub(crate) struct PlanBuilder {
     snapshot_id: Option<i64>,
     specs: PartitionSpecs,
+    /// The columns' types in the schema the catalog answers in.
     types: HashMap<i32, IcebergType>,
     tasks: Vec<FileScanTask>,
     by_path: HashMap<String, Arc<TaskDeletes>>,
@@ -130,8 +136,14 @@ pub(crate) struct PlanBuilder {
 }
 
 impl PlanBuilder {
-    /// A builder for a scan of `snapshot`; `sent` is the filter of the request.
-    pub(crate) fn new(snapshot: &TableSnapshot, sent: Option<Tree<Atom>>) -> Self {
+    /// A builder for a scan of `snapshot`; `sent` is the filter of the request and `recorded` the
+    /// columns of the schema recorded with the snapshot. One that is not there has the type it is
+    /// read with.
+    pub(crate) fn new(
+        snapshot: &TableSnapshot,
+        recorded: &[SchemaField],
+        sent: Option<Tree<Atom>>,
+    ) -> Self {
         Self {
             sent: sent.map(|tree| SentFilter::new(tree, &snapshot.fields)),
             snapshot_id: snapshot.snapshot_id,
@@ -139,6 +151,7 @@ impl PlanBuilder {
             types: snapshot
                 .fields
                 .iter()
+                .chain(recorded)
                 .map(|f| (f.id, f.ty.clone()))
                 .collect(),
             tasks: Vec::new(),
@@ -439,7 +452,7 @@ impl PlanBuilder {
             .iter()
             .zip(&spec.fields)
             .map(|(v, f)| {
-                partition_value(v, f.result_type.as_ref()).ok_or_else(|| {
+                self.partition_value(v, f).ok_or_else(|| {
                     format!(
                         "the partition value of {} of the file {path} is not of its type",
                         f.name
@@ -447,6 +460,18 @@ impl PlanBuilder {
                 })
             })
             .collect()
+    }
+
+    /// The value `v` of the partition field `f`, in the type its source column has in the snapshot's
+    /// schema, or else in the one it is read with.
+    fn partition_value(&self, v: &Value, f: &PartitionFieldInfo) -> Option<PartitionValue> {
+        let recorded = self.types.get(&f.source_id).and_then(|ty| {
+            let (name, ty) = (f.name.clone(), Some(ty.clone()));
+            PartitionFieldInfo::new(f.field_id, f.source_id, name, f.transform, ty).result_type
+        });
+        recorded
+            .and_then(|ty| partition_value(v, Some(&ty)))
+            .or_else(|| partition_value(v, f.result_type.as_ref()))
     }
 
     /// The bounds of the columns the snapshot's schema has.
