@@ -34,14 +34,12 @@ use krishiv_exec::planner::{
     RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _, exact_pushdown,
     run_rewrite,
 };
-use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_io::PushdownExpr;
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_plan::{LogicalPlan, PlanNode};
-use krishiv_types::DataType;
 
 use super::rewrite_scan::{GroupTable, GroupTarget, KeyColumn, key_name};
-use super::{first_scan, ident};
+use super::{first_scan, hidden_columns, ident};
 use crate::session::{Session, internal};
 
 /// The arguments of the call, as the procedure's parameters hold them.
@@ -336,19 +334,8 @@ impl Session {
         order: &RewriteOrder,
         options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
-        let mut with_row_id = columns.to_vec();
-        with_row_id.push(TableColumn {
-            name: ROW_FILE_COLUMN.to_owned(),
-            data_type: DataType::Binary,
-            nullable: false,
-            char_varchar: None,
-        });
-        with_row_id.push(TableColumn {
-            name: ROW_POSITION_COLUMN.to_owned(),
-            data_type: DataType::Long,
-            nullable: false,
-            char_varchar: None,
-        });
+        let mut with_row_id = hidden_columns::with_row_id(columns, &**table);
+        let lineage = table.capabilities().row_lineage;
         let keys: Vec<&RewriteKey> = if order.keys.is_empty() {
             Vec::new()
         } else {
@@ -408,6 +395,8 @@ impl Session {
             .iter()
             .map(|c| named(&of_t(&c.name), &c.name))
             .collect::<Result<Vec<_>, _>>()?;
+        // A compaction only moves rows.
+        select.extend(hidden_columns::carried(lineage, "t", None, false)?);
         for (i, key) in keys.iter().enumerate() {
             let mut path = of_t(&key_name(i));
             if key.transform.is_none() {
@@ -428,7 +417,9 @@ impl Session {
                 .collect::<Result<Vec<_>, _>>()?;
             let columns = columns
                 .iter()
-                .map(|c| named(std::slice::from_ref(&c.name), &c.name))
+                .map(|c| c.name.as_str())
+                .chain(lineage.iter().flat_map(|l| [l.row_id, l.last_updated]))
+                .map(|c| named(&[c.to_owned()], c))
                 .collect::<Result<Vec<_>, _>>()?;
             frame = frame.order_by(by).select(columns);
         }
