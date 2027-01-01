@@ -14,6 +14,7 @@ use futures::future::{BoxFuture, select};
 use krishiv_common::error::KrishivError;
 use krishiv_stream::sink::StreamCommitOutcome;
 use krishiv_stream::sink::{LeftStaged, PreparedTxn, StagedCleanup, StreamCommit};
+use krishiv_stream::sink_run::Settle;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -25,15 +26,6 @@ use super::progress;
 use super::retry::{Retries, now};
 
 type Result<T> = std::result::Result<T, KrishivError>;
-
-/// How a run ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Settle {
-    /// `availableNow` and `once`: until no table waits.
-    Finish,
-    /// A graceful stop: one more try.
-    Stop,
-}
 
 /// What one run has once it is open.
 struct Run {

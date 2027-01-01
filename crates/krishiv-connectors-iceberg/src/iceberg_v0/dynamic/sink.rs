@@ -6,6 +6,7 @@
 //! once, and one [`CatalogGate`]. Their calls to the catalog run on the I/O runtime, as the
 //! [`Coordinator`]'s do: iceberg-rust must never run on a compute worker.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::files::LocatedPath;
+use krishiv_exec::mv_table::{SinkFence, SinkMark};
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::json::JsonOptions;
@@ -23,7 +25,8 @@ use krishiv_stream::sink::{
     Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
     StreamSink, StreamSinkWriter,
 };
-use krishiv_types::stream::{QueryId, SinkId};
+use krishiv_stream::sink_run::{Settle, SinkFolder, SinkRun};
+use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use krishiv_types::{DataType, StructType, TypeGrammar};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -79,6 +82,10 @@ pub(crate) struct Start {
     pub(crate) zone: Arc<dyn TimeZoneRules>,
     /// Where the writers hold rows back; `None` when the process cannot spill.
     pub(crate) spill: Option<SpillScope>,
+    /// The run's writer token (`krishiv.stream.writerToken`).
+    pub(crate) token: Option<u64>,
+    /// What tokens are compared in (`krishiv.stream.writerScope`); the query's id when unset.
+    pub(crate) scope: Option<String>,
 }
 
 /// The places of the sink's columns in the query's result.
@@ -179,24 +186,34 @@ impl DynamicSink {
 
     /// Takes over what earlier runs left, before the first commit. `known`: a manifest may have an
     /// entry for this sink.
-    pub(crate) async fn open(
+    pub(crate) async fn open_run(
         &self,
         generation: u32,
         closed: Arc<dyn ClosedGroups>,
         known: bool,
     ) -> Result<()> {
-        let options = &self.start.options;
+        let start = &self.start;
+        let options = &start.options;
+        let query_id = start.query.to_string();
+        // Without a token the fence still refuses an older generation of this query.
+        let fence = SinkFence::new(
+            SinkMark::new(query_id.clone(), start.id.as_str())?,
+            start.scope.as_deref(),
+            start.token,
+            u64::from(generation),
+        )?;
         let parts = committer::Parts {
             catalog: Arc::clone(&self.tables),
             closed,
             clock: Arc::clone(&self.clock),
             records: self.records.clone(),
-            query_id: self.start.query.to_string(),
-            sink_id: self.start.id.as_str().to_owned(),
+            query_id,
+            sink_id: start.id.as_str().to_owned(),
             generation,
             rules: options.commit_rules(),
             on_lost: options.on_lost,
             max_age: options.max_defer_age,
+            fence: Some(fence),
         };
         self.coordinator.open(parts, known).await
     }
@@ -331,6 +348,49 @@ impl StreamSink for DynamicSink {
         txns: Vec<PreparedTxn>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.coordinator.abort(query_id, sink_id, txns))
+    }
+
+    fn enforces_writer_token(&self) -> bool {
+        true
+    }
+
+    fn defers_rows(&self) -> bool {
+        true
+    }
+
+    fn open(&self, run: SinkRun) -> BoxFuture<'_, Result<()>> {
+        let closed = Arc::new(Closed(run.folder));
+        Box::pin(self.open_run(run.generation, closed, run.known))
+    }
+
+    fn closed<'a>(
+        &'a self,
+        key: &'a StreamCommit,
+        oldest_manifest: EpochId,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.coordinator.closed(key, oldest_manifest))
+    }
+
+    fn background(&self) -> Option<BoxFuture<'static, Result<()>>> {
+        self.coordinator.background()
+    }
+
+    fn settle(&self, how: Settle) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(self.coordinator.settle(how))
+    }
+
+    fn metrics(&self) -> BTreeMap<String, String> {
+        self.coordinator.metrics()
+    }
+}
+
+/// The commit markers of the checkpoint.
+struct Closed(SinkFolder);
+
+#[async_trait]
+impl ClosedGroups for Closed {
+    async fn closed(&self, group: u64) -> Result<bool> {
+        self.0.is_closed(EpochId(group)).await
     }
 }
 

@@ -117,6 +117,7 @@ impl Setup {
             },
             on_lost: OnLost::Fail,
             max_age: Duration::from_secs(3600),
+            fence: None,
         }
     }
 

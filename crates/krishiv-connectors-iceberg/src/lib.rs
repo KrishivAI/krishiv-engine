@@ -15,6 +15,7 @@ pub mod pointer_store;
 pub mod rest_commit;
 pub mod sink_tables;
 
+pub use iceberg_v0::dynamic::start::{DynamicSinkOptions, DynamicSinkStart, dynamic_sink};
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};

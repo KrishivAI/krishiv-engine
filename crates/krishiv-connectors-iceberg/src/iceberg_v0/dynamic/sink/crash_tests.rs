@@ -188,10 +188,12 @@ impl Lake {
             grammar: TypeGrammar::default(),
             zone: Arc::new(FixedOffset(0)),
             spill: Some(self.spill.manager.scope().unwrap()),
+            token: None,
+            scope: None,
         });
         let sink = sink.unwrap();
         let closed = Arc::clone(&self.closed) as Arc<dyn ClosedGroups>;
-        self.run(sink.open(generation, closed, generation > 1))
+        self.run(sink.open_run(generation, closed, generation > 1))
             .unwrap();
         Process {
             lake: self,
