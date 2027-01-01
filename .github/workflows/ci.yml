@@ -520,6 +520,14 @@ jobs:
       - name: tests/scripts/ (release gate, candidate version, runner re-run and shard split tests)
         working-directory: tests/scripts
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py test_shard_filter.py
+      # Shown, not failed: only a run tells whether a new block works, and the examples run in the merge queue.
+      - name: New docs examples that the merge queue will run first
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE_SHA"
+          python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA" | sed 's/^/::notice::/'
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
