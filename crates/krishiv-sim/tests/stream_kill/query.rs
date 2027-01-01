@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use bytes::Bytes;
-use krishiv_state::{KeyGroup, KeyRef, StateHandle};
+use krishiv_state::key::encode_key;
+use krishiv_state::{KeyGroup, KeyRef, StateHandle, StateSlot, ValueSchemaId};
 use krishiv_stream::plan_check::{OperatorDescriptor, OperatorKind};
+use krishiv_stream::state_layout::StatePlace;
 use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 
@@ -81,6 +83,16 @@ pub(crate) fn operator(kind: Kind) -> OperatorDescriptor {
     operator
 }
 
+/// Where the states of [`operator`] are: a first start gives them slots in the order of their names.
+pub(crate) fn places(kind: Kind) -> BTreeMap<String, StatePlace> {
+    let place = |slot| StatePlace {
+        slot: StateSlot(slot),
+        value_schema: ValueSchemaId(0),
+    };
+    let names = operator(kind).states.into_keys();
+    names.zip((0..).map(place)).collect()
+}
+
 /// The values epoch `at` has under `keys`, which are sorted.
 async fn load(
     handle: &mut Box<dyn StateHandle>,
@@ -101,10 +113,11 @@ async fn load(
 }
 
 /// One partition's epoch: reads what the last commit holds, writes the new values, flushes them and returns the
-/// output. `handles` are the operator's states in the order of their names.
+/// output. `slots` are those of the operator's states, in the order of their names.
 pub(crate) async fn apply(
     kind: Kind,
-    mut handles: Vec<&mut Box<dyn StateHandle>>,
+    handle: &mut Box<dyn StateHandle>,
+    slots: &[StateSlot],
     groups: Range<u32>,
     at: Option<EpochId>,
     rows: Range<u64>,
@@ -115,18 +128,24 @@ pub(crate) async fn apply(
         let group = group_of(key);
         if groups.contains(&group) {
             let group = KeyGroup::new(group).unwrap();
-            let encoded = krishiv_state::key::encode_key(group, &key.to_be_bytes());
-            let entry = keys.entry(encoded).or_insert_with(|| (key, Vec::new()));
+            let entry = keys.entry((group, key.to_be_bytes()));
+            let entry = entry.or_insert_with(|| (key, Vec::new()));
             entry.1.push(i);
         }
     }
-    let refs: Vec<KeyRef<'_>> = keys.keys().map(|k| KeyRef(k)).collect();
+    let encoded = |slot: StateSlot| {
+        let keys = keys.iter();
+        keys.map(move |((group, key), _)| encode_key(*group, slot, key))
+            .collect::<Vec<_>>()
+    };
     let mut values = Vec::new();
-    for handle in &mut handles {
+    for slot in slots {
+        let keys = encoded(*slot);
+        let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
         values.push(load(handle, &refs, at).await);
     }
     let mut out = Vec::new();
-    for (n, (encoded, (key, rows))) in keys.iter().enumerate() {
+    for (n, (key, rows)) in keys.values().enumerate() {
         match kind {
             Kind::Count => {
                 let count = values[0][n].first().copied().unwrap_or(0) + rows.len() as u64;
@@ -144,15 +163,15 @@ pub(crate) async fn apply(
                 }
             }
         }
-        for (handle, values) in handles.iter_mut().zip(&values) {
-            if !values[n].is_empty() {
-                let text: Vec<String> = values[n].iter().map(u64::to_string).collect();
-                handle.put(encoded.clone(), Bytes::from(text.join(",")));
+    }
+    for (slot, values) in slots.iter().zip(&values) {
+        for (key, values) in encoded(*slot).into_iter().zip(values) {
+            if !values.is_empty() {
+                let text: Vec<String> = values.iter().map(u64::to_string).collect();
+                handle.put(key, Bytes::from(text.join(",")));
             }
         }
     }
-    for handle in handles {
-        handle.flush().await.unwrap();
-    }
+    handle.flush().await.unwrap();
     out
 }

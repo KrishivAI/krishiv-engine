@@ -26,22 +26,16 @@ use crate::orc::encoding::integer::EncodingSign;
 use crate::orc::encoding::integer::util::extract_run_length_from_header;
 use crate::orc::encoding::integer::util::read_ints;
 use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::rle_v2_encode_bit_width;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::write_aligned_packed_ints;
 use crate::orc::encoding::util::read_u8;
 use crate::orc::error::OutOfSpecSnafu;
 use crate::orc::error::Result;
-#[cfg(test)]
 use bytes::BufMut;
 
 use super::NInt;
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::EncodingType;
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::MAX_RUN_LENGTH;
-#[cfg(test)]
 use bytes::BytesMut;
 
 pub(crate) fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
@@ -74,10 +68,9 @@ pub(crate) fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
 
 /// `values` and `max` must be zigzag encoded. If `max` is not provided, it is derived
 /// by iterating over `values`.
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 pub(crate) fn write_direct<N: NInt>(writer: &mut BytesMut, values: &[N], max: Option<N>) {
     debug_assert!(
@@ -86,8 +79,11 @@ pub(crate) fn write_direct<N: NInt>(writer: &mut BytesMut, values: &[N], max: Op
     );
 
     let max = max.unwrap_or_else(|| {
-        // Assert guards that values is non-empty
-        *values.iter().max_by_key(|x| x.bits_used()).unwrap()
+        values
+            .iter()
+            .copied()
+            .max_by_key(|x| x.bits_used())
+            .unwrap_or_else(|| N::from_u8(0))
     });
 
     let bit_width = max.closest_aligned_bit_width();

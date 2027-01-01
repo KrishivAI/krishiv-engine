@@ -1,0 +1,12 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+TopN 25, [n#18 DESC NULLS LAST]
++- Exchange SinglePartition
+   +- LocalTopN 25, [n#18 DESC NULLS LAST]
+      +- Project [RegionID#5, count(1)#4611686018427387904 AS n#18]
+         +- HashAggregate keys=[RegionID#5], functions=[count(1)], sorted runs candidate: [RegionID#5]
+            +- Exchange hashpartitioning(RegionID#5)
+               +- PartialHashAggregate keys=[RegionID#5], functions=[count(1)]
+                  +- Scan spark_catalog.default.hits [RegionID#5]

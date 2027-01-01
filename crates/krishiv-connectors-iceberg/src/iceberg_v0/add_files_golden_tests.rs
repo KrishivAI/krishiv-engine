@@ -406,17 +406,6 @@ fn expected_error(message: &str, table: &str) -> String {
     m
 }
 
-/// A known gap: Krishiv does not read Avro or ORC data files of an Iceberg table. The scenarios
-/// that add them compare the metadata, and the read must be this refusal.
-pub(super) fn refuses_the_format(name: &str, error: &str) -> bool {
-    [("_avro", "Avro"), ("_orc", "Orc")]
-        .iter()
-        .any(|(suffix, format)| {
-            name.ends_with(suffix)
-                && error.contains(&format!("reading Iceberg {format} data files"))
-        })
-}
-
 fn replay(name: &str, golden: &Value, sizes: bool, report: &mut Vec<String>) {
     let calls = golden["calls"].as_array().unwrap();
     let alter = calls
@@ -524,7 +513,6 @@ fn replay(name: &str, golden: &Value, sizes: bool, report: &mut Vec<String>) {
                     report.push(format!("{name}: data {got:?} (Java {want:?})"));
                 }
             }
-            Err(e) if refuses_the_format(name, &e.to_string()) => {}
             Err(e) => report.push(format!("{name}: reading fails `{e}` (Java {want:?})")),
         }
     }

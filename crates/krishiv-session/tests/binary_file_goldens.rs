@@ -79,10 +79,6 @@ const GAPS: &[(&str, &str)] = &[
         "_metadata: filter on file_size, over-limit file excluded",
         "filters on `_metadata` do not drop files before the scan",
     ),
-    (
-        "_metadata: not visible through a temporary view",
-        "a temporary view over a file read shows its `_metadata` column",
-    ),
 ];
 
 /// Exceptions Spark raises without a condition: text of Spark's message, the class this engine gives, and text

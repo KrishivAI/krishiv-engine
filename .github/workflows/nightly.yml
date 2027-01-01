@@ -430,7 +430,7 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy adbc-driver-flightsql \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql plotly \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
@@ -815,6 +815,12 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/delta_roundtrip.sh
+      - name: Krishiv writes classic checkpoints itself, Spark reads the tables from them
+        env:
+          OUT: ${{ runner.temp }}/delta-roundtrip/checkpoint
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/delta_checkpoint_readback.sh
       - name: Keep the tables and the JSON records of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1337,7 +1343,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     uses: $/.github/workflows/math-exact.yml
 
-  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  # Pull requests run these only when their own build files change (main-push.yml runs them by hand).
   binaries:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1355,7 +1361,7 @@ jobs:
     with:
       unpublished: true
 
-  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them by hand).
   js-packages:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard

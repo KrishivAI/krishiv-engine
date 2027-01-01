@@ -233,7 +233,16 @@ fn read_streams(
             }
             continue;
         }
-        // At most 255 times the stream, which was checked.
+        // These can be measured: no room for a stream that is damaged.
+        let gives = match inner {
+            Inner::BloscLz => blosclz_pieces(stream, len, |_, _| ()),
+            Inner::Lz4 => bounded::lz4_len(stream, len),
+            Inner::Snappy => bounded::snappy_len(stream, len),
+            Inner::Zlib | Inner::Zstd => None,
+        };
+        if gives != Some(len) {
+            return Err(corrupt());
+        }
         let from = out.len();
         grow(out, len, most);
         out.resize(from + len, 0);
@@ -289,6 +298,31 @@ fn bit_unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
 /// Decompresses one `BloscLZ` stream into `out`; returns the bytes written,
 /// `None` when the stream is damaged.
 fn blosclz(src: &[u8], out: &mut [u8]) -> Option<usize> {
+    blosclz_pieces(src, out.len(), |at, piece| match piece {
+        Piece::Literals(literals) => out[at..at + literals.len()].copy_from_slice(literals),
+        // Byte by byte: a match may overlap what it writes.
+        Piece::Match { distance, len } => {
+            for to in at..at + len {
+                out[to] = out[to - distance];
+            }
+        }
+    })
+}
+
+/// What a `BloscLZ` stream puts at one place.
+enum Piece<'a> {
+    Literals(&'a [u8]),
+    /// `len` bytes from `distance` before the place, which is at least that.
+    Match {
+        distance: usize,
+        len: usize,
+    },
+}
+
+/// Gives `put` every piece of a `BloscLZ` stream and its place. Returns the
+/// bytes of all pieces, `None` when the stream is damaged or they are more
+/// than `most`; no piece ends past `most`.
+fn blosclz_pieces(src: &[u8], most: usize, mut put: impl FnMut(usize, Piece<'_>)) -> Option<usize> {
     let mut input = src.iter();
     let mut at = 0_usize;
     // The first control byte is always a literal run.
@@ -297,17 +331,17 @@ fn blosclz(src: &[u8], out: &mut [u8]) -> Option<usize> {
         if control < 32 {
             let len = control + 1;
             let literals = input.as_slice().get(..len)?;
-            out.get_mut(at..at.checked_add(len)?)?
-                .copy_from_slice(literals);
+            let end = at.checked_add(len).filter(|end| *end <= most)?;
+            put(at, Piece::Literals(literals));
             input = input.as_slice().get(len..)?.iter();
-            at += len;
+            at = end;
         } else {
             let mut len = (control >> 5) - 1;
             if len == 6 {
                 loop {
                     let more = usize::from(*input.next()?);
                     len = len.checked_add(more)?;
-                    if len > out.len() {
+                    if len > most {
                         return None;
                     }
                     if more != 255 {
@@ -324,12 +358,11 @@ fn blosclz(src: &[u8], out: &mut [u8]) -> Option<usize> {
             } else {
                 high + low + 1
             };
-            let from = at.checked_sub(distance)?;
-            let end = at.checked_add(len).filter(|end| *end <= out.len())?;
-            // Byte by byte: a match may overlap what it writes.
-            for i in 0..len {
-                out[at + i] = out[from + i];
+            if distance > at {
+                return None;
             }
+            let end = at.checked_add(len).filter(|end| *end <= most)?;
+            put(at, Piece::Match { distance, len });
             at = end;
         }
         match input.next() {
@@ -411,8 +444,30 @@ mod tests {
         }
         // Long enough for what they claim, but damaged.
         let stream = [0xa5; 8 << 10];
-        for compressor in [3, 4] {
-            let frame = claims(1 << 23, compressor, 8 << 10, &stream);
+        for (compressor, total) in [
+            (0, 1 << 20),
+            (1, 1 << 20),
+            (2, 1 << 19),
+            (3, 1 << 23),
+            (4, 1 << 23),
+        ] {
+            let frame = claims(total, compressor, 8 << 10, &stream);
+            assert_eq!(refused(&frame), 0, "{compressor}");
+        }
+        // Whole streams that give four bytes less than the frame claims.
+        let sevens = [7; 1 << 20];
+        let mut lz = vec![0, 7, 7 << 5];
+        // 1 literal, and a match of 9 + 4112 * 255 + 6 bytes.
+        lz.extend([255; 4112]);
+        lz.extend([6, 0]);
+        assert_eq!(blosclz(&lz, &mut vec![0; 1 << 20]), Some(1 << 20));
+        for (compressor, stream) in [
+            (0, lz),
+            (1, lz4_flex::block::compress(&sevens)),
+            (2, snap::raw::Encoder::new().compress_vec(&sevens).unwrap()),
+        ] {
+            let len = i32::try_from(stream.len()).unwrap();
+            let frame = claims((1 << 20) + 4, compressor, len, &stream);
             assert_eq!(refused(&frame), 0, "{compressor}");
         }
         assert_eq!(refused(&claims(1 << 28, 4, 8 << 10, &stream)), 0);

@@ -94,12 +94,19 @@ fn lz4(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     if sizes.is_none_or(|n| n > rest.len()) {
         return Err(bad());
     }
+    // Every block is whole before there is room for any.
+    let (mut left, mut blocks) = (total, rest);
+    while left > 0 {
+        let len = left.min(block);
+        let data = lz4_block(&mut blocks).ok_or_else(bad)?;
+        if data.len() != len && bounded::lz4_len(data, len) != Some(len) {
+            return Err(bad());
+        }
+        left -= len;
+    }
     let mut out = vec![0; total];
     for part in out.chunks_mut(block.max(1)) {
-        let (stored, data) = rest.split_first_chunk::<4>().ok_or_else(bad)?;
-        let stored = usize::try_from(u32::from_be_bytes(*stored)).map_err(|_| bad())?;
-        let (data, tail) = data.split_at_checked(stored).ok_or_else(bad)?;
-        rest = tail;
+        let data = lz4_block(&mut rest).ok_or_else(bad)?;
         if data.len() == part.len() {
             part.copy_from_slice(data);
         } else if lz4_flex::block::decompress_into(data, part).ok() != Some(part.len()) {
@@ -107,6 +114,15 @@ fn lz4(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+/// The stored bytes of the next block of an LZ4 chunk.
+fn lz4_block<'a>(src: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (len, rest) = src.split_first_chunk::<4>()?;
+    let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+    let (block, rest) = rest.split_at_checked(len)?;
+    *src = rest;
+    Some(block)
 }
 
 #[cfg(test)]

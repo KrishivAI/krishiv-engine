@@ -5,7 +5,7 @@
 mod shard;
 mod stage;
 
-use krishiv_io::FormatResult;
+use krishiv_io::{FormatError, FormatResult};
 use serde_json::{Map, Value};
 
 pub use self::shard::{ShardIndex, Sharding};
@@ -174,16 +174,19 @@ impl CodecChain {
     /// The elements of a chunk of `shape` that the store does not hold.
     ///
     /// # Errors
-    /// The chunk takes more than `limit` bytes.
+    /// The chunk takes more than `limit` bytes, counted as by
+    /// [`Self::decode`].
     pub fn missing(&self, shape: &[u64], limit: usize) -> FormatResult<Elements> {
-        let (shape, _) = self.checked_shape(shape, limit)?;
+        let (shape, _) = self.checked_shape(shape, self.fill.len(), limit)?;
         ArrayBuilder::new(shape, self.element.size(), self.fill.clone())?.finish()
     }
 
     /// The elements of the stored chunk `bytes` of `shape`, in C order.
     ///
     /// # Errors
-    /// The chunk is damaged, or decodes to more than `limit` bytes.
+    /// The chunk is damaged, or decodes to more than `limit` bytes. Values of
+    /// any length count with one offset each. Joining the chunks of a shard
+    /// takes more for a while: what is decoded is there up to three times.
     pub fn decode(&self, bytes: &[u8], shape: &[u64], limit: usize) -> FormatResult<Elements> {
         self.decode_with(bytes, shape, limit, limit)
     }
@@ -197,7 +200,10 @@ impl CodecChain {
         limit: usize,
         payload: usize,
     ) -> FormatResult<Elements> {
-        let (shape, size) = self.checked_shape(shape, limit)?;
+        let (shape, total) = self.checked_shape(shape, 0, limit)?;
+        let size = self.element.size().map(|_| total);
+        // The offsets and the values share one limit.
+        let payload = payload.min(limit.saturating_sub(total));
         if self.transposes.iter().any(|o| o.len() != shape.len()) {
             return Err(bad_chunk("a Zarr chunk does not have the array's rank"));
         }
@@ -239,7 +245,11 @@ impl CodecChain {
             }
             Serializer::Variable => {
                 let count = element_count(&stored_shape);
-                let values = variable(decoded.as_deref().unwrap_or(bytes), count, payload)?;
+                let values = variable(decoded.as_deref().unwrap_or(bytes), count, payload);
+                let values = values.map_err(|e| match e {
+                    FormatError::ChunkTooLarge { .. } => too_large("vlen", limit),
+                    other => other,
+                })?;
                 if self.element == ElementType::String {
                     check_utf8(&values)?;
                 }
@@ -256,27 +266,26 @@ impl CodecChain {
         Ok(elements)
     }
 
-    /// `shape` in memory lengths, and the decoded bytes when every element
-    /// has one size.
+    /// `shape` in memory lengths, and its decoded bytes. An element of any
+    /// length takes its offset and `value` bytes.
     fn checked_shape(
         &self,
         shape: &[u64],
+        value: usize,
         limit: usize,
-    ) -> FormatResult<(Vec<usize>, Option<usize>)> {
+    ) -> FormatResult<(Vec<usize>, usize)> {
         let too_large = || too_large("zarr", limit);
         let shape: Vec<usize> = shape
             .iter()
             .map(|n| usize::try_from(*n).ok())
             .collect::<Option<_>>()
             .ok_or_else(too_large)?;
-        // A variable-length element takes at least its offset, and the fill
-        // value where it is missing.
-        let width = (self.element.size()).unwrap_or(self.fill.len().max(size_of::<usize>()));
+        let width = (self.element.size()).unwrap_or(value.saturating_add(size_of::<usize>()));
         let size = element_count(&shape)
             .and_then(|n| n.checked_mul(width))
             .filter(|n| *n <= limit)
             .ok_or_else(too_large)?;
-        Ok((shape, self.element.size().map(|_| size)))
+        Ok((shape, size))
     }
 }
 

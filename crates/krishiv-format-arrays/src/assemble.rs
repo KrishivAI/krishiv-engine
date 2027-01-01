@@ -3,6 +3,7 @@
 
 use krishiv_io::FormatResult;
 
+use crate::bounded::varint;
 use crate::elements::Elements;
 use crate::error::bad_chunk;
 use crate::grid::advance;
@@ -23,7 +24,8 @@ enum Out {
         bytes: Vec<u8>,
     },
     /// Per element where it is in `data`, [`FILL`] or [`EMPTY`]. Only the
-    /// values are kept of a pasted part, each behind its length. No slots
+    /// values are kept of a pasted part, each behind its length, which takes
+    /// one byte for a value below 128 bytes. No slots
     /// before the first part; [`ArrayBuilder::finish`] turns them into the
     /// offsets of the array, so that there is one table and not two.
     Variable {
@@ -150,9 +152,8 @@ impl ArrayBuilder {
                             *slot = EMPTY;
                             continue;
                         }
-                        let len = u32::try_from(value.len()).map_err(|_| too_large_to_address())?;
                         *slot = data.len();
-                        data.extend_from_slice(&len.to_le_bytes());
+                        put_varint(data, value.len());
                         data.extend_from_slice(value);
                     }
                 }
@@ -181,23 +182,42 @@ impl ArrayBuilder {
             offsets.resize(count, FILL);
         }
         let stored = |at: usize| {
-            let (len, rest) = data.get(at..)?.split_first_chunk::<4>()?;
-            rest.get(..usize::try_from(u32::from_le_bytes(*len)).ok()?)
+            let mut rest = data.get(at..)?;
+            let len = varint(&mut rest)?;
+            rest.get(..len)
         };
+        let value = |slot: usize| match slot {
+            FILL => Ok(self.fill.as_slice()),
+            EMPTY => Ok(&[][..]),
+            at => stored(at).ok_or_else(|| bad_chunk("a variable-length value is out of range")),
+        };
+        // Room for just the values: they are here twice until the end.
+        let mut total = 0_usize;
+        for slot in &offsets {
+            let len = value(*slot)?.len();
+            total = total.checked_add(len).ok_or_else(too_large_to_address)?;
+        }
         let mut bytes = Vec::new();
+        (bytes.try_reserve_exact(total)).map_err(|_| too_large_to_address())?;
         for slot in &mut offsets {
-            let value = match *slot {
-                FILL => self.fill.as_slice(),
-                EMPTY => &[],
-                at => stored(at)
-                    .ok_or_else(|| bad_chunk("a variable-length value is out of range"))?,
-            };
+            let value = value(*slot)?;
             *slot = bytes.len();
             bytes.extend_from_slice(value);
         }
         offsets.push(bytes.len());
         Ok(Elements::Variable { offsets, bytes })
     }
+}
+
+/// Appends `n` as [`varint`] reads it.
+fn put_varint(out: &mut Vec<u8>, mut n: usize) {
+    while n >= 0x80 {
+        let [low, ..] = n.to_le_bytes();
+        out.push(low | 0x80);
+        n >>= 7;
+    }
+    let [low, ..] = n.to_le_bytes();
+    out.push(low);
 }
 
 fn too_large_to_address() -> krishiv_io::FormatError {
@@ -259,6 +279,29 @@ mod tests {
         let mut b = ArrayBuilder::new(vec![], Some(2), vec![0, 0]).unwrap();
         b.paste(&[], &[], &Elements::Fixed(vec![7, 8])).unwrap();
         assert_eq!(b.finish().unwrap(), Elements::Fixed(vec![7, 8]));
+    }
+
+    #[test]
+    fn lengths_of_any_size_come_back() {
+        for n in [0, 1, 127, 128, 300, 1 << 21, u32::MAX as usize, usize::MAX] {
+            let mut out = Vec::new();
+            super::put_varint(&mut out, n);
+            let mut rest = &out[..];
+            assert_eq!(super::varint(&mut rest), Some(n));
+            assert!(rest.is_empty());
+        }
+        let long = vec![7; 300];
+        let mut b = ArrayBuilder::new(vec![2], None, Vec::new()).unwrap();
+        let part = Elements::Variable {
+            offsets: vec![0, 300],
+            bytes: long.clone(),
+        };
+        b.paste(&[1], &[1], &part).unwrap();
+        let want = Elements::Variable {
+            offsets: vec![0, 0, 300],
+            bytes: long,
+        };
+        assert_eq!(b.finish().unwrap(), want);
     }
 
     /// The offsets are the only table: made with the first part, not again.

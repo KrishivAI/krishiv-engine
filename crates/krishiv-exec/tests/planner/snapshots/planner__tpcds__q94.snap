@@ -1,0 +1,35 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [order count#159 ASC NULLS FIRST]
++- Project [count(DISTINCT ws_order_number#17)#4611686018427388047 AS order count#159, sum(ws_ext_ship_cost#28)#4611686018427388048 AS total shipping cost#160, sum(ws_net_profit#33)#4611686018427388049 AS total net profit#161]
+   +- HashAggregate keys=[], functions=[count(DISTINCT ws_order_number#17), sum(ws_ext_ship_cost#28), sum(ws_net_profit#33)]
+      +- PartialMergeHashAggregate keys=[], distinct=[ws_order_number], functions=[sum(ws_ext_ship_cost#28), sum(ws_net_profit#33)]
+         +- Exchange SinglePartition
+            +- PartialHashAggregate keys=[], distinct=[ws_order_number], functions=[sum(ws_ext_ship_cost#28), sum(ws_net_profit#33)]
+               +- Project [ws_order_number#17, ws_ext_ship_cost#28, ws_net_profit#33]
+                  +- HashJoin RightSemi, [ws_order_number#118] = [ws_order_number#17], residual: (NOT (ws_warehouse_sk#15 == ws_warehouse_sk#116)), RuntimeFilter #4: ws_order_number#118 -> spark_catalog.default.web_sales.ws_order_number (bloom), builds left (left: 1 rows / 0.0 MiB, statistics; right: 7197566 rows / 109.8 MiB, statistics)
+                     :- Exchange hashpartitioning(ws_order_number#118)
+                     :  +- Project [ws_warehouse_sk#116, ws_order_number#118]
+                     :     +- Scan spark_catalog.default.web_sales [ws_warehouse_sk#15, ws_order_number#17], PushedFilters: [isnotnull(ws_order_number#17)] (ids +101)
+                     +- Exchange hashpartitioning(ws_order_number#17)
+                        +- HashJoin LeftAnti, [ws_order_number#17] = [wr_order_number#148]
+                           :- Project [ws_warehouse_sk#15, ws_order_number#17, ws_ext_ship_cost#28, ws_net_profit#33]
+                           :  +- HashJoin Inner, [ca_address_sk#62] = [ws_ship_addr_sk#11], RuntimeFilter #3: ca_address_sk#62 -> spark_catalog.default.customer_address.ca_address_sk
+                           :     :- Project [ca_address_sk#62]
+                           :     :  +- Scan spark_catalog.default.customer_address [ca_address_sk#62, ca_state#70], PushedFilters: [(isnotnull(ca_address_sk#62) and (ca_state#70 == 'IL'))]
+                           :     +- BroadcastExchange
+                           :        +- Project [ws_ship_addr_sk#11, ws_warehouse_sk#15, ws_order_number#17, ws_ext_ship_cost#28, ws_net_profit#33]
+                           :           +- HashJoin Inner, [d_date_sk#34] = [ws_ship_date_sk#2], RuntimeFilter #2: d_date_sk#34 -> spark_catalog.default.date_dim.d_date_sk
+                           :              :- Project [d_date_sk#34]
+                           :              :  +- Scan spark_catalog.default.date_dim [d_date_sk#34, d_date#36], PushedFilters: [((isnotnull(d_date_sk#34) and (d_date#36 <= DATE '1999-04-02')) and (d_date#36 >= DATE '1999-02-01'))]
+                           :              +- BroadcastExchange
+                           :                 +- Project [ws_ship_date_sk#2, ws_ship_addr_sk#11, ws_warehouse_sk#15, ws_order_number#17, ws_ext_ship_cost#28, ws_net_profit#33]
+                           :                    +- HashJoin Inner, [ws_web_site_sk#13] = [web_site_sk#75], RuntimeFilter #1: ws_web_site_sk#13 -> spark_catalog.default.web_sales.ws_web_site_sk (bloom)
+                           :                       :- Scan spark_catalog.default.web_sales [ws_ship_date_sk#2, ws_ship_addr_sk#11, ws_web_site_sk#13, ws_warehouse_sk#15, ws_order_number#17, ws_ext_ship_cost#28, ws_net_profit#33], PushedFilters: [(((isnotnull(ws_order_number#17) and isnotnull(ws_web_site_sk#13)) and isnotnull(ws_ship_addr_sk#11)) and isnotnull(ws_ship_date_sk#2))]
+                           :                       +- BroadcastExchange
+                           :                          +- Project [web_site_sk#75]
+                           :                             +- Scan spark_catalog.default.web_site [web_site_sk#75, web_company_name#89], PushedFilters: [(isnotnull(web_site_sk#75) and (web_company_name#89 == 'pri'))]
+                           +- BroadcastExchange
+                              +- Scan spark_catalog.default.web_returns [wr_order_number#148], PushedFilters: [isnotnull(wr_order_number#148)]

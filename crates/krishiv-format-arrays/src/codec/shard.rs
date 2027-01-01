@@ -346,7 +346,9 @@ mod tests {
             offsets: vec![0, 12, 24, 24, 24],
             bytes: b"abcdefabcdefghijklghijkl".to_vec(),
         };
-        assert_eq!(c.decode(&shard, &[4], 32).unwrap(), want);
+        let limit = 4 * size_of::<usize>() + 24;
+        assert_eq!(c.decode(&shard, &[4], limit).unwrap(), want);
+        assert!(c.decode(&shard, &[4], limit - 1).is_err());
     }
 
     #[test]
@@ -414,13 +416,17 @@ mod tests {
             offsets: vec![0, 1, 1],
             bytes: b"a".to_vec(),
         };
-        assert_eq!(c.decode(&wrap(stored, 4), &[2], 16).unwrap(), want);
+        let limit = 2 * size_of::<usize>() + 2;
+        assert_eq!(c.decode(&wrap(stored, 4), &[2], limit).unwrap(), want);
         // The innermost chunk is missing.
         let want = Elements::Variable {
             offsets: vec![0, 1, 2],
             bytes: b"zz".to_vec(),
         };
-        assert_eq!(c.decode(&wrap(vec![255; 16], 3), &[2], 16).unwrap(), want);
+        assert_eq!(
+            c.decode(&wrap(vec![255; 16], 3), &[2], limit).unwrap(),
+            want
+        );
 
         // No memory holds an array of this shape: the damaged chunk is
         // reported because no shard makes one first.
@@ -470,7 +476,9 @@ mod tests {
             shard.extend(n.to_le_bytes());
         }
         assert_eq!(shard.len(), 48);
-        let e = shards(1 << 26).decode(&shard, &[1 << 26], 1 << 28);
+        // Twice the limit, whatever the size of an offset.
+        let len = (1_u64 << 29) / size_of::<usize>() as u64;
+        let e = shards(len).decode(&shard, &[len], 1 << 28);
         assert!(matches!(e, Err(FormatError::ChunkTooLarge { .. })), "{e:?}");
         let table = 8 * size_of::<usize>();
         assert!(shards(8).decode(&shard, &[8], table - 1).is_err());
@@ -479,6 +487,40 @@ mod tests {
             bytes: Vec::new(),
         };
         assert_eq!(shards(8).decode(&shard, &[8], table).unwrap(), want);
+    }
+
+    /// Two halves that share one shard of a missing chunk: offsets and fill
+    /// values have one limit together, not one each.
+    #[test]
+    fn offsets_and_values_share_the_limit() {
+        let index = json!([{"name": "bytes", "configuration": {"endian": "little"}}]);
+        let codecs = json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [4],
+            "codecs": [{"name": "sharding_indexed", "configuration": {
+                "chunk_shape": [4],
+                "codecs": ["vlen-utf8"],
+                "index_codecs": index,
+            }}],
+            "index_codecs": index,
+        }}]);
+        let c = CodecChain::from_v3(&codecs, &ElementType::String, b"12345678", &[8]).unwrap();
+        let mut shard = vec![255; 16];
+        for n in [0_u64, 16, 0, 16] {
+            shard.extend(n.to_le_bytes());
+        }
+        let limit = 8 * size_of::<usize>() + 64;
+        for e in [
+            c.decode(&shard, &[8], limit - 1),
+            c.missing(&[8], limit - 1),
+        ] {
+            assert!(matches!(e, Err(FormatError::ChunkTooLarge { .. })), "{e:?}");
+        }
+        let want = Elements::Variable {
+            offsets: (0..=8).map(|i| 8 * i).collect(),
+            bytes: b"12345678".repeat(8),
+        };
+        assert_eq!(c.decode(&shard, &[8], limit).unwrap(), want);
+        assert_eq!(c.missing(&[8], limit).unwrap(), want);
     }
 
     #[test]
@@ -496,13 +538,14 @@ mod tests {
         for n in [0, len, u64::MAX, u64::MAX, 0, len] {
             shard.extend(n.to_le_bytes());
         }
-        let Elements::Variable { offsets, bytes } = c.decode(&shard, &[6], 84).unwrap() else {
+        let limit = 6 * size_of::<usize>() + 84;
+        let Elements::Variable { offsets, bytes } = c.decode(&shard, &[6], limit).unwrap() else {
             panic!("not variable");
         };
         assert_eq!(offsets, [0, 20, 40, 42, 44, 64, 84]);
         assert_eq!(&bytes[40..44], b"zzzz");
-        // 80 stored bytes fit in 83; the 4 bytes of fill values do not.
-        let error = c.decode(&shard, &[6], 83).unwrap_err().to_string();
+        // The 80 stored bytes fit; the 4 bytes of fill values do not.
+        let error = c.decode(&shard, &[6], limit - 1).unwrap_err().to_string();
         assert!(error.contains("sharding_indexed"), "{error}");
     }
 }
