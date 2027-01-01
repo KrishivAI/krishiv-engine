@@ -358,12 +358,13 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     ConfigGroup::Security,
     ValueType::PositiveInt,
     None,
-    "A number that whoever starts a streaming query raises with every new deployment of it. The \
-     checkpoint location stores the highest one it has seen: a start with a lower number is \
+    "A number that whoever starts a pipeline raises with every new deployment of it. Its \
+     streaming flows start with it; a streaming query outside a pipeline does not read it yet. \
+     The checkpoint location stores the highest one it has seen: a start with a lower number is \
      refused, and an older run of the query stops at its next checkpoint. An equal number is a \
      restart of the same deployment; when both starts have a `krishiv.pipelines.requestId`, the \
-     two must be the same. Once a location has a token, every start needs one. Unset, \
-     the later of two runs replaces the earlier one, as in Spark.",
+     two must be the same. Once a location has a token, every start needs one. Unset, the later \
+     of two runs replaces the earlier one, as in Spark.",
     None,
 );
 
