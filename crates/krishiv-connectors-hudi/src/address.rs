@@ -17,6 +17,7 @@ use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use hudi_core::index::HoodieKey;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::ROW_WRITE_COLUMN;
 use krishiv_exec::{
     FilterPushdown, GlobalState, LocalState, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
     ScanPushdown, ScanPushdowns, Source, TaskContext,
@@ -26,14 +27,18 @@ use krishiv_types::batch::Batch;
 
 use crate::error::internal;
 
-const PARTITION: &str = "_hoodie_partition_path";
-const KEY: &str = "_hoodie_record_key";
+pub(crate) const PARTITION: &str = "_hoodie_partition_path";
+pub(crate) const KEY: &str = "_hoodie_record_key";
 
-/// Whether rows of `schema` have an address.
+/// Whether rows of `schema` have an address. Not when a column of the table has the name of one that a
+/// row-level statement adds: the two could not be told apart.
 pub(crate) fn has_address(schema: &Schema) -> bool {
+    let added = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ROW_WRITE_COLUMN];
+    let taken = |name: &str| added.iter().any(|a| a.eq_ignore_ascii_case(name));
     [PARTITION, KEY]
         .iter()
         .all(|name| schema.field_with_name(name).is_ok())
+        && !schema.fields().iter().any(|f| taken(f.name()))
 }
 
 /// The bytes of an address.

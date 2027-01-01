@@ -6,28 +6,30 @@
 //! driver hands them to one task, which holds the table's lock ([`crate::lock`]) while it opens the table
 //! anew, checks what the statement was planned on, and commits once.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::cast::AsArray;
 use arrow_array::{ArrayRef, BooleanArray, RecordBatch};
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType, SchemaRef};
 use arrow_select::filter::filter_record_batch;
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use hudi_core::error::CoreError;
 use hudi_core::index::HoodieKey;
-use hudi_core::table::{Table, UpsertOptions};
+use hudi_core::table::{ReadOptions, Table, UpsertOptions};
 use krishiv_common::error::{KrishivConcurrentCommit, KrishivError, PathAlreadyExists};
 use krishiv_exec::planner::ROW_WRITE_COLUMN;
 use krishiv_exec::{GlobalState, LocalState, ROW_FILE_COLUMN, Sink, SinkStatus, TaskContext};
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 
-use crate::address::decode;
+use crate::address::{KEY, PARTITION, decode};
 use crate::error::{from_hudi, internal, unsupported};
 use crate::fence::Fence;
 use crate::lock::{Cancelled, TableLock, Times};
-use crate::target::{Place, WriteTasks, fit};
+use crate::target::{META, Place, WriteTasks, fit};
 use crate::write_options::Operation;
 
 /// What a row takes: itself, the library's one batch of all rows, and the batch with Hudi's columns.
@@ -47,7 +49,11 @@ pub(crate) enum Change {
     /// Replaces the rows of the partitions that the new rows are in.
     OverwritePartitions,
     /// Deletes and replaces rows that a statement read when `instant` was the table's newest one.
-    RowLevel { instant: Option<String> },
+    /// A `delete` is a DELETE statement: its rows only go.
+    RowLevel {
+        instant: Option<String>,
+        delete: bool,
+    },
 }
 
 /// The sink of one Hudi write.
@@ -188,6 +194,32 @@ fn addresses(column: &ArrayRef) -> Result<Vec<Option<HoodieKey>>, KrishivError> 
         .collect()
 }
 
+/// Whether values of the two types are stored alike. Hudi has no integers under 32 bits, and the names of
+/// the fields that hold a list's or a map's values mean nothing.
+fn alike(a: &DataType, b: &DataType) -> bool {
+    use DataType::{Int8, Int16, Int32, List, Map, Struct};
+    match (a, b) {
+        (Int8 | Int16 | Int32, Int8 | Int16 | Int32) => true,
+        (Struct(a), Struct(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.name().eq_ignore_ascii_case(b.name()) && alike(a.data_type(), b.data_type())
+                })
+        }
+        (List(a), List(b)) => alike(a.data_type(), b.data_type()),
+        (Map(a, _), Map(b, _)) => match (a.data_type(), b.data_type()) {
+            (Struct(a), Struct(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|(a, b)| alike(a.data_type(), b.data_type()))
+            }
+            _ => false,
+        },
+        _ => a == b,
+    }
+}
+
 impl Job {
     fn error(&self, error: &CoreError) -> KrishivError {
         from_hudi(error, &self.place.name)
@@ -254,6 +286,7 @@ impl Job {
         }
         let mut table = self.place.open_or_create(Arc::clone(&fence)).await?;
         fence.check_cancelled()?;
+        self.same_columns(&table).await?;
         // A commit without rows still says which columns it has.
         let rows = if batches.is_empty() {
             vec![RecordBatch::new_empty(Arc::clone(&self.columns))]
@@ -304,18 +337,144 @@ impl Job {
                 table.overwrite(rows).await
             }
             Change::OverwritePartitions => table.dynamic_partition_overwrite(rows).await,
-            Change::RowLevel { instant } => {
-                return Box::pin(self.change_rows(&mut table, instant.as_deref(), &rows)).await;
+            Change::RowLevel { instant, delete } => {
+                let planned = (instant.as_deref(), *delete);
+                return Box::pin(self.change_rows(&mut table, planned, &rows, &fence)).await;
             }
         };
         written.map(drop).map_err(|e| self.error(&e))
     }
 
+    /// Fails when `table` has other columns than the statement was planned with: the rows would take the
+    /// old types and names into files of the new schema.
+    async fn same_columns(&self, table: &Table) -> Result<(), KrishivError> {
+        let now = crate::table::stored_schema(table, &self.place.name).await?;
+        let now = crate::target::plain(&now);
+        let of = |schema: &SchemaRef| -> Vec<_> {
+            let fields = schema.fields().iter();
+            let fields = fields.filter(|f| !META.contains(&f.name().as_str()));
+            fields
+                .map(|f| (f.name().to_lowercase(), f.data_type().clone()))
+                .collect()
+        };
+        let (now, planned) = (of(&now), of(&self.columns));
+        let same = now.len() == planned.len()
+            && now
+                .iter()
+                .zip(&planned)
+                .all(|((name, now), (old, planned))| name == old && alike(now, planned));
+        if same {
+            return Ok(());
+        }
+        Err(KrishivConcurrentCommit {
+            root: self.place.name.clone(),
+            version: newest_instant(table).unwrap_or_default(),
+        }
+        .into())
+    }
+
+    /// How many rows `table` stores under each key of `keys`.
+    async fn stored_rows(
+        &self,
+        table: &Table,
+        keys: impl Iterator<Item = &HoodieKey>,
+        fence: &Fence,
+    ) -> Result<HashMap<HoodieKey, usize>, KrishivError> {
+        let mut counts: HashMap<HoodieKey, usize> = keys.map(|key| (key.clone(), 0)).collect();
+        let read = ReadOptions::new().with_projection([PARTITION, KEY]);
+        let rows = table.read_stream(&read).await;
+        let mut rows = rows.map_err(|e| self.error(&e))?;
+        while let Some(batch) = rows.next().await {
+            fence.check_cancelled()?;
+            let batch = batch.map_err(|e| self.error(&e))?;
+            let column = |name: &str| {
+                let column = batch.column_by_name(name);
+                let column = column.and_then(|c| arrow_cast::cast(c, &DataType::Utf8).ok());
+                column.ok_or_else(|| internal(format!("a Hudi read without {name}")))
+            };
+            let (partitions, keys) = (column(PARTITION)?, column(KEY)?);
+            let partitions = partitions.as_string::<i32>().iter();
+            for (partition, key) in partitions.zip(keys.as_string::<i32>()) {
+                let key = HoodieKey {
+                    partition_path: partition.unwrap_or_default().to_owned(),
+                    record_key: key.unwrap_or_default().to_owned(),
+                };
+                if let Some(count) = counts.get_mut(&key) {
+                    *count += 1;
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Refuses the statements that Hudi answers with lost rows, as it finds rows by their key alone: where
+    /// several rows have one key (plain inserts do not look), it changes another row than the statement
+    /// says, and a new row with a taken key may take the place of a stored one or be dropped.
+    ///
+    /// `now` has the keys of the written rows. One case stays as in Spark: a MERGE that also updates
+    /// gives the values of a new row to the one stored row that has its key.
+    async fn one_row_per_key(
+        &self,
+        table: &Table,
+        changes: &Changes,
+        now: &[HoodieKey],
+        delete: bool,
+        fence: &Fence,
+    ) -> Result<(), KrishivError> {
+        let Changes {
+            adds,
+            deleted,
+            replaced,
+            ..
+        } = changes;
+        let stored = self.stored_rows(table, deleted.iter().chain(now), fence);
+        let stored = stored.await?;
+        let count = |key: &HoodieKey| stored.get(key).copied().unwrap_or(0);
+        if delete {
+            // With all its rows named, the key goes as a whole.
+            let mut named: HashMap<&HoodieKey, usize> = HashMap::new();
+            for key in deleted {
+                *named.entry(key).or_default() += 1;
+            }
+            if named.iter().any(|(key, named)| count(key) > *named) {
+                return Err(unsupported(
+                    "a DELETE of some of the Hudi rows that have the same record key",
+                ));
+            }
+            return Ok(());
+        }
+        if *adds {
+            if now.iter().any(|key| count(key) > 0) {
+                return Err(unsupported(
+                    "a MERGE that inserts a record key that the Hudi table with an ordering column has",
+                ));
+            }
+            return Ok(());
+        }
+        if deleted.iter().chain(now).any(|key| count(key) > 1) {
+            return Err(unsupported(
+                "an UPDATE or MERGE of Hudi rows that have the same record key",
+            ));
+        }
+        let changed: HashSet<&HoodieKey> = deleted
+            .iter()
+            .chain(replaced.iter().filter_map(Option::as_ref))
+            .collect();
+        let new = replaced.iter().zip(now).filter(|(old, _)| old.is_none());
+        if new.into_iter().any(|(_, key)| changed.contains(key)) {
+            return Err(unsupported(
+                "a MERGE that changes a Hudi row and inserts another with its record key",
+            ));
+        }
+        Ok(())
+    }
+
     async fn change_rows(
         &self,
         table: &mut Table,
-        planned: Option<&str>,
+        (planned, delete): (Option<&str>, bool),
         rows: &[RecordBatch],
+        fence: &Fence,
     ) -> Result<(), KrishivError> {
         let newest = newest_instant(table);
         if newest.as_deref() != planned {
@@ -328,13 +487,11 @@ impl Job {
         if rows.iter().all(|b| b.num_rows() == 0) {
             return Ok(());
         }
-        let Changes {
-            adds,
-            written,
-            deleted,
-            replaced,
-        } = changes(rows)?;
-        let written = fit(&written, &self.columns)?;
+        let changes = changes(rows)?;
+        let written = fit(&changes.written, &self.columns)?;
+        let (adds, replaced) = (changes.adds, &changes.replaced);
+        // As Hudi: only an ordering column has the new rows with one key combined.
+        let combine = crate::target::ordering_fields(&table.hudi_options()).is_some();
         let mut record_keys = None;
         // The keys of the new values, by row.
         let mut now = Vec::new();
@@ -357,7 +514,7 @@ impl Job {
                 );
             }
             record_keys = Some(keys);
-        } else if replaced.iter().any(Option::is_some) {
+        } else if !adds || combine {
             for batch in &written {
                 now.extend(table.keys_of(batch).map_err(|e| self.error(&e))?);
             }
@@ -371,8 +528,12 @@ impl Job {
                 "a row-level statement that changes the record key or the partition of a Hudi row",
             ));
         }
-        // As Hudi: only an ordering column has the new rows with one key combined.
-        let combine = crate::target::ordering_fields(&table.hudi_options()).is_some();
+        // Without an ordering column, new rows are added whatever their keys are, as Spark does.
+        if record_keys.is_none() && (!adds || combine) {
+            self.one_row_per_key(table, &changes, &now, delete, fence)
+                .await?;
+        }
+        let deleted = changes.deleted;
         let written = if adds && !(combine && record_keys.is_none()) {
             table.append(written).await
         } else if written.is_empty() {

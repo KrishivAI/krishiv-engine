@@ -161,7 +161,12 @@ impl Session {
                 .into());
             }
             // The table first: a failure leaves no entry without one.
-            self.new_hudi_entry(&mut table, None).await?;
+            if table.managed {
+                self.allow_managed_location(&table.namespace, &table.name, &table.location);
+            }
+            let (managed, location) = (table.managed, table.location.clone());
+            crate::grants::engine_dir(managed, &location, self.new_hudi_entry(&mut table, None))
+                .await?;
             self.add_table(table, mode, true).await?;
             return self.empty_frame().await;
         }
@@ -809,7 +814,9 @@ impl Session {
         #[cfg(feature = "hudi")]
         if crate::hudi::handles(&table.provider) && replace.is_none() {
             drop(pre.take());
-            self.new_hudi_entry(&mut table, Some(&df)).await?;
+            let (managed, location) = (table.managed, table.location.clone());
+            let made = self.new_hudi_entry(&mut table, Some(&df));
+            crate::grants::engine_dir(managed, &location, made).await?;
             if let Some(owned) = owned {
                 owned.keep();
             }
@@ -974,6 +981,15 @@ impl Session {
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return Err(delta_write_refused(name.quoted(), "CREATE TABLE LIKE"));
+        }
+        // An entry alone would be a table without its `.hoodie` folder.
+        #[cfg(feature = "hudi")]
+        if crate::hudi::handles(&table.provider) {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: name.quoted(),
+                operation: "CREATE TABLE LIKE with a Hudi table".to_owned(),
+            }
+            .into());
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists

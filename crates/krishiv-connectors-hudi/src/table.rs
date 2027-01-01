@@ -182,13 +182,7 @@ impl HudiTable {
                 "reading a Hudi table whose partition columns are not in its files",
             ));
         }
-        let meta_fields = set("hoodie.populate.meta.fields") != Some(false);
-        let stored = if meta_fields {
-            table.get_schema_with_meta_fields().await
-        } else {
-            table.get_schema().await
-        }
-        .map_err(failed)?;
+        let (stored, meta_fields) = library_schema(&table, &name).await?;
         let schema = engine_schema(&stored, &name)?;
         let query = &read.query;
         let latest = matches!(query, HudiQuery::Snapshot);
@@ -665,6 +659,25 @@ async fn base_file(
         version: VersionToken::Immutable,
         modified_micros: None,
     }))
+}
+
+/// The columns of `table` as it is now, in the engine's types; `name` is for errors.
+pub(crate) async fn stored_schema(table: &Table, name: &str) -> Result<SchemaRef, KrishivError> {
+    engine_schema(&library_schema(table, name).await?.0, name)
+}
+
+/// The columns as the library has them, and whether the table has Hudi's own among them.
+async fn library_schema(table: &Table, name: &str) -> Result<(Schema, bool), KrishivError> {
+    let meta_fields = table
+        .hudi_options()
+        .get("hoodie.populate.meta.fields")
+        .is_none_or(|set| !set.eq_ignore_ascii_case("false"));
+    let stored = if meta_fields {
+        table.get_schema_with_meta_fields().await
+    } else {
+        table.get_schema().await
+    };
+    Ok((stored.map_err(|e| from_hudi(&e, name))?, meta_fields))
 }
 
 /// The table's columns as the engine's types. Nested fields are nullable, as a file read has them.

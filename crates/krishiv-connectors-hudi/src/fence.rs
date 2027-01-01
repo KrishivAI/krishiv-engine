@@ -143,7 +143,8 @@ impl Fence {
                 if of_write {
                     self.check_cancelled()?;
                 }
-                self.lease.commit(&files).await?;
+                let cancelled = of_write.then_some(&self.cancelled);
+                self.lease.commit(&files, cancelled).await?;
                 if of_write {
                     self.progress().committed = true;
                 }

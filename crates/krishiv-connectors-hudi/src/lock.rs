@@ -254,8 +254,10 @@ struct State {
 /// How an attempt to take the next number ended.
 enum Claim {
     Taken,
-    /// Another writer has it or a later one.
+    /// Another writer has it: the number never was the holder's.
     Lost,
+    /// A later number exists. Whoever took that may have read the holder's number, with what is in it.
+    Passed,
     /// A request failed, so it is not known which.
     Unknown(KrishivError),
 }
@@ -326,9 +328,17 @@ impl Lease {
         let first = format!("{} {}", self.writer, state.count);
         let text = lock_text(&first, pending.as_deref());
         let (ctx, store) = (&self.files.ctx, &self.files.store);
-        match ctx.put_if_absent(store, &path, text.into()).await {
+        let text = Bytes::from(text);
+        match ctx.put_if_absent(store, &path, text.clone()).await {
             Ok(PutIfAbsent::Created) => {}
-            Ok(PutIfAbsent::Exists | PutIfAbsent::Unsupported) => return Claim::Lost,
+            // The store asks again after a lost answer, and then finds the file of its first attempt.
+            Ok(PutIfAbsent::Exists) => match self.files.read(state.number).await {
+                Ok(Some(there)) if there == text => {}
+                Ok(Some(_)) => return Claim::Lost,
+                Ok(None) => return Claim::Passed,
+                Err(e) => return Claim::Unknown(e),
+            },
+            Ok(PutIfAbsent::Unsupported) => return Claim::Lost,
             Err(e) => return Claim::Unknown(e),
         }
         // Old numbers are deleted, so a holder that slept can create one again.
@@ -336,7 +346,7 @@ impl Lease {
             Ok(listed) if listed.newest() == Some(state.number) => {}
             Ok(_) => {
                 let _ = ctx.delete(store, &path).await;
-                return Claim::Lost;
+                return Claim::Passed;
             }
             Err(e) => return Claim::Unknown(e),
         }
@@ -346,12 +356,89 @@ impl Lease {
         Claim::Taken
     }
 
-    /// Creates `files` in order, all or none of them, and the last one makes the commit.
+    /// Whether the commit `name` of `files` happens, when writers after this one may have read its number.
+    ///
+    /// # Errors
+    /// Errors of the store, and when nothing says what they did with it.
+    async fn passed_on(&self, name: &str, files: &[(Path, Bytes)]) -> Result<bool, KrishivError> {
+        // A file that is gone after the list has a later one.
+        let mut newest = None;
+        for _ in 0..8 {
+            let Some(number) = self.files.list().await?.newest() else {
+                break;
+            };
+            newest = self.files.read(number).await?;
+            if newest.is_some() {
+                break;
+            }
+        }
+        let Some(newest) = newest else {
+            return Err(internal("the lock of the table has no readable file"));
+        };
+        // In this order: a writer that finishes a commit first creates its files, then deletes the
+        // commit's own file, and only then takes the name out of its number.
+        if parse_lock(&newest).1.as_deref() == Some(name) {
+            return Ok(true);
+        }
+        if let Some((path, bytes)) = files.last()
+            && self.files.holds(path, bytes).await? == Some(true)
+        {
+            return Ok(true);
+        }
+        let path = self.files.folder.clone().join(name);
+        if self
+            .files
+            .ctx
+            .head(&self.files.store, &path)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        Err(internal("other writers have been at the table since"))
+    }
+
+    /// The error of a write that may be committed.
+    fn unknown(&self, error: &KrishivError) -> KrishivError {
+        internal(format!(
+            "it is not known whether a write to the Hudi table {} was committed, look at the table before \
+             writing again: {error}",
+            self.files.root
+        ))
+    }
+
+    /// The end of the commit `name` when the holder has lost the lock and writers after it may have read
+    /// its number: `error` when it did not happen.
+    async fn lost_with(
+        &self,
+        state: &mut State,
+        name: &str,
+        files: &[(Path, Bytes)],
+        error: KrishivError,
+    ) -> Result<(), KrishivError> {
+        state.lost = true;
+        match self.passed_on(name, files).await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                let _ = self.files.delete_commit(name).await;
+                Err(error)
+            }
+            // The commit's file stays: a later writer may need it.
+            Err(e) => Err(self.unknown(&e)),
+        }
+    }
+
+    /// Creates `files` in order, all or none of them, and the last one makes the commit. `cancelled` is
+    /// asked a last time before the commit is decided.
     ///
     /// # Errors
     /// `KRISHIV_CONCURRENT_COMMIT` when another writer took the lock over, and errors of the store. Nothing
     /// is committed then, unless the error says that it is not known.
-    pub(crate) async fn commit(&self, files: &[(Path, Bytes)]) -> Result<(), KrishivError> {
+    pub(crate) async fn commit(
+        &self,
+        files: &[(Path, Bytes)],
+        cancelled: Option<&Cancelled>,
+    ) -> Result<(), KrishivError> {
         let mut state = self.state.lock().await;
         if state.lost {
             return Err(self.taken_over());
@@ -362,12 +449,20 @@ impl Lease {
             let _ = self.files.delete_commit(&name).await;
             return Err(e);
         }
+        if let Some(e) = cancelled.and_then(|cancelled| cancelled()) {
+            let _ = self.files.delete_commit(&name).await;
+            return Err(e);
+        }
         match self.claim(&mut state, Some(name.clone())).await {
             Claim::Taken => {}
             Claim::Lost => {
                 state.lost = true;
                 let _ = self.files.delete_commit(&name).await;
                 return Err(self.taken_over());
+            }
+            Claim::Passed => {
+                let e = self.taken_over();
+                return self.lost_with(&mut state, &name, files, e).await;
             }
             Claim::Unknown(e) => return self.undo(&mut state, &name, files, false, e).await,
         }
@@ -417,6 +512,9 @@ impl Lease {
             state.lost = true;
             return Ok(());
         }
+        if matches!(claim, Claim::Lost | Claim::Passed) {
+            return self.lost_with(state, name, files, error).await;
+        }
         let landed = match files.last() {
             Some((path, bytes)) => self.files.holds(path, bytes).await,
             None => Ok(None),
@@ -430,11 +528,7 @@ impl Lease {
         }
         // The files of the write must stay, for the case that it is committed.
         state.lost = true;
-        Err(internal(format!(
-            "it is not known whether a write to the Hudi table {} was committed, look at the table before \
-             writing again: {error}",
-            self.files.root
-        )))
+        Err(self.unknown(&error))
     }
 
     /// Writes what the holder before this one decided and did not finish.

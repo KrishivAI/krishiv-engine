@@ -36,6 +36,7 @@ KINDS = {"cow": "COPY_ON_WRITE", "mor": "MERGE_ON_READ"}
 COLUMNS = "id INT, name STRING, price DOUBLE, ts BIGINT, dt STRING"
 FIRST = "(1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y')"
 NEXT = "(2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z')"
+SECOND_ONE = "(1, 'a2', 9.0D, 11L, 'x')"
 OLDER = "(1, 'late', 9.0D, 5L, 'x'), (3, 'c3', 3.5D, 12L, 'y')"
 TWICE = "(7, 'one', 1.0D, 20L, 'x'), (7, 'two', 2.0D, 22L, 'x'), (7, 'three', 3.0D, 21L, 'x')"
 
@@ -66,6 +67,7 @@ def cases() -> dict[str, dict[str, Any]]:
         "hive_two_keys": {KEY: "id,name", PARTITION: "dt", HIVE_STYLE: "true"},
         "keyless": {PARTITION: "dt"},
     }
+    second = [save(FIRST), save(SECOND_ONE, **{OPERATION: "insert"})]
     saves = {
         "upsert": [save(FIRST), save(NEXT), save(OLDER)],
         "same_key_twice": [save(FIRST), save(TWICE)],
@@ -77,6 +79,16 @@ def cases() -> dict[str, dict[str, Any]]:
         "delete": [save(FIRST), save(NEXT, **{OPERATION: "delete"}), save(NEXT)],
         "modes": [save(FIRST, "errorifexists"), save(NEXT, "errorifexists"), save(NEXT, "ignore")],
         "nothing": [save(FIRST), {"save": {"mode": "append", "query": rows(NEXT) + " WHERE false", "options": {}}}],
+        # Two rows with one key, of which the condition holds for one.
+        "delete_one_of_two": [*second, sql("DELETE FROM {t} WHERE name = 'a2'")],
+        "update_one_of_two": [*second, sql("UPDATE {t} SET price = 100D WHERE name = 'a2'")],
+        "merge_one_of_two": [
+            *second,
+            sql(
+                "MERGE INTO {t} t USING (" + rows("(1, 'new', 7D, 50L, 'x')") + ") s "
+                "ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *"
+            ),
+        ],
     }
     statements = {
         "sql_update": [
@@ -113,12 +125,20 @@ def cases() -> dict[str, dict[str, Any]]:
             "MERGE INTO {t} t USING (" + rows("(1, 'z', 9D, 5L, 'x')") + ") s ON t.id = s.id WHEN MATCHED THEN DELETE",
         ],
         "sql_insert": ["INSERT INTO {t} " + rows(NEXT), "INSERT OVERWRITE {t} " + rows(FIRST)],
+        # A new row whose key a row has that the condition leaves out.
+        "sql_merge_taken_key": [
+            "MERGE INTO {t} t USING (" + rows("(1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x')") + ") s "
+            "ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+            "MERGE INTO {t} t USING (" + rows("(2, 'new', 7D, 60L, 'x')") + ") s "
+            "ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+        ],
     }
     # What the layout makes no difference to is left to the first and the third.
-    merges = {"sql_merge", "sql_merge_update", "sql_merge_twice", "sql_merge_delete"}
+    merges = {"sql_merge", "sql_merge_update", "sql_merge_twice", "sql_merge_delete", "sql_merge_taken_key"}
+    one_of_two = {"delete_one_of_two", "update_one_of_two", "merge_one_of_two"}
     some = {"upsert", "same_key_twice", "delete", "sql_update", "sql_delete"}
     keyless = {"upsert", "overwrite", "insert_overwrite", "sql_insert", "sql_update", "sql_delete"} | merges
-    chosen = {"ordered": some | merges, "hive_two_keys": some | {"sql_merge"}, "keyless": keyless}
+    chosen = {"ordered": some | merges | one_of_two, "hive_two_keys": some | {"sql_merge"}, "keyless": keyless}
     for kind, table_type in KINDS.items():
         for layout, options in layouts.items():
             common = {"hoodie.table.name": "t", TYPE: table_type, **options}
@@ -304,7 +324,7 @@ def read_back(folder: Path, target: Path) -> None:
 if __name__ == "__main__":
     if sys.argv[1] == "read-back":
         read_back(Path(sys.argv[2]), Path(sys.argv[3]))
-    elif len(sys.argv) > 4:
+    elif not sys.argv[1].endswith(".json"):
         record(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
     else:
         join(Path(sys.argv[1]), [Path(a) for a in sys.argv[2:]])

@@ -41,6 +41,13 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
   `KRISHIV_CONCURRENT_COMMIT` when the table has moved since it was planned.
 - A MERGE that Spark with Hudi 1.2.1 answers with lost changes is refused, never copied and never "corrected" in silence: DELETE clauses
   (`CardinalityRule::TableCombines`), a changed key or partition (`sink.rs`). The recordings are in `WRITES.json`, cases `*_sql_merge*`.
+- A record key can have several rows (`insert` saves make them) and the library changes rows by key. `one_row_per_key` in `sink.rs` counts the
+  stored rows of each touched key under the lock and refuses what would lose one: some of a key's rows changed, or an insert-only MERGE into a
+  table with an ordering column under a taken key. Recorded in the cases `*_one_of_two` and `*_sql_merge_taken_key`.
+- The columns are compared under the lock (`same_columns`) with those the rows were made for.
+- A table with a column named like one of the engine's address columns has no row addresses (`has_address`).
+- The cancel is asked for the last time just before the number is taken. A lease passed by while the writer slept reads the number's file to
+  learn whether its own commit is the decided one.
 - Rows of a table without a record key are found by their stored key (`UpsertOptions::record_keys` of the fork).
 - The commit runs as a task of its own (`WriteTasks`): a cancelled query must not stop it half way. The task itself stops for the cancel
   until its commit is decided.

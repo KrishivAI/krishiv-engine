@@ -363,6 +363,16 @@ impl Checks<'_> {
                             // (`SCHEMA-EVOLUTION.json`).
                             return Err(self.no_column(&a.column));
                         };
+                        if own.iter().any(|o| o.eq_ignore_ascii_case(&a.column)) {
+                            return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                                table_name: self.target.to_owned(),
+                                operation: format!(
+                                    "MERGE INTO that sets the column {}, which the table writes itself",
+                                    a.column
+                                ),
+                            }
+                            .into());
+                        }
                         let Some(value) = &a.value else {
                             return Err(KrishivUnsupportedFeature {
                                 feature: format!("MERGE INTO with {} = DEFAULT", a.column),

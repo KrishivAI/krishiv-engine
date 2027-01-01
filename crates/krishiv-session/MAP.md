@@ -168,6 +168,8 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   columns, `tasks` the `WriteTasks` a commit runs in. A commit can outlive its query, so the end of every such task drops the cached file relations.
 - `src/table_commands/hudi_writes.rs` writes to Hudi tables: saves, `CREATE TABLE .. USING hudi`, `INSERT`. A `CREATE TABLE` over a table that exists takes
   over its columns and its partition columns (a dynamic `INSERT OVERWRITE` replaces by them) and refuses a `PARTITIONED BY` that differs.
+  A new entry keeps the declared default, comment and `CHAR`/`VARCHAR` length of each column, and its partition columns are read back from the table (a property can name them).
+  `still_has`: the table's columns are those the values were cast to, else `KRISHIV_CONCURRENT_COMMIT`. Create and CTAS of a managed table run under `grants::engine_dir`.
 - `src/table_commands/delta_optimize.rs` (feature `delta`, ice-d3) `OPTIMIZE [FULL] [WHERE] [ZORDER BY]` (a clustered table is clustered) and `REORG TABLE .. APPLY (PURGE)` on a Delta table: the connector (`krishiv_connectors_delta::optimize`) plans the bins and commits; each bin is one query here, a copy of the bin's files by one driver into one file; a `ZORDER BY` bin that becomes several files is read once before that to sample its columns (reserved as `zorder_sample`). Tests: `tests/delta_optimize.rs`, against `tests/fixtures/delta-4.4.1/OPTIMIZE.json`. `optimize_off.rs` refuses both in a build without the feature.
 - `src/table_commands/ingest.rs` `Session::ingest` (Flight SQL bulk loads): access and existence are checked before
   the stream is read, the stream is spooled to a spill file (`merge_source.rs` `spool`), then written by

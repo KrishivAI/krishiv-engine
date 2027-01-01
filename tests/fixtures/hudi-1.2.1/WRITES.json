@@ -409,6 +409,143 @@
   ]
  },
  {
+  "case": "cow_plain_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_plain_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_plain_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "cow_plain_sql_update",
   "options": {
    "hoodie.table.name": "t",
@@ -809,6 +946,63 @@
   ]
  },
  {
+  "case": "cow_plain_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "cow_ordered_upsert",
   "options": {
    "hoodie.table.name": "t",
@@ -938,6 +1132,146 @@
      "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
      "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_ordered_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_ordered_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_ordered_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
     ]
    }
   ]
@@ -1283,6 +1617,62 @@
     "rows": [
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
      "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_ordered_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
     ]
    }
   ]
@@ -1718,6 +2108,149 @@
   ]
  },
  {
+  "case": "cow_partitioned_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_partitioned_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_partitioned_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "cow_partitioned_sql_update",
   "options": {
    "hoodie.table.name": "t",
@@ -2120,6 +2653,63 @@
      "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "cow_partitioned_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
     ]
    }
   ]
@@ -3015,6 +3605,67 @@
   ]
  },
  {
+  "case": "cow_keyless_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+   "hoodie.datasource.write.partitionpath.field": "dt"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "mor_plain_upsert",
   "options": {
    "hoodie.table.name": "t",
@@ -3424,6 +4075,143 @@
   ]
  },
  {
+  "case": "mor_plain_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_plain_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_plain_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "mor_plain_sql_update",
   "options": {
    "hoodie.table.name": "t",
@@ -3823,6 +4611,63 @@
   ]
  },
  {
+  "case": "mor_plain_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "mor_ordered_upsert",
   "options": {
    "hoodie.table.name": "t",
@@ -3952,6 +4797,146 @@
      "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
      "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_ordered_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_ordered_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_ordered_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
     ]
    }
   ]
@@ -4297,6 +5282,62 @@
      "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
      "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_ordered_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
     ]
    }
   ]
@@ -4732,6 +5773,149 @@
   ]
  },
  {
+  "case": "mor_partitioned_delete_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "DELETE FROM {t} WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_partitioned_update_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "UPDATE {t} SET price = 100D WHERE name = 'a2'",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":100.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_partitioned_merge_one_of_two",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a2', 9.0D, 11L, 'x') AS v(id, name, price, ts, dt)",
+     "options": {
+      "hoodie.datasource.write.operation": "insert"
+     }
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a2\",\"price\":9.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'a2' WHEN MATCHED THEN UPDATE SET *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
   "case": "mor_partitioned_sql_update",
   "options": {
    "hoodie.table.name": "t",
@@ -5134,6 +6318,63 @@
      "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_partitioned_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.recordkey.field": "id",
+   "hoodie.datasource.write.partitionpath.field": "dt",
+   "hoodie.table.ordering.fields": "ts"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_record_key\":\"1\",\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"2\",\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_record_key\":\"3\",\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_record_key\":\"4\",\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}",
+     "{\"_hoodie_record_key\":\"6\",\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}"
     ]
    }
   ]
@@ -6020,6 +7261,67 @@
      "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
      "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   }
+  ]
+ },
+ {
+  "case": "mor_keyless_sql_merge_taken_key",
+  "options": {
+   "hoodie.table.name": "t",
+   "hoodie.datasource.write.table.type": "MERGE_ON_READ",
+   "hoodie.datasource.write.partitionpath.field": "dt"
+  },
+  "steps": [
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (1, 'a', 1.5D, 10L, 'x'), (2, 'b', 2.5D, 10L, 'x'), (3, 'c', CAST(NULL AS DOUBLE), 10L, 'y') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}"
+    ]
+   },
+   {
+    "save": {
+     "mode": "append",
+     "query": "SELECT * FROM VALUES (2, 'b2', 20.0D, 11L, 'x'), (4, 'd', 4.5D, 11L, 'z') AS v(id, name, price, ts, dt)",
+     "options": {}
+    },
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (1, 'new', 7D, 50L, 'x'), (6, 'f', 6D, 50L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
+    ]
+   },
+   {
+    "sql": "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'new', 7D, 60L, 'x') AS v(id, name, price, ts, dt)) s ON t.id = s.id AND t.name = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "rows": [
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"a\",\"price\":1.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":1,\"name\":\"new\",\"price\":7.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b\",\"price\":2.5,\"ts\":10,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"b2\",\"price\":20.0,\"ts\":11,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":2,\"name\":\"new\",\"price\":7.0,\"ts\":60,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"x\",\"id\":6,\"name\":\"f\",\"price\":6.0,\"ts\":50,\"dt\":\"x\"}",
+     "{\"_hoodie_partition_path\":\"y\",\"id\":3,\"name\":\"c\",\"ts\":10,\"dt\":\"y\"}",
+     "{\"_hoodie_partition_path\":\"z\",\"id\":4,\"name\":\"d\",\"price\":4.5,\"ts\":11,\"dt\":\"z\"}"
     ]
    }
   ]

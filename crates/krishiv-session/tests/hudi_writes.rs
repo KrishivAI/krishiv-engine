@@ -112,6 +112,18 @@ fn delete_is_refused(step: &Value, case: &Value) -> bool {
         && !(alone && ordered && !mor && !sql.contains("AND t.ts"))
 }
 
+/// Whether we refuse this step because Spark with Hudi 1.2.1 loses a row without an error in it: a change of one of
+/// two rows with the same record key, and a row inserted under a key that a table with an ordering column has.
+fn a_row_would_be_lost(name: &str, i: usize, step: &Value) -> bool {
+    if step.get("sql").is_none() {
+        return false;
+    }
+    name.ends_with("_one_of_two")
+        || (i == 2
+            && name.ends_with("_sql_merge_taken_key")
+            && (name.contains("_ordered_") || name.contains("_partitioned_")))
+}
+
 /// The rows we must have after a MERGE that Hudi 1.2.1 has not built for merge-on-read tables, new values made
 /// from the stored ones: those Spark has in the same case on a copy-on-write table.
 #[expect(
@@ -153,7 +165,7 @@ fn as_spark(prefix: &str) {
         for (i, spark) in case["steps"].as_array().unwrap().iter().enumerate() {
             steps += 1;
             let at = format!("{name} step {i}");
-            if delete_is_refused(spark, &case) {
+            if delete_is_refused(spark, &case) || a_row_would_be_lost(name, i, spark) {
                 let before = rows(&s, &path, keyed).unwrap();
                 let got = step(&s, &path, table, options, spark).map_err(|e| e.error_class());
                 if got != Err(ErrorClass::KrishivUnsupportedFeature) {
@@ -533,6 +545,122 @@ fn a_merge_that_hudi_would_lose_changes_in_is_refused() {
     }
 }
 
+/// Two rows with one record key, which an `insert` save makes: a statement that changes both is done, one that
+/// changes one of them is refused, and so is a MERGE that would put a row in the place of another.
+#[test]
+fn rows_with_the_same_record_key_are_changed_together_or_not_at_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let insert = ("hoodie.datasource.write.operation", "insert");
+    for kind in ["COPY_ON_WRITE", "MERGE_ON_READ"] {
+        for ordered in [false, true] {
+            let path = tmp.path().join(format!("{kind}_{ordered}"));
+            let mut options = vec![insert, ("hoodie.datasource.write.table.type", kind)];
+            if ordered {
+                options.push(("hoodie.table.ordering.fields", "ts"));
+            }
+            let first = "SELECT * FROM VALUES (1, 'a', 1L), (2, 'b', 1L) AS v(id, v, ts)";
+            save(&s, &path, first, "append", &options).unwrap();
+            save(
+                &s,
+                &path,
+                "SELECT 1 AS id, 'a2' AS v, 2L AS ts",
+                "append",
+                &options,
+            )
+            .unwrap();
+            let before = rows(&s, &path, true).unwrap();
+            assert_eq!(before.len(), 3, "{before:?}");
+            let t = format!("hudi.`{}`", path.display());
+            let merge = |source: &str, clauses: &str| {
+                format!(
+                    "MERGE INTO {t} t USING (SELECT {source}) s ON t.id = s.id AND t.v = 'b' {clauses}"
+                )
+            };
+            let mut refused = vec![
+                format!("DELETE FROM {t} WHERE v = 'a'"),
+                format!("UPDATE {t} SET ts = 9 WHERE v = 'a2'"),
+                // Key 1 is taken by rows the condition leaves out.
+                merge(
+                    "1 AS id, 'n' AS v, 5L AS ts",
+                    "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+                ),
+            ];
+            if ordered {
+                refused.push(merge(
+                    "2 AS id, 'n' AS v, 5L AS ts",
+                    "AND s.v = 'none' WHEN NOT MATCHED THEN INSERT *",
+                ));
+            }
+            for sql in refused {
+                let e = run(&s, &sql).map(drop).unwrap_err();
+                let class = e.error_class();
+                assert_eq!(class, ErrorClass::KrishivUnsupportedFeature, "{sql}: {e}");
+                assert_eq!(rows(&s, &path, true).unwrap(), before, "{sql}");
+            }
+            run(&s, &format!("DELETE FROM {t} WHERE id = 1")).unwrap();
+            assert_eq!(count(&s, &path), 1, "{kind} {ordered}");
+        }
+    }
+}
+
+/// A new key goes in with an ordering column too, and a MERGE that updates and inserts replaces the row that has
+/// the key already, as Spark does.
+#[test]
+fn a_merge_that_also_updates_upserts_a_taken_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    for kind in ["COPY_ON_WRITE", "MERGE_ON_READ"] {
+        let path = tmp.path().join(kind);
+        let options = [
+            ("hoodie.datasource.write.table.type", kind),
+            ("hoodie.table.ordering.fields", "ts"),
+        ];
+        let first = "SELECT * FROM VALUES (1, 'a', 1L), (2, 'b', 1L) AS v(id, v, ts)";
+        save(&s, &path, first, "append", &options).unwrap();
+        let t = format!("hudi.`{}`", path.display());
+        run(
+            &s,
+            &format!(
+                "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'n', 5L), (3, 'n', 5L) AS v(id, v, ts)) s \
+                 ON t.id = s.id AND t.v = 'none' WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+            ),
+        )
+        .unwrap();
+        let batches = run(&s, &format!("SELECT id FROM {t} WHERE v = 'n'")).unwrap();
+        let new: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        assert_eq!((new, count(&s, &path)), (2, 3), "{kind}");
+    }
+}
+
+/// A column of the table that has the name of an address column stays what it is.
+#[test]
+fn a_column_named_as_a_row_address_is_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    for (i, name) in [
+        "_krishiv_row_file",
+        "_krishiv_row_index",
+        "__krishiv_row_write",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp.path().join(i.to_string());
+        let query = format!("SELECT * FROM VALUES (1, 'a'), (2, 'b') AS v(id, {name})");
+        save(&s, &path, &query, "append", &[]).unwrap();
+        let t = format!("hudi.`{}`", path.display());
+        let before = rows(&s, &path, true).unwrap();
+        match run(&s, &format!("DELETE FROM {t} WHERE id = 1")) {
+            Ok(_) => assert_eq!(rows(&s, &path, true).unwrap(), before[1..]),
+            Err(e) => {
+                assert_ne!(e.error_class(), ErrorClass::InternalError, "{e}");
+                assert_eq!(rows(&s, &path, true).unwrap(), before, "{e}");
+            }
+        }
+    }
+}
+
 /// A managed table: its columns with Hudi's own, a second table over the same files, and DROP.
 #[test]
 fn a_catalog_table_is_the_hudi_table_at_its_location() {
@@ -651,6 +779,138 @@ fn an_overwrite_through_an_adopted_table_keeps_the_other_partitions() {
         .unwrap();
         assert_eq!(stored(&path), ["6|w|d"]);
     }
+}
+
+/// Partition columns that a property names are the table's: a dynamic overwrite keeps the other partitions.
+#[test]
+fn a_table_partitioned_by_a_property_keeps_the_other_partitions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=dynamic").unwrap();
+    for (i, property) in [
+        "hoodie.datasource.write.partitionpath.field",
+        "hoodie.table.partition.fields",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let create = |name: &str, by: &str| {
+            let at = tmp.path().join(name);
+            run(
+                &s,
+                &format!(
+                    "CREATE TABLE {name} (id INT, v STRING, p STRING) USING hudi {by} LOCATION '{}' \
+                     TBLPROPERTIES (primaryKey = 'id', '{property}' = 'p')",
+                    at.display()
+                ),
+            )
+        };
+        let t = format!("t{i}");
+        create(&t, "").unwrap();
+        run(
+            &s,
+            &format!("INSERT INTO {t} VALUES (1, 'a', 'x'), (2, 'b', 'y')"),
+        )
+        .unwrap();
+        run(&s, &format!("INSERT OVERWRITE {t} VALUES (3, 'c', 'y')")).unwrap();
+        let batches = run(&s, &format!("SELECT id FROM {t} WHERE id IN (1, 3)")).unwrap();
+        let kept: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        assert_eq!(
+            (kept, count(&s, &tmp.path().join(&t))),
+            (2, 2),
+            "{property}"
+        );
+        let other = format!("other{i}");
+        let e = create(&other, "PARTITIONED BY (v)").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{e}"
+        );
+        assert!(!tmp.path().join(&other).exists());
+        create(&format!("same{i}"), "PARTITIONED BY (p)").unwrap();
+    }
+}
+
+/// An INSERT through a catalog entry whose table has other columns since: refused, nothing is written.
+#[test]
+fn an_insert_into_a_table_with_other_columns_by_now_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    let at = path.display();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT, v INT) USING hudi LOCATION '{at}' TBLPROPERTIES (primaryKey = 'id')"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (1, 1)").unwrap();
+    // Another writer makes the table anew.
+    std::fs::remove_dir_all(&path).unwrap();
+    save(
+        &session(),
+        &path,
+        "SELECT 1 AS id, 'text' AS v",
+        "append",
+        &[],
+    )
+    .unwrap();
+    let before = rows(&s, &path, true).unwrap();
+    let e = run(&s, "INSERT INTO t VALUES (2, 2)").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivConcurrentCommit, "{e}");
+    assert_eq!(rows(&session(), &path, true).unwrap(), before);
+}
+
+/// What a declared column has beside its type stays, and what has no Hudi table or write behind it is refused.
+#[test]
+fn a_catalog_table_keeps_its_declaration_and_refuses_what_it_cannot_do() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        "CREATE TABLE t (id INT COMMENT 'the key', v VARCHAR(3)) USING hudi TBLPROPERTIES (primaryKey = 'id')",
+    )
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (1, 'abc')").unwrap();
+    let described = run(&s, "DESCRIBE TABLE t").unwrap();
+    let text = |b: &arrow_array::RecordBatch, r: usize| -> Vec<String> {
+        let columns = b.columns().iter();
+        columns
+            .map(|c| arrow_cast::display::array_value_to_string(c, r).unwrap())
+            .collect()
+    };
+    let described = described.iter();
+    let described = described.flat_map(|b| (0..b.num_rows()).flat_map(move |r| text(b, r)));
+    let described = described.collect::<Vec<_>>().join("|");
+    assert!(
+        described.contains("the key") && described.contains("varchar(3)"),
+        "{described}"
+    );
+    let e = run(&s, "INSERT INTO t VALUES (2, 'abcd')").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::ExceedLimitLength, "{e}");
+    let refused = ErrorClass::UnsupportedFeatureTableOperation;
+    let merge = "MERGE INTO t USING (SELECT 1 AS id, 'x' AS v) s ON t.id = s.id";
+    for sql in [
+        "CREATE TABLE l LIKE t".to_owned(),
+        format!("{merge} WHEN MATCHED THEN UPDATE SET _hoodie_record_key = 'z'"),
+        format!("{merge} WHEN NOT MATCHED THEN INSERT (id, _hoodie_commit_time) VALUES (1, 'z')"),
+    ] {
+        let e = run(&s, &sql).unwrap_err();
+        assert_eq!(e.error_class(), refused, "{sql}: {e}");
+    }
+    run(&s, "SELECT * FROM l").unwrap_err();
+    // A table from a query is a write, which the session's key does not guard.
+    run(&s, "SET krishiv.write.idempotencyKey=k1").unwrap();
+    let e = run(&s, "CREATE TABLE c USING hudi AS SELECT 1 AS id").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(!tmp.path().join("c").join(".hoodie").exists());
 }
 
 #[test]

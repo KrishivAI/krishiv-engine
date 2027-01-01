@@ -45,6 +45,31 @@ pub(super) fn is_meta(name: &str) -> bool {
         .any(|meta| meta.eq_ignore_ascii_case(name))
 }
 
+/// Checks that the Hudi table `shown` still has the columns `planned`, for which the statement's values were
+/// cast and checked: another writer can have changed them since. The commit checks it again under its lock.
+///
+/// # Errors
+/// `KRISHIV_CONCURRENT_COMMIT`.
+fn still_has(
+    now: &[TableColumn],
+    planned: &[StoreColumn],
+    shown: &str,
+) -> Result<(), KrishivError> {
+    let now: Vec<_> = now.iter().filter(|c| !is_meta(&c.name)).collect();
+    let planned: Vec<_> = planned.iter().filter(|c| !is_meta(&c.name)).collect();
+    let same = now.len() == planned.len()
+        && (now.iter().zip(&planned))
+            .all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name) && a.data_type == b.data_type);
+    if same {
+        return Ok(());
+    }
+    Err(krishiv_common::error::KrishivConcurrentCommit {
+        root: shown.to_owned(),
+        version: "with other columns".to_owned(),
+    }
+    .into())
+}
+
 /// The read of the Hudi table at the qualified `path`, with the options its store needs.
 fn hudi_source(path: &str, options: &BTreeMap<String, OptionValue>) -> ReadSource {
     let store = options.iter();
@@ -434,6 +459,7 @@ impl Session {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let a = computed.select(checked).action_analysis().await?;
         let columns = a.env.catalog.hudi().columns(&source).await?;
+        still_has(&columns, &table.columns, shown)?;
         let scan = target_scan(source, &columns);
         self.run_hudi_write(&a, scan, mode, options, shown)
             .await
@@ -481,6 +507,9 @@ impl Session {
         )
         .await?;
         let env = self.query_env();
+        if df.is_some() {
+            super::row_level::refuse_idempotency_key(&env.config)?;
+        }
         let shown = super::quoted(&table.namespace, &table.name);
         let existing = env.catalog.hudi().existing_columns(&source).await?;
         match (&existing, df) {
@@ -538,8 +567,27 @@ impl Session {
                     .entry("hoodie.table.name".to_owned())
                     .or_insert(name);
                 if !table.layout.partition_columns.is_empty() {
-                    let columns = table.layout.partition_columns.join(",");
-                    options.insert(PARTITIONS.to_owned(), columns);
+                    let declared = &table.layout.partition_columns;
+                    for name in [PARTITIONS, "hoodie.table.partition.fields"] {
+                        let Some(named) = options.get(name) else {
+                            continue;
+                        };
+                        let named: Vec<&str> = named.split(',').map(str::trim).collect();
+                        let agrees = named.len() == declared.len()
+                            && (named.iter().zip(declared)).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                        if !agrees {
+                            return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                                table_name: shown,
+                                operation: format!(
+                                    "PARTITIONED BY ({}) with {name} = {}",
+                                    declared.join(", "),
+                                    named.join(", ")
+                                ),
+                            }
+                            .into());
+                        }
+                    }
+                    options.insert(PARTITIONS.to_owned(), declared.join(","));
                 }
                 // As a table that Spark's SQL makes; a DataFrame write has the other default.
                 options
@@ -573,16 +621,32 @@ impl Session {
                     &shown,
                 )
                 .await?;
+                // A property can have named them: see above.
+                let catalog = self.query_env().catalog;
+                table.layout.partition_columns = catalog.hudi().partition_columns(&source).await?;
             }
         }
         let columns = match existing {
             Some(columns) => columns,
             None => self.query_env().catalog.hudi().columns(&source).await?,
         };
-        table.columns = columns
-            .into_iter()
-            .map(|c| StoreColumn::plain(c.name, c.data_type, c.nullable))
-            .collect();
+        // The files keep no default, comment or length of a column: those stay as declared.
+        let declared = std::mem::take(&mut table.columns);
+        let of = |c: TableColumn| {
+            let mut declared = declared.iter();
+            let declared = declared.find(|d| d.name.eq_ignore_ascii_case(&c.name));
+            let plain = StoreColumn::plain(c.name, c.data_type, c.nullable);
+            match declared {
+                Some(d) => StoreColumn {
+                    name: plain.name,
+                    data_type: plain.data_type,
+                    nullable: plain.nullable,
+                    ..d.clone()
+                },
+                None => plain,
+            }
+        };
+        table.columns = columns.into_iter().map(of).collect();
         Ok(())
     }
 
@@ -689,8 +753,9 @@ impl Session {
         let a = df.action_analysis().await?;
         let source = crate::catalog::table_source(table);
         let columns = a.env.catalog.hudi().columns(&source).await?;
-        let scan = target_scan(source, &columns);
         let shown = super::quoted(&table.namespace, &table.name);
+        still_has(&columns, &table.columns, &shown)?;
+        let scan = target_scan(source, &columns);
         self.run_hudi_write(&a, scan, mode, options, &shown).await
     }
 

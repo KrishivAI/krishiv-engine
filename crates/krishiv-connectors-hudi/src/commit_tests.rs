@@ -41,6 +41,8 @@ type Matches = fn(&str) -> bool;
 /// The next put of a file that matches waits.
 struct Gate {
     matches: Matches,
+    /// Whether the store does the put first, and only its answer waits.
+    after: bool,
     reached: oneshot::Sender<()>,
     go: oneshot::Receiver<()>,
 }
@@ -52,6 +54,8 @@ enum Fail {
     Lost(Matches),
     /// The store gets them, and its answer is lost.
     Unanswered(Matches),
+    /// As `Unanswered` for one put; the client asks again and gets the second answer.
+    UnansweredOnce(Matches),
 }
 
 /// A store in memory whose puts can be held and can fail.
@@ -65,10 +69,20 @@ struct Held {
 impl Held {
     /// Holds the next put of a file that `matches`: resolves when it has come, and lets it go on.
     fn hold(&self, matches: Matches) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.gate(matches, false)
+    }
+
+    /// As [`Self::hold`], for the answer to the put.
+    fn hold_answer(&self, matches: Matches) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.gate(matches, true)
+    }
+
+    fn gate(&self, matches: Matches, after: bool) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached, came) = oneshot::channel();
         let (let_go, go) = oneshot::channel();
         *self.gate.lock().unwrap() = Some(Gate {
             matches,
+            after,
             reached,
             go,
         });
@@ -108,6 +122,14 @@ impl ObjectStore for Held {
             .lock()
             .unwrap()
             .take_if(|gate| (gate.matches)(path.as_ref()));
+        if gate.as_ref().is_some_and(|gate| gate.after) {
+            let done = self.inner.put_opts(path, payload, options).await;
+            if let Some(gate) = gate {
+                let _ = gate.reached.send(());
+                let _ = gate.go.await;
+            }
+            return done;
+        }
         if let Some(gate) = gate {
             let _ = gate.reached.send(());
             let _ = gate.go.await;
@@ -118,6 +140,12 @@ impl ObjectStore for Held {
             Some(Fail::Unanswered(matches)) if matches(path.as_ref()) => {
                 let _ = self.inner.put_opts(path, payload, options).await;
                 Err(no_answer())
+            }
+            Some(Fail::UnansweredOnce(matches)) if matches(path.as_ref()) => {
+                *self.fail.lock().unwrap() = None;
+                let first = (payload.clone(), options.clone());
+                let _ = self.inner.put_opts(path, first.0, first.1).await;
+                self.inner.put_opts(path, payload, options).await
             }
             _ => self.inner.put_opts(path, payload, options).await,
         }
@@ -160,6 +188,11 @@ fn prepared(path: &str) -> bool {
     path.contains("/.krishiv_lock/commit-")
 }
 
+/// A number of the lock.
+fn number(path: &str) -> bool {
+    path.contains("/.krishiv_lock/") && !prepared(path)
+}
+
 fn is_commit(path: &str) -> bool {
     path.ends_with("commit")
 }
@@ -200,6 +233,14 @@ fn short() -> Times {
         lease: Duration::from_millis(500),
         poll: Duration::from_millis(20),
         patience: Duration::from_secs(60),
+    }
+}
+
+/// The times of a writer that soon takes the lock of a stalled one, and then does not renew its own.
+fn stalled_after_short_wait() -> Times {
+    Times {
+        beat: Duration::from_secs(3600),
+        ..short()
     }
 }
 
@@ -350,6 +391,53 @@ async fn the_next_writer_finishes_a_commit_that_was_decided() {
     }
 }
 
+/// The next writer may have read the number, and finished the commit, before its holder hears that it has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_sleeps_after_its_decision_knows_that_it_committed() {
+    for next_sleeps in [false, true] {
+        let lake = Lake::new().await;
+        let (came, go) = lake.store.hold(prepared);
+        let slept = lake.append("slept", 2, stalled(), never());
+        came.await.unwrap();
+        let (came, answer) = lake.store.hold_answer(number);
+        go.send(()).unwrap();
+        came.await.unwrap();
+        if next_sleeps {
+            // The next writer has the lock, and has not finished the commit yet.
+            let (came, go) = lake.store.hold(metadata_completion);
+            let next = lake.append("next", 3, stalled_after_short_wait(), never());
+            came.await.unwrap();
+            assert_eq!(lake.ids().await, [1]);
+            answer.send(()).unwrap();
+            slept.await.unwrap().unwrap();
+            go.send(()).unwrap();
+            next.await.unwrap().unwrap();
+        } else {
+            lake.append("next", 3, short(), never())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(lake.ids().await, [1, 2, 3]);
+            answer.send(()).unwrap();
+            slept.await.unwrap().unwrap();
+        }
+        lake.goes_on(&[1, 2, 3]).await;
+    }
+}
+
+/// A store that asks again after a lost answer is told that the number exists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_whose_answer_is_lost_is_taken_once() {
+    let lake = Lake::new().await;
+    let (came, go) = lake.store.hold(prepared);
+    let write = lake.append("written", 2, short(), never());
+    came.await.unwrap();
+    *lake.store.fail.lock().unwrap() = Some(Fail::UnansweredOnce(number));
+    go.send(()).unwrap();
+    write.await.unwrap().unwrap();
+    lake.goes_on(&[1, 2]).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_that_the_store_refuses_is_taken_back() {
     for failing in [prepared as Matches, metadata_completion, completion] {
@@ -379,6 +467,21 @@ async fn a_cancelled_write_does_not_commit() {
     let lake = Lake::new().await;
     let (flag, cancelled) = cancel_flag();
     let (came, go) = lake.store.hold(data_file);
+    let write = lake.append("cancelled", 2, short(), cancelled);
+    came.await.unwrap();
+    flag.store(true, Ordering::SeqCst);
+    go.send(()).unwrap();
+    let error = write.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("the test cancelled the query"), "{error}");
+    lake.goes_on(&[1]).await;
+}
+
+/// The cancel comes while the store takes the file that prepares the commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_just_before_the_decision_does_not_commit() {
+    let lake = Lake::new().await;
+    let (flag, cancelled) = cancel_flag();
+    let (came, go) = lake.store.hold(prepared);
     let write = lake.append("cancelled", 2, short(), cancelled);
     came.await.unwrap();
     flag.store(true, Ordering::SeqCst);

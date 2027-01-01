@@ -79,7 +79,9 @@ PARTITIONED BY (day) TBLPROPERTIES (type = 'mor', primaryKey = 'id', orderingFie
 INSERT INTO trips VALUES (1, 9.5, 10, '2026-12-01');
 ```
 
-`CREATE TABLE ... USING hudi LOCATION` over an existing table takes the table's columns.
+`CREATE TABLE ... USING hudi LOCATION` over an existing table takes the table's columns. `CREATE TABLE LIKE` of a Hudi table is refused.
+
+A write fails with `KRISHIV_CONCURRENT_COMMIT` and changes nothing when another writer has changed the table's columns since the statement was planned.
 
 A write to a merge-on-read table compacts it after five delta commits (`hoodie.compact.inline`, `hoodie.compact.inline.max.delta.commits`).
 To compact at any time: `CALL run_compaction(op => 'run', table => 'trips')`, or with `path => '...'`. Compaction plans that wait for a later
@@ -104,6 +106,12 @@ Spark with Hudi 1.2.1 loses changes in some statements without an error. Krishiv
   ordering column when the clause is the only `MATCHED` one and has no condition. Otherwise use `DELETE`. A `MERGE INTO` that deletes must also have an `ON` condition made only of `target.key = source.column` equalities of record key columns: Spark deletes by key and ignores the rest of the condition.
 - `MERGE INTO` that changes the record key or the partition of a row: Spark keeps the old row.
 - `MERGE INTO` with `NOT MATCHED BY SOURCE`.
+- `DELETE`, `UPDATE` and `MERGE INTO` that change only some of the rows with the same record key (the operation `insert` can make such rows):
+  Spark changes or deletes the wrong one. A statement that changes all of them, such as `DELETE ... WHERE id = 1`, works.
+- `MERGE INTO` with only an `INSERT` clause, on a table with an ordering column, for a record key that the table already has in a row the `ON`
+  condition left out: Spark drops the new row. Without an ordering column both rows are kept, as in Spark.
+
+A `MERGE INTO` that also updates and inserts a row whose record key the table has replaces the stored row, as in Spark.
 
 Limits of writes:
 

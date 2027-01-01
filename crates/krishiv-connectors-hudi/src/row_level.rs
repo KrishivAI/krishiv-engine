@@ -39,7 +39,8 @@ impl fmt::Debug for HudiRowLevel {
 }
 
 impl HudiRowLevel {
-    /// `None` for a table whose rows have no stored key.
+    /// `None` for a table whose rows have no stored key, or that has a column with a name the engine gives
+    /// its own columns.
     pub(crate) fn new(target: &WritableHudiTable, op: RowLevelOperation) -> Option<Self> {
         has_address(target.table.schema()).then(|| Self {
             target: target.clone(),
@@ -117,6 +118,7 @@ impl RowLevelTable for HudiRowLevel {
             place: self.target.place(&request.options)?,
             change: Change::RowLevel {
                 instant: newest_instant(&inner.table),
+                delete: matches!(self.op, RowLevelOperation::Delete),
             },
             if_exists: None,
             columns: self.target.columns(),
