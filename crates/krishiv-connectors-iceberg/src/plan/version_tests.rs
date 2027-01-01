@@ -371,9 +371,9 @@ fn wap_settings_count_only_for_a_table_that_enables_them() {
             choose_write_branch(dialect, None, &both, false).unwrap(),
             WriteDestination::Table
         );
-        let branch = write_request(None, Some("w"), None);
+        let request = write_request(None, Some("w"), None);
         assert_eq!(
-            choose_write_branch(dialect, None, &branch, true).unwrap(),
+            choose_write_branch(dialect, None, &request, true).unwrap(),
             branch("w")
         );
     }
