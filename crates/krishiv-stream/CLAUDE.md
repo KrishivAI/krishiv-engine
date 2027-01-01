@@ -51,8 +51,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
 - `recovery/state.rs` the state a start opens; `recovery/sinks.rs` the sink side of a start and of each commit;
   `recovery/slate.rs` (feature `slatedb`) the full check's files
-- Features: `slatedb` adds the durable backend; `test-store` is for tests only
+- Features: `slatedb` adds the durable backend; `test-store` is for tests only and turns no backend on
 - `plan_check.rs` operator matching between a checkpoint and a plan
+- `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
 - `record.rs` the epoch record and the continuous cut file

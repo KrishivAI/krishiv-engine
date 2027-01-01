@@ -20,24 +20,21 @@ use krishiv_exec::physical::{
     StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
     stream_operators_over,
 };
-use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
-use crate::aggregate::{
-    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, aggregate_state_name,
-};
+use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
-use crate::dedup::lower::dedup_spec;
-use crate::dedup::{StreamDedup, entries_name, index_name};
+use crate::dedup::StreamDedup;
+use crate::dedup::lower::{dedup_spec, dedup_state_names};
 use crate::definition::Definition;
 use crate::future_rows::EventTimeGuard;
 use crate::late::EventTimeColumn;
@@ -48,6 +45,7 @@ use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::stateful::lower::stateful_stages;
 use crate::task::{EpochContexts, Stage};
 
@@ -67,8 +65,10 @@ pub struct StageState {
     pub operator: StateOperatorId,
     /// Where its state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots it goes on from; empty when it starts without state.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states.
+    pub layout: OperatorLayout,
+    /// The checkpoint it goes on from; `None` without one.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// Makes a stage's operator, which opens its own state from what it is given.
@@ -328,7 +328,7 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?);
+    let state_name = StreamAggregate::state_name(&key_types)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
@@ -342,6 +342,7 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 output,
                 backend: state.backend,
+                layout: state.layout,
                 restore: state.restore,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
@@ -377,8 +378,12 @@ fn dedup_stage(
         let nullable = field.is_nullable();
         key.push(StructField::new(name, part.data_type.clone(), nullable));
     }
-    let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
-    let encoder = NormKeyEncoder::new(&types)?;
+    let names = dedup_state_names(node)?;
+    let mut names = names.into_iter();
+    let unnamed = || InternalError {
+        message: "a stream deduplication has a state without a name".to_owned(),
+    };
+    let state_name = names.next().ok_or_else(unnamed)?;
     let (kind, value, index) = match node.kind {
         StreamDedupKind::Keys => (OperatorKind::Dedupe, Vec::new(), None),
         StreamDedupKind::WithinWatermark { .. } => {
@@ -389,7 +394,7 @@ fn dedup_stage(
                 value: Vec::new(),
                 value_encoding_version: 1,
             };
-            let index = (index_name(&encoder), index);
+            let index = (names.next().ok_or_else(unnamed)?, index);
             (
                 OperatorKind::DedupeWithinWatermark,
                 vec![expires],
@@ -397,7 +402,6 @@ fn dedup_stage(
             )
         }
     };
-    let state_name = entries_name(&encoder, node.kind.into());
     let mut descriptor = OperatorDescriptor::new(kind, key, value)
         .with_state_name(state_name)
         .with_lineage(hashes.lineage)
@@ -409,7 +413,7 @@ fn dedup_stage(
         descriptor,
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
-            let mut spec = dedup_spec(&node, schema, state.backend, state.restore)?;
+            let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
             spec.operator = state.operator;
             Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
         }),
@@ -606,6 +610,7 @@ impl LoweredQuery {
                     Stage::Stateful((stage.build)(StageState {
                         operator: given.id,
                         backend: Arc::clone(backend),
+                        layout: given.layout.clone(),
                         restore: given.restore.clone(),
                     })?)
                 }

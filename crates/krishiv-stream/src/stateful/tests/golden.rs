@@ -398,6 +398,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
     let no_watermark = kind == ProcessorKind::TransformWithState(TimeMode::ProcessingTime);
     let operator = StatefulOperator::new(StatefulOperatorSpec {
         operator: StateOperatorId(3),
+        layout: layout(),
         processor: ProcessorSpec {
             kind,
             output_mode: OutputMode::Update,
@@ -411,7 +412,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         initial_state_key_ordinals: vec![],
         event_time: Some(2),
         backend: Arc::new(MemoryBackend::new()),
-        restore: vec![],
+        restore: None,
         callers: Arc::new(move || {
             Ok(Box::new(Scripted {
                 script,

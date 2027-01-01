@@ -15,6 +15,7 @@ mod compare;
 mod generator;
 mod join;
 mod keep;
+mod rebuild;
 mod stateful;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
@@ -23,6 +24,7 @@ pub use stateful::{GroupStateTimeout, InitialState, StatefulKind, StatefulMap, T
 mod source;
 
 use keep::KeepAlive;
+use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
@@ -1878,37 +1880,6 @@ impl LogicalPlan {
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
     }
-}
-
-/// Visits a node's `Arc` slots of one kind (children or expressions).
-type Slots<T> = fn(&mut LogicalPlan, &mut dyn FnMut(&mut Arc<T>));
-
-/// Maps `old` (the current slots, in visiting order) through `f` and writes
-/// the results back with `slots` when any changed.
-fn rebuild<T, E>(
-    plan: Arc<LogicalPlan>,
-    old: Vec<Arc<T>>,
-    f: &mut impl FnMut(Arc<T>) -> Result<Arc<T>, E>,
-    slots: Slots<T>,
-) -> Result<Arc<LogicalPlan>, E> {
-    let mut new = Vec::with_capacity(old.len());
-    let mut changed = false;
-    for item in old {
-        let next = f(Arc::clone(&item))?;
-        changed |= !Arc::ptr_eq(&next, &item);
-        new.push(next);
-    }
-    if !changed {
-        return Ok(plan);
-    }
-    let mut plan = Arc::unwrap_or_clone(plan);
-    let mut new = new.into_iter();
-    slots(&mut plan, &mut |slot| {
-        if let Some(next) = new.next() {
-            *slot = next;
-        }
-    });
-    Ok(Arc::new(plan))
 }
 
 fn arcs(exprs: Vec<Expr>) -> Vec<Arc<Expr>> {

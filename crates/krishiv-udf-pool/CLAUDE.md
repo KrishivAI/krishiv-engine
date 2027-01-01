@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
 - `src/source_read.rs` `PartitionRead`, a partition's batches one at a time, and its `BatchSender`
 - `src/sources.rs` a Connect client's Python data sources
+- `src/foreach.rs` `ForeachFunction`: the function of a streaming `foreach` sink, one call per micro-batch
 - `src/streams.rs` `PythonStream`: the planning reader of a streaming query over one
 - `src/stream_adapter.rs` `PythonStreamSource`, the same as a `StreamSource` (feature `streaming`)
 - `src/stream_writes.rs` `StreamWriter`: one batch of a streaming write to one
