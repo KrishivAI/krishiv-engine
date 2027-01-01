@@ -473,3 +473,61 @@ fn the_sizes_of_a_snapshot_are_those_of_its_units() {
     assert!(!of_units.is_empty() && of_units.iter().all(|size| *size > 0));
     assert_eq!(sizes, Some(of_units));
 }
+
+/// The table with column mapping, whose log goes to version 6, and a commit 7 that gives `a2` and `b`, both strings,
+/// each other's column of the files, as two renames and one more do.
+fn names_swapped() -> (Env, Value) {
+    let env = Env::fixture("column-mapping-name");
+    let actions = actions(&env, 5);
+    let before = actions.into_iter().find(|a| a.get("metaData").is_some());
+    let before = before.unwrap();
+    let text = before["metaData"]["schemaString"].as_str().unwrap();
+    let mut schema: Value = serde_json::from_str(text).unwrap();
+    let fields = schema["fields"].as_array_mut().unwrap();
+    let at = |name: &str| fields.iter().position(|f| f["name"] == name).unwrap();
+    let (a, b) = (at("a2"), at("b"));
+    fields[a]["name"] = json!("b");
+    fields[b]["name"] = json!("a2");
+    fields.swap(a, b);
+    let mut after = before.clone();
+    after["metaData"]["schemaString"] = json!(schema.to_string());
+    write_commit(&env, 7, &[after]);
+    (env, before)
+}
+
+/// Every row shows other values, and no commit lists one.
+#[test]
+fn a_read_column_that_moves_in_the_files_is_refused() {
+    let (env, before) = names_swapped();
+    let refused = |columns: &[&str], from, to| {
+        let result = try_read(&env, &changes(&env, columns), Some(from), to);
+        result
+            .err()
+            .map(|e| e.error_class().name() == "DELTA_MISSING_CHANGE_DATA")
+    };
+    assert_ne!(scanned(&env, &["a2"], 6), scanned(&env, &["a2"], 7));
+    assert_eq!(refused(&["id", "a2"], 6, 7), Some(true));
+    assert_eq!(refused(&["b"], 5, 7), Some(true));
+    // The columns that stay where they are, and the version after the commit.
+    assert_eq!(refused(&["id", "s", "p"], 5, 7), None);
+    assert_eq!(refused(&["a2"], 7, 7), None);
+    // Files of the commits in between are read by the names of their own commits.
+    write_commit(&env, 8, &[before]);
+    assert_eq!(scanned(&env, &["a2"], 6), scanned(&env, &["a2"], 8));
+    assert_eq!(refused(&["a2"], 6, 8), Some(true));
+    assert_eq!(refused(&["id"], 6, 8), None);
+}
+
+/// A dropped column's name given to a new column is another column; a rename of one that is not read is nothing.
+#[test]
+fn a_metadata_commit_is_judged_by_the_read_columns() {
+    let env = Env::fixture("column-mapping-name");
+    let fails = |column, from| {
+        let result = try_read(&env, &changes(&env, &[column]), Some(from), 6);
+        result.err().map(|e| e.error_class().name().to_owned())
+    };
+    assert_eq!(fails("b", 3).as_deref(), Some("DELTA_MISSING_CHANGE_DATA"));
+    assert_eq!(fails("b", 5), None);
+    assert_eq!(fails("id", 1), None);
+    assert_eq!(fails("a2", 2), None);
+}

@@ -82,6 +82,15 @@ pub(super) fn asked(entry: &MvEntry, mode: RefreshMode) -> Vec<RefreshReason> {
     first.into_iter().chain(full).collect()
 }
 
+/// Whether the next `REFRESH` that finds a change recomputes the view, as far as its entry tells: it does not
+/// know what the sources or the table look like by then.
+pub(crate) fn next_is_full(entry: &MvEntry) -> bool {
+    let same_query = entry.state.refreshed_def.as_ref() == Some(&entry.definition.query);
+    mode_of(&entry.definition) == IncrementalMode::Never
+        || !same_query
+        || entry.state.root.is_none()
+}
+
 /// The view's `INCREMENTAL` mode.
 pub(super) fn mode_of(definition: &MvDefinition) -> IncrementalMode {
     let is = |mode: IncrementalMode| definition.incremental.eq_ignore_ascii_case(mode.as_str());

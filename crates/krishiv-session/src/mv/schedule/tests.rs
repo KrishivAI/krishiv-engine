@@ -153,11 +153,14 @@ fn a_view_whose_table_was_dropped_is_left_alone() {
             .unwrap()
     );
 
+    // The schedule may have read the record just before the drop removed it: nothing of the view comes back.
     w.ok("DROP TABLE v");
+    assert!(store.get(&name).unwrap().is_none());
     w.ok("INSERT INTO src VALUES (3, 'z')");
     refresh(entry);
     assert!(!w.dir.path().join("wh").join("v").exists());
-    assert_eq!(scheduled(&w, "v"), 2);
+    assert!(store.get(&name).unwrap().is_none());
+    assert_eq!(scheduled(&w, "v"), 0);
 }
 
 #[test]

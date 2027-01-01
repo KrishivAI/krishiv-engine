@@ -45,7 +45,10 @@ REFRESH MATERIALIZED VIEW daily_sales;
   (`delta.enableChangeDataFeed`). Without it such a change recomputes the view, or fails with `INCREMENTAL ALWAYS`.
 - The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
   column mask.
+- The same holds at each refresh: if a temporary view has taken the name of a table the query reads, the refresh fails.
 - Rows are not checked to be unique on the `PRIMARY KEY`.
+- A materialized view cannot be renamed. `DROP TABLE` on it, or `DROP SCHEMA .. CASCADE` on its schema, also deletes
+  its definition and refresh history.
 - Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
 
 `CREATE OR REPLACE`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
@@ -141,8 +144,6 @@ Other aggregates stay incremental but recompute the groups a change touches:
   without `WITHIN GROUP`.
 
 A window function recomputes the partitions a change touches. Without `PARTITION BY` that is every row of its input.
-A deterministic Python function over groups (`applyInPandas`, `applyInArrow`) is called again for the groups a change
-touches, with all their rows; a cogrouped one refreshes in full.
 A `NEAREST BY` join is ranked by such a window; the join it reads must itself be one that refreshes incrementally.
 
 `ORDER BY` with a literal `LIMIT` or `OFFSET` keeps the sorted rows and updates the ones in range. Rows that tie on the
@@ -184,7 +185,7 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `asof_join` | an as-of join that is nearest or within a tolerance, or compares two types | accept a full refresh |
 | `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
 | `recursive_cte` | a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins | accept a full refresh |
-| `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow or cogroup | accept a full refresh |
+| `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
 | `unroutable_key_type` | a group, join or DISTINCT key that is or contains a calendar interval, variant, geometry or geography, or of an unresolved type | key on a column of another type, or on a value taken out of it |
 | `sample` | TABLESAMPLE | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |

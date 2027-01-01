@@ -383,9 +383,6 @@ pub enum RecomputeCause {
     NonLinearAggregate,
     /// A window function: a changed row can move the value of every row of its partition.
     WindowPartition,
-    /// A deterministic Python function over groups (`applyInPandas`, `applyInArrow`): it is called again with
-    /// all rows of each group a change touches.
-    GroupedMap,
 }
 
 impl RecomputeCause {
@@ -397,7 +394,6 @@ impl RecomputeCause {
             Self::OrderDependentAggregate => "order_dependent_aggregate",
             Self::NonLinearAggregate => "non_linear_aggregate",
             Self::WindowPartition => "window_partition",
-            Self::GroupedMap => "grouped_map",
         }
     }
 }

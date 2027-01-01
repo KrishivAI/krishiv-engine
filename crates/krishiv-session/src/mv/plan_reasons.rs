@@ -39,8 +39,8 @@ impl DeltaPlan {
     }
 
     /// The delta plan with the joins in the order that keeps the least state, for the row counts of `stats`;
-    /// `None` when that is the order as written or cannot be refreshed from the changes. Equal counts give an
-    /// equal plan.
+    /// `None` when that is the order as written, cannot be refreshed from the changes or loses the proof that the
+    /// view's `PRIMARY KEY` is unique. Equal counts give an equal plan.
     ///
     /// # Errors
     /// An optimizer rule's error.
@@ -50,6 +50,12 @@ impl DeltaPlan {
     ) -> Result<Option<krishiv_optimizer::ivm::IncrementalPlan>, KrishivError> {
         let plan = krishiv_optimizer::ivm::order_joins(&self.plan, stats)?;
         if std::sync::Arc::ptr_eq(plan.root(), self.plan.root()) {
+            return Ok(None);
+        }
+        // The rewrite takes the key as proven, and what a plan proves depends on the order of its joins.
+        if let Some(key) = &self.options.primary_key
+            && !proves_unique(&plan, key)
+        {
             return Ok(None);
         }
         Ok(match incrementalize(&plan, &self.options)? {
@@ -119,16 +125,18 @@ fn key_positions(columns: &[&str], key: &[String], case_sensitive: bool) -> Opti
         .collect()
 }
 
+/// Whether the plan proves that no two rows agree on the output columns `key`.
+fn proves_unique(plan: &Plan, key: &[usize]) -> bool {
+    !key.is_empty()
+        && unique_keys(plan.root())
+            .iter()
+            .any(|unique| unique.iter().all(|c| key.contains(c)))
+}
+
 /// The pass's options: with `key` only when it holds one the plan proves unique.
 fn ivm_options(plan: &Plan, key: Option<Vec<usize>>) -> IvmOptions {
-    let proven = |key: &Vec<usize>| {
-        !key.is_empty()
-            && unique_keys(plan.root())
-                .iter()
-                .any(|unique| unique.iter().all(|c| key.contains(c)))
-    };
     let options = IvmOptions::default();
-    match key.filter(proven) {
+    match key.filter(|key| proves_unique(plan, key)) {
         Some(key) => options.with_primary_key(key),
         None => options,
     }

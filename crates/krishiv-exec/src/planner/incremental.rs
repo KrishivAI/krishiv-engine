@@ -68,6 +68,11 @@ impl Planner<'_> {
     /// The changes `node` gives. `last` is the operator id given last: ids are pre-order positions, as in
     /// [`IvmPlan::operator_ids`].
     fn delta(&mut self, node: &IvmPlan, last: &mut u32) -> Result<Planned> {
+        // The view's own table serves a declared key, so the changes below it are the plan's. The node has an id
+        // of its own outside the count.
+        if let IvmOp::ServeIndex { .. } = node.op() {
+            return self.delta_input(node, last);
+        }
         *last = last
             .checked_add(1)
             .ok_or_else(|| internal("more operators than ids"))?;
@@ -92,13 +97,8 @@ impl Planner<'_> {
                     })
                 })
             }
-            // Windows and grouped Python functions have no operator yet.
-            IvmOp::RecomputeGroups(cause)
-                if !matches!(
-                    cause,
-                    RecomputeCause::WindowPartition | RecomputeCause::GroupedMap
-                ) =>
-            {
+            // Windows have no operator yet.
+            IvmOp::RecomputeGroups(cause) if !matches!(cause, RecomputeCause::WindowPartition) => {
                 let child = self.delta_input(node, last)?;
                 self.delta_aggregate(node.of(), child, |plan| {
                     PhysNode::StreamRecomputeGroups(StreamAggregatePlan {

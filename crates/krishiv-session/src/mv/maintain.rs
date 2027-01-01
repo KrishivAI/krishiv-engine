@@ -34,7 +34,7 @@ use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::recovery::{
     CheckpointLocation, QueryState, StartConfig, WriterClaim, instance_budget,
 };
-use krishiv_stream::refresh::lost::has_checkpoint;
+use krishiv_stream::refresh::lost::has_checkpoint_of;
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
 use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
@@ -43,6 +43,7 @@ use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
 
+use super::STATE_DIR;
 use super::pending::REMEMBER_US;
 use super::refresh::internal;
 use super::store::{MvState, SourceMark};
@@ -52,10 +53,6 @@ use crate::session::Session;
 mod view;
 
 pub(super) use view::View;
-
-/// The folder of a view's table that holds its checkpoints, one folder for each. Its name starts with `_`, so
-/// neither a reader nor `VACUUM` of the table takes the files for the table's.
-const STATE_DIR: &str = "_krishiv_state";
 
 /// A source table as this refresh reads it.
 pub(super) struct Source {
@@ -402,15 +399,19 @@ impl Session {
         })
     }
 
-    /// Whether the folder of a view's saved state is gone, or the checkpoints in it.
+    /// Whether the folder of a view's saved state is gone, or its checkpoint of `epoch` and every later one.
     ///
     /// # Errors
     /// The folder cannot be read.
-    pub(super) async fn checkpoint_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+    pub(super) async fn checkpoint_is_gone(
+        &self,
+        folder: &str,
+        epoch: u64,
+    ) -> Result<bool, KrishivError> {
         let folder = Path::new(folder);
         let exists = (folder.try_exists())
             .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
-        Ok(!exists || !has_checkpoint(&checkpoint_root(folder)?).await?)
+        Ok(!exists || !has_checkpoint_of(&checkpoint_root(folder)?, epoch).await?)
     }
 
     fn incremental_context(&self, env: &crate::session::QueryEnv) -> PlanningContext {

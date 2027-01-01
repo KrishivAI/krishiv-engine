@@ -153,10 +153,11 @@ fn the_join_order_stays_with_the_state() {
 }
 
 /// The cheapest order joins the two small tables first, on an inequality no refresh can maintain: the view keeps the
-/// written order instead of being recomputed.
+/// written order instead of being recomputed. The view reads no other column of `d` and `e`: a wider one makes
+/// `s` with `e` the cheapest first join, which a refresh can run.
 #[test]
 fn an_order_no_refresh_can_run_leaves_the_written_one() {
-    let query = "SELECT s.v, d.name, e.zone FROM s JOIN d ON s.k = d.k \
+    let query = "SELECT s.v FROM s JOIN d ON s.k = d.k \
                  JOIN e ON s.v = e.zone AND d.k < e.zone";
     let w = World::new();
     w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
@@ -170,6 +171,30 @@ fn an_order_no_refresh_can_run_leaves_the_written_one() {
     w.ok("INSERT INTO s VALUES (2, 10)");
     assert_eq!(w.refresh(query), [""; 0]);
     w.ok("INSERT INTO d VALUES (3, 'three')");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// As written, each join reads a grouped table on its whole key, so the rows stay unique on `id`. The cheapest order
+/// joins the two small tables first, on an inequality: `id` is no longer proven unique, and the view keeps the
+/// written order instead of failing.
+#[test]
+fn an_order_that_loses_the_primary_key_leaves_the_written_one() {
+    let query = "SELECT a.id, b.y FROM (SELECT id, max(x) AS x FROM a GROUP BY id) a \
+                 JOIN (SELECT b, max(y) AS y FROM b GROUP BY b) b ON a.x = b.b \
+                 JOIN (SELECT c FROM c GROUP BY c) c ON b.y = c.c AND a.id < c.c";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    for table in ["a (id INT, x INT)", "b (b INT, y INT)", "c (c INT)"] {
+        w.ok(&format!("CREATE TABLE {table} USING delta {FEED}"));
+    }
+    w.ok("INSERT INTO a VALUES (1, 1), (2, 2)");
+    w.ok("INSERT INTO b SELECT CAST(id AS INT), CAST(id % 20 + 5 AS INT) FROM range(2000)");
+    w.ok("INSERT INTO c VALUES (6)");
+    w.create("PRIMARY KEY (id) INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    w.ok("INSERT INTO a VALUES (3, 21), (4, 3)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("INSERT INTO c VALUES (8)");
     assert_eq!(w.refresh(query), [""; 0]);
 }
 

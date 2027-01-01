@@ -257,8 +257,8 @@ impl Drop for Opened {
     }
 }
 
-/// Whether the table of the view was dropped, which leaves the view's record. After a restart the catalog
-/// does not know the table either, but its files are still there.
+/// Whether the table of the view was dropped after the schedule read the view's record. After a restart the
+/// catalog does not know the table either, but its files are still there.
 fn table_dropped(session: &Session, entry: &MvEntry) -> bool {
     let [_, namespace, table] = entry.name.as_slice() else {
         return false;

@@ -139,10 +139,11 @@ fn a_null_safe_key_of_a_join_below_is_not_one_of_the_join_above() {
     assert_ne!(top, below);
 }
 
-/// The three inputs are one join on one key: its `=` finds no NULL, so `<=>` does not either.
+/// The three inputs are one join on one key (`*` keeps `x.b`, so no projection parts the joins): its `=` finds no
+/// NULL, so `<=>` does not either.
 #[test]
 fn a_key_with_both_equalities_is_not_null_safe() {
-    let sql = "SELECT x.c, y.c, z.c FROM t x JOIN t y ON x.b <=> y.b JOIN t z ON y.b = z.b";
+    let sql = "SELECT * FROM t x JOIN t y ON x.b <=> y.b JOIN t z ON y.b = z.b";
     let all = listed(&crate::as_of::resolve(sql), sql, &NoStatistics).unwrap();
     let flags: Vec<_> = all.iter().map(|a| a.identity.null_safe.clone()).collect();
     assert_eq!(flags, vec![vec![false]; 3], "{all:?}");
