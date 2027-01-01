@@ -172,7 +172,7 @@ impl FileFormat for VortexFormat {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
         let compact = o.bool(COMPACT).unwrap_or(false);
-        let encoder = VortexEncoder::new(schema, compact).map(|e| Box::new(e) as Box<dyn Encoder>);
+        let encoder = VortexEncoder::new(&schema, compact).map(|e| Box::new(e) as Box<dyn Encoder>);
         Box::pin(std::future::ready(encoder))
     }
 
