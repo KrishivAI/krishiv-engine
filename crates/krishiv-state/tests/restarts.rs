@@ -71,9 +71,11 @@ fn backends(
     place: &Place,
     generation: u32,
     parts: usize,
+    small_pool: bool,
 ) -> Vec<Arc<dyn StateBackend>> {
     if store == "native" {
-        return vec![backend(store, place, generation, 0); parts];
+        let one: Arc<dyn StateBackend> = Arc::new(native(place, generation, 0, small_pool));
+        return vec![one; parts];
     }
     (0_u32..)
         .take(parts)
@@ -83,7 +85,7 @@ fn backends(
 
 fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn StateBackend> {
     if store == "native" {
-        return Arc::new(native(place, generation, part));
+        return Arc::new(native(place, generation, part, false));
     }
     assert_eq!(store, "slatedb");
     let options = SlateDbOptions {
@@ -104,13 +106,19 @@ fn backend(store: &str, place: &Place, generation: u32, part: u32) -> Arc<dyn St
     Arc::new(backend)
 }
 
-/// The shared store of one process. In every second start its buffer is full after a few rows, so it spills.
-fn native(place: &Place, generation: u32, part: u32) -> NativeBackend {
+/// The shared store of one process. In every second start its buffer is full after a few rows, so it spills. A small
+/// pool has room for the buffer and the reserves, but not for the 48 MiB more that a merge asks for.
+fn native(place: &Place, generation: u32, part: u32, small_pool: bool) -> NativeBackend {
     let files = PlainFiles::new(
         StateStore::for_tests(Arc::new(place.objects.clone())),
         place.root.clone(),
     );
-    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let mut memory = MemoryConfig::default();
+    if small_pool {
+        memory.limit = Some(MIN_WRITE_BUFFER_BYTES + (88 << 20));
+        memory.spill_scratch_reserve = 0;
+    }
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&memory);
     let options = NativeOptions {
         write_buffer_bytes: MIN_WRITE_BUFFER_BYTES,
         cache_bytes: 1 << 20,
@@ -332,7 +340,13 @@ impl Query {
         let last = self.checkpoints.last().cloned();
         let from = last.as_ref().map_or(0, |c| c.epoch);
         let count = (OPERATORS * self.parts) as usize;
-        let backends = backends(self.store, &self.place, self.generation, count);
+        let backends = backends(
+            self.store,
+            &self.place,
+            self.generation,
+            count,
+            self.large > 0,
+        );
         let mut parts = Vec::new();
         for operator in 0..OPERATORS {
             for groups in split(self.groups, self.parts) {
@@ -727,6 +741,9 @@ fn syncs_of(store: &'static str, epochs: u64, large: usize) -> u64 {
     let mut query = on_disk(&disk, store, 1);
     query.large = large;
     let mut most = 1;
+    if large > 0 {
+        query.process(epochs_before(store), None);
+    }
     for _ in 0..2 {
         let before = disk.syncs();
         query.process(epochs, None);
@@ -734,8 +751,10 @@ fn syncs_of(store: &'static str, epochs: u64, large: usize) -> u64 {
     }
     if large > 0 {
         let steps = query.place.objects.seen().upload_steps;
-        // Our own store uploads in parts only in a merge, for a row that its memory has no room for.
-        assert_eq!(steps > 0, store == "slatedb", "{store}: {steps} steps");
+        assert!(
+            steps >= 3,
+            "{store}: only {steps} steps of uploads in parts"
+        );
     }
     most
 }
@@ -799,7 +818,7 @@ fn failed_syncs(store: &'static str, large: usize, tries: u64) {
         let disk = Arc::new(disk::Disk::new());
         let mut query = on_disk(&disk, store, nth);
         query.large = large;
-        query.process(2, None);
+        query.process(if large > 0 { epochs_before(store) } else { 2 }, None);
         disk.fail_sync(nth);
         let end = query.start(3, None);
         let failed = disk.sync_failed();
@@ -836,18 +855,32 @@ fn a_failed_sync_never_loses_a_checkpoint(store: &'static str) {
     failed_syncs(store, 0, 60);
 }
 
-/// Over the 10 MiB at which SlateDB's writer changes to an upload in parts.
+/// The bytes of a row that makes the store upload a file in parts: over the 10 MiB at which SlateDB's writer changes to
+/// it, and over the 16 MiB that a merge of our own store has for its output in a small pool.
 #[cfg(target_os = "linux")]
-const LARGE_ROW: usize = 11 << 20;
+fn large_row(store: &str) -> usize {
+    if store == "native" {
+        17 << 20
+    } else {
+        11 << 20
+    }
+}
+
+/// The epochs before a start of three epochs in which the store uploads in parts. Our own store does it in a merge,
+/// which waits for eight files, one of each epoch.
+#[cfg(target_os = "linux")]
+fn epochs_before(store: &str) -> u64 {
+    if store == "native" { 6 } else { 2 }
+}
 
 #[cfg(target_os = "linux")]
 fn a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint(store: &'static str) {
-    power_losses(store, LARGE_ROW, 320..326);
+    power_losses(store, large_row(store), 320..326);
 }
 
 #[cfg(target_os = "linux")]
 fn a_failed_sync_with_files_in_parts_never_loses_a_checkpoint(store: &'static str) {
-    failed_syncs(store, LARGE_ROW, 30);
+    failed_syncs(store, large_row(store), 30);
 }
 
 /// The first start makes the directories of the checkpoint location and ends at one of its first syncs. The next start

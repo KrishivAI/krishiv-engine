@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Turns sorted rows and cuts into as many data files as their size asks for. A file is built whole in memory and
-//! created with one request, because only such a request can refuse to replace an object.
+//! created with one request, because only such a request can refuse to replace an object. A merge has room for 16 MiB
+//! but must get on with rows of any size, so a file with one that does not fit is uploaded in parts.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::stream::{self, StreamExt, TryStreamExt};
 
+use super::cuts::split;
 use super::file::FormatError;
+use super::file::reader::LargeRow;
 use super::file::writer::FileWriter;
-use super::files::{StateFiles, StoreError};
-use super::types::{Cut, FileEntry, Fragment, NextName, Stamp};
+use super::files::{StateFiles, StoreError, Upload};
+use super::merge::{WindowSlots, whole};
+use super::read::Reader;
+use super::types::{Cut, FileEntry, Fragment, NextName, Stamp, Valid};
 
 /// How large the two areas of an output may get in memory. A file ends when one is full.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +39,11 @@ impl Default for OutputLimits {
     }
 }
 
+/// The length of every part of an upload but the last: some stores refuse parts of different lengths.
+pub(super) const PART_BYTES: u64 = 8 << 20;
+/// The pieces of a large row that are read at once. With what waits for the next part they fit into the area.
+const PIECES: usize = 4;
+
 /// After this many bytes of rows the task lets others run.
 const YIELD_BYTES: usize = 1 << 20;
 
@@ -43,6 +55,8 @@ pub(crate) struct Outputs<'a> {
     level: u8,
     limits: OutputLimits,
     writer: FileWriter,
+    /// The name of the file at hand and its upload, once it has a row that the area has no room for.
+    upload: Option<(Arc<str>, Box<dyn Upload>)>,
     done: Vec<FileEntry>,
     since_yield: usize,
 }
@@ -62,6 +76,7 @@ impl<'a> Outputs<'a> {
             level,
             limits,
             writer: FileWriter::new(),
+            upload: None,
             done: Vec::new(),
             since_yield: 0,
         }
@@ -74,7 +89,7 @@ impl<'a> Outputs<'a> {
             self.end_file().await?;
         }
         self.writer.add_cut(cut);
-        self.pause(cut.from.len()).await;
+        self.pause(64 + cut.from.len()).await;
         Ok(())
     }
 
@@ -86,20 +101,74 @@ impl<'a> Outputs<'a> {
     ) -> Result<(), StoreError> {
         let row = key.len() + value.map_or(0, Bytes::len);
         self.room_for(row).await?;
-        self.writer
-            .add_row(key, value)
-            .map_err(|e: FormatError| e.of(&Arc::from("(not yet written)")))?;
+        self.writer.add_row(key, value).map_err(unwritten)?;
+        self.send_parts().await?;
         self.pause(row).await;
         Ok(())
+    }
+
+    /// Adds `row` of `key`, which is [plain](LargeRow::is_plain), by copying its stored bytes in pieces. After an error
+    /// the outputs can only be given up.
+    pub(crate) async fn copy_row(
+        &mut self,
+        reader: &Reader,
+        key: &[u8],
+        row: &LargeRow,
+    ) -> Result<(), StoreError> {
+        if self.is_full() {
+            self.end_file().await?;
+        }
+        let whole = self.writer.row_bytes().saturating_add(row.stored());
+        if self.upload.is_none() && whole > self.limits.rows {
+            let name = (self.names)();
+            let upload = self.files.upload(&name).await?;
+            self.upload = Some((name, upload));
+        }
+        let from = self
+            .writer
+            .start_copy(key, row.stored())
+            .map_err(unwritten)?;
+        self.send_parts().await?;
+        let mut check = row.copy();
+        let mut last = Bytes::new();
+        let mut pieces = stream::iter(row.pieces())
+            .map(|at| reader.piece(&row.file, at))
+            .buffered(PIECES);
+        while let Some(piece) = pieces.try_next().await? {
+            row.check_piece(&mut check, &piece, key)?;
+            self.writer.copy(piece.clone());
+            last = piece;
+            self.send_parts().await?;
+            self.pause(last.len()).await;
+        }
+        let body = row.check_end(check, &last)?;
+        self.writer.end_copy(from, body, &last);
+        Ok(())
+    }
+
+    /// Uploads the parts that are complete, if the file at hand is uploaded.
+    async fn send_parts(&mut self) -> Result<(), StoreError> {
+        if let Some((_, upload)) = &mut self.upload {
+            while let Some(part) = self.writer.part(PART_BYTES) {
+                upload.part(part).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file at hand can take no row at all.
+    fn is_full(&self) -> bool {
+        (self.upload.is_some()
+            && self.writer.row_bytes() >= self.limits.merged_rows.max(self.limits.rows))
+            || self.writer.side_bytes() >= self.limits.side
+            || self.writer.index_bytes() >= self.limits.side / 2
     }
 
     /// Ends the file at hand if a row of `bytes` does not go into it.
     pub(crate) async fn room_for(&mut self, bytes: usize) -> Result<(), StoreError> {
         let rows = self.writer.row_bytes().saturating_add(bytes as u64);
-        if (rows > self.limits.rows && !self.writer.is_empty())
-            || self.writer.side_bytes() >= self.limits.side
-            || self.writer.index_bytes() >= self.limits.side / 2
-        {
+        let too_long = self.upload.is_none() && rows > self.limits.rows;
+        if (too_long && !self.writer.is_empty()) || self.is_full() {
             self.end_file().await?;
         }
         Ok(())
@@ -118,37 +187,116 @@ impl<'a> Outputs<'a> {
         if writer.is_empty() {
             return Ok(());
         }
-        let name = (self.names)();
+        let name = match &self.upload {
+            Some((name, _)) => Arc::clone(name),
+            None => (self.names)(),
+        };
         let mut built = writer.finish(Arc::clone(&name)).map_err(|e| e.of(&name))?;
         let chunks = std::mem::take(&mut built.chunks);
-        self.files.create(&name, chunks).await?;
+        if let Some((_, upload)) = &mut self.upload {
+            for part in parts_of(chunks) {
+                upload.part(part).await?;
+            }
+            if let Some((_, upload)) = self.upload.take() {
+                upload.finish().await?;
+            }
+        } else {
+            self.files.create(&name, chunks).await?;
+        }
         self.done.push(built.entry(self.at, self.level));
         Ok(())
     }
 
-    /// The entries of all files, which are durable.
-    pub(crate) async fn finish(mut self) -> Result<Vec<FileEntry>, StoreError> {
-        self.end_file().await?;
-        Ok(self.done)
+    /// Ends the last file.
+    pub(crate) async fn finish(&mut self) -> Result<(), StoreError> {
+        self.end_file().await
+    }
+
+    /// The entries of all files that are durable.
+    pub(crate) fn into_files(self) -> Vec<FileEntry> {
+        self.done
+    }
+
+    /// After an error: gives up an upload that was not finished.
+    pub(crate) async fn give_up(self) {
+        if let Some((_, upload)) = self.upload {
+            upload.abort().await;
+        }
     }
 }
 
-/// Stores one part ([`DataFiles::write`](super::types::DataFiles::write)).
+fn unwritten(e: FormatError) -> StoreError {
+    e.of(&Arc::from("(not yet written)"))
+}
+
+/// `chunks` in parts of [`PART_BYTES`], the last one shorter.
+fn parts_of(chunks: Vec<Bytes>) -> Vec<Vec<Bytes>> {
+    let size = usize::try_from(PART_BYTES).unwrap_or(usize::MAX);
+    let (mut parts, mut part, mut len) = (Vec::new(), Vec::new(), 0);
+    for mut chunk in chunks {
+        while chunk.len() >= size - len {
+            part.push(chunk.split_to(size - len));
+            parts.push(std::mem::take(&mut part));
+            len = 0;
+        }
+        if !chunk.is_empty() {
+            len += chunk.len();
+            part.push(chunk);
+        }
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
+}
+
+/// Stores one part ([`DataFiles::write`](super::types::DataFiles::write)). If only some of its rows belong to
+/// `windows`, those and the others get files of their own, which name their slots, and so do the cuts.
 pub(crate) async fn write(
     files: &dyn StateFiles,
     names: &NextName,
     at: Stamp,
     part: &Fragment,
+    windows: &WindowSlots,
     limits: OutputLimits,
 ) -> Result<Vec<FileEntry>, StoreError> {
     let mut out = Outputs::new(files, names, at, 0, limits);
     for cut in &part.cuts {
         out.cut(cut).await?;
     }
-    for (key, value) in &part.rows {
-        out.row(key, value.as_ref()).await?;
+    let slot_of = |key: &[u8]| split(key).map(|((_, slot), _)| slot);
+    let mut sides = [BTreeSet::new(), BTreeSet::new()];
+    if !windows.is_empty() {
+        for slot in part.rows.iter().filter_map(|(key, _)| slot_of(key)) {
+            let [others, own] = &mut sides;
+            let side = if windows.contains(&slot) { own } else { others };
+            side.insert(slot);
+        }
     }
-    out.finish().await
+    if !sides[1].is_empty() {
+        // A file with cuts is never dropped whole.
+        out.finish().await?;
+    }
+    if sides.iter().any(BTreeSet::is_empty) {
+        for (key, value) in &part.rows {
+            out.row(key, value.as_ref()).await?;
+        }
+        out.finish().await?;
+        return Ok(out.into_files());
+    }
+    for slots in sides {
+        let from = out.done.len();
+        let own = |key: &[u8]| slot_of(key).is_some_and(|slot| slots.contains(&slot));
+        for (key, value) in part.rows.iter().filter(|(key, _)| own(key)) {
+            out.row(key, value.as_ref()).await?;
+        }
+        out.finish().await?;
+        let valid = Valid::Slots(whole(slots));
+        for file in out.done.iter_mut().skip(from) {
+            file.valid = valid.clone();
+        }
+    }
+    Ok(out.into_files())
 }
 
 #[cfg(test)]
@@ -162,7 +310,7 @@ mod tests {
     use crate::key::{StateSlot, encode_key};
     use crate::native::file::reader::{DataFile, read};
     use crate::native::testing::MemFiles;
-    use crate::native::types::{CutStamp, Row, Valid};
+    use crate::native::types::{CutStamp, Row};
     use crate::snapshot::KeyGroup;
 
     const AT: Stamp = Stamp {
@@ -209,7 +357,15 @@ mod tests {
 
     fn check(part: &Fragment, limits: OutputLimits) -> (MemFiles, Vec<FileEntry>) {
         let files = MemFiles::default();
-        let entries = block_on(write(&files, &names(), AT, part, limits)).unwrap();
+        let entries = block_on(write(
+            &files,
+            &names(),
+            AT,
+            part,
+            &WindowSlots::default(),
+            limits,
+        ))
+        .unwrap();
         assert!(all_rows(&files, &entries) == part.rows, "the rows differ");
         for e in &entries {
             assert_eq!((e.at, e.level, &e.valid), (AT, 0, &Valid::All));
@@ -308,7 +464,14 @@ mod tests {
             rows: vec![row(1, 1)],
             cuts: Vec::new(),
         };
-        let result = block_on(write(&files, &names(), AT, &part, OutputLimits::default()));
+        let result = block_on(write(
+            &files,
+            &names(),
+            AT,
+            &part,
+            &WindowSlots::default(),
+            OutputLimits::default(),
+        ));
         assert!(matches!(result, Err(StoreError::Exists { file }) if &*file == "d/0"));
         assert!(files.objects.lock().unwrap()["d/0"].is_empty());
     }

@@ -11,6 +11,7 @@ use krishiv_types::stream::EpochId;
 use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
 use super::super::data::Data;
+use super::super::file::reader::DataFile;
 use super::super::merge::job;
 use super::super::output::OutputLimits;
 use super::super::testing::MemFiles;
@@ -24,6 +25,7 @@ const MIB: usize = 1 << 20;
 
 struct Store {
     pool: Arc<TreePool>,
+    files: Arc<MemFiles>,
     reader: Reader,
     data: Data,
     names: NextName,
@@ -53,20 +55,28 @@ fn fill(pool: &Arc<TreePool>, limit: usize, left: usize) -> Reservation {
 impl Store {
     /// A pool with `spare` bytes besides the reserves. The cache takes at most 64 KiB.
     fn new(spare: usize) -> Self {
+        Self::over(Arc::new(MemFiles::default()), spare)
+    }
+
+    fn over(files: Arc<MemFiles>, spare: usize) -> Self {
         let pool = TreePool::new(&MemoryConfig {
             limit: Some(RESERVED + spare),
             quantum: 1,
             spill_scratch_reserve: 0,
             ..MemoryConfig::default()
         });
-        let files = Arc::new(MemFiles::default());
         let cache = Arc::new(Cache::new(Arc::<TreePool>::clone(&pool), 64 << 10));
         let budget = Budget::new(cache).unwrap();
         let next = AtomicU32::new(0);
         Self {
             pool,
             reader: Reader::new(Arc::<MemFiles>::clone(&files), Arc::clone(&budget)),
-            data: Data::new(files, budget, OutputLimits::default()),
+            data: Data::new(
+                Arc::<MemFiles>::clone(&files),
+                budget,
+                OutputLimits::default(),
+            ),
+            files,
             names: Arc::new(move || {
                 Arc::from(format!("d/{}", next.fetch_add(1, Ordering::Relaxed)))
             }),
@@ -239,7 +249,7 @@ fn a_row_of_20_mib_is_read_and_merged_if_it_has_room_and_else_refused() {
     drop(filler);
 
     // The row has no room: its readers fail, all others go on.
-    let _filler = fill(&store.pool, RESERVED + limit, MIB);
+    let filler = fill(&store.pool, RESERVED + limit, MIB);
     let refused = block_on(store.data.get(&version, &[&one, &five]));
     assert!(matches!(refused, Err(StoreError::Store(_))), "{refused:?}");
     let found = block_on(store.data.get(&version, &[&one])).unwrap();
@@ -248,18 +258,163 @@ fn a_row_of_20_mib_is_read_and_merged_if_it_has_room_and_else_refused() {
     assert!(block_on(scan.next()).unwrap().unwrap() == expected[0]);
     assert!(block_on(scan.next()).unwrap().is_err());
 
-    // A merge moves its inputs up instead, as long as there is a level above.
-    let moved = block_on(store.data.merge(to(1), store.names())).unwrap();
-    let names = |files: &[Arc<FileEntry>]| {
-        files
-            .iter()
-            .map(|f| Arc::<str>::clone(&f.name))
-            .collect::<Vec<_>>()
+    // A merge copies it in pieces, for which it needs nothing from the pool.
+    let merged = block_on(store.data.merge(to(40), store.names())).unwrap();
+    assert_eq!(merged.iter().map(|f| f.rows).sum::<u64>(), 3);
+    drop(filler);
+    let merged = self::version(merged.into_iter().map(Arc::new).collect());
+    assert!(store.scan(&merged).unwrap() == expected);
+}
+
+/// Bytes that nothing compresses.
+fn noise(seed: usize, len: usize) -> Bytes {
+    let mut x = seed as u64 | 1;
+    let next = std::iter::repeat_with(|| {
+        x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23) ^ 0x5bd1;
+        x.to_le_bytes()
+    });
+    next.flatten().take(len).collect()
+}
+
+#[test]
+fn copied_rows_make_the_file_that_written_rows_would_have_made() {
+    // Lengths around the one from which rows are copied, and around the ends of pieces.
+    let lengths = ((MIB - 40)..MIB + 4).step_by(4);
+    let lengths = lengths.chain(((2 * MIB - 60)..2 * MIB + 4).step_by(4));
+    let lengths = lengths.chain([10, 20 * MIB, 70_000, 10, 0]);
+    let rows: Vec<_> = (lengths.enumerate())
+        .map(|(n, len)| (number(n), Some(noise(n, len))))
+        .collect();
+    let store = Store::new(0);
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    for (n, row) in rows.iter().enumerate() {
+        if n % 2 == 0 { &mut old } else { &mut new }.push(row.clone());
+    }
+    // One large row is replaced and one is deleted.
+    old.insert(1, (rows[1].0.clone(), Some(noise(99, 3 * MIB))));
+    old.push((number(900), Some(noise(98, 3 * MIB))));
+    new.push((number(900), None));
+    let mut files = store.write(2, new);
+    files.extend(store.write(1, old));
+    let version = version(files);
+    let before = store.files.objects.lock().unwrap().len();
+    let job = job(&version, version.files.clone(), 1).unwrap();
+    let merged = block_on(store.data.merge(job, store.names())).unwrap();
+    assert_eq!(store.files.objects.lock().unwrap().len(), before + 1);
+    assert_eq!(store.files.uploads.load(Ordering::Relaxed), 0);
+
+    let limits = OutputLimits {
+        rows: 1 << 30,
+        ..OutputLimits::default()
     };
-    let moved: Vec<_> = moved.into_iter().map(Arc::new).collect();
-    assert_eq!(names(&moved), names(&version.files));
-    assert!(moved.iter().all(|f| f.level == 1));
-    assert!(block_on(store.data.merge(to(40), store.names())).is_err());
+    let part = Fragment {
+        rows,
+        cuts: Vec::new(),
+    };
+    let names = store.names();
+    let windows = Arc::default();
+    let written =
+        super::super::output::write(&*store.files, &names, merged[0].at, &part, &windows, limits);
+    let written = block_on(written).unwrap();
+    let bytes = |f: &FileEntry| store.files.objects.lock().unwrap()[&*f.name].clone();
+    let ([a], [b]) = (&merged[..], &written[..]) else {
+        panic!("{} and {} files", merged.len(), written.len());
+    };
+    // Only the footer has the name.
+    let (x, y) = (bytes(a), bytes(b));
+    assert_eq!(a.size, x.len() as u64);
+    assert!(x[..x.len() - 1024] == y[..y.len() - 1024]);
+    let named = FileEntry {
+        name: Arc::clone(&a.name),
+        footer_crc: a.footer_crc,
+        level: a.level,
+        cuts_applied: version.epoch,
+        ..b.clone()
+    };
+    assert_eq!(*a, named);
+    let merged: Vec<_> = merged.into_iter().map(Arc::new).collect();
+    // The check reads a large block whole, so it needs room for one.
+    let roomy = Store::over(Arc::clone(&store.files), 32 * MIB);
+    block_on(roomy.data.verify(merged, VerifyDepth::Full)).unwrap();
+}
+
+#[test]
+fn an_upload_ends_at_its_limit_and_takes_small_rows_too() {
+    let store = Store::new(0);
+    let rows: Vec<_> = (0..30)
+        .map(|n| {
+            (
+                number(n),
+                Some(noise(n, if n % 3 == 0 { 5 * MIB } else { 90_000 })),
+            )
+        })
+        .collect();
+    let mut files = store.write(2, rows[15..].to_vec());
+    files.extend(store.write(1, rows[..15].to_vec()));
+    let version = version(files);
+    let limits = OutputLimits {
+        rows: 4 << 20,
+        merged_rows: 16 << 20,
+        ..OutputLimits::default()
+    };
+    let job = job(&version, version.files.clone(), 1).unwrap();
+    let (windows, names) = (Arc::default(), store.names());
+    let merged = super::super::merge::merge(&store.reader, job, &windows, &names, limits);
+    let merged = block_on(merged).unwrap();
+    // The fourth large row passes the limit.
+    let counts: Vec<_> = merged.iter().map(|f| f.rows).collect();
+    assert_eq!(counts, [10, 12, 8]);
+    let merged = self::version(merged.into_iter().map(Arc::new).collect());
+    let expected: Vec<_> = rows.into_iter().map(|(k, v)| (k, v.unwrap())).collect();
+    // A reader needs room for one large row.
+    let reader = Store::over(Arc::clone(&store.files), 8 * MIB);
+    assert!(reader.scan(&merged).unwrap() == expected);
+}
+
+#[test]
+fn damage_in_a_copied_row_or_a_failed_upload_leaves_no_file() {
+    let store = Store::new(0);
+    let row = |n, len| vec![(number(n), Some(noise(n, len)))];
+    let mut files = store.write(2, row(2, 100));
+    files.extend(store.write(1, row(1, 20 * MIB)));
+    let version = version(files);
+    let large = Arc::clone(&version.files[1]);
+    let good = store.files.objects.lock().unwrap()[&*large.name].clone();
+    let fails = |why: &str| {
+        let before = store.files.objects.lock().unwrap().len();
+        let job = job(&version, version.files.clone(), 1).unwrap();
+        let result = block_on(store.data.merge(job, store.names()));
+        assert!(
+            matches!(result, Err(StoreError::Damaged { .. })),
+            "{why}: {result:?}"
+        );
+        assert_eq!(store.files.uploads.load(Ordering::Relaxed), 0, "{why}");
+        assert_eq!(store.files.objects.lock().unwrap().len(), before, "{why}");
+    };
+    let file = block_on(DataFile::open(&*store.files, &large)).unwrap();
+    let block = file.block_at(0).unwrap();
+    let (from, to) = (
+        usize::try_from(block.start).unwrap(),
+        usize::try_from(block.end).unwrap(),
+    );
+    let head = [from, from + 1, from + 2, from + 6, from + 100];
+    let tail = [17, 13, 9, 8, 4, 1].map(|n| to - n);
+    let middle = [from + MIB - 1, from + MIB, from + 10 * MIB];
+    for at in head.into_iter().chain(middle).chain(tail) {
+        let mut bad = good.to_vec();
+        bad[at] ^= 1;
+        store.files.put(&large.name, bad.into());
+        fails(&format!("byte {} of the block", at - from));
+    }
+    store.files.put(&large.name, good);
+    // Two whole parts, the rest, and the end.
+    for step in 1..=4 {
+        store.files.fail_upload.store(step, Ordering::Relaxed);
+        fails(&format!("step {step}"));
+    }
+    let job = job(&version, version.files.clone(), 1).unwrap();
+    let merged = block_on(store.data.merge(job, store.names())).unwrap();
+    assert_eq!(merged.iter().map(|f| f.rows).sum::<u64>(), 2);
 }
 
 #[test]
