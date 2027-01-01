@@ -306,6 +306,8 @@ export interface MaterializedView {
   sources: string[];
   row_count?: number | null;
   size_bytes?: number | null;
+  /** The class of a failed last refresh. */
+  error_class?: string | null;
   error?: string | null;
 }
 
@@ -329,6 +331,8 @@ export interface MvRefresh {
   rows_inserted?: number | null;
   rows_deleted?: number | null;
   duration_ms?: number | null;
+  /** The class of a failed refresh. */
+  error_class?: string | null;
   error?: string | null;
 }
 

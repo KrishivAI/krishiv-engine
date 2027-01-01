@@ -74,11 +74,32 @@ pub(crate) async fn mvs(State(s): State<UiState>) -> Response {
     )
 }
 
-/// Every view, when `name` is one of them; else the 404 answer.
-async fn views_with(s: &UiState, name: &str) -> Result<Vec<Row>, Box<Response>> {
+/// The parts of a dataset name, a part quoted with backticks or not (a backtick inside a quoted part is doubled).
+fn parts(name: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' if quoted && chars.peek() == Some(&'`') => {
+                chars.next();
+                parts.last_mut().into_iter().for_each(|p| p.push('`'));
+            }
+            '`' => quoted = !quoted,
+            '.' if !quoted => parts.push(String::new()),
+            _ => parts.last_mut().into_iter().for_each(|p| p.push(c)),
+        }
+    }
+    parts
+}
+
+/// Every view, and the place of the one `name` names among them; else the 404 answer. The table quotes each
+/// part of a name and a link need not, so the parts are compared.
+async fn views_with(s: &UiState, name: &str) -> Result<(Vec<Row>, usize), Box<Response>> {
     let rows = table(s, SystemTable::MaterializedViews).await?;
-    if rows.iter().any(|r| text(r, "name") == name) {
-        return Ok(rows);
+    let wanted = parts(name);
+    if let Some(at) = rows.iter().position(|r| parts(text(r, "name")) == wanted) {
+        return Ok((rows, at));
     }
     Err(Box::new(error(
         StatusCode::NOT_FOUND,
@@ -96,23 +117,24 @@ fn reads(row: &Row, view: &str) -> bool {
 
 /// `GET /api/internal/mvs/{name}`: one view, with `downstream`, the views that read it.
 pub(crate) async fn mv_detail(State(s): State<UiState>, Path(name): Path<String>) -> Response {
-    let rows = match views_with(&s, &name).await {
+    let (rows, at) = match views_with(&s, &name).await {
         Ok(r) => r,
         Err(e) => return *e,
     };
-    let mut downstream: Vec<&str> = rows
-        .iter()
-        .filter(|r| reads(r, &name))
-        .map(|r| text(r, "name"))
-        .collect();
-    downstream.sort_unstable();
-    let Some(row) = rows.iter().find(|r| text(r, "name") == name) else {
+    let Some(row) = rows.get(at) else {
         return error(
             StatusCode::NOT_FOUND,
             "no_such_view",
             "no materialized view with that name",
         );
     };
+    let listed = text(row, "name");
+    let mut downstream: Vec<&str> = rows
+        .iter()
+        .filter(|r| reads(r, listed))
+        .map(|r| text(r, "name"))
+        .collect();
+    downstream.sort_unstable();
     let mut view = pick(row, VIEW_COLUMNS);
     view.insert("downstream".to_owned(), json!(downstream));
     json_response(StatusCode::OK, &Value::Object(view))
@@ -120,14 +142,15 @@ pub(crate) async fn mv_detail(State(s): State<UiState>, Path(name): Path<String>
 
 /// `GET /api/internal/mvs/{name}/refreshes`: the view's last [`MAX_REFRESHES`] refreshes, newest first.
 pub(crate) async fn mv_refreshes(State(s): State<UiState>, Path(name): Path<String>) -> Response {
-    if let Err(e) = views_with(&s, &name).await {
-        return *e;
-    }
+    let listed = match views_with(&s, &name).await {
+        Ok((rows, at)) => rows.get(at).map(|r| text(r, "name").to_owned()),
+        Err(e) => return *e,
+    };
     let mut rows = match table(&s, SystemTable::MvRefreshes).await {
         Ok(r) => r,
         Err(e) => return *e,
     };
-    rows.retain(|r| text(r, "mv_name") == name);
+    rows.retain(|r| Some(text(r, "mv_name")) == listed.as_deref());
     rows.sort_by_key(|r| std::cmp::Reverse(int(r, "started_at")));
     rows.truncate(MAX_REFRESHES);
     let refreshes: Vec<Value> = rows

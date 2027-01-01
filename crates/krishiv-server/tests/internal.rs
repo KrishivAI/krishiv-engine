@@ -171,11 +171,15 @@ impl UiSource for Fake {
                      "owner_only": "not a column of the page"},
                     {"name": "c.s.top", "state": "stale", "sources": ["c.s.daily"]},
                     {"name": "c.s.zz", "state": "failed", "sources": ["c.s.daily"], "error_class": "X"},
+                    // Quoted as `system.materialized_views` writes names; one part holds a dot and a backtick.
+                    {"name": "`c`.`s`.`a.b``c`", "state": "fresh", "sources": []},
+                    {"name": "`c`.`s`.`plain`", "state": "fresh", "sources": []},
                 ])),
                 SystemTable::MvRefreshes => rows(json!([
                     {"mv_name": "c.s.daily", "refresh_id": "r1", "started_at": 1},
                     {"mv_name": "c.s.top", "refresh_id": "other", "started_at": 3},
                     {"mv_name": "c.s.daily", "refresh_id": "r2", "started_at": 2},
+                    {"mv_name": "`c`.`s`.`a.b``c`", "refresh_id": "q1", "started_at": 1},
                 ])),
                 SystemTable::Streams => rows(json!([
                     {"stream_id": "st-old", "name": "clicks", "principal": "ann", "state": "stopped",
@@ -342,7 +346,16 @@ async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["c.s.zz", "c.s.daily", "c.s.top"]);
+    assert_eq!(
+        names,
+        [
+            "c.s.zz",
+            "`c`.`s`.`a.b``c`",
+            "`c`.`s`.`plain`",
+            "c.s.daily",
+            "c.s.top"
+        ]
+    );
     assert_eq!(list["truncated"], false);
     assert!(list["mvs"][1].get("owner_only").is_none());
 
@@ -353,6 +366,17 @@ async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
     let history = get(addr, "/api/internal/mvs/c.s.daily/refreshes").await;
     assert_eq!(history["refreshes"].as_array().unwrap().len(), 2);
     assert_eq!(history["refreshes"][0]["refresh_id"], "r2");
+
+    // A link without backticks finds the view the table lists with them, and answers with the listed name.
+    let plain = get(addr, "/api/internal/mvs/c.s.plain").await;
+    assert_eq!(plain["name"], "`c`.`s`.`plain`");
+    // Without its quotes a part with a dot is two parts: another name.
+    let (status, _, body) = request(addr, "GET", "/api/internal/mvs/c.s.a.b%60c", true).await;
+    assert_eq!(status, 404, "{body}");
+    let found = get(addr, "/api/internal/mvs/c.s.%60a.b%60%60c%60").await;
+    assert_eq!(found["name"], "`c`.`s`.`a.b``c`");
+    let quoted = get(addr, "/api/internal/mvs/c.s.%60a.b%60%60c%60/refreshes").await;
+    assert_eq!(quoted["refreshes"][0]["refresh_id"], "q1");
 
     for path in [
         "/api/internal/mvs/c.s.nope",

@@ -47,7 +47,7 @@
         <div class="text-xs text-muted-foreground">next refresh {m.refresh_mode}</div>
       {:else if c.key === "state"}
         <Badge variant={mvStateVariant(m.state)}>{m.state}</Badge>
-        {#if m.error}<div class="text-xs break-words whitespace-pre-wrap text-error" data-mv-error>{m.error}</div>{/if}
+        {#if m.error || m.error_class}<div class="text-xs break-words whitespace-pre-wrap text-error" data-mv-error>{m.error ?? m.error_class}</div>{/if}
       {:else if c.key === "lag"}{ms(m.freshness_lag_ms)}
       {:else if c.key === "last"}
         {#if m.last_refresh_at}

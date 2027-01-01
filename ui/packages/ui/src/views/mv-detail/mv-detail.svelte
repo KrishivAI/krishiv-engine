@@ -80,8 +80,8 @@
       </dd>
     {/if}
   </dl>
-  {#if mv.error}
-    <p class="mt-3 break-words whitespace-pre-wrap text-error" data-mv-error>{mv.error}</p>
+  {#if mv.error || mv.error_class}
+    <p class="mt-3 break-words whitespace-pre-wrap text-error" data-mv-error>{mv.error ?? mv.error_class}</p>
   {/if}
 </header>
 
@@ -123,7 +123,7 @@
       {:else if c.key === "kind"}{r.kind}
       {:else if c.key === "reason"}
         <span class="break-words whitespace-pre-wrap" data-reason>{reasonWords(r.reason, r.reason_text)}</span>
-        {#if r.error}<div class="text-xs break-words whitespace-pre-wrap text-error" data-refresh-error>{r.error}</div>{/if}
+        {#if r.error || r.error_class}<div class="text-xs break-words whitespace-pre-wrap text-error" data-refresh-error>{r.error ?? r.error_class}</div>{/if}
       {:else if c.key === "rows"}{signed(r.rows_inserted, r.rows_deleted)}
       {:else}{r.finished_at ? ms(r.duration_ms) : "running"}
       {/if}
