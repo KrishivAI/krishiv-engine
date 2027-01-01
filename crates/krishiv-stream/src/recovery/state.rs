@@ -91,6 +91,10 @@ impl krishiv_state::SyncFile for StateSync {
     ) -> futures::future::BoxFuture<'a, object_store::Result<()>> {
         self.0.sync_found(path)
     }
+
+    fn is_final(&self, e: &object_store::Error) -> bool {
+        self.0.is_final(e)
+    }
 }
 
 impl fmt::Debug for CheckpointLocation {
