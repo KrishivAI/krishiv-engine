@@ -226,6 +226,9 @@ fn a_delete_file_is_described_in_one_way() {
     for change in [
         json!({ "equality-ids": [2] }),
         json!({ "file-size-in-bytes": 99_999 }),
+        // No vector, whatever its format says.
+        json!({ "file-format": "puffin", "equality-ids": [2] }),
+        json!({ "file-format": "puffin" }),
     ] {
         let other = with(equality("e"), change);
         refused(&[of("a", &e), of("b", &other)], "described in two ways");

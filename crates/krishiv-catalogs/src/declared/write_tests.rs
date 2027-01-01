@@ -67,6 +67,8 @@ pub(super) struct Lake {
     pub(super) rival: Option<Version>,
     /// `loadTable` says that the catalog plans the table's scans.
     server_planned: bool,
+    /// Whether the catalog offers the planning call ([`CONFIG`]).
+    offers_plan: bool,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -162,6 +164,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         overtaking: None,
         rival: None,
         server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -178,6 +181,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         overtaking: None,
         rival: None,
         server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -185,7 +189,14 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
-        (_, "/v1/config") => Reply::Json(200, CONFIG.into()),
+        (_, "/v1/config") => {
+            let mut config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+            if !state.lock().unwrap().offers_plan {
+                let endpoints = config["endpoints"].as_array_mut().unwrap();
+                endpoints.retain(|e| !e.as_str().unwrap().ends_with("/plan"));
+            }
+            Reply::Json(200, config.to_string())
+        }
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(
@@ -408,7 +419,9 @@ fn a_409_after_a_foreign_commit_is_rebased() {
 fn a_write_stops_when_the_catalog_takes_over_the_planning() {
     let data_files =
         |dir: &std::path::Path| std::fs::read_dir(dir.join("db/t/data")).unwrap().count();
-    for fault in [None, Some(Fault::LostAfterApply), Some(Fault::Unavailable)] {
+    let faults = [None, Some(Fault::LostAfterApply), Some(Fault::Unavailable)];
+    // A catalog that offers no planning call has another error for such a table.
+    for (fault, offers_plan) in faults.iter().flat_map(|f| [(*f, true), (*f, false)]) {
         let lost = fault.is_some();
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
@@ -420,6 +433,7 @@ fn a_write_stops_when_the_catalog_takes_over_the_planning() {
             table.metadata["properties"][format!("commit.status-check.{key}")] = value.into();
         }
         let (server, lake) = catalog(&table, fault.as_slice());
+        lake.lock().unwrap().offers_plan = offers_plan;
         let io = LocalIo::new(dir.path()).unwrap();
         let cat = built(&server, Some("true")).unwrap();
         let writer = open(&cat, &io);
@@ -430,11 +444,13 @@ fn a_write_stops_when_the_catalog_takes_over_the_planning() {
         lake.lock().unwrap().server_planned = true;
         let e = append(&*writer, &[(5, "e")]).unwrap_err();
         // Never sent again: a request that was not applied the first time would commit now.
-        assert_eq!(commits(&server), sent + 1, "{fault:?}: {e}");
-        assert!(
-            e.to_string().contains("whose scans the catalog plans"),
-            "{e}"
-        );
+        assert_eq!(commits(&server), sent + 1, "{fault:?}, {offers_plan}: {e}");
+        let why = if offers_plan {
+            "whose scans the catalog plans"
+        } else {
+            "server-side scan planning"
+        };
+        assert!(e.to_string().contains(why), "{e}");
         if lost {
             assert_eq!(
                 e.error_class(),

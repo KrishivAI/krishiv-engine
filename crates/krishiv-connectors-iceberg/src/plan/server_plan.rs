@@ -309,7 +309,9 @@ impl PlanBuilder {
         let mut file = self.content_file(wire)?;
         // Only a deletion vector is a part of its file. The others are read whole and once per path, so a range
         // must not make two entries of one file.
-        if file.format != FileFormatKind::Puffin {
+        let vector =
+            file.content == ContentKind::PositionDeletes && file.format == FileFormatKind::Puffin;
+        if !vector {
             file.content_offset = None;
             file.content_size_in_bytes = None;
         }
@@ -320,7 +322,7 @@ impl PlanBuilder {
                     "the data file {path} is in the list of delete files"
                 ));
             }
-            ContentKind::PositionDeletes if file.format == FileFormatKind::Puffin => {
+            ContentKind::PositionDeletes if vector => {
                 let fits = |v: Option<i64>| v.is_some_and(|v| v >= 0);
                 if !fits(file.content_offset) || !fits(file.content_size_in_bytes) {
                     return Err(format!(

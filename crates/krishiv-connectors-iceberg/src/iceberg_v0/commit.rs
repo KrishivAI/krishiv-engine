@@ -220,7 +220,8 @@ pub(crate) trait CommitTable: Send + Sync {
     ///
     /// # Errors
     /// The load's failure; the loop counts it as "still unknown" and asks again, except for
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: the table was read and may not be written, so no request follows.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` and `KRISHIV_CATALOG_TABLE_UNSUPPORTED`: the table was read and may not be
+    /// written, so no request follows.
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError>;
 
     /// [`Self::load`] with the answer's `metadata-location`, `None` when it names none (the
@@ -368,7 +369,10 @@ pub(crate) async fn commit_validated(
 
 /// Whether a load failed because the table it read may not be written ([`CommitTable::load`]).
 fn may_not_write(e: &KrishivError) -> bool {
-    e.error_class() == ErrorClass::KrishivUnsupportedFeature
+    matches!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature | ErrorClass::KrishivCatalogTableUnsupported
+    )
 }
 
 /// Why the loop stopped without a commit.
