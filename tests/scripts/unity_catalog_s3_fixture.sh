@@ -60,8 +60,9 @@ wait_log "$name-uc" "###"
 address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-store")"
 port="$(docker port "$name-uc" 8080/tcp | head -n1 | sed 's/.*://')"
 
-# The endpoint variables of this shell would win over the store's, and hide that a session has none.
-unset AWS_ENDPOINT AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3
+# The AWS settings of this shell would win over the store's, and hide that a session has no endpoint or uses no vended key.
+unset AWS_ENDPOINT AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3 AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION \
+  AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 # --no-capture: the probes print what the server and the errors say, which the job log keeps.
 KRISHIV_UNITY_S3_URL="http://127.0.0.1:${port}" KRISHIV_UNITY_S3_ENDPOINT="http://${address}:9000" \
   KRISHIV_UNITY_S3_SERVER_ENDPOINT="http://${name}-store:9000" \
