@@ -16,14 +16,17 @@ use tokio::time::Instant;
 
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 
-/// The pauses between the tries of one request. With one failure in five requests, all tries of one fail once in
-/// 78,000 times.
-const PAUSES: [Duration; 6] = [
+/// The pauses between the tries of one request, 8 s together. With one failure in five requests, all tries of one fail
+/// once in ten million times.
+const PAUSES: [Duration; 9] = [
     Duration::from_millis(50),
     Duration::from_millis(100),
     Duration::from_millis(200),
     Duration::from_millis(400),
     Duration::from_millis(800),
+    Duration::from_millis(1_600),
+    Duration::from_millis(1_600),
+    Duration::from_millis(1_600),
     Duration::from_millis(1_600),
 ];
 /// No try starts later than this after the first one: the client of an object service has repeated a request that

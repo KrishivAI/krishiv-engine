@@ -14,6 +14,7 @@ use futures::TryStreamExt as _;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_state::key::{KEY_HEAD_BYTES, encode_key, slot_end, slot_start};
+use krishiv_state::native::files::StateFiles as _;
 use krishiv_state::native::plain::PlainFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
@@ -814,6 +815,25 @@ fn one_failed_request_in_five_stops_neither_a_run_nor_a_start() {
         let seen = store.seen();
         assert!(seen.faults > 50, "{seen:?}");
     }
+}
+
+/// A create whose answer was lost is followed by requests that look at the object, and these fail as often.
+#[test]
+fn creates_outlast_one_failed_request_in_five() {
+    let store = Faulty::new(0);
+    store.set(Mode::Errors(200));
+    let files = PlainFiles::new(
+        StateStore::for_tests(Arc::new(store.clone())),
+        Path::from("q"),
+    );
+    paused(async {
+        for n in 0..20_000 {
+            let name = format!("d/{n}");
+            let done = files.create(&name, vec![Bytes::from(name.clone())]);
+            done.await.unwrap();
+        }
+    });
+    assert!(store.seen().faults > 4_000, "{:?}", store.seen());
 }
 
 #[test]

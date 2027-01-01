@@ -60,9 +60,10 @@ impl PlainFiles {
             .map_err(|e| StoreError::from_storage(name, e))
     }
 
-    /// Whether the object `name` consists of `payload`.
+    /// Whether the object `name` consists of `payload`. Each request has its own tries: as one try, a create, a size
+    /// and a read fail far more often than one request.
     async fn holds(&self, name: &str, payload: &PutPayload) -> Result<bool, StoreError> {
-        let size = self.size(name).await?;
+        let size = repeated(|| self.size(name)).await?;
         if size != payload.content_length() as u64 {
             return Ok(false);
         }
@@ -70,7 +71,7 @@ impl PlainFiles {
         let mut at = 0;
         while at < size {
             let to = size.min(at + COMPARE_BYTES);
-            let there = self.read(name, at..to).await?;
+            let there = repeated(|| self.read(name, at..to)).await?;
             if !there.iter().eq(wanted.by_ref().take(there.len())) {
                 return Ok(false);
             }
@@ -133,14 +134,11 @@ impl StateFiles for PlainFiles {
             if self.local {
                 return self.put(name, payload.clone()).await;
             }
-            repeated(|| async move {
-                match self.put(name, payload.clone()).await {
-                    // No other store uses the name, so it can be our own request, whose answer was lost.
-                    Err(StoreError::Exists { .. }) if self.holds(name, payload).await? => Ok(()),
-                    done => done,
-                }
-            })
-            .await
+            match repeated(|| self.put(name, payload.clone())).await {
+                // No other store uses the name, so it can be our own request, whose answer was lost.
+                Err(StoreError::Exists { .. }) if self.holds(name, payload).await? => Ok(()),
+                done => done,
+            }
         }
         .boxed()
     }

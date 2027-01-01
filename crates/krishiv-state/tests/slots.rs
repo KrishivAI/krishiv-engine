@@ -251,7 +251,8 @@ async fn retired_slots_take_no_write_buffer() {
         let mut h = open(&*be, 1, groups.clone(), &slots, &[]).await;
         let k = encode_key(last, old[99], b"k");
         h.put(k.clone(), Bytes::from_static(b"v"));
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
 
         let slots = StateSlots::new([NEW], old[98..].to_vec());

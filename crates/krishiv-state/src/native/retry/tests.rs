@@ -48,7 +48,7 @@ fn a_request_is_repeated_a_limited_number_of_times() {
     assert!(matches!(done, Err(StoreError::Store(_))));
     assert_eq!(tries.get(), PAUSES.len() + 1);
     assert!(
-        took >= PAUSES.iter().sum::<Duration>() && took < Duration::from_secs(4),
+        took >= PAUSES.iter().sum::<Duration>() && took < Duration::from_secs(9),
         "{took:?}"
     );
 }
