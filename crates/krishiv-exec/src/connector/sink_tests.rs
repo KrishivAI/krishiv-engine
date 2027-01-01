@@ -94,8 +94,15 @@ impl Table for Sinkhole {
     ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
         self.log.push(format!("begin {}", req.write_id));
         let job = Job(Arc::clone(&self.log), self.fail_at);
-        let fail = self.fail_at == "begin";
+        let fail = self.fail_at == "begin" || self.fail_at == "slow-begin";
+        let slow = (self.fail_at == "slow-begin").then(|| Arc::clone(&self.log));
         Box::pin(async move {
+            if let Some(log) = slow {
+                // Fails only when the test says so.
+                while log.count("release") == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            }
             if fail {
                 return Err(ConnectorError::io("no such bucket"));
             }
@@ -558,6 +565,97 @@ fn a_cancel_ends_a_write_whose_secret_provider_does_not_answer() {
         assert_eq!(log.count("abort_writer"), usize::from(left > 1), "{left}");
         assert_eq!(log.count("finish"), 0, "{left}");
     }
+}
+
+/// Gives the secret until the test releases the job's slow `begin_write`.
+#[derive(Debug)]
+struct RevokedAtRelease(Arc<Log>);
+
+impl krishiv_io::SecretResolver for RevokedAtRelease {
+    fn resolve<'a>(
+        &'a self,
+        principal: &'a krishiv_common::Principal,
+        scope: &'a str,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_io::Result<krishiv_common::secret::SecretString>>
+    {
+        let left = usize::from(self.0.count("release") == 0);
+        Box::pin(async move {
+            super::tests::Revoked { left: left.into() }
+                .resolve(principal, scope, key)
+                .await
+        })
+    }
+}
+
+/// A writer that waits while another one begins the job asks for the secret again before it retries
+/// a failed `begin_write`: a `USAGE` taken away meanwhile stops the retry.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one sink on its own thread"
+)]
+fn a_failed_begin_is_not_retried_with_a_revoked_secret() {
+    use crate::{OperatorId, TaskContext};
+
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let log = Arc::new(Log::default());
+    let token = krishiv_common::secret::OptionValue::reference("scope", "key");
+    let sink = ConnectorTable::new(
+        "sinkhole",
+        Options::new(),
+        Arc::new(Sinkhole {
+            log: Arc::clone(&log),
+            fail_write: false,
+            fail_at: "slow-begin",
+            table: schema(),
+        }),
+    )
+    .with_secrets(
+        &[("token".to_owned(), token)].into(),
+        &super::tests::asking_each_time(Arc::new(RevokedAtRelease(Arc::clone(&log)))),
+    )
+    .writer(&WriteRequest::new(WriteMode::Append, "`t`", schema()))
+    .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let query = QueryContext::new(
+            QueryId(9),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            TreePool::new(&MemoryConfig::default()),
+        );
+        let ctx = TaskContext::new(
+            Arc::clone(&query),
+            TokioExecutor::deterministic(1).unwrap(),
+            krishiv_memory::SpillOwner::new(),
+            OperatorId(1),
+            "write",
+        );
+        let global = sink.global_state(&ctx).unwrap();
+        let writers = [
+            sink.local_state(&ctx, &global).unwrap(),
+            sink.local_state(&ctx, &global).unwrap(),
+        ];
+        // One writer is inside `begin_write`; the other gets the time to wait for it.
+        tokio::time::timeout(LIMIT, async {
+            while log.count("begin") == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("a writer begins the job");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log.push("release");
+        tokio::time::timeout(LIMIT, query.blocking_done())
+            .await
+            .expect("both writers end");
+        drop(writers);
+    });
+    assert_eq!(log.count("begin"), 1);
 }
 
 #[test]

@@ -317,14 +317,22 @@ struct WriterTask {
     _in_flight: InFlight,
 }
 
+/// Begins the job unless it began already. `allowed` is awaited right before the connector is asked,
+/// so also by a caller that first waited for another one's failed attempt.
 async fn begin(
     shared: &Shared,
     request: &SdkWriteRequest,
     cx: &WriteContext,
     cell: &OnceCell<Began>,
-) -> std::result::Result<(), ConnectorError> {
+    allowed: impl Future<Output = Result<()>>,
+) -> Result<()> {
     cell.get_or_try_init(|| async {
-        let (write, handle) = shared.table.begin_write(request, cx.clone()).await?;
+        allowed.await?;
+        let (write, handle) = shared
+            .table
+            .begin_write(request, cx.clone())
+            .await
+            .map_err(|e| shared.error(&e))?;
         Ok(Began { write, handle })
     })
     .await
@@ -365,10 +373,14 @@ impl WriterTask {
     /// Begins the job, unless another task has, and opens this task's writer.
     async fn open(&self) -> Result<Box<dyn TaskWriter>> {
         // The pipelines before this one may have run for long since the table was opened.
-        self.check_secrets().await?;
-        begin(&self.shared, &self.request, &self.cx, &self.job.began)
-            .await
-            .map_err(|e| self.shared.error(&e))?;
+        begin(
+            &self.shared,
+            &self.request,
+            &self.cx,
+            &self.job.began,
+            self.check_secrets(),
+        )
+        .await?;
         let Some(began) = self.job.began.get() else {
             return Err(internal("the connector write never began".to_owned()));
         };
@@ -606,10 +618,12 @@ impl Sink for ConnectorSink {
                     &self.request,
                     &Self::context(ctx),
                     &g.job.began,
+                    // Checked just above, and no writer is left to wait for.
+                    std::future::ready(Ok(())),
                 )
                 .await
             {
-                first_error = Some(self.shared.error(&e));
+                first_error = Some(e);
             }
             if g.job.began.get().is_none() {
                 for s in settled {
