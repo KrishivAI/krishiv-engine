@@ -4,7 +4,7 @@
 //! - `zarr`: the metadata of Zarr V2 and V3 stores and the decoding of their
 //!   chunks and shards. Callers pass the bytes of each object.
 //! - `hdf5`: the datasets of an HDF5 file (`NetCDF-4` files included), read
-//!   through a [`ReadAt`](krishiv_io::ReadAt) that the caller opens.
+//!   through a `krishiv_io::ReadAt` that the caller opens.
 //!
 //! Both give typed metadata and decoded elements. The mapping to tables and
 //! the data sources are not written yet.

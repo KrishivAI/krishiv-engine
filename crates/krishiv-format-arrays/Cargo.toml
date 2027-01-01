@@ -59,4 +59,5 @@ zstd = { workspace = true, optional = true }
 [dev-dependencies]
 bytes = { workspace = true }
 futures = { workspace = true, features = ["std"] }
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 serde_json = { workspace = true, features = ["std"] }
