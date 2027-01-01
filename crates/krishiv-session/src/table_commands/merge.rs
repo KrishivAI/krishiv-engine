@@ -358,7 +358,7 @@ impl Session {
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_rewrite();
+        let plain = self.for_row_level(&m.target);
         let Ok(probe) = plain
             .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
             .await

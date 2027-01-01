@@ -124,9 +124,15 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   from the head of `main`.
 - In a statement on a branch, qualify a column with the branch name (`branch_audit.id`), not with the table's
   (`orders.id`).
-- On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
-  version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
-- `MERGE INTO` a branch, and any write to a tag or a snapshot, is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+- On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT`, `DELETE`, `UPDATE` and `MERGE`
+  to that branch, and reads that name no version follow it once it exists. `DELETE`, `UPDATE` and `MERGE` also read
+  the rows they change from the branch. The first write makes a missing branch from the head of `main`.
+- On such a table `SET spark.wap.id=w1` stages a write: its snapshot is added to the table and no branch moves, until
+  `CALL lake.system.publish_changes('sales.orders', 'w1')` brings it to `main`. A write with a
+  `krishiv.write.idempotencyKey` is staged once: a retry finds the staged snapshot. Reads are refused while
+  `spark.wap.id` is set, so run `RESET spark.wap.id` first. Both settings together are an error.
+- A write to a tag or a snapshot is refused with `KRISHIV_UNSUPPORTED_FEATURE`. A push-ingest stream writes to `main`
+  only (`KRISHIV_INGEST_UNSUPPORTED_TABLE` elsewhere).
 
 ### Overwriting part of an Iceberg table
 

@@ -527,6 +527,7 @@ pub(super) fn foreign_with(
                 write_id: &key,
                 query_id: None,
                 idempotency_key: None,
+                staged: None,
                 extra: &extra,
             };
             let a = prepare_attempt(&io, &m, &mut new, ids, ts, MAX)
@@ -669,19 +670,24 @@ pub(super) fn case() -> Case {
 
 impl Case {
     pub(super) fn run(&mut self) -> Result<TableMetadata, KrishivError> {
+        self.run_as(None)
+    }
+
+    /// [`Self::run`] as the staged write `staged` (`spark.wap.id`), when given.
+    pub(super) fn run_as(&mut self, staged: Option<&str>) -> Result<TableMetadata, KrishivError> {
         let io = self.env.reg.file_io();
         let cx = CommitContext {
             io: &io,
             clock: self.clock.as_ref(),
             max_metadata_bytes: MAX,
         };
-        self.env.rt.block_on(commit_append(
-            &self.cat,
-            cx,
-            &self.base,
-            &mut self.new,
-            ids(OUR_KEY),
-        ))
+        let ids = WriteIds {
+            staged,
+            ..ids(OUR_KEY)
+        };
+        self.env
+            .rt
+            .block_on(commit_append(&self.cat, cx, &self.base, &mut self.new, ids))
     }
 
     /// [`Self::run`] through `commit_validated` with `validation`.

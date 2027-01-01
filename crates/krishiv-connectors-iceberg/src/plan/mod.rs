@@ -57,4 +57,4 @@ pub use types::{
     IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
 };
 pub(crate) use version::choose_write_branch;
-pub use version::{ReadDialect, ReadRequest, RefOptions, Selector};
+pub use version::{ReadDialect, ReadRequest, RefOptions, Selector, WriteDestination};

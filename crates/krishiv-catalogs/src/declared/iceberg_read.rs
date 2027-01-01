@@ -9,7 +9,7 @@
 
 use krishiv_common::error::{KrishivCatalogTableUnsupported, KrishivError};
 use krishiv_connectors_iceberg::plan::{
-    ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec,
+    ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec, WriteDestination,
 };
 use krishiv_connectors_iceberg::{IcebergMetadata, IcebergRead, WriteBranch, pinned_version};
 use krishiv_plan::analyzer::{
@@ -84,12 +84,15 @@ pub(super) fn metadata_table_refused(
 
 /// Whether a write can start from the state `meta` was loaded in through `read`: the table as it is now or the head
 /// of a branch, asked for without a time-travel clause or a pin. A read the session's branch setting left on the
-/// table itself counts too: a row-level statement reads its target so, and is refused before this where the
-/// setting sends its write elsewhere.
+/// table itself counts too, as the plain read it is; a row-level statement reads its target with
+/// [`TableRead::WriteBranch`].
 pub(super) fn is_writable(meta: &TableMeta, read: &TableRead) -> bool {
     match read {
         TableRead::Current | TableRead::WriteBranch(_) => {
-            matches!(meta.canonical, Canonical::Current | Canonical::Branch(_))
+            matches!(
+                meta.canonical,
+                Canonical::Current | Canonical::Branch(_) | Canonical::Staged(_)
+            )
         }
         TableRead::SessionBranch(_) => matches!(meta.canonical, Canonical::Current),
         _ => false,
@@ -103,6 +106,7 @@ pub(super) fn write_branch(meta: &TableMeta, read: &TableRead) -> Option<WriteBr
         (Canonical::Branch(name), TableRead::WriteBranch(_)) => {
             Some(WriteBranch::OrNew(name.clone()))
         }
+        (Canonical::Staged(id), TableRead::WriteBranch(_)) => Some(WriteBranch::Staged(id.clone())),
         (Canonical::Branch(name), TableRead::Current) => Some(WriteBranch::Existing(name.clone())),
         _ => None,
     }
@@ -133,8 +137,11 @@ fn write_read(
         _ => return Ok(named_read),
     };
     match metadata.write_branch(dialect, branch, request)? {
-        Some(target) if Some(target.as_str()) != branch => metadata.resolve_write_branch(&target),
-        _ => Ok(named_read),
+        WriteDestination::Branch(target) if Some(target.as_str()) != branch => {
+            metadata.resolve_write_branch(&target)
+        }
+        WriteDestination::Staged(id) => metadata.resolve_staged_write(&id),
+        WriteDestination::Table | WriteDestination::Branch(_) => Ok(named_read),
     }
 }
 
@@ -271,6 +278,12 @@ mod tests {
             (b(), &clause, false, None),
             (Canonical::Snapshot(7), &current, false, None),
             (Canonical::Snapshot(7), &asked, false, None),
+            (
+                Canonical::Staged("w1".to_owned()),
+                &asked,
+                true,
+                Some(WriteBranch::Staged("w1".to_owned())),
+            ),
         ] {
             let m = meta(canonical);
             assert_eq!(

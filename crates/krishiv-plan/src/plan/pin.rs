@@ -24,6 +24,9 @@ pub enum Canonical {
     Branch(String),
     /// One snapshot, with its own schema.
     Snapshot(i64),
+    /// The current version, as the target of a write staged under this id (`spark.wap.id`): the
+    /// write adds a snapshot no reference points at. Reads never select it.
+    Staged(String),
 }
 
 impl Canonical {
@@ -82,6 +85,17 @@ impl WriteBranchRequest {
             TableRead::WriteBranch(self)
         }
     }
+}
+
+/// The table a row-level statement changes, for the one query that reads it as the target: that read
+/// starts where the write does, not where an ordinary read of the table does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RowLevelTarget {
+    /// The target's name as the query has it, every part quoted
+    /// (`krishiv_common::names::quote_parts`).
+    pub name: String,
+    /// The session's settings that may name the branch of the write.
+    pub request: WriteBranchRequest,
 }
 
 /// The state of a table a catalog is asked for.

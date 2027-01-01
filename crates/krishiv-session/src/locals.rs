@@ -24,6 +24,15 @@ impl Session {
         session
     }
 
+    /// [`Self::for_rewrite`] for the query that reads `target` (its quoted name) as the table a
+    /// `DELETE`, `UPDATE` or `MERGE` changes: under `spark.wap.branch` or `spark.wap.id` it reads
+    /// the state the write starts from, and the provider it opens commits where the setting says.
+    pub(crate) fn for_row_level(&self, target: &str) -> Session {
+        let mut session = self.for_rewrite();
+        session.row_level_target = Some(Arc::from(target));
+        session
+    }
+
     /// A handle of this session whose queries also resolve `locals` (outermost frame first).
     pub(crate) fn with_locals(&self, locals: Vec<LocalFrame>) -> Session {
         Session {
@@ -35,6 +44,7 @@ impl Session {
             drain_exempt: self.drain_exempt,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
+            row_level_target: self.row_level_target.clone(),
             request_tags: Arc::clone(&self.request_tags),
             inbound_trace: self.inbound_trace.clone(),
             inbound_baggage: Arc::clone(&self.inbound_baggage),

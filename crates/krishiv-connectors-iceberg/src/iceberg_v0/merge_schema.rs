@@ -108,6 +108,7 @@ pub(super) fn merge(
     let widened = WriteTarget {
         committer: Arc::clone(&target.committer),
         branch: target.branch.clone(),
+        staged: target.staged.clone(),
         base: writing,
         registered: target.registered.clone(),
         file_io: target.file_io.clone(),

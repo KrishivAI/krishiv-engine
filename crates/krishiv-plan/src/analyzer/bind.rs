@@ -1339,8 +1339,15 @@ async fn load(
         let read = match (&selected, version) {
             (Selected::Spec(spec), _) => TableRead::Spec(spec.clone()),
             (_, Some(pin)) => TableRead::Pinned(pin),
-            _ => match &ctx.wap_branch {
-                Some(branch) if !scan => TableRead::SessionBranch(Arc::clone(branch)),
+            _ if scan => TableRead::Current,
+            _ => match (&ctx.row_level_target, &ctx.wap_branch) {
+                (Some(target), _)
+                    if krishiv_common::names::quote_parts(crate::table_parts(name))
+                        == target.name =>
+                {
+                    target.request.clone().into_read()
+                }
+                (_, Some(branch)) => TableRead::SessionBranch(Arc::clone(branch)),
                 _ => TableRead::Current,
             },
         };

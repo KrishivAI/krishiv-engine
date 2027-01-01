@@ -11,7 +11,9 @@ use krishiv_plan::{TableVersionSpec, WriteBranchRequest};
 use serde_json::Value;
 
 use super::snapshot::{MetadataView, RefInfo, RefKind, SnapshotInfo, VersionSpec, resolve};
-use super::version::{ReadDialect, ReadRequest, RefOptions, Selector, choose, choose_write_branch};
+use super::version::{
+    ReadDialect, ReadRequest, RefOptions, Selector, WriteDestination, choose, choose_write_branch,
+};
 
 /// Cases another layer answers: the `refs` metadata table, queries over two reads of the table,
 /// and an option whose text is no timestamp (the session's cast).
@@ -331,23 +333,23 @@ fn write_request(
     }
 }
 
+fn branch(name: &str) -> WriteDestination {
+    WriteDestination::Branch(name.to_owned())
+}
+
 #[test]
 fn a_write_goes_to_the_branch_its_name_or_option_gives() {
     for dialect in DIALECTS {
         for wap in [false, true] {
             for (named, option, want) in [
-                (None, None, None),
-                (Some("b"), None, Some("b")),
-                (None, Some("b"), Some("b")),
-                (Some("b"), Some("b"), Some("b")),
+                (None, None, WriteDestination::Table),
+                (Some("b"), None, branch("b")),
+                (None, Some("b"), branch("b")),
+                (Some("b"), Some("b"), branch("b")),
             ] {
                 let request = write_request(option, None, None);
                 let got = choose_write_branch(dialect, named, &request, wap).unwrap();
-                assert_eq!(
-                    got.as_deref(),
-                    want,
-                    "{dialect:?} {named:?} {option:?} {wap}"
-                );
+                assert_eq!(got, want, "{dialect:?} {named:?} {option:?} {wap}");
             }
             let request = write_request(Some("o"), None, None);
             let e = choose_write_branch(dialect, Some("n"), &request, wap).unwrap_err();
@@ -367,12 +369,12 @@ fn wap_settings_count_only_for_a_table_that_enables_them() {
         let both = write_request(None, Some("w"), Some("id"));
         assert_eq!(
             choose_write_branch(dialect, None, &both, false).unwrap(),
-            None
+            WriteDestination::Table
         );
         let branch = write_request(None, Some("w"), None);
         assert_eq!(
             choose_write_branch(dialect, None, &branch, true).unwrap(),
-            Some("w".to_owned())
+            branch("w")
         );
     }
 }
@@ -390,27 +392,29 @@ fn an_explicit_branch_and_a_wap_branch_conflict_only_before_spark_4_1() {
         );
         assert_eq!(
             choose_write_branch(ReadDialect::Current, named, &request, true).unwrap(),
-            Some("b".to_owned())
+            branch("b")
         );
     }
 }
 
 #[test]
-fn a_staged_write_is_refused_and_never_committed() {
+fn a_staged_write_names_no_branch() {
     let text = "Cannot set both WAP ID and branch, but got ID [id] and branch [w]";
     let both = write_request(None, Some("w"), Some("id"));
     let staged = write_request(None, None, Some("id"));
     for dialect in DIALECTS {
         let e = choose_write_branch(dialect, None, &both, true).unwrap_err();
         assert!(e.to_string().contains(text), "{e}");
-        for named in [None, Some("b")] {
-            let e = choose_write_branch(dialect, named, &staged, true).unwrap_err();
-            assert_eq!(
-                e.error_class(),
-                ErrorClass::KrishivUnsupportedFeature,
-                "{e}"
-            );
-        }
+        assert_eq!(
+            choose_write_branch(dialect, None, &staged, true).unwrap(),
+            WriteDestination::Staged("id".to_owned())
+        );
+        let e = choose_write_branch(dialect, Some("b"), &staged, true).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{e}"
+        );
     }
     let e = choose_write_branch(ReadDialect::Legacy, Some("b"), &both, true).unwrap_err();
     assert!(e.to_string().contains(text), "{e}");

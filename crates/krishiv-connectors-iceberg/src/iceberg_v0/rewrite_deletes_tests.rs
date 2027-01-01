@@ -48,6 +48,7 @@ fn rewrite(
         statistics: false,
         max_intervening: DEFAULT_MAX_INTERVENING,
         branch: "main".to_owned(),
+        staged: None,
     };
     let options: BTreeMap<String, String> = options
         .iter()

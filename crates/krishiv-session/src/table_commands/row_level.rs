@@ -247,7 +247,7 @@ impl Session {
         assignments: &[Assignment],
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_rewrite();
+        let plain = self.for_row_level(quoted);
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
         // class does not change): only a table offering a row-level table runs it.
         let Ok(probe) = plain
@@ -714,7 +714,10 @@ impl Session {
         // No row is read: the query only binds the condition and loads the target.
         sql.push_str(" LIMIT 0");
         // The commit goes through this load: open the table as a write target.
-        let analysis = self.for_rewrite().analyze_variable_query(&sql).await?;
+        let analysis = self
+            .for_row_level(quoted)
+            .analyze_variable_query(&sql)
+            .await?;
         let root = analysis.analyzed.plan.root();
         let Some(target) = logical_scan(root) else {
             return Ok(None);

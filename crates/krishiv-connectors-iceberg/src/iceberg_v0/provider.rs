@@ -120,14 +120,26 @@ pub enum WriteBranch {
     /// A branch a write option or `spark.wap.branch` names: the write makes it
     /// from the table's current snapshot when the table does not have it.
     OrNew(String),
+    /// No branch: the commit adds a snapshot on top of `main`'s that no reference points at, with
+    /// this id as its `wap.id` (`spark.wap.id`).
+    Staged(String),
 }
 
 impl WriteBranch {
-    /// The branch's name.
+    /// The branch's name; `main` for a staged write, which starts from it and is published there.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
             Self::Existing(name) | Self::OrNew(name) => name,
+            Self::Staged(_) => MAIN_BRANCH,
+        }
+    }
+
+    /// The id a staged write carries.
+    fn staged(&self) -> Option<&str> {
+        match self {
+            Self::Staged(id) => Some(id),
+            Self::Existing(_) | Self::OrNew(_) => None,
         }
     }
 }
@@ -159,6 +171,7 @@ fn write_target(
     WriteTarget {
         committer: Arc::clone(committer),
         branch,
+        staged: None,
         statistics: statistics_enabled(statistics, base.properties()),
         base: base.clone(),
         registered: table.registered.clone(),
@@ -293,7 +306,7 @@ impl IcebergTableProvider {
                 (Some(r), _) if r.is_branch() => VersionSpec::Branch(name.to_owned()),
                 (Some(_), _) => return Err(tag_target(name)),
                 (None, WriteBranch::OrNew(_)) => VersionSpec::Current,
-                (None, WriteBranch::Existing(_)) => {
+                (None, WriteBranch::Existing(_) | WriteBranch::Staged(_)) => {
                     return Err(time_travel_error(format!(
                         "Cannot use branch (does not exist): {name}"
                     )));
@@ -301,10 +314,12 @@ impl IcebergTableProvider {
             }
         };
         let mut provider = Self::open(table, &version, config, worker_slots).await?;
-        provider.write = table
-            .committer
-            .as_ref()
-            .map(|c| Arc::new(write_target(table, c, name.to_owned(), config)));
+        provider.write = table.committer.as_ref().map(|c| {
+            Arc::new(WriteTarget {
+                staged: branch.staged().map(str::to_owned),
+                ..write_target(table, c, name.to_owned(), config)
+            })
+        });
         Ok(provider)
     }
 
@@ -806,7 +821,8 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
-        caps.ingest_marks = writes;
+        // A mark is a property of the whole table: only rows that reach `main` may move it.
+        caps.ingest_marks = self.write.as_ref().is_some_and(|w| w.takes_ingest_marks());
         caps
     }
 

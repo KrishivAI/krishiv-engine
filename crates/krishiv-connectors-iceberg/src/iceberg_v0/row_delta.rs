@@ -483,6 +483,7 @@ impl MergeOnReadWrite {
             write_id: &self.write_id,
             query_id: mv.map_or(query_id, |m| Some(m.query_id.as_str())),
             idempotency_key: key,
+            staged: t.staged.as_deref(),
             extra: &extra,
         };
         let table =

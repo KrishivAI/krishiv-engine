@@ -122,6 +122,39 @@ fn the_wap_branch_changes_the_fingerprint() {
     assert_ne!(digest(Some("a")), digest(Some("b")));
 }
 
+/// The target of a row-level statement is read where its write starts: a plan made for it serves no
+/// other query, nor one under other settings.
+#[test]
+fn the_row_level_target_changes_the_fingerprint() {
+    use crate::analyzer::fingerprint;
+    use crate::{RowLevelTarget, WriteBranchRequest};
+    use std::collections::BTreeMap;
+    let digest = |target: Option<(&str, Option<&str>, Option<&str>)>| {
+        let mut c = ctx();
+        c.row_level_target = target.map(|(name, branch, id)| {
+            Arc::new(RowLevelTarget {
+                name: name.to_owned(),
+                request: WriteBranchRequest {
+                    option: None,
+                    wap_branch: branch.map(str::to_owned),
+                    wap_id: id.map(str::to_owned),
+                },
+            })
+        });
+        fingerprint(&c, BTreeMap::new()).digest()
+    };
+    let all = [
+        digest(None),
+        digest(Some(("`t`", Some("a"), None))),
+        digest(Some(("`t`", None, Some("a")))),
+        digest(Some(("`t`", Some("b"), None))),
+        digest(Some(("`u`", Some("a"), None))),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        assert!(all[i + 1..].iter().all(|b| a != b), "{i}");
+    }
+}
+
 /// A subexpression shared through `Arc` inside a lateral alias item and a
 /// sort key over a dropped column is bound and walked once.
 #[test]

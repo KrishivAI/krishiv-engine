@@ -87,7 +87,8 @@ use futures::future::BoxFuture;
 use iceberg::io::FileIO;
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
+    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
+    NotNullAssertViolation,
 };
 use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
@@ -115,6 +116,9 @@ pub(crate) struct WriteTarget {
     /// statement names another); one the table lacks is made by the write, from the current
     /// snapshot.
     pub(crate) branch: String,
+    /// The id of a staged write (`spark.wap.id`): the commit moves no reference, `branch` is then
+    /// `main`, which it starts from.
+    pub(crate) staged: Option<String>,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -130,6 +134,14 @@ pub(crate) struct WriteTarget {
     pub(crate) statistics: bool,
     /// `krishiv.iceberg.commit.maxIntervening`, as the provider was opened.
     pub(crate) max_intervening: usize,
+}
+
+impl WriteTarget {
+    /// Whether a push-ingest mark may move with the write: a mark is a property of the whole table,
+    /// so the rows of a branch or of a staged write, which `main` does not show, never move one.
+    pub(crate) fn takes_ingest_marks(&self) -> bool {
+        self.staged.is_none() && self.branch == super::append::MAIN_BRANCH
+    }
 }
 
 /// A copy-on-write rewrite's commit (`row_level.rs`): an `OverwriteFiles`
@@ -298,6 +310,7 @@ impl IcebergWriteSink {
     /// The sink of `request` into `target`'s table.
     ///
     /// # Errors
+    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for a push-ingest write that does not go to `main`;
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
     /// refusals under `mergeSchema`; the table schema's
@@ -309,6 +322,12 @@ impl IcebergWriteSink {
     ) -> Result<Self, KrishivError> {
         let ingest_marks = request.ingest_marks()?;
         let name = &request.table_name;
+        if !ingest_marks.is_empty() && !target.takes_ingest_marks() {
+            return Err(KrishivIngestUnsupportedTable {
+                table_name: format!("{name}, on a branch or as a staged write"),
+            }
+            .into());
+        }
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
         } else {
@@ -599,6 +618,7 @@ impl IcebergWriteSink {
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: key,
+            staged: t.staged.as_deref(),
             extra: &[],
         };
         let table = match (&overwrite, &self.merged) {

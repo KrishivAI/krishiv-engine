@@ -24,7 +24,7 @@ use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
-    WriterMetrics, choose_write_branch,
+    WriteDestination, WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -211,18 +211,28 @@ impl IcebergMetadata {
         }
     }
 
-    /// The branch a write commits to, `named` being the branch in the table's name; `None` is the
-    /// table itself.
+    /// The state a write staged under `id` (`spark.wap.id`) starts from: the current snapshot.
+    ///
+    /// # Errors
+    /// As [`IcebergTable::snapshot`].
+    pub fn resolve_staged_write(&self, id: &str) -> Result<IcebergRead, KrishivError> {
+        Ok(IcebergRead {
+            canonical: Canonical::Staged(id.to_owned()),
+            ..self.resolve_read(&VersionSpec::Current)?
+        })
+    }
+
+    /// Where a write commits, `named` being the branch in the table's name.
     ///
     /// # Errors
     /// Iceberg's message for places that contradict each other; `KRISHIV_UNSUPPORTED_FEATURE` for a
-    /// staged write (`spark.wap.id`).
+    /// staged write (`spark.wap.id`) that names a branch.
     pub fn write_branch(
         &self,
         dialect: ReadDialect,
         named: Option<&str>,
         request: &WriteBranchRequest,
-    ) -> Result<Option<String>, KrishivError> {
+    ) -> Result<WriteDestination, KrishivError> {
         choose_write_branch(dialect, named, request, wap_enabled(&self.0))
     }
 
@@ -318,7 +328,7 @@ impl IcebergTable {
         follows_session_branch(self.table.metadata(), name)
     }
 
-    /// The branch a write to the table, named without one, commits to: see
+    /// Where a write to the table, named without a branch, commits: see
     /// [`IcebergMetadata::write_branch`].
     ///
     /// # Errors
@@ -327,7 +337,7 @@ impl IcebergTable {
         &self,
         dialect: ReadDialect,
         request: &WriteBranchRequest,
-    ) -> Result<Option<String>, KrishivError> {
+    ) -> Result<WriteDestination, KrishivError> {
         choose_write_branch(dialect, None, request, wap_enabled(self.table.metadata()))
     }
 

@@ -27,7 +27,7 @@ use iceberg::spec::{
 use krishiv_common::error::KrishivError;
 
 use super::refs::{RefChange, ancestors, change_refs, refused};
-use crate::iceberg_v0::append::{WriteIds, write_new_manifests};
+use crate::iceberg_v0::append::{WAP_ID_PROP as WAP_ID, WriteIds, write_new_manifests};
 use crate::iceberg_v0::commit::{CommitContext, CommitTable, commit_validated};
 use crate::iceberg_v0::filter::{PartitionKey, Removals, partition_key};
 use crate::iceberg_v0::manifest_avro;
@@ -37,8 +37,6 @@ use crate::iceberg_v0::sink::{random_uuid, snapshot_id};
 use crate::iceberg_v0::storage::from_iceberg;
 use crate::iceberg_v0::validate::Validation;
 
-/// The summary key of a staged write's id (`spark.wap.id`).
-const WAP_ID: &str = "wap.id";
 const PUBLISHED_WAP_ID: &str = "published-wap-id";
 const SOURCE_SNAPSHOT_ID: &str = "source-snapshot-id";
 const REPLACE_PARTITIONS: &str = "replace-partitions";
@@ -450,6 +448,7 @@ async fn copy(
         write_id: &write_id,
         query_id: None,
         idempotency_key: None,
+        staged: None,
         extra: &extra,
     };
     let done = commit_validated(table, cx, meta, &mut new, ids, &validation).await?;

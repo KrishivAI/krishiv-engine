@@ -230,6 +230,7 @@ impl IcebergRewriteBatch {
             write_id: &write_id,
             query_id,
             idempotency_key: None,
+            staged: None,
             extra: &[],
         };
         let outcome = commit_overwrite(
