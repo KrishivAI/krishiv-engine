@@ -733,8 +733,12 @@ impl Resolver<'_> {
         // rewrite: in items computed above the aggregate (windows, lateral
         // aliases), and before the DISTINCT rewrite can replace a body by a
         // grouping column.
-        let rewrites = analytics.is_none()
-            && (Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(&group, items));
+        // Over a stream every `DISTINCT` call is refused when the query starts (Spark checks before its optimizer
+        // rewrites them), so the calls stay as written for that check to find.
+        let expands = Self::needs_distinct_rewrite(items);
+        let rewritable = expands || self.mixed_key_map_distinct(&group, items);
+        let kept = rewritable && self.streams(&c.plan);
+        let rewrites = analytics.is_none() && rewritable && !kept;
         self.check_call_inputs(items, &group, rewrites, origin, global)?;
         // Spark finds a subquery's outer references while it resolves it,
         // before any check of the aggregation or the correlation's types.
@@ -747,13 +751,15 @@ impl Resolver<'_> {
             ));
         }
         if analytics.is_some() {
-            if Self::needs_distinct_rewrite(items) {
+            if expands && !kept {
                 return Err(unsupported(
                     "DISTINCT aggregates over different arguments with grouping sets",
                     origin,
                 ));
             }
-        } else if let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)? {
+        } else if rewrites
+            && let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)?
+        {
             return Ok(r);
         }
         // A `DISTINCT` call over a grouping map column and another map the expansion did not take
