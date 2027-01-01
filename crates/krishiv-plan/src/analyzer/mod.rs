@@ -150,6 +150,7 @@ mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
 pub use suggest::proposal as suggest_columns;
+mod selected;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -159,6 +160,7 @@ mod unpivot;
 mod up_cast;
 mod variables;
 mod variant;
+mod view_catalog;
 mod view_ctes;
 pub mod views;
 mod windows;
@@ -186,9 +188,10 @@ pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
     CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
     FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
-    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, ResultType,
-    RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn, TableFunctionKind,
-    TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind, TableMeta,
+    Inputs, MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion, Principal, PrincipalKind,
+    ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
+    TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
+    TableMeta, pin_without_time_travel,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_views::{
@@ -214,9 +217,10 @@ pub use table_change_json::{table_changes_from_json, table_changes_to_json};
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
+pub use view_catalog::{StoredView, ViewCatalog, ViewDraft, ViewText};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
-use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};
+use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash};
 
 pub use krishiv_functions::signature::SparkProfile;
 
@@ -779,6 +783,9 @@ pub struct AnalysisContext {
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,
+    /// `spark.wap.branch`: the branch a read that selects no version uses in the tables that publish
+    /// audited writes and have it ([`crate::TableRead::SessionBranch`]).
+    pub wap_branch: Option<Arc<str>>,
     /// What the analysis is for: the privilege its reads ask.
     pub mode: AnalysisMode,
     /// The inlined queries of the `SQL SECURITY DEFINER` views of the plan whose reads were
@@ -843,6 +850,8 @@ pub struct ContextFingerprint {
     /// [`VariableSnapshot::version`]: a resolved plan is never reused
     /// after a variable changed.
     pub variables: u64,
+    /// [`AnalysisContext::wap_branch`]: it changes which version a table resolves to.
+    pub wap_branch: Option<Arc<str>>,
     /// [`AnalysisContext::mode`]: a resolution authorized for metadata never serves a run.
     pub mode: AnalysisMode,
 }
@@ -949,6 +958,13 @@ impl ContextFingerprint {
         text(&mut b, &self.principal);
         num(&mut b, self.policy.0);
         num(&mut b, self.variables);
+        match &self.wap_branch {
+            None => num(&mut b, 0),
+            Some(branch) => {
+                num(&mut b, 1);
+                text(&mut b, branch);
+            }
+        }
         num(
             &mut b,
             match self.mode {
@@ -1000,8 +1016,8 @@ pub struct AnalyzedPlan {
     /// Per output column, its field metadata: what `Column.alias(name, metadata=...)` or `DataFrame.withMetadata`
     /// gave it, else its comment. It follows a column as the comment does.
     pub output_metadata: Vec<krishiv_types::Metadata>,
-    /// The version pinned per table.
-    pub pins: BTreeMap<TableIdent, TableVersion>,
+    /// What was pinned per table and version read.
+    pub pins: BTreeMap<PinKey, crate::Pin>,
     /// The securables read, in first-use order.
     pub securables: Vec<SecurableUse>,
     /// The tables and views of [`Self::securables`] the catalogs have. The others are names that were
@@ -1167,6 +1183,7 @@ pub(crate) fn fingerprint(
         policy: ctx.policy.version(),
         files: ctx.files.is_some(),
         variables: ctx.variables.version,
+        wap_branch: ctx.wap_branch.clone(),
         mode: ctx.mode,
     }
 }

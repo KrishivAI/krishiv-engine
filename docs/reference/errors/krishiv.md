@@ -572,6 +572,30 @@ SQLSTATE `40003`.
 The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
 ~~~
 
+## KRISHIV_ICEBERG_VIEW_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg view <view>: <message>
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1361,7 +1385,7 @@ The run was not started, because of the writer it names: it is named only in par
 SQLSTATE `42501`.
 
 ~~~text
-The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start.
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start.
 ~~~
 
 ## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE
@@ -1369,7 +1393,7 @@ The run was not started, because of the writer it names: the request id <request
 SQLSTATE `42501`.
 
 ~~~text
-The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start.
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start.
 ~~~
 
 ## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH

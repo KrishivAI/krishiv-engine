@@ -434,6 +434,24 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_VIEW_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg view <view>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -1034,12 +1052,12 @@
       },
       "REQUEST_EXPIRED" : {
         "message" : [
-          "the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start."
+          "the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start."
         ]
       },
       "REQUEST_IN_USE" : {
         "message" : [
-          "the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start."
+          "the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start."
         ]
       },
       "SCOPE_MISMATCH" : {

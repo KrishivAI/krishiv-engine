@@ -17,9 +17,9 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::{
-    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
-    MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest,
-    RunStatus, RunTrigger, RunWriter, Surface,
+    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FirstSent, FlowSpec,
+    MemberKind, MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent,
+    RunRequest, RunStatus, RunTrigger, RunWriter, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -136,6 +136,17 @@ impl PipelineStart {
         if let Some(run) = &mut self.run {
             self.deploy.writer.clone_from(&writer);
             run.writer = writer;
+        }
+        self
+    }
+
+    /// For a caller that may send this start again and must not get a second run: `first` belongs to all its sends. One
+    /// so late that the catalog may have forgotten its request id is refused as `REQUEST_EXPIRED`.
+    #[must_use]
+    pub fn sent_again(mut self, first: &FirstSent) -> Self {
+        if let Some(run) = &mut self.run {
+            self.deploy.first_sent = Some(first.clone());
+            run.first_sent = Some(first.clone());
         }
         self
     }

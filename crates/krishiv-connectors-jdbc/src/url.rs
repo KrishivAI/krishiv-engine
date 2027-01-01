@@ -192,7 +192,7 @@ fn is_port(text: &str) -> bool {
 }
 
 /// The text that access to a server's database is granted on: no user, password or option.
-#[cfg(feature = "driver")]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlserver"))]
 pub(crate) fn place(scheme: &str, host: &str, port: u16, database: &str) -> String {
     use std::fmt::Write as _;
 
@@ -215,7 +215,7 @@ pub(crate) fn place(scheme: &str, host: &str, port: u16, database: &str) -> Stri
 }
 
 /// Whether `host` can stand in the text that access is checked on.
-#[cfg(feature = "driver")]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlserver"))]
 pub(crate) fn is_plain_host(host: &str) -> bool {
     !host.is_empty()
         && !host

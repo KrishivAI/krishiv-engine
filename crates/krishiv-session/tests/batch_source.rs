@@ -10,7 +10,7 @@ use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_session::{BatchSource, Session};
+use krishiv_session::{BatchSource, PythonSourceIdentity, Session, SourceLoad};
 
 fn count(session: &Session, sql: &str) -> i64 {
     let rows = block_on(async { session.sql(sql).await?.collect().await }).unwrap();
@@ -758,5 +758,201 @@ mod partitioned {
             steps.len()
         );
         assert!(steps.iter().all(|t| *t == steps[0]), "{steps:?}");
+    }
+}
+
+/// Allows everything but, once revoked, `USAGE` on `System("udf")`: the right to run client code.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>> {
+        let client_code = *securable == krishiv_session::Securable::System("udf".to_owned())
+            && privilege == krishiv_session::Privilege::Usage;
+        let decision = if client_code && self.0.load(Ordering::SeqCst) {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A source of two rows that counts its runs, with its schema.
+fn counted() -> (Arc<Schema>, BatchSource, Arc<AtomicI32>) {
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let runs = Arc::new(AtomicI32::new(0));
+    let (s, c) = (Arc::clone(&schema), Arc::clone(&runs));
+    let source: BatchSource = Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        let ks = Arc::new(Int32Array::from(vec![1, 2]));
+        Ok(vec![
+            RecordBatch::try_new(Arc::clone(&s), vec![ks]).unwrap(),
+        ])
+    });
+    (schema, source, runs)
+}
+
+/// The name a client's data source is held under.
+fn client_source() -> String {
+    PythonSourceIdentity {
+        registration: "demo",
+        class_digest: b"v1",
+        options: &[],
+        user_schema: None,
+    }
+    .table_name(SourceLoad::Counter(1))
+}
+
+fn revocable() -> (Arc<Revocable>, Session) {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    (policy, session)
+}
+
+fn run(session: &Session, sql: &str) -> Result<(), KrishivError> {
+    block_on(async { session.sql(sql).await?.collect().await }).map(drop)
+}
+
+/// A view keeps its source after the load that made it: each read of it asks for the right to run client
+/// code again, before the source or its planner runs.
+#[test]
+fn a_view_over_a_source_is_refused_once_the_right_is_revoked() {
+    let (policy, session) = revocable();
+    let (schema, source, runs) = counted();
+    let src = client_source();
+    let _guard = session
+        .put_source_provider(&src, "demo", schema, source, None)
+        .unwrap();
+    let run = |sql: &str| run(&session, sql);
+    run(&format!("CREATE TEMPORARY VIEW v AS SELECT k FROM {src}")).unwrap();
+    run("CREATE GLOBAL TEMPORARY VIEW gv AS SELECT k FROM v").unwrap();
+    let frame = block_on(session.sql(&format!("SELECT k FROM {src}"))).unwrap();
+    block_on(frame.create_temp_view("of_frame")).unwrap();
+    run("CREATE TABLE plain (k INT) USING parquet").unwrap();
+    let held = block_on(session.sql("SELECT k FROM v")).unwrap();
+    block_on(held.collect()).unwrap();
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+    // The use is in the analysis: no check of its privileges takes the query for a plain read.
+    let analysis = block_on(session.analyze("SELECT k FROM v")).unwrap();
+    assert!(analysis.info.securables.iter().any(|used| {
+        used.securable == krishiv_session::Securable::System("udf".to_owned())
+            && used.privilege == krishiv_session::Privilege::Usage
+    }));
+    assert!(analysis.check_read_only().is_err());
+    let before = runs.load(Ordering::SeqCst);
+    assert!(before > 0);
+
+    policy.0.store(true, Ordering::SeqCst);
+    let by_name = format!("SELECT * FROM {src}");
+    for sql in [
+        by_name.as_str(),
+        "SELECT * FROM v",
+        "SELECT * FROM of_frame",
+        "SELECT * FROM global_temp.gv WHERE k = 1",
+        "SELECT 1 WHERE EXISTS (SELECT * FROM v)",
+        "INSERT INTO plain SELECT * FROM v",
+        "CREATE TABLE copied USING parquet AS SELECT * FROM v",
+        "CACHE TABLE cached AS SELECT * FROM v",
+    ] {
+        let e = run(sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{sql}: {e}"
+        );
+    }
+    let _ = run("EXPLAIN SELECT * FROM v WHERE k = 1");
+    let e = block_on(held.collect()).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        before,
+        "no refused read ran the source"
+    );
+    // Reads without client code go on.
+    assert_eq!(count(&session, "SELECT count(*) FROM plain"), 0);
+
+    policy.0.store(false, Ordering::SeqCst);
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+}
+
+/// User code does not come along into a read-only copy. A view made from a DataFrame keeps its source in the
+/// copy, and is refused there though the session itself may run it; one of SQL text does not find its source.
+#[test]
+fn a_read_only_copy_never_runs_a_clients_source() {
+    let (_policy, session) = revocable();
+    let (schema, source, runs) = counted();
+    let src = client_source();
+    let _guard = session
+        .put_source_provider(&src, "demo", schema, source, None)
+        .unwrap();
+    let select = format!("SELECT k FROM {src}");
+    run(
+        &session,
+        &format!("CREATE TEMPORARY VIEW of_text AS {select}"),
+    )
+    .unwrap();
+    let frame = block_on(session.sql(&select)).unwrap();
+    block_on(frame.create_temp_view("v")).unwrap();
+    block_on(frame.create_global_temp_view("gv")).unwrap();
+    for view in ["of_text", "v", "global_temp.gv"] {
+        assert_eq!(count(&session, &format!("SELECT count(*) FROM {view}")), 2);
+    }
+    let before = runs.load(Ordering::SeqCst);
+    let copy = session.clone_read_only().unwrap();
+    for (sql, class) in [
+        // What a read-only session answers for a privilege that is no read.
+        ("SELECT * FROM v", "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        (
+            "SELECT * FROM global_temp.gv",
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        ),
+        (
+            "SELECT 1 WHERE EXISTS (SELECT * FROM v)",
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        ),
+        ("SELECT * FROM of_text", "TABLE_OR_VIEW_NOT_FOUND"),
+    ] {
+        let e = run(&copy, sql).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), before);
+}
+
+/// The embedder's own source is no client code: it needs no right, and a read-only copy reads it by name
+/// and through a view.
+#[test]
+fn an_embedders_source_needs_no_right_to_run_client_code() {
+    let (policy, session) = revocable();
+    policy.0.store(true, Ordering::SeqCst);
+    let (schema, source, _) = counted();
+    session
+        .register_batch_source("src", "src", schema, source)
+        .unwrap();
+    run(&session, "CREATE TEMPORARY VIEW v AS SELECT k FROM src").unwrap();
+    let copy = session.clone_read_only().unwrap();
+    for session in [&session, &copy] {
+        for sql in ["SELECT count(*) FROM src", "SELECT count(*) FROM v"] {
+            assert_eq!(count(session, sql), 2, "{sql}");
+            block_on(session.analyze(sql))
+                .unwrap()
+                .check_read_only()
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
     }
 }

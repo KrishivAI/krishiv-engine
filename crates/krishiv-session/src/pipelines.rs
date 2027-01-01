@@ -31,7 +31,7 @@ pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
-pub use writer::RunWriter;
+pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
@@ -399,6 +399,8 @@ pub struct DeployRequest {
     pub adopt: bool,
     /// The writer of the run this deploy is made for: its scope is the pipeline's id, which a first deploy takes.
     pub(crate) writer: Option<RunWriter>,
+    /// When the start this deploy is made for was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl DeployRequest {
@@ -417,6 +419,7 @@ impl DeployRequest {
             force: false,
             adopt: false,
             writer: None,
+            first_sent: None,
         }
     }
 }
@@ -556,6 +559,8 @@ pub struct RunRequest {
     /// Such a run needs `krishiv.pipeline.catalogLocation` and refuses materialized views. It holds the pipeline: other
     /// runs wait until it is stopped, except one with a higher writer token, for which it stops by itself.
     pub continuous: bool,
+    /// When the start was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl RunRequest {
@@ -570,6 +575,7 @@ impl RunRequest {
             trigger,
             writer: None,
             continuous: false,
+            first_sent: None,
         }
     }
 }

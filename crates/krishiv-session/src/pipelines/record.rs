@@ -16,7 +16,9 @@ use krishiv_plan::PlanFingerprint;
 use serde::{Deserialize, Serialize};
 
 use self::auto_cdc::StoredAutoCdc;
-use super::{AnalysisInputs, DatasetName, Decision, Definition, Keys, MemberKind, Surface};
+use super::{
+    AnalysisInputs, DatasetName, Decision, Definition, Keys, MemberKind, RunWriter, Surface,
+};
 use crate::{Principal, PrincipalKind};
 
 mod auto_cdc;
@@ -467,9 +469,9 @@ pub(crate) struct PipelineDeployment {
     /// The id the client gave the deploy that made this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deploy_id: Option<String>,
-    /// The request id of the writer whose start made this version.
+    /// The writer whose start made this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) request_id: Option<String>,
+    pub(crate) writer: Option<RunWriter>,
     /// The version the client expected to replace, 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_parent_version: Option<u64>,

@@ -455,11 +455,15 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+mod iceberg_read;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod metric_views;
+mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 #[cfg(feature = "streaming")]
 mod stream_target;
 mod table;
@@ -487,6 +491,8 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod alter_tests;
+#[cfg(test)]
+mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
@@ -516,6 +522,8 @@ mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
 #[cfg(test)]
+mod overwrite_tests;
+#[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
@@ -538,6 +546,8 @@ mod sql_tests;
 mod stream_write_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
@@ -556,5 +566,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;
