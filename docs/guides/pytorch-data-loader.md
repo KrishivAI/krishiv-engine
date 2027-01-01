@@ -13,6 +13,7 @@ install PyTorch.
 
 ## Make a plan
 
+<!-- no-run: needs the reader's own Parquet table and PyTorch -->
 ```python
 from krishiv import SparkSession
 from krishiv.ml import loader_plan, torch_dataset
@@ -38,6 +39,7 @@ of the table's files and the query with its literals, so protect it as you prote
 
 ## Train
 
+<!-- no-run: needs the reader's own Parquet table and PyTorch -->
 ```python
 import torch
 from torch.utils.data import DataLoader
@@ -65,6 +67,7 @@ for epoch in range(3):
 
 Save the state with the model, and load it before the first batch:
 
+<!-- no-run: needs the reader's own Parquet table and PyTorch -->
 ```python
 torch.save({"model": model.state_dict(), "data": dataset.state_dict()}, "checkpoint.pt")
 
@@ -107,6 +110,7 @@ Other types are refused when the plan is made, and the message names the cast to
 error that names the column: filter the rows or use `coalesce`. Name string and other columns in `keep_arrow` to get
 them as `pyarrow` arrays:
 
+<!-- no-run: needs the reader's own Parquet table and PyTorch -->
 ```python
 titles = spark.read.parquet("/data/clicks").select("user_id", "title")
 plan = loader_plan(titles, global_batch_size=1024, keep_arrow=["title"])
@@ -137,6 +141,7 @@ The plan is checked each time a rank opens it and at each `set_epoch`:
 
 After such a change, make a new plan. `like` takes the order settings of the old one:
 
+<!-- no-run: needs the reader's own Parquet table and PyTorch -->
 ```python
 plan = loader_plan(df, like=LoaderPlan.load(spark, "/shared/run-1.plan"))
 ```
