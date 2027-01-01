@@ -1377,3 +1377,77 @@ async fn a_malformed_deploy_key_is_refused() {
     refused(&f.session, keyed(&f, 0, None, Some("-1")), class).await;
     refused(&f.session, keyed(&f, 0, None, Some("one")), class).await;
 }
+
+/// A streaming table that the changes in `src` are applied to, by `key` in the order of `sequence`.
+#[cfg(feature = "streaming")]
+fn applied(name: &str, key: &str, sequence: &str) -> MemberSpec {
+    use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
+
+    let spec = AutoCdcSpec {
+        source: "src".to_owned(),
+        keys: vec![key.to_owned()],
+        sequence_by: CdcExpr::Sql(sequence.to_owned()),
+        delete_when: Some(CdcExpr::Sql("v = 'gone'".to_owned())),
+        columns: None,
+        scd_type: ScdType::Type1,
+        track_history: None,
+        case_sensitive: false,
+    };
+    let mut member = MemberSpec::new(dataset(name), MemberKind::StreamingTable);
+    member.flows = vec![FlowSpec::new(
+        dataset(name),
+        Definition::AutoCdc(Box::new(spec)),
+    )];
+    member
+}
+
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
+    let f = Fixture::new().await;
+    let graph = vec![applied("customers", "k", "k")];
+    let first = deploy(&f.session, f.request("p", graph.clone())).await;
+    let customers = member(&first, "customers");
+    assert!(customers.auto_cdc);
+    assert_eq!(customers.reads, vec![dataset("src")]);
+    let schema = customers.schema.clone().unwrap();
+    let names = schema.fields().iter().map(krishiv_types::StructField::name);
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        ["k", "v", "__spark_autocdc_metadata"]
+    );
+
+    let again = deploy(&f.session, f.request("p", graph)).await;
+    assert_eq!(again.graph_fingerprint, first.graph_fingerprint);
+    // The source and its columns are the same; only the key is another.
+    let mut dry = f.request("p", vec![applied("customers", "v", "k")]);
+    dry.dry_run = true;
+    let changed = deploy(&f.session, dry).await;
+    assert_ne!(changed.graph_fingerprint, first.graph_fingerprint);
+}
+
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_shares_its_table_with_no_other_flow_and_reads_only_its_source() {
+    let f = Fixture::new().await;
+    let mut shared = applied("customers", "k", "k");
+    shared.flows.push(FlowSpec::new(
+        dataset("more"),
+        Definition::Sql("SELECT * FROM STREAM src".to_owned()),
+    ));
+    let text = refused(
+        &f.session,
+        f.request("p", vec![shared]),
+        "AUTOCDC_MULTIPLE_FLOWS_TO_TARGET",
+    )
+    .await;
+    assert!(text.contains("more"), "{text}");
+
+    let reading = applied("customers", "k", "(SELECT max(k) FROM src)");
+    refused(
+        &f.session,
+        f.request("p", vec![reading]),
+        "KRISHIV_UNSUPPORTED_FEATURE",
+    )
+    .await;
+}

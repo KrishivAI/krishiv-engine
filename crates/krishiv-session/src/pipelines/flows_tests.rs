@@ -394,3 +394,86 @@ fn a_flow_policy_allows_the_paths_below_its_folder_and_no_others() {
         assert!(!allowed(other), "{other}");
     }
 }
+
+/// The change rows `k = a % 10`, `v = a`, in the order of `v`; from 100 on a change deletes its key.
+#[cfg(feature = "delta")]
+fn changes_of_a() -> Arc<Type1> {
+    use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
+
+    let spec = AutoCdcSpec {
+        source: "changes".to_owned(),
+        keys: vec!["k".to_owned()],
+        sequence_by: CdcExpr::Sql("v".to_owned()),
+        delete_when: Some(CdcExpr::Sql("v >= 100".to_owned())),
+        columns: None,
+        scd_type: ScdType::Type1,
+        track_history: None,
+        case_sensitive: false,
+    };
+    let target = ["spark_catalog", "default", "t"].map(str::to_owned);
+    Arc::new(Type1::new(target.to_vec(), spec).unwrap())
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn an_auto_cdc_flow_applies_the_changes_of_its_stream_and_goes_on_from_its_checkpoint() {
+    use krishiv_common::names::quote_parts;
+
+    let (location, tables) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = Server::new();
+    let sql = |text: &str| {
+        let rows = block_on(async { server.session.sql(text).await?.collect().await });
+        rows.unwrap_or_else(|e| panic!("{text}: {e}"))
+    };
+    let type1 = changes_of_a();
+    let metadata =
+        "__spark_autocdc_metadata STRUCT<deleteSequence: BIGINT, upsertSequence: BIGINT>";
+    for (n, (table, columns)) in type1
+        .tables()
+        .into_iter()
+        .zip(["k BIGINT, v BIGINT", "k BIGINT"])
+        .enumerate()
+    {
+        sql(&format!(
+            "CREATE TABLE {} ({columns}, {metadata}) USING delta LOCATION '{}'",
+            quote_parts(table),
+            tables.path().join(n.to_string()).display()
+        ));
+    }
+    let flow = || {
+        let mut flow = server.flow("f", &location);
+        flow.df = flow.df.select_expr(["a % 10 AS k", "a AS v"]).unwrap();
+        flow.target = Target::AutoCdc(Arc::clone(&type1));
+        flow
+    };
+    // How many rows `table` has and the sum of `column`.
+    let found = |table: &[String], column: &str| {
+        let rows = sql(&format!(
+            "SELECT count(*), coalesce(sum({column}), 0) FROM {}",
+            quote_parts(table)
+        ));
+        let value = |i: usize| {
+            let values = rows[0].column(i).as_any().downcast_ref::<Int64Array>();
+            values.unwrap().value(0)
+        };
+        (value(0), value(1))
+    };
+    let [target, auxiliary] = type1.tables();
+
+    server.triggered(vec![flow()]).unwrap();
+    assert_eq!(found(target, "v"), (1, 1));
+    assert_eq!(found(auxiliary, "k"), (0, 0));
+
+    // A newer row of key 1, and a key 2 that comes and goes, its older change last.
+    for value in [11, 102, 2] {
+        server.fake.add(value);
+    }
+    server.triggered(vec![flow()]).unwrap();
+    assert_eq!(found(target, "v"), (1, 11));
+    assert_eq!(found(auxiliary, "k"), (1, 2), "the tombstone of key 2");
+
+    // Nothing new: the tables stay as they are.
+    server.triggered(vec![flow()]).unwrap();
+    assert_eq!(found(target, "v"), (1, 11));
+    assert_eq!(found(auxiliary, "k"), (1, 2));
+}
