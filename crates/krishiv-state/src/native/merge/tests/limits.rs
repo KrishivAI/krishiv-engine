@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use super::*;
 use crate::native::files::StateFiles;
 use crate::native::output::write;
+use crate::native::testing::reader;
 
 fn full() -> bool {
     std::env::var_os("KRISHIV_STATE_FULL").is_some()
@@ -116,9 +117,9 @@ fn separate_cuts(
         ..OutputLimits::default()
     };
     let (names, windows) = (store.names(), Arc::default());
-    let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&store.files);
+    let reader = reader(&store.files);
     let builds = Arc::new(Semaphore::new(1));
-    let written = write(&files, &names, stamp, part, &windows, limits, &builds);
+    let written = write(&reader, &names, stamp, part, &windows, limits, &builds);
     let [file] = <[_; 1]>::try_from(block_on(written).unwrap()).unwrap();
     Arc::new(file)
 }
@@ -173,7 +174,13 @@ fn many_large_cut_files_in_a_full_pool() {
             files.push(if apart { limited(&file, &ranges) } else { file });
         }
         version = of_epoch(epoch, files);
-        catch_up(&store, &mut version);
+        // A read cannot hold so many cuts, and says why. The merges that end this state go on.
+        let all = key(0, "")..key(0, "~~");
+        let scan = store.data.scan(Arc::new(version.clone()), all);
+        let refused = block_on(scan.try_collect::<Vec<_>>()).unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{refused}");
+        assert!(!catch_up(&store, &mut version).is_empty());
         assert_eq!(scan_with_room(&store, &version), before);
     }
 }

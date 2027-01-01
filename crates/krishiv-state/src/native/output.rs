@@ -12,9 +12,10 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinSet;
 
+use super::cache::{Cache, OPEN_FILE, Part};
 use super::cuts::split;
 use super::file::FormatError;
-use super::file::reader::LargeRow;
+use super::file::reader::{self, DataFile, LargeRow};
 use super::file::writer::FileWriter;
 use super::files::{StateFiles, StoreError, Upload};
 use super::merge::{WindowSlots, whole};
@@ -56,6 +57,10 @@ const YIELD_BYTES: usize = 1 << 20;
 pub(crate) struct Outputs<'a> {
     files: &'a dyn StateFiles,
     names: &'a NextName,
+    /// Gets of every new file what a read of it needs first.
+    cache: &'a Cache,
+    /// Whether the cuts and blocks go there too.
+    whole: bool,
     at: Stamp,
     level: u8,
     limits: OutputLimits,
@@ -68,15 +73,17 @@ pub(crate) struct Outputs<'a> {
 
 impl<'a> Outputs<'a> {
     pub(crate) fn new(
-        files: &'a dyn StateFiles,
+        reader: &'a Reader,
         names: &'a NextName,
         at: Stamp,
         level: u8,
         limits: OutputLimits,
     ) -> Self {
         Self {
-            files,
+            files: reader.files(),
             names,
+            cache: reader.cache(),
+            whole: false,
             at,
             level,
             limits,
@@ -85,6 +92,13 @@ impl<'a> Outputs<'a> {
             done: Vec::new(),
             since_yield: 0,
         }
+    }
+
+    /// Keeps the cuts and blocks of the new files in the cache too. For fresh rows only: those of a merge would push out
+    /// what is in use.
+    const fn kept_whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     /// Adds a cut. Cuts come before all rows, sorted by slot, first key group and `from`.
@@ -198,7 +212,10 @@ impl<'a> Outputs<'a> {
         };
         let mut built = writer.finish(Arc::clone(&name)).map_err(|e| e.of(&name))?;
         let chunks = std::mem::take(&mut built.chunks);
+        let file = built.take_file();
         if let Some((_, upload)) = &mut self.upload {
+            // Most of it is stored already, so there is nothing to keep.
+            drop(file);
             for part in parts_of(chunks) {
                 upload.part(part).await?;
             }
@@ -206,9 +223,48 @@ impl<'a> Outputs<'a> {
                 upload.finish().await?;
             }
         } else {
-            self.files.create(&name, chunks).await?;
+            self.files.create(&name, chunks.clone()).await?;
+            self.keep(file, &chunks).await?;
         }
         self.done.push(built.entry(self.at, self.level));
+        Ok(())
+    }
+
+    /// Puts the parts of `file`, which now exists and consists of `chunks`, into the cache: first what every read of it
+    /// needs, then, if it is kept whole, its blocks as far as the share of one file goes.
+    async fn keep(&mut self, file: DataFile, chunks: &[Bytes]) -> Result<(), StoreError> {
+        let cache = self.cache;
+        let file = Arc::new(file);
+        let mut room = cache.share();
+        let mut offer = |at: u64, part: Part| {
+            let left = room.checked_sub(part.bytes());
+            room = left.unwrap_or(room);
+            left.is_some() && cache.offer(file.name(), at, part)
+        };
+        if !offer(OPEN_FILE, Part::File(Arc::clone(&file))) {
+            return Ok(());
+        }
+        let filters = file.filters_at().map(|at| (at, Kind::Filter));
+        let cuts = file.cuts_at(|_, _| true).map(|at| (at, Kind::Cuts));
+        let blocks = (0..file.blocks()).filter_map(|n| Some((file.block_at(n)?, Kind::Block(n))));
+        let rest = cuts.chain(blocks).filter(|_| self.whole);
+        let parts: Vec<_> = filters.chain(rest).collect();
+        for (at, kind) in parts {
+            let Some(stored) = part_at(chunks, &at).filter(|part| part.len() <= KEPT_BYTES) else {
+                continue;
+            };
+            // A part may be a slice of what it is decoded from, which then must not be a whole chunk.
+            let stored = Bytes::copy_from_slice(&stored);
+            let part = match kind {
+                Kind::Filter => Part::Filter(file.filter(&stored)?),
+                Kind::Cuts => Part::Cuts(Arc::from(file.raw_cuts(&stored)?)),
+                Kind::Block(n) => Part::Block(file.block(n, &stored)?),
+            };
+            if !offer(at.start, part) {
+                return Ok(());
+            }
+            self.pause(stored.len()).await;
+        }
         Ok(())
     }
 
@@ -228,6 +284,28 @@ impl<'a> Outputs<'a> {
             upload.abort().await;
         }
     }
+}
+
+/// What a stored part of a file is.
+enum Kind {
+    Filter,
+    Cuts,
+    Block(usize),
+}
+
+/// Parts of a new file that are stored longer than this are not kept.
+const KEPT_BYTES: usize = 256 << 10;
+
+/// The part at `at` of a file that consists of `chunks`. None lies in two of them.
+fn part_at(chunks: &[Bytes], at: &Range<u64>) -> Option<Bytes> {
+    let mut from = at.start;
+    for chunk in chunks {
+        match from.checked_sub(chunk.len() as u64) {
+            Some(rest) => from = rest,
+            None => return reader::slice(chunk, from, at.end.saturating_sub(at.start)),
+        }
+    }
+    None
 }
 
 fn unwritten(e: FormatError) -> StoreError {
@@ -269,13 +347,13 @@ struct Piece {
 impl Piece {
     async fn write(
         self,
-        files: &dyn StateFiles,
+        reader: &Reader,
         names: &NextName,
         at: Stamp,
         part: &Fragment,
         limits: OutputLimits,
     ) -> Result<Vec<FileEntry>, StoreError> {
-        let mut out = Outputs::new(files, names, at, 0, limits);
+        let mut out = Outputs::new(reader, names, at, 0, limits).kept_whole();
         if self.cuts {
             for cut in &part.cuts {
                 out.cut(cut).await?;
@@ -336,7 +414,7 @@ fn even(rows: &[Row], slots: Option<&BTreeSet<StateSlot>>, limit: u64) -> Vec<Ra
 /// `windows`, those and the others get files of their own, which name their slots, and so do the cuts. Rows for more
 /// than one file are built and stored by tasks of their own, as many at once as `builds` lets.
 pub(crate) async fn write(
-    files: &Arc<dyn StateFiles>,
+    reader: &Reader,
     names: &NextName,
     at: Stamp,
     part: Fragment,
@@ -384,7 +462,7 @@ pub(crate) async fn write(
     if pieces.len() <= 1 {
         let _build = permit(builds).await?;
         return match pieces.pop() {
-            Some(piece) => piece.write(&**files, names, at, &part, limits).await,
+            Some(piece) => piece.write(reader, names, at, &part, limits).await,
             None => Ok(Vec::new()),
         };
     }
@@ -394,11 +472,11 @@ pub(crate) async fn write(
     // Dropped with this future, which stops the tasks. What they stored by then has no name in any version.
     let mut tasks = JoinSet::new();
     for (n, piece) in pieces.into_iter().enumerate() {
-        let (files, names) = (Arc::clone(files), Arc::clone(names));
+        let (reader, names) = (reader.clone(), Arc::clone(names));
         let (part, builds) = (Arc::clone(&part), Arc::clone(builds));
         tasks.spawn(async move {
             let _build = permit(&builds).await?;
-            let written = piece.write(&*files, &names, at, &part, limits).await?;
+            let written = piece.write(&reader, &names, at, &part, limits).await?;
             Ok::<_, StoreError>((n, written))
         });
     }
@@ -429,13 +507,16 @@ async fn permit(builds: &Semaphore) -> Result<SemaphorePermit<'_>, StoreError> {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use futures::stream::TryStreamExt;
     use krishiv_types::stream::EpochId;
 
     use super::*;
     use crate::key::encode_key;
+    use crate::native::budget::{Budget, RESERVED};
+    use crate::native::data::Data;
     use crate::native::file::reader::{DataFile, read};
-    use crate::native::testing::{MemFiles, block_on};
-    use crate::native::types::CutStamp;
+    use crate::native::testing::{MemFiles, block_on, cache, reader};
+    use crate::native::types::{CutStamp, DataFiles, Version};
     use crate::snapshot::KeyGroup;
 
     const AT: Stamp = Stamp {
@@ -483,7 +564,7 @@ mod tests {
     fn check(part: &Fragment, limits: OutputLimits) -> (Arc<MemFiles>, Vec<FileEntry>) {
         let files = Arc::new(MemFiles::default());
         let entries = block_on(write(
-            &(Arc::<MemFiles>::clone(&files) as Arc<dyn StateFiles>),
+            &reader(&files),
             &names(),
             AT,
             part.clone(),
@@ -590,8 +671,9 @@ mod tests {
             rows: vec![row(1, 1)],
             cuts: Vec::new(),
         };
+        let reader = reader(&files);
         let result = block_on(write(
-            &(Arc::<MemFiles>::clone(&files) as Arc<dyn StateFiles>),
+            &reader,
             &names(),
             AT,
             part,
@@ -601,6 +683,7 @@ mod tests {
         ));
         assert!(matches!(result, Err(StoreError::Exists { file }) if &*file == "d/0"));
         assert!(files.objects.lock().unwrap()["d/0"].is_empty());
+        assert!(reader.cache().get(&Arc::from("d/0"), OPEN_FILE).is_none());
     }
 
     /// Rows in two slots by turns of 50, and a few cuts.
@@ -637,11 +720,11 @@ mod tests {
         let part = two_slots();
         for windows in [vec![], vec![StateSlot(2)], vec![StateSlot(1), StateSlot(2)]] {
             let mem = Arc::new(MemFiles::default());
-            let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&mem);
+            let reader = reader(&mem);
             let builds = Arc::new(Semaphore::new(BUILDS));
             let own: WindowSlots = Arc::new(windows.iter().copied().collect());
             let names = names();
-            let written = write(&files, &names, AT, part.clone(), &own, limits, &builds);
+            let written = write(&reader, &names, AT, part.clone(), &own, limits, &builds);
             let entries = runtime.block_on(written).unwrap();
             assert_eq!(builds.available_permits(), BUILDS);
             assert_eq!(mem.objects.lock().unwrap().len(), entries.len());
@@ -682,14 +765,90 @@ mod tests {
         };
         let mem = Arc::new(MemFiles::default());
         mem.put("d/3", Bytes::new());
-        let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&mem);
+        let reader = reader(&mem);
         let builds = Arc::new(Semaphore::new(BUILDS));
         let (names, windows) = (names(), WindowSlots::default());
-        let written = write(&files, &names, AT, two_slots(), &windows, limits, &builds);
+        let written = write(&reader, &names, AT, two_slots(), &windows, limits, &builds);
         let result = block_on(written);
         assert!(matches!(result, Err(StoreError::Exists { file }) if &*file == "d/3"));
         assert!(mem.objects.lock().unwrap()["d/3"].is_empty());
         assert_eq!(builds.available_permits(), BUILDS);
+    }
+
+    /// A store over new files, its cache, and the version after it wrote [`two_slots`] in files of 1 MiB.
+    fn fresh(limit: usize, capacity: usize) -> (Arc<MemFiles>, Arc<Cache>, Data, Arc<Version>) {
+        let mem = Arc::new(MemFiles::default());
+        let cache = cache(limit, capacity);
+        let limits = OutputLimits {
+            rows: 1 << 20,
+            side: 1 << 20,
+            merged_rows: 1 << 20,
+        };
+        let budget = Budget::new(Arc::clone(&cache)).unwrap();
+        let data = Data::new(Arc::<MemFiles>::clone(&mem), budget, limits);
+        let entries = block_on(data.write(AT, two_slots(), names())).unwrap();
+        assert!(mem.reads.lock().unwrap().is_empty());
+        let version = Version {
+            epoch: AT.epoch,
+            files: entries.into_iter().map(Arc::new).collect(),
+            cuts: Arc::from([]),
+        };
+        (mem, cache, data, Arc::new(version))
+    }
+
+    /// Looks up and scans all rows of [`two_slots`], and a key that is not there; returns the number of requests.
+    fn requests(mem: &MemFiles, data: &Data, version: &Arc<Version>) -> usize {
+        let rows = two_slots().rows;
+        let absent = encode_key(KeyGroup::new(3).unwrap(), StateSlot(2), &[0xff; 5]);
+        for (key, value) in rows.iter().chain([&(absent, None)]) {
+            let found = block_on(data.get(version, &[&key[..]])).unwrap();
+            assert!(found == [value.clone()], "the value of {key:?} differs");
+        }
+        for group in 0..4 {
+            for slot in [1, 2] {
+                let start = |slot| encode_key(KeyGroup::new(group).unwrap(), StateSlot(slot), b"");
+                let range = start(slot)..start(slot + 1);
+                let here = rows.iter().filter(|(key, _)| range.contains(key));
+                let expected: Vec<_> = here.map(|(k, v)| (k.clone(), v.clone().unwrap())).collect();
+                let scan = data.scan(Arc::clone(version), range.clone());
+                let found: Vec<(Bytes, Bytes)> = block_on(scan.try_collect()).unwrap();
+                assert!(
+                    found == expected,
+                    "the rows of group {group}, slot {slot} differ"
+                );
+            }
+        }
+        std::mem::take(&mut *mem.reads.lock().unwrap()).len()
+    }
+
+    #[test]
+    fn fresh_files_are_read_without_a_request() {
+        let (mem, cache, data, version) = fresh(1 << 30, 64 << 20);
+        assert_eq!(requests(&mem, &data, &version), 0);
+        // The same from the storage.
+        cache.clear();
+        assert!(requests(&mem, &data, &version) > 0);
+    }
+
+    #[test]
+    fn a_fresh_file_takes_only_its_share_of_the_cache() {
+        let (mem, cache, data, version) = fresh(1 << 30, 2 << 20);
+        let file = &version.files.last().unwrap().name;
+        let Some(Part::File(open)) = cache.get(file, OPEN_FILE) else {
+            panic!("the last file is not open");
+        };
+        let at = (0..open.blocks()).map(|n| open.block_at(n).unwrap().start);
+        let kept = at.filter(|at| cache.get(file, *at).is_some()).count();
+        assert!((1..open.blocks()).contains(&kept), "{kept} blocks");
+        assert!(requests(&mem, &data, &version) > 0);
+    }
+
+    #[test]
+    fn a_full_pool_keeps_nothing_of_a_fresh_file() {
+        let (mem, cache, data, version) = fresh(RESERVED, 64 << 20);
+        let open = |f: &Arc<FileEntry>| cache.get(&f.name, OPEN_FILE).is_some();
+        assert!(!version.files.iter().any(open));
+        assert!(requests(&mem, &data, &version) > 0);
     }
 
     #[test]

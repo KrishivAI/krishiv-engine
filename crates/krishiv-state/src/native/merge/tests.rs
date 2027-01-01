@@ -408,6 +408,23 @@ fn one_run_alone_moves_up_unread() {
 }
 
 #[test]
+fn of_the_files_of_a_merge_only_what_every_read_needs_is_kept() {
+    let store = Store::new();
+    let rows = [("k1", Some("1")), ("k3", Some("3"))];
+    let files = [1, 2].map(|epoch| store.file(at(epoch, 0), &rows, vec![]));
+    let old = version(files.to_vec(), vec![]);
+    assert_eq!(store.scan(&old).len(), 2);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    let new = store.merge(&old, &files.each_ref());
+    store.files.reads.lock().unwrap().clear();
+    // Its index and its filter are there, the block is not.
+    assert_eq!(store.get(&new, "k2"), None);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    assert_eq!(store.get(&new, "k3"), Some(Bytes::from_static(b"3")));
+    assert_eq!(store.files.reads.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_file_that_is_cut_completely_is_not_opened() {
     let store = Store::new();
     let old = store.file(at(1, 0), &[("k", Some("1"))], vec![]);

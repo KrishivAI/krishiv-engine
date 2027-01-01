@@ -454,7 +454,7 @@ async fn rewrite(
     };
     let charge = Charge::fixed(budget.sizes.inputs);
     let mut rows = Box::pin(Rows::new(reader.clone(), inputs, bounds, charge, memory)).await?;
-    let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
+    let mut out = Outputs::new(reader, names, at, job.level, limits);
     let written = async {
         for cut in &needed {
             out.cut(cut).await?;

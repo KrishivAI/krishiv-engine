@@ -49,7 +49,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`.
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
   reader, blocks, filter and index; `output.rs`: rows to files of a limited size, those of a commit or spill in even
-  pieces, two at once per store; `read.rs` `Reader`: point reads and the
+  pieces, two at once per store, whose blocks go into the cache as far as the pool and a quarter of the cache per file
+  allow (of the files of merges only the index and the filters); `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once (`read/flight.rs`: the requests that are out, which all readers of the same
   part share); `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the

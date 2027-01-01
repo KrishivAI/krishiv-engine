@@ -13,7 +13,6 @@ use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
 use super::super::data::Data;
 use super::super::file::reader::DataFile;
-use super::super::files::StateFiles;
 use super::super::merge::job;
 use super::super::output::{OutputLimits, write};
 use super::super::testing::{MemFiles, block_on};
@@ -315,10 +314,9 @@ fn copied_rows_make_the_file_that_written_rows_would_have_made() {
     };
     let names = store.names();
     let windows = Arc::default();
-    let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&store.files);
     let builds = Arc::new(Semaphore::new(1));
     let at = merged[0].at;
-    let written = write(&files, &names, at, part, &windows, limits, &builds);
+    let written = write(&store.reader, &names, at, part, &windows, limits, &builds);
     let written = block_on(written).unwrap();
     let bytes = |f: &FileEntry| store.files.objects.lock().unwrap()[&*f.name].clone();
     let ([a], [b]) = (&merged[..], &written[..]) else {
