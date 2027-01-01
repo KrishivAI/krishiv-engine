@@ -21,6 +21,10 @@ use crate::pipelines::store::runs::tests::{abandon_in, finish_in, run_in, run_no
 use crate::pipelines::{RunStatus, RunWriter};
 use crate::stream_sources::{BuiltStreamSource, StreamSourceDeps, StreamSourceFactory};
 
+#[cfg(all(feature = "delta", unix))]
+#[path = "cdc_crash_tests.rs"]
+mod cdc_crash;
+
 const ALWAYS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
 
 /// A policy of short waits that gives up after `most` failures in a row.
