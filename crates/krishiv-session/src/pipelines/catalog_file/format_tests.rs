@@ -83,6 +83,7 @@ fn pipeline() -> PipelineRecord {
         }],
         dropped_requests: vec!["q-0".to_owned()],
         forgotten_requests: 2,
+        forgotten_but_named: BTreeSet::from(["q-1".to_owned()]),
         runs: runs().runs,
         run_files: vec![file("f-1.json", 3)],
     }

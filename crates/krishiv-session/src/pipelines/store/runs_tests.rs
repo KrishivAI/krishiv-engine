@@ -565,7 +565,7 @@ fn a_queued_run_keeps_the_graph_its_request_deployed() {
     }
     assert_eq!(
         catalog.image("p").unwrap().unchanged_deploys.len(),
-        MAX_UNCHANGED_DEPLOY_IDS
+        MAX_UNCHANGED_DEPLOY_IDS + 1
     );
     deploy(&mut catalog, 2);
     assert_eq!(
@@ -576,4 +576,130 @@ fn a_queued_run_keeps_the_graph_its_request_deployed() {
     assert_eq!(catalog.start_run("p", "r1", 6), Ok(None));
     // A start that deployed no graph runs the current one.
     assert_eq!(catalog.start_run("p", "r2", 7).unwrap().unwrap().version, 2);
+}
+
+/// The unchanged deploys named `names`, each with a deploy id and the writer of a request of that name.
+fn unchanged(catalog: &mut PipelineCatalog, names: impl Iterator<Item = String>) {
+    for name in names {
+        let names = DeployNames {
+            deploy_id: Some(format!("d-{name}")),
+            writer: written("none", 1, &name).writer,
+        };
+        catalog.record_unchanged_deploy("p", &names, 1);
+    }
+}
+
+fn knows_deploy(catalog: &PipelineCatalog, name: &str) -> bool {
+    let names = DeployNames {
+        deploy_id: Some(format!("d-{name}")),
+        writer: None,
+    };
+    catalog.version_of_deploy("p", &names).is_some()
+}
+
+#[test]
+fn a_waiting_start_takes_no_place_of_a_newer_deploy_id() {
+    let mut catalog = deployed();
+    unchanged(
+        &mut catalog,
+        ["waits", "next"].map(str::to_owned).into_iter(),
+    );
+    catalog
+        .queue_run(written("r1", 1, "waits"), 100, |_| false)
+        .unwrap();
+    let later = |from, to| (from..to).map(|index| format!("later{index}"));
+    unchanged(&mut catalog, later(0, MAX_UNCHANGED_DEPLOY_IDS - 1));
+    assert!(knows_deploy(&catalog, "next"), "one of the newest");
+    unchanged(
+        &mut catalog,
+        later(MAX_UNCHANGED_DEPLOY_IDS, MAX_UNCHANGED_DEPLOY_IDS + 1),
+    );
+    assert!(!knows_deploy(&catalog, "next"));
+    assert!(knows_deploy(&catalog, "waits"));
+
+    // Once its run started, its entry goes like any other.
+    catalog.start_run("p", "r1", 5).unwrap().unwrap();
+    unchanged(&mut catalog, ["last".to_owned()].into_iter());
+    assert!(!knows_deploy(&catalog, "waits"));
+    assert_eq!(
+        catalog.image("p").unwrap().unchanged_deploys.len(),
+        MAX_UNCHANGED_DEPLOY_IDS
+    );
+}
+
+#[test]
+fn a_new_start_is_queued_when_every_remembered_one_waits() {
+    let mut catalog = deployed();
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let name = format!("q{index}");
+        unchanged(&mut catalog, [name.clone()].into_iter());
+        let run = written(&format!("r{index}"), 1, &name);
+        let queued = catalog.queue_run(run, 10, |_| false);
+        assert_eq!(queued, Ok(format!("r{index}")));
+    }
+    assert!(knows_deploy(&catalog, "q0"));
+}
+
+#[test]
+fn starts_without_a_deploy_id_take_no_place_of_one() {
+    let mut catalog = deployed();
+    unchanged(&mut catalog, ["first".to_owned()].into_iter());
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let start = DeployNames {
+            deploy_id: None,
+            writer: written("none", 1, &format!("start{index}")).writer,
+        };
+        catalog.record_unchanged_deploy("p", &start, 1);
+    }
+    assert!(knows_deploy(&catalog, "first"), "no later deploy id");
+    assert_eq!(
+        catalog.image("p").unwrap().unchanged_deploys.len(),
+        MAX_UNCHANGED_DEPLOY_IDS + 1,
+        "the starts have a limit of their own"
+    );
+}
+
+#[test]
+fn a_forgotten_request_is_counted_once() {
+    let mut catalog = deployed();
+    let starts = 2 * MAX_UNCHANGED_DEPLOY_IDS;
+    for index in 0..=starts {
+        let name = format!("q{index}");
+        unchanged(&mut catalog, [name.clone()].into_iter());
+        let run = written(&format!("r{index}"), 1, &name);
+        catalog.queue_run(run, 1, |_| false).unwrap();
+    }
+    for index in 0..=starts {
+        let id = format!("r{index}");
+        catalog.start_run("p", &id, 5).unwrap().unwrap();
+        catalog.finish_run("p", &id, end(RunStatus::Succeeded));
+    }
+    // One write drops all the runs, and forgets the requests over the limit.
+    catalog
+        .queue_run(request("plain", &[]), 1, |_| false)
+        .unwrap();
+    let all = starts as u64 + 1;
+    let forgotten = all - MAX_DROPPED_REQUESTS as u64;
+    assert_eq!(catalog.requests_dropped("p"), (all, forgotten));
+    // The deploy of the oldest is remembered, so its request is still known as used.
+    let again = catalog.queue_run(written("again", 1, "q0"), 1, |_| false);
+    assert_eq!(
+        again,
+        Err(LifecycleRefused::RequestExpired("q0".to_owned()))
+    );
+
+    // The next start gives up the deploys of the ended runs. Their requests are forgotten already, so it is not late.
+    let first = FirstSent::default();
+    let fresh = written("fresh", 1, "fresh");
+    let writer = fresh.writer.unwrap();
+    assert_eq!(catalog.run_of_start("p", &writer, Some(&first)), Ok(None));
+    unchanged(&mut catalog, ["fresh".to_owned()].into_iter());
+    assert_eq!(catalog.requests_dropped("p"), (all, forgotten));
+    assert_eq!(catalog.run_of_start("p", &writer, Some(&first)), Ok(None));
+    assert!(!knows_deploy(&catalog, "q0"));
+    assert_eq!(
+        catalog.image("p").unwrap().forgotten_but_named.len(),
+        0,
+        "no deploy names them"
+    );
 }
