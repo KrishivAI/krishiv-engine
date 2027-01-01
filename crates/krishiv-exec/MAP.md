@@ -56,6 +56,11 @@ a 64th of it, 1 to 32 MiB), whichever comes first, and at least one row; `Cursor
 and rewinds the cursor, `emit_build` and the grace join's flush use the same cap. Rows are measured (`row_widths`,
 `RowArena::payload_len`) only when pairs times the widest row does not fit. The batch itself has no reservation, so one
 row wider than the target per driver still goes past it; the sort-merge and nested-loop joins cap by rows only
+· `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the hook of its ended drivers' rows.
+Build rows that go to disk are at every moment offered by a hook or counted as about to be released: `finalize` holds
+`ConsumerHandle::finishing` from before it withdraws the combined rows until it has written or kept them, the combined
+hook `spilling` from before it withdraws them. A gap in between fails another task's round although the write frees
+its memory a moment later
 · `broadcast.rs`
 (P2-T177 unit 3) `BroadcastTables`, a worker resource (`WorkerContext::with_broadcasts`): a broadcast join over a cut
 broadcast exchange builds its table once per job and worker (its own query over the resource's pool, no spill, its
