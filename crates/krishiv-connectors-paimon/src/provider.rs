@@ -165,6 +165,9 @@ impl PaimonFiles {
 
     /// The library's file access over these files.
     pub(crate) fn file_io(&self) -> Result<FileIO, KrishivError> {
+        // The library's HTTP clients take the process's TLS provider and panic without one.
+        // An error means that one is installed already.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let built = FileIO::from_path(&self.inner.root)
             .and_then(|io| io.with_provider(Arc::new(self.clone())).build());
         built.map_err(|e| from_paimon(&e, &self.inner.root))

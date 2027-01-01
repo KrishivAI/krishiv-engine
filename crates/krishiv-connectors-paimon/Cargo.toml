@@ -39,6 +39,7 @@ object_store.workspace = true
 opendal-core.workspace = true
 paimon.workspace = true
 roaring = { workspace = true, features = ["std"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing = { workspace = true, features = ["std"] }
