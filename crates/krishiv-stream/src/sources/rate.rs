@@ -27,7 +27,8 @@ const FORMAT: &str = "rate-micro-batch";
 const SPLIT: &str = "0";
 /// Not `rate`'s 2: the two offsets have the same size, so only this tells them apart.
 const OFFSET_VERSION: u16 = 3;
-/// The version both rate sources wrote first. Still read, so their checkpoints resume.
+/// What both rate sources wrote in development builds, never in a release. Neither reads it: it does not say which
+/// of the two wrote it.
 const FIRST_OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// The most `numPartitions` accepted: the planner's partition limit
@@ -295,13 +296,15 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
-        if offset.version == 2 {
+        if [FIRST_OFFSET_VERSION, 2].contains(&offset.version) {
             return Err(KrishivUnsupportedFeature {
-                feature: "a restart from a checkpoint of another source type (`rate`)".into(),
+                feature: "a restart from a checkpoint of another source type (`rate`), or of a development \
+                          build that did not record the type"
+                    .into(),
             }
             .into());
         }
-        if ![FIRST_OFFSET_VERSION, OFFSET_VERSION].contains(&offset.version) {
+        if offset.version != OFFSET_VERSION {
             return Err(internal("a rate offset of an unknown version"));
         }
         Self::from_bytes(&offset.bytes)
@@ -390,11 +393,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_offset_of_the_first_version_resumes_and_the_other_source_is_refused() {
+    fn only_an_offset_that_names_this_source_is_read() {
         let at = |version| Position::decode(&SourceOffset::new(version, &[0; 16]));
-        assert!(at(FIRST_OFFSET_VERSION).is_ok());
         assert!(at(3).is_ok());
-        let refused = at(2).map(|_| ()).unwrap_err().to_string();
-        assert!(refused.contains("another source type"), "{refused}");
+        for version in [FIRST_OFFSET_VERSION, 2] {
+            let refused = at(version).map(|_| ()).unwrap_err().to_string();
+            assert!(refused.contains("another source type"), "{refused}");
+        }
     }
 }
