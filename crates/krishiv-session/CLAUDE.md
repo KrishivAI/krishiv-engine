@@ -89,6 +89,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry/session_api.rs` the `Session` methods over declared catalogs
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query
