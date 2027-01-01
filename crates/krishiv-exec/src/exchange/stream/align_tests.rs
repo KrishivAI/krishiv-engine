@@ -237,6 +237,30 @@ fn r5_merge_cases() {
     assert_eq!(drain(&mut a), ["wm9000:Idle"]);
 }
 
+/// The value of the inputs that ended before a restart counts only while every input is idle or
+/// ended, and the merged value then stays there.
+#[test]
+fn a_watermark_from_before_a_restart_counts_when_all_are_idle() {
+    let mut a = EpochAligner::new("test", 2)
+        .unwrap()
+        .with_ended_watermark(19);
+    for i in 0..2 {
+        a.accept(i, start(0)).unwrap();
+    }
+    drain(&mut a);
+    a.accept(0, wm(4, InputState::Idle)).unwrap();
+    a.accept(1, wm(5, InputState::Active)).unwrap();
+    assert_eq!(drain(&mut a).last().unwrap(), "wm5:Active");
+    a.accept(0, wm(6, InputState::Active)).unwrap();
+    a.accept(1, wm(18, InputState::Active)).unwrap();
+    assert_eq!(drain(&mut a), ["wm6:Active"], "input 0 holds it back");
+    a.accept(0, wm(6, InputState::Idle)).unwrap();
+    a.accept(1, StreamFrame::End).unwrap();
+    assert_eq!(drain(&mut a), ["wm18:Active", "wm19:Idle"]);
+    a.accept(0, wm(7, InputState::Active)).unwrap();
+    assert_eq!(drain(&mut a), ["wm19:Active"]);
+}
+
 /// Each merged frame names its input: data its own, a control frame the input that completed it.
 #[test]
 fn popped_frames_name_their_input() {

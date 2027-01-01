@@ -18,6 +18,9 @@ mod source;
 mod source_tests;
 #[cfg(test)]
 mod tests;
+mod watermark_assigner;
+#[cfg(test)]
+mod watermark_assigner_tests;
 
 pub use align::TaskAligner;
 pub use barrier::{BarrierStep, EpochContexts, Stage, WatermarkFrom};
@@ -35,3 +38,4 @@ pub use source::{
     ContinuousControl, ControlInput, DEFAULT_IDLE_BACKOFF, EpochSourceInput, SourceControl,
     SourceInput,
 };
+pub use watermark_assigner::{WatermarkAssigner, ended_watermark_of, split_watermarks_of};

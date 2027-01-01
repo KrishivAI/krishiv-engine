@@ -59,6 +59,14 @@ impl StreamExchangeReader {
         Ok(Self { rx, first, aligner })
     }
 
+    /// The same reader, with the highest watermark of the inputs that ended before a restart
+    /// ([`EpochAligner::with_ended_watermark`]).
+    #[must_use]
+    pub fn with_ended_watermark(mut self, watermark_us: i64) -> Self {
+        self.aligner = self.aligner.with_ended_watermark(watermark_us);
+        self
+    }
+
     /// The next frame of the merged stream; `None` after the `End`.
     ///
     /// # Errors
