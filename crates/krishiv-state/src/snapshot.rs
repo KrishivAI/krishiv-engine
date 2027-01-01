@@ -10,6 +10,8 @@ use std::sync::Arc;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::{EpochId, QueryId};
 
+use crate::verify::VerifyDepth;
+
 /// One of the [`KEY_GROUPS`] key groups (`key_group(H_kg(keys))`, S0 §4). The first two bytes of
 /// every state key, big-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -194,8 +196,19 @@ pub struct Restore<'a> {
     pub snapshots: &'a [StateSnapshot],
     /// Whether the run that wrote the snapshots proved that it ended with exactly this state
     /// ([`StateHandle::close`](crate::StateHandle::close)) and no other run has started since. Only then may a
-    /// backend go on in the instance that wrote them instead of a copy; it never has to.
-    pub in_place: bool,
+    /// backend go on in the instance that wrote them instead of a copy; it never has to. `None`: always a copy.
+    pub in_place: Option<InPlace>,
+}
+
+/// How a backend may go on in the instance that wrote a snapshot ([`Restore::in_place`]).
+#[derive(Debug, Clone, Copy)]
+pub struct InPlace {
+    /// How deep to check the files the instance reads beyond those of the checkpoint: a compaction after the last
+    /// commit makes such files, and the check of the checkpoint does not see them.
+    pub verify: VerifyDepth,
+    /// The ancestry limit a copy must keep, where the backend makes one after all; 0 is no limit. The caller checked
+    /// its limit for a start without a copy.
+    pub max_ancestors: u32,
 }
 
 #[cfg(any(test, feature = "test-store"))]
@@ -207,7 +220,7 @@ impl<'a> Restore<'a> {
         Some(Self {
             epoch,
             snapshots,
-            in_place: false,
+            in_place: None,
         })
     }
 
@@ -215,7 +228,10 @@ impl<'a> Restore<'a> {
     #[must_use]
     pub fn in_place_for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
         Self::for_tests(snapshots).map(|r| Self {
-            in_place: true,
+            in_place: Some(InPlace {
+                verify: VerifyDepth::Structure,
+                max_ancestors: 0,
+            }),
             ..r
         })
     }

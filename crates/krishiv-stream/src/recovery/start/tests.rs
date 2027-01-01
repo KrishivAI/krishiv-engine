@@ -999,6 +999,33 @@ async fn max_ancestors_refuses_a_clone_above_the_limit_and_warns_above_32() {
     assert!(start(&log, &open, &fake).await.is_ok());
 }
 
+/// State that goes on in its instances gets no ancestor, so a query at the limit starts again after a clean end.
+#[tokio::test]
+async fn a_start_in_place_counts_no_clone_against_the_ancestry_limit() {
+    for (closed_at, depth, restarted) in [
+        (Some(2), 64, Some(64)),
+        (Some(2), 65, None),
+        (Some(1), 63, Some(64)),
+        (Some(1), 64, None),
+        (None, 64, None),
+    ] {
+        let log = closed(closed_at).await;
+        let fake = Fake {
+            depth: Some(depth),
+            ..Fake::default()
+        };
+        let r = start(&log, &config(), &fake).await;
+        if let Some(restarted) = restarted {
+            let s = r.unwrap();
+            assert_eq!((s.depth, s.max_ancestors), (restarted, 64));
+            assert_eq!(s.reopen, closed_at == Some(2));
+        } else {
+            let class = class(&r);
+            assert_eq!(class, Some(ErrorClass::KrishivStreamStateAncestryLimit));
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_ancestry_limit_is_checked_on_the_manifest_restored_after_a_fall_back() {
     // M (epoch 2) is over the limit but has a damaged file; A (epoch 1) is within it.

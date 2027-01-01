@@ -160,16 +160,31 @@ impl SlateDbBackend {
             });
         };
         let manifest = self.read_manifest(&root, Some(id)).await?;
-        let paths = PathResolver::new(root, &manifest);
-        let mut seen: HashSet<SsTableId> = HashSet::new();
-        Ok(manifest
-            .all_sst_views()
-            .filter(|view| seen.insert(view.sst.id))
-            .map(|view| SnapshotFile {
-                path: paths.sst_path(&view.sst.id),
-                sst: view.sst.clone(),
-            })
-            .collect())
+        Ok(files_in(root, &manifest))
+    }
+
+    /// Checks at `depth` each file the instance at `root` reads by `manifest` but not by the checkpoint of `handle`,
+    /// which the check of the snapshot covers.
+    pub(super) async fn check_later_files(
+        &self,
+        root: Path,
+        manifest: &VersionedManifest,
+        handle: &SlateHandle,
+        depth: VerifyDepth,
+    ) -> Result<(), VerifyError> {
+        let mut later = files_in(root, manifest);
+        let known: HashSet<Path> = self
+            .snapshot_files(handle)
+            .await?
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        later.retain(|f| !known.contains(&f.path));
+        stream::iter(later)
+            .map(|file| async move { self.check_file(&file, depth).await })
+            .buffer_unordered(FILE_CONCURRENCY)
+            .try_collect()
+            .await
     }
 
     /// The version of `file` by its last bytes; the outer error is of the read.
@@ -293,6 +308,20 @@ impl From<::slatedb::Error> for Bad {
     fn from(e: ::slatedb::Error) -> Self {
         Self(e.to_string())
     }
+}
+
+/// The files the instance at `root` reads by `manifest`, each once.
+fn files_in(root: Path, manifest: &VersionedManifest) -> Vec<SnapshotFile> {
+    let paths = PathResolver::new(root, manifest);
+    let mut seen: HashSet<SsTableId> = HashSet::new();
+    manifest
+        .all_sst_views()
+        .filter(|view| seen.insert(view.sst.id))
+        .map(|view| SnapshotFile {
+            path: paths.sst_path(&view.sst.id),
+            sst: view.sst.clone(),
+        })
+        .collect()
 }
 
 /// A reader of the instance that wrote the file at `path`: it looks under `<root>/compacted/`, and a cloned file lies

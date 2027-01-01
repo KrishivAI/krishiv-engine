@@ -184,9 +184,12 @@ pub struct Started {
     pub fall_back: Option<FallBack>,
     /// The failed starts since the newest manifest (warned about from 10).
     pub failed_starts: FailedStarts,
-    /// The deepest ancestry the start's clones will have: one more than the deepest snapshot of
-    /// the restored manifest; 0 when nothing is cloned.
+    /// The deepest ancestry the start's instances will have: one more than the deepest snapshot of
+    /// the restored manifest, as each is cloned, or that depth itself with `reopen`; 0 when nothing is cloned.
     pub depth: u16,
+    /// The limit `depth` was checked against (`krishiv.stream.recovery.maxAncestors`; 0 is none), for
+    /// the clones a `reopen` start makes after all.
+    pub max_ancestors: u32,
     /// Whether the run directly before this one closed every instance with exactly the state of `restored`
     /// ([`GenerationEnd::closed_at`]), so that the state may go on in the same instances. It holds for the
     /// first open of this start: a commit after it changes the instances.
@@ -556,7 +559,10 @@ async fn look<C: StartChecks + Sync>(
     let b_max = view.highest_epoch().map_err(KrishivError::from)?;
     source_ids(log, config, b_max.map(|b| b.0)).await?;
 
-    choose(log, config, checks, &mut view, &header, None, None).await?;
+    choose(
+        log, config, checks, &mut view, &header, None, None, closed_at,
+    )
+    .await?;
     Ok(Look {
         slot,
         generation,
@@ -636,7 +642,8 @@ fn newest_manifest<'a>(
     (newest, written_in, false)
 }
 
-/// Checks one manifest, and its state files when `verify` is given. A refusal no fall-back can
+/// Checks one manifest, and its state files when `verify` is given. `in_place`: the start goes on in
+/// the instances that wrote it, so none gets one level deeper. A refusal no fall-back can
 /// help with is the outer error.
 async fn usable<C: StartChecks + Sync>(
     log: &CheckpointLog,
@@ -644,7 +651,7 @@ async fn usable<C: StartChecks + Sync>(
     checks: &C,
     manifest: &Manifest,
     (slot, head): (u64, Option<u64>),
-    verify: Option<VerifyDepth>,
+    (verify, in_place): (Option<VerifyDepth>, bool),
 ) -> Result<Result<u16, Bad>, Stop> {
     let entry = entry_path(slot);
     // Before the plan check, `verify` and the depth limit (Fable r1 P2).
@@ -668,7 +675,7 @@ async fn usable<C: StartChecks + Sync>(
         Ok(()) => {
             // The limit applies to the manifest the start restores from, known only after its
             // state verified.
-            let (depth, instance) = clone_depth(checks, manifest);
+            let (depth, instance) = clone_depth(checks, manifest, in_place);
             if verify.is_some()
                 && config.max_ancestors != 0
                 && u32::from(depth) > config.max_ancestors
@@ -711,6 +718,12 @@ async fn usable<C: StartChecks + Sync>(
 ///
 /// A start that names a checkpoint restores that one or none. No start goes back past the
 /// checkpoint of the log's last rollback: what is below it was given up.
+///
+/// `closed_at`: the epoch whose state the run directly before this one left in its instances.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "both passes of a start give the same parts, known at different times"
+)]
 async fn choose<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
@@ -719,6 +732,7 @@ async fn choose<C: StartChecks + Sync>(
     header: &EntryHeader,
     verify: Option<VerifyDepth>,
     own: Option<u32>,
+    closed_at: Option<u64>,
 ) -> Result<Choice, Stop> {
     let expected = config.claim.expected_checkpoint;
     let b_max = view.highest_epoch().map_err(KrishivError::from)?;
@@ -748,7 +762,9 @@ async fn choose<C: StartChecks + Sync>(
         let bad = match read {
             Ok(manifest) => {
                 let at = (slot, view.head_slot());
-                match usable(log, config, checks, &manifest, at, verify).await? {
+                let in_place = last_bad.is_none() && closed_at == Some(manifest.epoch.0);
+                let how = (verify, in_place);
+                match usable(log, config, checks, &manifest, at, how).await? {
                     Ok(depth) => {
                         chosen = Some((slot, manifest, depth));
                         break;
@@ -931,7 +947,17 @@ async fn restore_point<C: StartChecks + Sync>(
     }
     let own = Some(look.generation);
     let verify = Some(look.verify);
-    let choice = choose(log, config, checks, &mut view, &look.header, verify, own).await?;
+    let choice = choose(
+        log,
+        config,
+        checks,
+        &mut view,
+        &look.header,
+        verify,
+        own,
+        look.closed_at,
+    )
+    .await?;
     let restored_from = choice.restored.as_ref().map(|m| m.epoch.0);
 
     // Listed before `.restore`, so the check holds every checkpoint there is when it starts.
@@ -987,6 +1013,7 @@ async fn restore_point<C: StartChecks + Sync>(
         fall_back: choice.fall_back,
         failed_starts: look.failed_starts,
         depth: choice.depth,
+        max_ancestors: config.max_ancestors,
         reopen,
         background,
         sources: matched.sources,
@@ -1200,14 +1227,15 @@ fn check_snapshots(
     Ok(damaged)
 }
 
-/// One more than the deepest snapshot `manifest` names, and that snapshot's name for the error.
-fn clone_depth<C: StartChecks>(checks: &C, manifest: &Manifest) -> (u16, String) {
+/// The deepest ancestry after the restore of `manifest`, and the name of that snapshot for the error:
+/// one more than the snapshot's own for a clone, its own for an instance that goes on (`in_place`).
+fn clone_depth<C: StartChecks>(checks: &C, manifest: &Manifest, in_place: bool) -> (u16, String) {
     let mut deepest = (0_u16, String::new());
     for snapshot in manifest.state.values().flatten() {
         let Some(d) = checks.ancestry_depth(snapshot) else {
             continue;
         };
-        let d = d.saturating_add(1);
+        let d = d.saturating_add(u16::from(!in_place));
         if d > deepest.0 {
             let ns = &snapshot.namespace;
             deepest = (

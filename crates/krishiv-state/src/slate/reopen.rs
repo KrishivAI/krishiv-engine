@@ -6,8 +6,8 @@
 //! the two apart. So the caller must bring the proof, [`Restore::in_place`](crate::Restore): every handle's `close`
 //! returned the snapshot that is restored now, and no other run started since.
 //!
-//! What is checked here is the rest: the snapshot is the whole of one instance of this state, and the instance is still
-//! there. Where a check or the open fails, the caller clones, which is right in every case.
+//! What is checked here is the rest: the snapshot is the whole of one instance of this state, the instance is still
+//! there, and the files it reads beyond the checkpoint (of a compaction after the last commit) are whole. Where a check or the open fails, the caller clones, which is right in every case.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -23,6 +23,7 @@ use super::retention::generation_of;
 use super::{SLATEDB_FORMAT_VERSION, STATE_DIR, SlateDbBackend, SlateDbHandle, Unflushed, View};
 use crate::backend::StateSlots;
 use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::verify::VerifyDepth;
 
 /// The instance path `path`, if it is one of the state of `ns` over `groups`. It comes from a file, and a writer is
 /// opened on it.
@@ -55,7 +56,11 @@ impl SlateDbBackend {
     }
 
     /// The handle that goes on at `epoch` in the instance that wrote `snapshot` (decoded: `src`), or `None` where only
-    /// a clone will do.
+    /// a clone will do. `verify`: how deep to check the files the checkpoint does not name.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parts of one `open` call, already checked there"
+    )]
     pub(super) async fn reopen(
         &self,
         ns: &StateNamespace,
@@ -64,6 +69,7 @@ impl SlateDbBackend {
         epoch: EpochId,
         src: &SlateHandle,
         snapshot: &StateSnapshot,
+        verify: VerifyDepth,
     ) -> Option<SlateDbHandle> {
         if src.groups != *groups || snapshot.format_version != SLATEDB_FORMAT_VERSION {
             return None;
@@ -75,6 +81,9 @@ impl SlateDbBackend {
         if !self.goes_on(&found, src.checkpoint) {
             return None;
         }
+        self.check_later_files(self.full(&rel), &found, src, verify)
+            .await
+            .ok()?;
         let db = self.open_writer(&rel).await.ok()?;
         // And after: a later run may have removed the instance in between. This one is then empty, never the state.
         let opened = db.manifest();

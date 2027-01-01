@@ -100,6 +100,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `Started::reopen`: the state may go on in the same instances. Only when the generation directly before ended with
   `closed_at` equal to the restored epoch, without a fall-back; a gap (a start that left only its log entry) means no,
   because that start may be slow and still open them. Then, as after a kill, every instance is cloned.
+  In place counts no extra level against `maxAncestors`; the backend checks the limit again (`InPlace`) for a clone it
+  makes after all.
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
   the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,

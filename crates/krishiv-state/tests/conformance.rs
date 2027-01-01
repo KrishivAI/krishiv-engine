@@ -397,7 +397,7 @@ fn at(epoch: u64, snapshots: &[StateSnapshot]) -> Option<Restore<'_>> {
     Some(Restore {
         epoch,
         snapshots,
-        in_place: false,
+        in_place: None,
     })
 }
 

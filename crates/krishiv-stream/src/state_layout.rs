@@ -199,7 +199,7 @@ pub async fn open_state(
         epoch: r.epoch,
         snapshots: &from,
         // A `RestoreFrom` has no proof of a clean end; only a query's start does (`recovery/state.rs`).
-        in_place: false,
+        in_place: None,
     });
     backend
         .open(&namespace, ctx.generation, groups, &slots, from)

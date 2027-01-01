@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Going on in place: when a restore reuses the instance, when it clones instead, and what a close says.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ::slatedb::PathResolver;
 use bytes::Bytes;
+use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::QueryId;
 use object_store::memory::InMemory;
 use object_store::{ObjectStore, ObjectStoreExt as _};
 
+use super::super::tests::small_and_busy;
 use super::super::{SlateDbOptions, StateStore};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle};
 use crate::key::{KeyRef, StateSlot, encode_key};
-use crate::snapshot::{KeyGroup, Restore, StateOperatorId};
+use crate::snapshot::{InPlace, KeyGroup, Restore, StateOperatorId};
 
 /// The slot of the state under test.
 const S: StateSlot = StateSlot(7);
@@ -355,13 +359,178 @@ async fn a_copied_clone_is_never_written_in_place() {
         let s2 = s2.clone();
         async move {
             let src = handle_of(&s2);
-            b.reopen(&ns(), &(0..16), &slots(), EpochId(2), &src, &s2)
-                .await
-                .is_some()
+            b.reopen(
+                &ns(),
+                &(0..16),
+                &slots(),
+                EpochId(2),
+                &src,
+                &s2,
+                VerifyDepth::Structure,
+            )
+            .await
+            .is_some()
         }
     };
     assert!(!reopened(copy).await, "its parent is the original's");
     assert!(reopened(b).await);
+}
+
+/// The files the instance at `root` reads now and the checkpoint of `snapshot` does not name.
+async fn later_files(b: &SlateDbBackend, snapshot: &StateSnapshot) -> Vec<Path> {
+    let src = handle_of(snapshot);
+    let root = b.full(&Path::from(src.path.as_str()));
+    let latest = b
+        .read_manifest(&root, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let id = latest
+        .checkpoints()
+        .iter()
+        .find(|c| c.id == src.checkpoint)
+        .map(|c| c.manifest_id);
+    let at = b
+        .read_manifest(&root, id)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let files = |m: &VersionedManifest| -> BTreeSet<Path> {
+        let paths = PathResolver::new(root.clone(), m);
+        m.all_sst_views()
+            .map(|v| paths.sst_path(&v.sst.id))
+            .collect()
+    };
+    files(&latest).difference(&files(&at)).cloned().collect()
+}
+
+/// A compaction after the last commit gives the instance files that the check of the checkpoint never saw. With one of
+/// them damaged, the start takes a copy of the checkpoint, which still has every row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_file_of_a_later_compaction_is_never_read() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Later {
+        Whole,
+        Gone,
+        Flipped,
+    }
+    for (later, verify) in [
+        (Later::Whole, VerifyDepth::Structure),
+        (Later::Whole, VerifyDepth::Full),
+        (Later::Gone, VerifyDepth::Structure),
+        (Later::Flipped, VerifyDepth::Full),
+    ] {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let b = over(&store, "q1").with_tuning(small_and_busy);
+        let mut h = open(&b, 1, 0..16, None).await;
+        let mut names = Vec::new();
+        let compacted = async {
+            loop {
+                names.push(format!("k{}", names.len()));
+                let epoch = names.len() as u64;
+                let last = commit(&mut h, epoch, &names[names.len() - 1]).await;
+                for _ in 0..50 {
+                    if !later_files(&b, &last).await.is_empty() {
+                        return last;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let last = tokio::time::timeout(Duration::from_secs(60), compacted)
+            .await
+            .unwrap_or_else(|_| panic!("no compaction after a commit"));
+        assert_eq!(h.close().await.as_ref(), Some(&last));
+
+        let files = later_files(&b, &last).await;
+        let file = files.first().unwrap_or_else(|| panic!("no later file"));
+        match later {
+            Later::Whole => {}
+            Later::Gone => store.delete(file).await.unwrap_or_else(|e| panic!("{e}")),
+            Later::Flipped => {
+                let got = store.get(file).await.unwrap_or_else(|e| panic!("{e}"));
+                let mut bytes = got.bytes().await.unwrap_or_else(|e| panic!("{e}")).to_vec();
+                bytes[2] ^= 1;
+                store
+                    .put(file, bytes.into())
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+        }
+        let from = Restore {
+            epoch: last.epoch,
+            snapshots: std::slice::from_ref(&last),
+            in_place: Some(InPlace {
+                verify,
+                max_ancestors: 0,
+            }),
+        };
+        let h = open(&b, 2, 0..16, Some(from)).await;
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let rows = has(&*h, last.epoch.0, &names).await;
+        assert_eq!(rows, vec![true; names.len()], "{later:?} {verify:?}");
+        let cloned = generations(&b).await.contains(&2);
+        assert_eq!(cloned, later != Later::Whole, "{later:?} {verify:?}");
+    }
+}
+
+/// `SlateDB` closes a fenced writer without an error, though another one has the instance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_was_fenced_proves_nothing_at_its_close() {
+    let b = backend();
+    let mut h = open(&b, 1, 0..16, None).await;
+    let s1 = commit(&mut h, 1, "a").await;
+    drop(h.close().await);
+    let src = handle_of(&s1);
+    let verify = VerifyDepth::Structure;
+    let old = b
+        .reopen(&ns(), &(0..16), &slots(), EpochId(1), &src, &s1, verify)
+        .await
+        .unwrap_or_else(|| panic!("not reopened"));
+    let new = go_on(&b, 3, &s1).await;
+    let fenced = async {
+        while old.db.status().close_reason.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), fenced)
+        .await
+        .unwrap_or_else(|_| panic!("the old writer never noticed"));
+    assert_eq!(Box::new(old).close().await, None);
+    assert_eq!(new.close().await, Some(s1));
+}
+
+/// The caller's check of the ancestry limit counted no copy, so a copy made after all is checked here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_in_place_of_a_reopen_keeps_the_ancestry_limit() {
+    let b = backend();
+    let mut h = open(&b, 1, 0..16, None).await;
+    let s1 = commit(&mut h, 1, "a").await;
+    drop(h.close().await);
+    let from = std::slice::from_ref(&s1);
+    let mut h = open(&b, 2, 0..16, Restore::for_tests(from)).await;
+    let s2 = commit(&mut h, 2, "b").await;
+    assert_eq!(handle_of(&s2).depth, 1);
+    drop(h.close().await);
+
+    let from = |max_ancestors| {
+        Some(Restore {
+            epoch: EpochId(2),
+            snapshots: std::slice::from_ref(&s2),
+            in_place: Some(InPlace {
+                verify: VerifyDepth::Structure,
+                max_ancestors,
+            }),
+        })
+    };
+    // Fewer key groups: never the same instance.
+    let refused = b.open(&ns(), 3, 0..8, &slots(), from(1)).await;
+    let class = refused.err().map(|e| e.error_class());
+    assert_eq!(class, Some(ErrorClass::KrishivStreamStateAncestryLimit));
+    assert_eq!(generations(&b).await, [1, 2], "nothing was made");
+    for max in [2, 0] {
+        drop(open(&b, 3, 0..8, from(max)).await.close().await);
+    }
+    let h = open(&b, 4, 0..16, from(1)).await;
+    assert_eq!(has(&*h, 2, &["a", "b"]).await, [true; 2]);
 }
 
 #[test]

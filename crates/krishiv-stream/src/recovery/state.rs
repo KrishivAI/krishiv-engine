@@ -25,7 +25,7 @@ use krishiv_common::error::{
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
+    InPlace, InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
     StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
     VerifyDepth,
 };
@@ -693,7 +693,10 @@ impl StateStart {
                         manifest.map(|m| Restore {
                             epoch: m.epoch,
                             snapshots: o.from.map_or(&[], std::slice::from_ref),
-                            in_place: started.reopen,
+                            in_place: started.reopen.then_some(InPlace {
+                                verify: started.verify,
+                                max_ancestors: started.max_ancestors,
+                            }),
                         }),
                     )
                 })

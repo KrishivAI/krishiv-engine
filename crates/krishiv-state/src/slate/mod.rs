@@ -79,7 +79,7 @@ use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotWriteStateStoreCannotCommit, KrishivError, KrishivStreamStateAncestryLimit,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -98,7 +98,7 @@ use crate::backend::{
 };
 use crate::cache::StateCache;
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+use crate::snapshot::{InPlace, Restore, StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
@@ -439,10 +439,12 @@ impl SlateDbBackend {
         if let Some(Restore {
             epoch,
             snapshots: [snapshot],
-            in_place: true,
+            in_place: Some(in_place),
         }) = from
             && let [src] = &sources[..]
-            && let Some(handle) = self.reopen(ns, &groups, slots, epoch, src, snapshot).await
+            && let Some(handle) = self
+                .reopen(ns, &groups, slots, epoch, src, snapshot, in_place.verify)
+                .await
         {
             return Ok(Box::new(handle));
         }
@@ -471,6 +473,22 @@ impl SlateDbBackend {
                 spec = spec.with_projection_range(key_range(&part));
             }
             specs.push(spec);
+        }
+        // The caller counted no copy for a start that was to go on in place.
+        if let Some(InPlace { max_ancestors, .. }) = from.and_then(|r| r.in_place)
+            && max_ancestors != 0
+            && u32::from(depth) > max_ancestors
+        {
+            return Err(KrishivStreamStateAncestryLimit {
+                depth: depth.to_string(),
+                instance: format!(
+                    "operator {}, key groups {}..{}",
+                    ns.operator, groups.start, groups.end
+                ),
+                key: "`krishiv.stream.recovery.maxAncestors`".to_owned(),
+                limit: max_ancestors.to_string(),
+            }
+            .into());
         }
         let mut specs = specs.into_iter();
         if let Some(first) = specs.next() {
@@ -1265,7 +1283,10 @@ impl StateHandle for SlateDbHandle {
             // cancelled half way leaves `closed` false, so the drop starts it again.
             let closed = db.close().await;
             self.closed = true;
-            self.stored.take().filter(|_| clean && closed.is_ok())
+            // A close also returns `Ok` after a newer writer fenced this one, and then it stored nothing. One that
+            // SlateDB has not noticed yet looks clean here; the caller's record of the runs tells those.
+            let whole = closed.is_ok() && db.status().close_reason == Some(CloseReason::Clean);
+            self.stored.take().filter(|_| clean && whole)
         })
     }
 }
