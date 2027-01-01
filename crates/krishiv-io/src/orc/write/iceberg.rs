@@ -59,7 +59,7 @@ pub struct IcebergOrcOptions {
 ///
 /// # Errors
 /// `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE` for a column type Krishiv does not write as ORC;
-/// `INTERNAL_ERROR` for a field without an id.
+/// `INTERNAL_ERROR` for a field without an id, or with one that is not a number.
 pub fn iceberg_orc_encoder(
     schema: &SchemaRef,
     options: IcebergOrcOptions,
@@ -90,14 +90,16 @@ pub fn iceberg_orc_encoder(
 
 /// The attributes of `field`'s ORC type.
 pub(super) fn attributes(field: &Field) -> FormatResult<Vec<(&'static str, String)>> {
-    let id = field.metadata().get(FIELD_ID_KEY).ok_or_else(|| {
+    let id = field.metadata().get(FIELD_ID_KEY);
+    // Written as a number is: a reader compares the text with the table's id.
+    let id: i32 = id.and_then(|id| id.parse().ok()).ok_or_else(|| {
         FormatError::Other(internal(format!(
             "the column {} of an Iceberg ORC file has no field id",
             field.name()
         )))
     })?;
     let mut out = vec![
-        (ICEBERG_ID, id.clone()),
+        (ICEBERG_ID, id.to_string()),
         ("iceberg.required", (!field.is_nullable()).to_string()),
     ];
     match field.data_type() {
@@ -120,6 +122,32 @@ pub(super) fn attributes(field: &Field) -> FormatResult<Vec<(&'static str, Strin
     Ok(out)
 }
 
+/// `ty` as ORC stores it, for the check of its Spark type: Iceberg's `uuid` and `fixed` are
+/// binaries and a dictionary its values, at any depth.
+pub(super) fn stored_type(ty: &DataType) -> DataType {
+    let of = |f: &Arc<Field>| {
+        let stored = stored_type(f.data_type());
+        Arc::new(f.as_ref().clone().with_data_type(stored))
+    };
+    match ty {
+        DataType::FixedSizeBinary(_) => DataType::Binary,
+        DataType::Dictionary(_, values) => stored_type(values),
+        DataType::Struct(children) => DataType::Struct(children.iter().map(of).collect()),
+        DataType::List(element) => DataType::List(of(element)),
+        DataType::LargeList(element) => DataType::LargeList(of(element)),
+        DataType::Map(entries, sorted) => DataType::Map(of(entries), *sorted),
+        _ => ty.clone(),
+    }
+}
+
+/// The type of a column's values: a dictionary is written as what it stands for.
+fn value_type(ty: &DataType) -> &DataType {
+    match ty {
+        DataType::Dictionary(_, values) => value_type(values),
+        _ => ty,
+    }
+}
+
 /// A leaf column whose statistics a finished file reports.
 pub(super) struct Described {
     /// Its column id.
@@ -139,10 +167,10 @@ pub(super) fn described(fields: &[Arc<Field>]) -> Vec<Described> {
         for f in fields {
             path.push(f.name().clone());
             *id += 1;
-            match f.data_type() {
+            match value_type(f.data_type()) {
                 DataType::Struct(children) => walk(children, path, id, out),
-                DataType::List(_) | DataType::LargeList(_) | DataType::Map(..) => {
-                    *id += columns_under(f.data_type());
+                ty @ (DataType::List(_) | DataType::LargeList(_) | DataType::Map(..)) => {
+                    *id += columns_under(ty);
                 }
                 ty => out.push(Described {
                     id: *id,
@@ -161,7 +189,7 @@ pub(super) fn described(fields: &[Arc<Field>]) -> Vec<Described> {
 /// The number of columns nested in a column of type `ty`.
 fn columns_under(ty: &DataType) -> usize {
     let of = |f: &Arc<Field>| 1 + columns_under(f.data_type());
-    match ty {
+    match value_type(ty) {
         DataType::Struct(children) => children.iter().map(of).sum(),
         DataType::List(element) | DataType::LargeList(element) => of(element),
         // The entries are not a column of their own.

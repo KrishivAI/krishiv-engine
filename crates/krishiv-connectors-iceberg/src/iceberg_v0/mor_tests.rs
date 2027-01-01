@@ -637,6 +637,7 @@ fn appended_updated_and_deleted_from(name: &str, format: DataFileFormat) {
             assert_eq!(d.format, format, "{what}");
             assert!(d.name.ends_with(&format!("-deletes{suffix}")), "{}", d.name);
             assert_eq!(d.bounds.is_some(), name == "orc", "{what}");
+            assert_eq!(d.referenced, None, "{what}");
         }
         let records: u64 = deletes.iter().map(|d| d.records).sum();
         assert_eq!(records, 3, "{what}");

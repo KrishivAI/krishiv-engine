@@ -163,11 +163,13 @@ impl ColumnWriter {
         }
         let refused = || unsupported_column("ORC", field);
         let iceberg = style == Style::Iceberg;
-        let mut spark = match field.data_type() {
-            // Iceberg's `uuid` and `fixed`: ORC has only binaries.
-            ArrowType::FixedSizeBinary(_) if iceberg => DataType::Binary,
-            _ => DataType::from_arrow_field(field).map_err(|_| refused())?,
-        };
+        let mut spark = if iceberg {
+            let stored = super::iceberg::stored_type(field.data_type());
+            DataType::from_arrow_field(&field.clone().with_data_type(stored))
+        } else {
+            DataType::from_arrow_field(field)
+        }
+        .map_err(|_| refused())?;
         if matches!(spark, DataType::Udt(_)) {
             spark = DataType::from_arrow(field.data_type()).map_err(|_| refused())?;
         }

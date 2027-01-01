@@ -9,9 +9,9 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray,
-    Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray,
-    TimestampMicrosecondArray,
+    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch,
+    StringArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{Fields, Schema, TimeUnit};
@@ -430,6 +430,128 @@ fn fixed_binaries_have_their_kind() {
         ty.contains("FIXED") && ty.contains("iceberg.length"),
         "{ty}"
     );
+}
+
+/// A UUID and a `fixed` in a struct, a list and a map, as at the top level.
+#[test]
+fn nested_fixed_binaries_have_their_kind() {
+    let uuid = |name: &str, id: i32| {
+        let field = with_id(name, DataType::FixedSizeBinary(16), id);
+        let mut metadata = field.metadata().clone();
+        metadata.insert(
+            crate::ARROW_EXTENSION_KEY.to_owned(),
+            crate::UUID_EXTENSION.to_owned(),
+        );
+        field.with_metadata(metadata)
+    };
+    let uuids: ArrayRef =
+        Arc::new(FixedSizeBinaryArray::try_from_iter([[7_u8; 16], [8; 16]].iter()).unwrap());
+    let fixed: ArrayRef =
+        Arc::new(FixedSizeBinaryArray::try_from_iter([[1_u8, 2], [3, 4]].iter()).unwrap());
+    let inner: Fields = vec![uuid("u", 2), with_id("f", DataType::FixedSizeBinary(2), 3)].into();
+    let s = StructArray::new(inner, vec![Arc::clone(&uuids), Arc::clone(&fixed)], None);
+    let each = || arrow_buffer::OffsetBuffer::from_lengths([1, 1]);
+    let element = Arc::new(uuid("element", 5));
+    let list = arrow_array::ListArray::new(element, each(), Arc::clone(&uuids), None);
+    let entries: Fields = vec![
+        uuid("key", 7).with_nullable(false),
+        with_id("value", DataType::FixedSizeBinary(2), 8),
+    ]
+    .into();
+    let entries = StructArray::new(entries, vec![uuids, fixed], None);
+    let map = arrow_array::MapArray::new(
+        Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+        each(),
+        entries,
+        None,
+        false,
+    );
+    let schema: SchemaRef = Arc::new(Schema::new(vec![
+        with_id("s", s.data_type().clone(), 1),
+        with_id("l", list.data_type().clone(), 4),
+        with_id("m", map.data_type().clone(), 6),
+    ]));
+    let columns: Vec<ArrayRef> = vec![Arc::new(s), Arc::new(list), Arc::new(map)];
+    let rows = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    let (bytes, _) = encode(&schema, &rows, DEFAULT, &[]);
+    let types = types(&footer_of(&bytes));
+    // By column: the row, s, u, f, l, element, m, key, value.
+    for (column, kind) in [
+        (2, "UUID"),
+        (3, "FIXED"),
+        (5, "UUID"),
+        (7, "UUID"),
+        (8, "FIXED"),
+    ] {
+        assert!(types[column].contains(kind), "{column}: {}", types[column]);
+    }
+    let again = Env::new()
+        .read(TableFileKind::Orc, "nested.orc", bytes.to_vec())
+        .1;
+    let s = again.column(0).as_struct();
+    let bytes_of = |a: &ArrayRef| -> Vec<Vec<u8>> {
+        // The reader gives a `uuid` its fixed width, and a `fixed` as binary.
+        if let Some(a) = a.as_fixed_size_binary_opt() {
+            assert_eq!(a.value_length(), 16);
+            return a.iter().map(|v| v.unwrap().to_vec()).collect();
+        }
+        let a = a.as_binary_view().iter();
+        a.map(|v| v.unwrap().to_vec()).collect()
+    };
+    let (uuids, fixed) = (vec![vec![7; 16], vec![8; 16]], vec![vec![1, 2], vec![3, 4]]);
+    assert_eq!(bytes_of(s.column(0)), uuids);
+    assert_eq!(bytes_of(s.column(1)), fixed);
+    assert_eq!(bytes_of(again.column(1).as_list::<i32>().values()), uuids);
+    let m = again.column(2).as_map();
+    assert_eq!((bytes_of(m.keys()), bytes_of(m.values())), (uuids, fixed));
+}
+
+/// A column stored as a dictionary has the statistics of its values, and moves no other's.
+#[test]
+fn statistics_of_dictionaries() {
+    let keys = || Int32Array::from(vec![Some(1), None, Some(0)]);
+    let inner: Fields = vec![
+        with_id("x", DataType::Int32, 2),
+        with_id("y", DataType::Int32, 3),
+    ]
+    .into();
+    let values = StructArray::new(
+        inner,
+        vec![
+            Arc::new(Int32Array::from(vec![5, 6])),
+            Arc::new(Int32Array::from(vec![70, 80])),
+        ],
+        None,
+    );
+    let s = DictionaryArray::new(keys(), Arc::new(values));
+    let n = DictionaryArray::new(keys(), Arc::new(Int64Array::from(vec![21, 22])));
+    let after: ArrayRef = Arc::new(Int64Array::from(vec![11, 12, 13]));
+    let stats = statistics_of(vec![
+        (with_id("s", s.data_type().clone(), 1), Arc::new(s)),
+        (with_id("n", n.data_type().clone(), 4), Arc::new(n)),
+        (with_id("after", DataType::Int64, 5), after),
+    ]);
+    let of = |c: &str| (stats[c].null_count.exact().copied(), bounds_of(&stats[c]));
+    let int = |min, max| Some((ScalarValue::Int32(min), ScalarValue::Int32(max)));
+    let long = |min, max| Some((ScalarValue::Int64(min), ScalarValue::Int64(max)));
+    assert_eq!(stats.len(), 4);
+    assert_eq!(of("s.x"), (Some(1), int(5, 6)));
+    assert_eq!(of("s.y"), (Some(1), int(70, 80)));
+    assert_eq!(of("n"), (Some(1), long(21, 22)));
+    assert_eq!(of("after"), (Some(0), long(11, 13)));
+}
+
+/// A reader compares an id's text with the table's, so it is written as the number is.
+#[test]
+fn a_field_id_is_written_as_a_number() {
+    let id = |text: &str| {
+        let metadata = HashMap::from([(FIELD_ID_KEY.to_owned(), text.to_owned())]);
+        attributes(&Field::new("c", DataType::Int64, true).with_metadata(metadata))
+    };
+    assert_eq!(id("01").unwrap()[0], (ICEBERG_ID, "1".to_owned()));
+    for text in ["", "one", "1.0"] {
+        assert!(id(text).is_err(), "{text}");
+    }
 }
 
 #[test]
