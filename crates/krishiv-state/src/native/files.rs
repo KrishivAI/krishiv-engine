@@ -99,7 +99,7 @@ impl StoreError {
 
 /// Whether `e` comes from a full disk or a used-up quota.
 fn no_space(e: &(dyn Error + 'static)) -> bool {
-    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+    std::iter::successors(Some(e), |e| (*e).source()).any(|e| {
         e.downcast_ref::<io::Error>().is_some_and(|e| {
             matches!(
                 e.kind(),
