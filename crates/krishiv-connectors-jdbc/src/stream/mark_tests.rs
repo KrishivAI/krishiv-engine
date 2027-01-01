@@ -119,6 +119,30 @@ fn rows_of_another_mark_are_never_judged_by_this_one() {
     }
 }
 
+/// A group of rows in the older format, up to epoch 3, and newer ones that name this mark.
+#[test]
+fn a_mark_at_the_older_rows_lets_the_newer_ones_of_the_group_in() {
+    let group = Group {
+        staged_for: StagedFor::Unsaid(3),
+        committed_through: None,
+        ..RECOVERED
+    };
+    for on_lost in [OnLostMark::Fail, OnLostMark::Skip, OnLostMark::Commit] {
+        for stored in [3, 4] {
+            let above = Some(stored);
+            let step = step(&mark(above), group, on_lost);
+            assert_eq!(step, Ok(Step::Apply { above }));
+        }
+    }
+    for stored in [None, Some(2)] {
+        let step = |on_lost| step(&mark(stored), group, on_lost);
+        assert_eq!(step(OnLostMark::Skip), Ok(Step::MarkOnly));
+        assert_eq!(step(OnLostMark::Fail), Err(Refusal::Unproven));
+    }
+    assert!(StagedFor::Here < StagedFor::Unsaid(0));
+    assert!(StagedFor::Unsaid(i64::MAX) < StagedFor::Elsewhere);
+}
+
 #[test]
 fn a_lost_mark_does_not_hold_back_what_was_never_tried() {
     let no_rows = Group {

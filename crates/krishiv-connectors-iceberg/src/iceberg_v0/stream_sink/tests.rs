@@ -462,6 +462,68 @@ fn a_rollback_below_an_expired_parent_is_a_lost_mark() {
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
+/// As above, but the snapshot with the mark grew from another one, which expired too: the history
+/// of the mark and that of the branch share no snapshot that is known.
+#[test]
+fn a_rollback_past_two_expired_snapshots_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (0, 10));
+    let oldest = head();
+    append_as_another(&f, 1, (10, 20));
+    let parent = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (20, 30));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((put_back(metadata, oldest), location));
+    append_as_another(&f, 2, (30, 40));
+    let (metadata, location) = f.catalog.state();
+    let metadata = without(without(metadata, parent), oldest);
+    assert!(metadata.snapshot_by_id(marked).is_some());
+    f.catalog.restore((metadata, location));
+    let sibling = head();
+    let next = f.prepare(&sink, 1, 1, (40, 50));
+    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    assert_eq!(head(), sibling, "nothing is committed");
+}
+
+/// The mark is lost when a recovered group is decided, and the history that comes back under the
+/// request holds the group: nothing was lost, so `skip` leaves out nothing of the next group.
+#[test]
+fn a_group_that_comes_back_under_the_request_is_no_loss_for_the_next() {
+    let f = Fixture::new(false);
+    let mut o = options();
+    o.on_lost_mark = OnLostMark::Skip;
+    let first = f.sink(o.clone());
+    let (mut older, mut last) = (None, None);
+    for epoch in 0..3 {
+        let from = i64::try_from(epoch).unwrap() * 10;
+        let txn = f.prepare(&first, 1, epoch, (from, from + 10));
+        f.commit(&first, epoch, false, std::slice::from_ref(&txn))
+            .unwrap();
+        older = older.or(f.catalog.metadata().current_snapshot_id());
+        last = Some(txn);
+    }
+    let next = f.prepare(&first, 1, 3, (30, 40));
+    let (metadata, location) = f.catalog.state();
+    let lost = put_back(metadata.clone(), older.unwrap());
+    f.catalog.restore((lost, location.clone()));
+    let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+    *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            catalog.restore((metadata.clone(), location.clone()));
+        }
+    }));
+    let second = f.sink(o);
+    let again = f.commit(&second, 2, true, &[last.unwrap()]).unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    let done = f.commit(&second, 3, true, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert_eq!(f.rows(), expected(0..40));
+}
+
 /// The mark is lost when a recovered group is decided, and back before the catalog applies the
 /// request: the next round must not leave the group's rows out for a loss that is over.
 #[test]

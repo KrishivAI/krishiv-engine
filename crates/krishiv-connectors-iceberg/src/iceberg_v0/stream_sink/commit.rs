@@ -164,9 +164,14 @@ impl Committer {
         loop {
             let base = self.table.load(true).await?;
             let result = self.attempt(group, payloads, &base).await;
-            let Err(error) = &result else {
-                self.record_loss(group, &base);
-                return result;
+            let error = match &result {
+                Err(error) => error,
+                // The table holds the group's mark, perhaps only since `base` was read: no loss.
+                Ok(StreamCommitOutcome::NoOp) => return result,
+                Ok(_) => {
+                    self.record_loss(group, &base);
+                    return result;
+                }
             };
             // The two conflicts that an append has: the schema or the sink's mark changed during
             // the loop. The files may still fit the new schema, and a lost mark is for the option
@@ -333,7 +338,7 @@ impl Committer {
         *lost
     }
 
-    /// Records the loss that `group`, which is settled now, found in `base`: its own mark hides it
+    /// Records the loss that `group`, which is written now, found in `base`: its own mark hides it
     /// from the later groups. An attempt that failed records nothing, as the mark may be back when
     /// the next one looks.
     fn record_loss(&self, group: &Group, base: &TableMetadata) {
