@@ -292,17 +292,18 @@ async fn a_run_is_found_by_its_writers_request() {
     let mut request = RunRequest::new(PipelineKey::Id(server.id.clone()), RunTrigger::Manual);
     let (scope, by) = (Some(server.id.clone()), Some("req-1".to_owned()));
     request.writer = RunWriter::from_parts(Some(7), scope, by).unwrap();
-    let run = server
-        .owner
-        .pipelines()
-        .run(request, &mut |_| {})
-        .await
-        .unwrap();
+    // The dataset is no table of a declared catalog, so the run fails; its record is what this test reads.
+    let pipelines = server.owner.pipelines();
+    let error = pipelines.run(request, &mut |_| {}).await.unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
 
     let runs = format!("/pipelines/{}/runs", server.id);
+    let (_, listed) = server.get(OWNER, &runs).await;
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1, "{listed}");
+    let run_id = listed["runs"][0]["runId"].as_str().unwrap().to_owned();
     let mut answers = Vec::new();
     for path in [
-        format!("{runs}/{}", run.run_id),
+        format!("{runs}/{run_id}"),
         format!("{runs}/-?writerRequestId=req-1"),
         format!("{runs}/-?writer_request_id=req-1"),
     ] {
@@ -311,7 +312,7 @@ async fn a_run_is_found_by_its_writers_request() {
         answers.push(body);
     }
     let body = &answers[0];
-    assert_eq!(body["run"]["runId"], run.run_id.as_str(), "{body}");
+    assert_eq!(body["run"]["runId"], run_id.as_str(), "{body}");
     assert_eq!(body["writer"]["scope"], server.id.as_str(), "{body}");
     assert_eq!(body["writer"]["requestId"], "req-1", "{body}");
     assert!(
@@ -322,6 +323,7 @@ async fn a_run_is_found_by_its_writers_request() {
     // No streaming flow recorded its start, so nothing vouches for the token.
     assert_ne!(body["enforced"], true, "{body}");
     // It ended by itself, after the last of its work had stopped.
+    assert_eq!(body["endedBy"], "run", "{body}");
     assert_eq!(body["atWork"], "no", "{body}");
     assert_eq!(answers[1], answers[0]);
     assert_eq!(answers[2], answers[0]);
@@ -333,7 +335,7 @@ async fn a_run_is_found_by_its_writers_request() {
         ),
         (format!("{runs}/-"), StatusCode::BAD_REQUEST),
         (
-            format!("{runs}/{}?writerRequestId=req-1", run.run_id),
+            format!("{runs}/{run_id}?writerRequestId=req-1"),
             StatusCode::BAD_REQUEST,
         ),
     ] {

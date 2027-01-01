@@ -66,7 +66,7 @@ async fn a_restart_keeps_the_runs_and_the_next_run_goes_on_from_them() {
 #[tokio::test]
 async fn a_restart_keeps_the_writer_the_flows_and_their_checkpoint_roots() {
     use crate::pipelines::flow_start::FlowStart;
-    use crate::pipelines::{AtWork, RunRef, RunWriter};
+    use crate::pipelines::{AtWork, EndedBy, RunRef, RunWriter};
 
     let dir = tempfile::tempdir().unwrap();
     let (old, key) = served(dir.path()).await;
@@ -96,7 +96,10 @@ async fn a_restart_keeps_the_writer_the_flows_and_their_checkpoint_roots() {
     let state = state.expect("the run is kept");
     assert_eq!(state.run.run_id, run.run_id);
     assert_eq!(state.writer, Some(writer));
-    assert_eq!(state.at_work, AtWork::No);
+    // The record proves that the run ended after its work had stopped. This server never held the run, so it says no
+    // more than that (D6).
+    assert_eq!(state.ended_by, Some(EndedBy::Run));
+    assert_eq!(state.at_work, AtWork::Unknown);
     assert_eq!(state.flows[0].checkpoint_root, root);
     let roots = pipelines.roots(&key).await.unwrap();
     assert_eq!(roots.len(), 1);
