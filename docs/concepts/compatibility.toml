@@ -59,8 +59,8 @@ note = ""
 [[surface]]
 group = "File formats"
 name = "ORC"
-status = "partial"
-note = "Reads on main (`read.orc`, `format(\"orc\")`, ``orc.`path` ``); 0.3.2 refuses them."
+status = "supported"
+note = "Main reads and writes ORC files; 0.3.2 refuses both. `lzo` and `brotli` are not written."
 
 [[surface]]
 group = "Object stores"
@@ -84,13 +84,7 @@ note = ""
 group = "Spark Connect"
 name = "Spark Connect server (subset)"
 status = "partial"
-note = "`krishiv server` serves it on port 15002. Python data sources are not available over Connect, and these PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `lateralJoin`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md)."
-
-[[surface]]
-group = "File formats"
-name = "Writing ORC (`df.write.orc`, `format(\"orc\").save`)"
-status = "not yet"
-note = "Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist."
+note = "`krishiv server` serves it on port 15002. Python data sources are not available over Connect, and these PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md)."
 
 [[surface]]
 group = "File formats"
@@ -126,13 +120,12 @@ note = ""
 group = "User-defined functions"
 name = "Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup`"
 status = "supported"
-note = "Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused."
+note = "Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. A grouped-aggregate `pandas_udf` runs over a window too; the iterator form is refused there."
 
 [[surface]]
 group = "User-defined functions"
 name = "Scalar-iterator `pandas_udf` / `arrow_udf`"
-status = "not yet"
-note = "Refused as NOT_IMPLEMENTED when embedded."
+status = "supported"
 
 [[surface]]
 group = "Not covered"
@@ -161,8 +154,8 @@ note = "Not provided; a script runs in-process."
 [[surface]]
 group = "Not covered"
 name = "Spark Streaming and Structured Streaming APIs in Python"
-status = "not yet"
-note = "Not provided."
+status = "partial"
+note = "Main runs a part of Structured Streaming ([Streaming queries in Python](../guides/streaming-queries-python.md)); DStreams (`pyspark.streaming`) are not provided."
 
 [[surface]]
 group = "Not covered"
@@ -202,18 +195,18 @@ note = "Reads and REST catalogs work in a build with the `catalog-iceberg-rest` 
 
 [[surface]]
 group = "Language APIs"
-name = "Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods)"
+name = "Python (PySpark names: {functions.pyspark} functions, {methods.pyspark} session, DataFrame, column, reader, writer and catalog methods)"
 status = "partial"
-note = "Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI."
+note = "Has {functions.python} of {functions.pyspark} functions and {methods.python} of {methods.pyspark} methods by name, checked against PySpark 4.3.0 in CI."
 
 [[surface]]
 group = "Language APIs"
 name = "Rust (typed builders; every SQL function is also reachable through SQL text)"
 status = "partial"
-note = "Has 212 of 287 PySpark method names and 513 of 552 typed function builders."
+note = "Has {methods.rust} of {methods.pyspark} PySpark method names and {functions.rust} of {functions.pyspark} typed function builders."
 
 [[surface]]
 group = "Language APIs"
 name = "JavaScript and TypeScript"
 status = "partial"
-note = "Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function."
+note = "Has {methods.js} of {methods.pyspark} PySpark method names and {functions.js} of {functions.pyspark} typed function builders; SQL text reaches every SQL function."

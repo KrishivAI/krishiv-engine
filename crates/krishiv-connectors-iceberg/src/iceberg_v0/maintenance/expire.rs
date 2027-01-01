@@ -14,6 +14,7 @@ use krishiv_common::error::{
 };
 
 use super::super::commit::{CommitClock, CommitOutcome, CommitTable, refused_error};
+use super::super::manifest_read::read_manifest;
 use super::super::mv::mark_of;
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, snapshot_refs};
 use crate::plan::entry::{ContentKind, EntryStatus};
@@ -595,11 +596,10 @@ pub(crate) async fn reachable(
         let entries = if let Some(hit) = manifests.get(&m.manifest_path) {
             std::sync::Arc::clone(hit)
         } else {
-            let bytes = read_capped(
+            let bytes = read_manifest(
                 io,
-                "manifest",
-                &m.manifest_path,
-                u64::try_from(m.manifest_length).ok(),
+                &m,
+                "finding the files of an Iceberg snapshot with encrypted manifests",
                 max_bytes,
             )
             .await?;

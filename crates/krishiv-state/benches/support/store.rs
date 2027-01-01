@@ -107,7 +107,7 @@ impl Counters {
     }
 
     fn add(&self, path: &str, f: impl FnOnce(&mut Counts)) {
-        let q8 = path.contains("state/8/");
+        let q8 = path.contains("state/8/") || path.contains("state/9/");
         f(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(q8)]);
     }
 
