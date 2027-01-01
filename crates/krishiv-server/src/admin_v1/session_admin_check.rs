@@ -318,12 +318,12 @@ mod tests {
         let mut running: Vec<_> = (0..MAX_AT_ONCE)
             .map(|_| Arc::clone(&checks.places).try_acquire_owned().unwrap())
             .collect();
-        let refused = checks.check(&caller, request("PICK")).await.unwrap_err();
+        let refused = checks.check(&caller, request("SELEC")).await.unwrap_err();
         assert_eq!(refused.error_class, "KRISHIV_STATEMENT_CHECK_LIMIT");
         running.pop();
         // The place is given back when a check ends, with an answer or with an error.
         for _ in 0..3 {
-            let error = checks.check(&caller, request("PICK")).await.unwrap_err();
+            let error = checks.check(&caller, request("SELEC")).await.unwrap_err();
             assert_eq!(error.error_class, "PARSE_SYNTAX_ERROR");
             assert!(
                 checks
