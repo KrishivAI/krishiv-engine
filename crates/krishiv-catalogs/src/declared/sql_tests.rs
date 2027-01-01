@@ -23,13 +23,13 @@ use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident};
 use crate::iceberg_sql::IcebergSqlCatalog;
 
-fn ns(parts: &[&str]) -> Vec<String> {
+pub(super) fn ns(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
 /// The catalog file `dir/catalog.db` with namespace `db` and table `db.t` at `metadata_location`, as PyIceberg's
 /// `SqlCatalog("lake", uri=...)` leaves it.
-fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
+pub(super) fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
     let file = IcebergSqlCatalog::open("lake", "lake", &dir.join("catalog.db")).unwrap();
     file.create_namespace(&ns(&["db"]), &BTreeMap::new())
         .unwrap();
@@ -39,7 +39,7 @@ fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
 }
 
 /// The `sqlite:///` URI of `dir/catalog.db`.
-fn uri(dir: &Path) -> String {
+pub(super) fn uri(dir: &Path) -> String {
     format!("sqlite:///{}", dir.join("catalog.db").display())
 }
 
@@ -68,7 +68,22 @@ fn build(
     IcebergSqlFactory.build(&d, deps)
 }
 
-fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
+/// [`embedded`] as a server's catalog, confined to the folders under `dir`.
+pub(super) fn confined(dir: &Path) -> Arc<dyn CallerCatalog> {
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let u = uri(&dir);
+    build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        DeclMode::Server,
+        &deps(DeclMode::Server, PrivateAddresses::Allow).with_local_roots(vec![dir]),
+    )
+    .unwrap()
+}
+
+pub(super) fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     let u = uri(dir);
     build(
         &[
@@ -81,7 +96,7 @@ fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     .unwrap()
 }
 
-fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+pub(super) fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergSqlFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -96,11 +111,11 @@ fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> S
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-fn class(e: &KrishivError) -> &'static str {
+pub(super) fn class(e: &KrishivError) -> &'static str {
     e.error_class().name()
 }
 
@@ -151,25 +166,40 @@ fn the_catalog_reads_a_snapshot_by_id() {
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
     let first = TableVersion(table.snapshots[0]);
-    let at = block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(first), FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(at.meta.version, Some(first));
+    let at = block_on(catalog.load_declared(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Pinned(first.into()),
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(at.meta.pin, Some(first.into()));
     assert_eq!(
         at.meta.column_comments.get("name").map(String::as_str),
         Some("the name")
     );
     assert!(at.table.is_some());
-    let current = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    let current = block_on(catalog.load_table(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Current,
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(current.pin, Some(TableVersion(table.snapshots[1]).into()));
     let names: Vec<_> = current.columns.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["id", "name"]);
     // A snapshot the table never had is the connector's refusal.
     assert!(
-        block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(TableVersion(7)), FORM))
-            .is_err()
+        block_on(catalog.load_declared(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Pinned(TableVersion(7).into()),
+            FORM
+        ))
+        .is_err()
     );
 }
 
@@ -211,7 +241,7 @@ fn listings_and_lookups_that_find_nothing() {
         ident(&[], "t"),
     ] {
         assert!(
-            block_on(catalog.load_table(&caller, &id, None, FORM))
+            block_on(catalog.load_table(&caller, &id, krishiv_plan::TableRead::Current, FORM))
                 .unwrap()
                 .is_none(),
             "{id:?}"
@@ -222,9 +252,14 @@ fn listings_and_lookups_that_find_nothing() {
         ..FORM
     };
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, temporary))
-            .unwrap()
-            .is_none()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            temporary
+        ))
+        .unwrap()
+        .is_none()
     );
     // REFRESH TABLE moves the epoch and answers whether the table is there.
     let before = catalog.epoch();
@@ -257,9 +292,14 @@ fn a_row_of_another_catalog_name_is_not_seen_and_catalog_name_picks_it() {
     .unwrap();
     let caller = CatalogCaller::server("lake");
     assert!(
-        block_on(plain.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_none()
+        block_on(plain.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_none()
     );
     let named = build(
         &[
@@ -272,9 +312,14 @@ fn a_row_of_another_catalog_name_is_not_seen_and_catalog_name_picks_it() {
     )
     .unwrap();
     assert!(
-        block_on(named.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_some()
+        block_on(named.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -345,6 +390,24 @@ fn declarations_the_factory_refuses() {
     .unwrap();
     assert_eq!(d.kind, CatalogType::Sqlite);
     IcebergSqlFactory.validate(&d, &deps_e).unwrap();
+}
+
+#[test]
+fn a_write_option_that_is_no_boolean_is_refused_at_startup() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let check = |write: &str| {
+        let pairs = [
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+            ("krishiv.catalog.lake.option.write", write),
+        ];
+        IcebergSqlFactory.validate(&decl(&pairs, DeclMode::Embedded)?, &deps)
+    };
+    check("true").unwrap();
+    check("false").unwrap();
+    let e = check("yes").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    assert!(e.to_string().contains("option.write"), "{e}");
 }
 
 #[test]
@@ -444,8 +507,14 @@ fn metadata_the_catalog_cannot_read_is_refused() {
     }
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
-    let load =
-        |name: &str| block_on(catalog.load_table(&caller, &ident(&["db"], name), None, FORM));
+    let load = |name: &str| {
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], name),
+            krishiv_plan::TableRead::Current,
+            FORM,
+        ))
+    };
     assert!(load("bare").unwrap().is_some());
     for (name, want) in [
         ("store", "KRISHIV_UNSUPPORTED_FEATURE"),
@@ -493,7 +562,7 @@ fn metadata_larger_than_the_limit_is_refused() {
     let e = block_on(catalog.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .unwrap_err();

@@ -23,9 +23,12 @@ use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
+use storage::{REDACTED, bucket_rows, redact, storage_rows};
 
+mod catalog_views;
 mod describe_json;
 mod show_json;
+mod storage;
 
 type Cell = Option<String>;
 
@@ -177,22 +180,6 @@ fn created_time_iso(ms: i64) -> String {
     )
 }
 
-/// What stands for a value that is not printed.
-const REDACTED: &str = "*********(redacted)";
-
-/// Spark's `spark.redaction.regex` default, `(?i)secret|password|token|access[.]key`, applied to the key.
-fn redact<'a>(key: &str, value: &'a str) -> &'a str {
-    let k = key.to_lowercase();
-    if ["secret", "password", "token", "access.key"]
-        .iter()
-        .any(|w| k.contains(w))
-    {
-        REDACTED
-    } else {
-        value
-    }
-}
-
 /// A column type as `SHOW CREATE TABLE` prints it. Nested types keep their field names, which an upper-cased
 /// `catalog_string` would change, so they are not printed yet.
 fn type_sql(t: &DataType) -> Result<String, KrishivError> {
@@ -310,6 +297,16 @@ impl Session {
         self.frame_with_order(columns, booleans, rows, true).await
     }
 
+    /// [`Self::ordered_frame`] that keeps the written order of the rows of a frame with a `key`
+    /// column too: Spark lists a catalog view's properties unsorted.
+    pub(crate) async fn listed_frame(
+        &self,
+        columns: &[CommandColumn],
+        rows: Vec<Vec<Cell>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.numbered_frame(columns, &[], rows, true).await
+    }
+
     /// [`Self::ordered_frame`], with the rows sorted into their written order
     /// only when `sorted`. Spark's `SHOW COLUMNS` plan is not a sort, so its
     /// golden results compare as a set; a sort node would compare them in order.
@@ -319,6 +316,19 @@ impl Session {
         booleans: &[&str],
         rows: Vec<Vec<Cell>>,
         sorted: bool,
+    ) -> Result<DataFrame, KrishivError> {
+        // Rows with a `key` column come out sorted by it; the others keep
+        // their order through the hidden column.
+        let written = sorted && !columns.iter().any(|c| c.name == "key");
+        self.numbered_frame(columns, booleans, rows, written).await
+    }
+
+    async fn numbered_frame(
+        &self,
+        columns: &[CommandColumn],
+        booleans: &[&str],
+        rows: Vec<Vec<Cell>>,
+        written: bool,
     ) -> Result<DataFrame, KrishivError> {
         let mut all = vec![CommandColumn::new("__krishiv_row_order")];
         all.extend_from_slice(columns);
@@ -331,12 +341,10 @@ impl Session {
             })
             .collect();
         let df = self.string_frame(&all, keyed).await?;
-        // Rows with a `key` column come out sorted by it; the others keep
-        // their order through the hidden column.
-        let df = if columns.iter().any(|c| c.name == "key") || !sorted {
-            df
-        } else {
+        let df = if written {
             df.order_by([col("__krishiv_row_order")])
+        } else {
+            df
         };
         let df = df.select(columns.iter().map(|c| {
             if booleans.contains(&c.name) {
@@ -446,6 +454,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         if let Some(kind) = show_json::json_form(&show.kind) {
             return self.show_as_json(show, kind, original).await;
+        }
+        if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
         }
         let store = &self.state.catalog.store;
         match &show.kind {
@@ -1249,8 +1260,22 @@ impl Session {
                         )
                         .await;
                 }
+                let partitioned = partition.is_some();
+                if let Some(done) = self
+                    .declared_view_describe(
+                        table,
+                        mode.as_ref(),
+                        partitioned,
+                        column,
+                        *as_json,
+                        &env,
+                    )
+                    .await?
+                {
+                    return Ok(done);
+                }
                 let name = self.table_or_session_view(table, &env)?;
-                let privilege = if mode.is_some() || partition.is_some() {
+                let privilege = if mode.is_some() || partitioned {
                     Privilege::Select
                 } else {
                     Privilege::Browse
@@ -1661,59 +1686,6 @@ pub(super) fn json_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String 
             .collect::<Vec<_>>()
             .join(",")
     )
-}
-
-/// `Num Buckets`, `Bucket Columns` and `Sort Columns` of a bucketed table (`BucketSpec.toLinkedHashMap`).
-fn bucket_rows(t: &CatalogTable) -> Vec<(String, String)> {
-    let Some(b) = &t.layout.bucket else {
-        return Vec::new();
-    };
-    let list = |names: &[String]| {
-        format!(
-            "[{}]",
-            names
-                .iter()
-                .map(|n| format!("`{}`", n.replace('`', "``")))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    vec![
-        ("Num Buckets".to_owned(), b.num_buckets.to_string()),
-        ("Bucket Columns".to_owned(), list(&b.columns)),
-        ("Sort Columns".to_owned(), list(&b.sort_columns)),
-    ]
-}
-
-/// `Location` and `Storage Properties` (`CatalogStorageFormat.toLinkedHashMap`) at `location`.
-fn storage_rows(t: &CatalogTable, location: &std::path::Path) -> Vec<(String, String)> {
-    // A connector's table has no location, and all its option values are sensitive (ADR 0065).
-    let connector = crate::table_commands::connector_tables::is_connector_table(t);
-    let mut rows = Vec::new();
-    if !connector {
-        rows.push((
-            "Location".to_owned(),
-            krishiv_exec::files::file_display(location),
-        ));
-    }
-    let options = &t.options;
-    if !options.is_empty() {
-        rows.push((
-            "Storage Properties".to_owned(),
-            format!(
-                "[{}]",
-                options
-                    .iter()
-                    .map(|(k, v)| {
-                        let shown = if connector { REDACTED } else { redact(k, v) };
-                        format!("{k}={shown}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ));
-    }
-    rows
 }
 
 /// The rows `partition_details` writes before `Partition Values`: a blank row, the
