@@ -14,9 +14,11 @@
 //! Snapshot ids are in no order, so whether one follows another is a walk through the parents
 //! ([`ChangeSource::reaches`]).
 //!
-//! All rows are read under the table's current schema. Whether a range can be applied at all (another table, a
-//! changed schema, an expired snapshot) is the refresh's to decide before it reads; here a range whose
-//! snapshots are not all there, or whose first is no ancestor of its last, is an error.
+//! All rows are read under the table's current schema. An Iceberg column is its field id, so one that was
+//! dropped and added again is another column under the old name; [`ChangeSource::same_columns`] tells.
+//! Whether a range can be applied at all (another table, a changed schema, an expired snapshot) is the
+//! refresh's to decide before it reads; here a range whose snapshots are not all there, or whose first is no
+//! ancestor of its last, is an error.
 //!
 //! A changed snapshot's files are read with all their columns and projected after; only the live files of a
 //! first read decode the projected columns alone.
@@ -27,6 +29,7 @@ use std::sync::Arc;
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use futures::future::{self, BoxFuture};
+use iceberg::spec::{NestedField, Schema, TableMetadata};
 use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
@@ -281,6 +284,40 @@ fn descends(
                 .any(|id| id == from)
 }
 
+/// Whether the `columns` that `metadata`'s current schema gives are, by field id and type, those of the schema
+/// that snapshot `from` was written under. A snapshot that names no schema (format version 1) is of the
+/// current one only when the table never had another.
+///
+/// A schema that was current between the two, with `from` still the newest snapshot, leaves no trace in the
+/// snapshots and is not seen.
+fn same_columns(metadata: &TableMetadata, from: i64, columns: &[ColumnPath]) -> bool {
+    let Some(snapshot) = metadata.snapshot_by_id(from) else {
+        return false;
+    };
+    let Some(then) = snapshot.schema_id() else {
+        return metadata.schemas_iter().len() == 1;
+    };
+    metadata
+        .schema_by_id(then)
+        .is_some_and(|then| same_fields(then, metadata.current_schema(), columns))
+}
+
+fn same_fields(then: &Schema, now: &Schema, columns: &[ColumnPath]) -> bool {
+    fn field<'a>(schema: &'a Schema, name: &str) -> Option<&'a NestedField> {
+        let mut fields = schema.as_struct().fields().iter();
+        fields.find(|f| f.name == name).map(AsRef::as_ref)
+    }
+    columns.iter().all(|column| {
+        // The whole column, also when a part of it is read: its type holds the ids of its parts.
+        match (field(then, column.root()), field(now, column.root())) {
+            (Some(then), Some(now)) => then.id == now.id && then.field_type == now.field_type,
+            // A column the table gives beside its schema.
+            (None, None) => true,
+            _ => false,
+        }
+    })
+}
+
 /// The units of the `files` files that `snapshot` changed, at most `most` in each.
 fn slices(snapshot: i64, files: usize, most: usize) -> impl Iterator<Item = Unit> {
     (0..files).step_by(most).map(move |first| Unit::Changes {
@@ -308,6 +345,11 @@ impl ChangeSource for IcebergChanges {
         let parent = |id| metadata.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
         let reached = descends(from.0, to.0, metadata.snapshots().len(), parent);
         Box::pin(future::ready(Ok(reached)))
+    }
+
+    fn same_columns(&self, from: TableVersion) -> BoxFuture<'_, krishiv_exec::Result<bool>> {
+        let same = same_columns(self.table.table.metadata(), from.0, &self.projection);
+        Box::pin(future::ready(Ok(same)))
     }
 
     fn units(

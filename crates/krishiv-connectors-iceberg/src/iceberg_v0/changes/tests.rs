@@ -441,3 +441,55 @@ fn a_tables_scan_tells_its_changes() {
         assert!(source(&VersionSpec::Current, &config).is_none(), "{key}");
     }
 }
+
+/// A table whose snapshot 1 is of schema 0, 2 of the current schema 1, and 3 of none. Schema 1 drops `b` and
+/// adds it again, widens `c`, renames `d` to `e` and keeps `a`; `s` has one field replaced.
+fn evolved() -> TableMetadata {
+    let field = |id: i32, name: &str, of: serde_json::Value| serde_json::json!({"id": id, "name": name, "required": false, "type": of});
+    let part = |id: i32| {
+        serde_json::json!({"type": "struct",
+            "fields": [{"id": id, "name": "x", "required": false, "type": "int"}]})
+    };
+    let snapshot = |id: i64, schema: Option<i32>| {
+        let mut snapshot = serde_json::json!({"snapshot-id": id, "sequence-number": id,
+            "timestamp-ms": 1_700_000_000_000_i64 + id, "manifest-list": format!("s3://b/t/{id}.avro"),
+            "summary": {"operation": "append"}});
+        if let Some(schema) = schema {
+            snapshot["schema-id"] = schema.into();
+        }
+        snapshot
+    };
+    serde_json::from_value(serde_json::json!({
+        "format-version": 2, "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+        "location": "s3://b/t", "last-sequence-number": 3,
+        "last-updated-ms": 1_700_000_000_003_i64, "last-column-id": 8, "current-schema-id": 1,
+        "schemas": [
+            {"type": "struct", "schema-id": 0, "fields": [
+                field(1, "a", "int".into()), field(2, "b", "int".into()), field(3, "c", "int".into()),
+                field(4, "d", "int".into()), field(5, "s", part(6))]},
+            {"type": "struct", "schema-id": 1, "fields": [
+                field(1, "a", "int".into()), field(7, "b", "int".into()), field(3, "c", "long".into()),
+                field(4, "e", "int".into()), field(5, "s", part(8))]}],
+        "default-spec-id": 0, "partition-specs": [{"spec-id": 0, "fields": []}], "last-partition-id": 999,
+        "default-sort-order-id": 0, "sort-orders": [{"order-id": 0, "fields": []}], "properties": {},
+        "current-snapshot-id": 2, "refs": {"main": {"snapshot-id": 2, "type": "branch"}},
+        "snapshots": [snapshot(1, Some(0)), snapshot(2, Some(1)), snapshot(3, None)],
+        "snapshot-log": [], "metadata-log": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_column_is_the_same_by_its_id_and_type() {
+    let metadata = evolved();
+    let same = |from, columns: &[ColumnPath]| same_columns(&metadata, from, columns);
+    assert!(same(1, &[]));
+    assert!(same(1, &[ColumnPath::new("a")]));
+    for changed in ["b", "c", "e", "s"] {
+        assert!(!same(1, &[ColumnPath::new("a"), ColumnPath::new(changed)]));
+        assert!(same(2, &[ColumnPath::new(changed)]), "{changed}");
+    }
+    assert!(!same(1, &[ColumnPath::nested(["s", "x"])]));
+    assert!(!same(3, &[ColumnPath::new("a")]), "it names no schema");
+    assert!(!same(4, &[]), "it is not there");
+}

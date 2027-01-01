@@ -32,6 +32,15 @@ pub trait ChangeSource: Send + Sync + fmt::Debug {
         Box::pin(future::ready(Ok(from.0 <= to.0)))
     }
 
+    /// Whether the columns read had the same identities and types at `from` as the table has now. If not, the
+    /// rows read at `from` may hold other values than a read of them would give today, as after a column was
+    /// dropped and added again under its name, and the changes alone do not lead to today's rows. `from` must
+    /// be in the table's history ([`Self::reaches`]). The default is for a source that cannot tell, whose
+    /// caller asks it another way.
+    fn same_columns(&self, _from: TableVersion) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(future::ready(Ok(true)))
+    }
+
     /// The units that together hold the changes after `from` up to and including `to`; with no `from`, the
     /// whole table at `to`. The same versions always give the same units.
     fn units(
