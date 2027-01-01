@@ -33,6 +33,12 @@ CREATE VIEW public.slow AS SELECT 1 AS i, pg_sleep(30)::text AS waited;
 CREATE TABLE public.private (i int);
 GRANT SELECT ON public."Orders 2", public.numbers, public.dies, public.slow TO krishiv_ro;
 ANALYZE;
+-- The same table after a change of its column's type.
+CREATE DATABASE crm_later;
+\c crm_later
+CREATE TABLE public.numbers AS SELECT i::real FROM generate_series(1, 100) i;
+GRANT SELECT ON public.numbers TO krishiv_ro;
+ANALYZE;
 SQL
 INIT
 chmod 755 "$dir"

@@ -35,6 +35,7 @@ the npm addon do not. A build without it refuses to start on a declaration of th
    limits, or that the person may not read the table.
 2. The engine connects, asks for the columns, and closes the session.
 3. Each scan asks again and opens its own session, so a `SELECT` from one table makes two sessions, one after the other.
+   When a column's type changed between the two, the statement fails and says so; run it again.
 
 A plan holds the table's name and no password. A kept plan asks again when it runs. The end of each session is told to the service.
 

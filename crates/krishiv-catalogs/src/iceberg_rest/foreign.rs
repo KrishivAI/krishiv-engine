@@ -216,7 +216,8 @@ impl RestClient {
         join(&self.config.uri, &path)
     }
 
-    /// Sends `body`, and once more when the answer is lost; also when the last request began.
+    /// Sends `body`, and once more when the answer is lost; also when the first request began. The
+    /// platform may have acted on that one, so what it gives lasts from there.
     fn foreign_post(
         &self,
         caller: &RestCaller,
@@ -226,7 +227,7 @@ impl RestClient {
         let body = serde_json::to_vec(body)
             .map_err(|_| RestError::Protocol("the request is not JSON".to_owned()))?;
         let deadline = self.deadline();
-        let mut asked = Instant::now();
+        let asked = Instant::now();
         let mut answer = self.metric_view_call(caller, Verb::Post, url, Some(&body), deadline);
         if matches!(
             answer,
@@ -236,7 +237,6 @@ impl RestClient {
                     ..
                 })
         ) {
-            asked = Instant::now();
             answer = self.metric_view_call(caller, Verb::Post, url, Some(&body), deadline);
         }
         Ok((answer?, asked))

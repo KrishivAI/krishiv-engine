@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -162,6 +163,29 @@ fn the_limits_of_the_platform_hold() {
     let e = failed(&server, "SELECT * FROM crm.public.slow");
     assert!(e.to_string().contains("is over"), "{e}");
     assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+/// The first session describes `numbers.i` as an integer, the second finds a `real`: its bits are no integer.
+#[test]
+#[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
+fn a_column_that_changes_its_type_before_the_scan_is_an_error() {
+    let (before, after) = (
+        database(|_| {}),
+        database(|database| database.name = "crm_later".to_owned()),
+    );
+    let calls = AtomicUsize::new(0);
+    let server = platform(move |r| match calls.fetch_add(1, Ordering::SeqCst) {
+        0 => granted(r, &before),
+        _ => granted(r, &after),
+    });
+    let e = failed(&server, "SELECT i FROM crm.public.numbers");
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert!(e.to_string().contains("columns changed"), "{e}");
+    let told = ends(&server, 2);
+    assert!(
+        told.iter().all(|end| *end == json!({"outcome": "done"})),
+        "{told:?}"
+    );
 }
 
 /// The role of the server could own the tables: the engine itself must refuse, and say that it does.

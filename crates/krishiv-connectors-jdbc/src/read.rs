@@ -57,6 +57,13 @@ pub enum ReadError {
     /// The read has a row limit and the server's plan names no number of rows.
     #[error("the Postgres server gave no estimate of the rows to read")]
     NoEstimate,
+    /// A column no longer has the type it was described with, so its bytes would be misread.
+    #[error("the columns to read from the Postgres server changed since they were described")]
+    ColumnsChanged,
+    /// A session with limits was asked to run the caller's `sessionInitStatement`, which could write
+    /// before the limits hold, or end the transaction that sets them.
+    #[error("a session with limits runs no `sessionInitStatement`")]
+    InitStatement,
     /// The `COPY` stream is not what it should be.
     #[error(transparent)]
     Copy(#[from] CopyError),
@@ -153,6 +160,11 @@ pub struct Guard {
 }
 
 impl Guard {
+    /// Whether the server is told of a limit, which then holds for one transaction.
+    fn limits_server(&self) -> bool {
+        self.read_only || self.statement_timeout.is_some()
+    }
+
     /// What opens a transaction under this guard.
     fn begin(&self) -> String {
         let mut text = String::from(if self.read_only {
@@ -198,6 +210,27 @@ fn base(mut kind: &Type) -> &Type {
         kind = under;
     }
     kind
+}
+
+/// The type of a column's values, or of its elements, and whether it is an array; domains are
+/// resolved.
+fn values(kind: &Type) -> (&Type, bool) {
+    let kind = base(kind);
+    match kind.kind() {
+        Kind::Array(element) => (base(element), true),
+        _ => (kind, false),
+    }
+}
+
+/// Whether a column that `now` decodes may be read as `expected`. A `numeric` names its own scale,
+/// so without `exact` another precision is rounded, as Spark does.
+fn readable(expected: Decoder, now: Decoder, exact: bool) -> bool {
+    match (expected, now) {
+        // The statement asks for the text, whatever the type is.
+        (Decoder::ServerText, Decoder::Text) => true,
+        (Decoder::Numeric { .. }, Decoder::Numeric { .. }) if !exact => true,
+        _ => expected == now,
+    }
 }
 
 /// What stops the server's work when a read is given up.
@@ -316,7 +349,7 @@ impl Reader {
     /// [`ReadError`].
     pub async fn describe(&mut self, options: &Options) -> Result<Vec<Described>, ReadError> {
         let described = before(deadline(options, &self.guard), async {
-            if self.guard.read_only || self.guard.statement_timeout.is_some() {
+            if self.guard.limits_server() {
                 self.client.batch_execute(&self.guard.begin()).await?;
             }
             let statement = self
@@ -328,13 +361,12 @@ impl Reader {
             }
             let mut columns = Vec::with_capacity(statement.columns().len());
             for column in statement.columns() {
-                let kind = base(column.type_());
-                let (kind, dimensions) = match kind.kind() {
-                    Kind::Array(element) => {
-                        let dimensions = self.dimensions(column.table_oid(), column.column_id());
-                        (base(element), dimensions.await?)
-                    }
-                    _ => (kind, 0),
+                let (kind, array) = values(column.type_());
+                let dimensions = if array {
+                    self.dimensions(column.table_oid(), column.column_id())
+                        .await?
+                } else {
+                    0
                 };
                 columns.push(Described {
                     name: column.name().to_owned(),
@@ -376,6 +408,26 @@ impl Reader {
         Ok(usize::try_from(found).unwrap_or(0).max(1))
     }
 
+    /// Refuses a statement whose columns `found` are not read as `expected` any more.
+    fn check(
+        &self,
+        found: &[tokio_postgres::Column],
+        expected: &[ReadAs],
+    ) -> Result<(), ReadError> {
+        let same = found.len() == expected.len()
+            && found.iter().zip(expected).all(|(column, read)| {
+                let (kind, array) = values(column.type_());
+                let now = Decoder::of(kind.oid(), column.type_modifier(), array);
+                array == (read.dimensions > 0)
+                    && readable(read.decoder, now, self.guard.limits_server())
+            });
+        if same {
+            Ok(())
+        } else {
+            Err(ReadError::ColumnsChanged)
+        }
+    }
+
     /// How many rows the server's planner expects `statement` to return.
     async fn estimate(&self, statement: &Statement) -> Result<u64, ReadError> {
         let plan = self
@@ -392,7 +444,9 @@ impl Reader {
     /// Starts reading `statement`, whose columns are `columns` in order and make `schema`. A batch
     /// ends at `max_rows` rows or about `max_bytes` bytes.
     ///
-    /// The text is parsed alone, in the transaction that then runs it, and must return rows.
+    /// The text is parsed alone, in the transaction that then runs it, and must return rows of the
+    /// types `columns` were described with: they may have changed since. The parsed statement locks
+    /// its tables, so they do not change before the `COPY`.
     ///
     /// # Errors
     /// [`ReadError`].
@@ -408,6 +462,9 @@ impl Reader {
         if options.fetch_size < 0 {
             return Err(ReadError::FetchSize(options.fetch_size));
         }
+        if options.session_init_statement.is_some() && self.guard.limits_server() {
+            return Err(ReadError::InitStatement);
+        }
         let batches = Batches::new(schema, columns, max_rows, max_bytes)?;
         let max_row = self.stop.as_ref().map_or(0, |stop| stop.target.max_message);
         let deadline = deadline(options, &self.guard);
@@ -416,15 +473,13 @@ impl Reader {
                 self.client.execute(init.as_str(), &[]).await?;
             }
             self.client.batch_execute(&self.guard.begin()).await?;
-            // With no column of its own, as for a count, the statement still returns a row each.
-            if self
-                .client
-                .prepare(statement.inner())
-                .await?
-                .columns()
-                .is_empty()
-            {
+            let parsed = self.client.prepare(statement.inner()).await?;
+            if parsed.columns().is_empty() {
                 return Err(ReadError::NotRows);
+            }
+            // With no column of its own, as for a count, the statement still returns a row each.
+            if !columns.is_empty() {
+                self.check(parsed.columns(), columns)?;
             }
             if let Some(limit) = self.guard.max_estimated_rows {
                 let estimated = self.estimate(statement).await?;

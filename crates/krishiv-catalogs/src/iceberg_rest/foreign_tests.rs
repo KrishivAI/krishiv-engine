@@ -91,6 +91,22 @@ fn a_grant_is_asked_with_the_names_and_read_in_full() {
     );
 }
 
+/// The repeat gives the grant of the first request, whose time already runs.
+#[test]
+fn the_time_of_a_grant_counts_from_the_first_request() {
+    let calls = AtomicUsize::new(0);
+    let server = serve(move |_| match calls.fetch_add(1, Ordering::SeqCst) {
+        0 => {
+            std::thread::sleep(Duration::from_millis(500));
+            Reply::Json(503, "{}".to_owned())
+        }
+        _ => Reply::Json(200, answer().to_string()),
+    });
+    let grant = read(&server).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(server.seen().len(), 2);
+    assert!(grant.until + Duration::from_millis(500) <= Instant::now() + Duration::from_secs(330));
+}
+
 #[test]
 fn a_lost_answer_is_asked_for_once_more_with_the_same_identifier() {
     for lost in [

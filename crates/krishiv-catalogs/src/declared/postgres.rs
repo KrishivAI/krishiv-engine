@@ -274,7 +274,9 @@ impl About {
                 "the database gave no estimate of the rows, which the connection's row limit needs"
             }
             (_, Some("42P01")) => "the table is no longer in the database",
-            (_, Some("42703")) => "the table's columns changed; run the statement again",
+            (ReadError::ColumnsChanged, _) | (_, Some("42703")) => {
+                "the table's columns changed; run the statement again"
+            }
             _ => match error.reason() {
                 "dns_failed" => "the database's host name could not be looked up",
                 "tcp_refused" => "the database server could not be reached",
@@ -298,6 +300,24 @@ impl About {
             None => sentence.to_owned(),
         })
     }
+}
+
+/// Whether the platform may have given a grant although `error` came back: after an answer that was
+/// lost, also by a proxy, or that could not be read or was too large. After a refusal it has not.
+fn may_hold_grant(error: &ForeignError) -> bool {
+    matches!(
+        error,
+        ForeignError::Rest(
+            RestError::Timeout
+                | RestError::Transport(_)
+                | RestError::Protocol(_)
+                | RestError::Limit(_)
+                | RestError::Status {
+                    status: 502..=504,
+                    ..
+                }
+        )
+    )
 }
 
 /// The sessions with one table of a catalog, for one person.
@@ -351,15 +371,7 @@ impl Platform {
                 match answer {
                     Ok(grant) => Ok((grant, session)),
                     Err(error) => {
-                        // After a refusal there is nothing to end. After a lost answer there may be.
-                        if !matches!(
-                            error,
-                            ForeignError::Rest(
-                                RestError::Timeout
-                                    | RestError::Transport(_)
-                                    | RestError::Protocol(_)
-                            )
-                        ) {
+                        if !may_hold_grant(&error) {
                             session.outcome = None;
                         }
                         Err(error)
@@ -447,8 +459,10 @@ struct Session {
 impl Lease for Session {
     fn failed(&mut self, error: &ReadError) -> KrishivError {
         self.outcome = Some(match error {
-            // The engine's own limits: the database did nothing wrong.
-            ReadError::TooManyRows { .. } | ReadError::Expired => Outcome::Done,
+            // The engine's own checks: the database did nothing wrong.
+            ReadError::TooManyRows { .. } | ReadError::Expired | ReadError::ColumnsChanged => {
+                Outcome::Done
+            }
             _ => Outcome::Failed {
                 reason: error.reason(),
                 sqlstate: error.sqlstate().map(str::to_owned),
@@ -634,7 +648,6 @@ impl PostgresDeclared {
     }
 }
 
-/// The analyzer's columns of what the server described.
 /// The `TimeZone` that makes PostgreSQL read values as the engine reads `rules`, the zone
 /// `written` names. A fixed offset is spelled in POSIX form, where the sign is the opposite of
 /// Spark's: PostgreSQL reads `GMT+02:00` as two hours behind UTC.
@@ -654,6 +667,7 @@ fn database_zone(rules: &ZoneRef, written: &str) -> String {
     }
 }
 
+/// The analyzer's columns of what the server described.
 fn columns(table: &PostgresTable) -> Result<Vec<TableColumn>, KrishivError> {
     let options = Options::table(&table.platform.schema, &table.platform.table);
     // Without `preferTimestampNTZ` the types are the same for every Spark version.

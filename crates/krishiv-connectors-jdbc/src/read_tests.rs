@@ -318,17 +318,112 @@ async fn text_that_returns_no_rows_and_a_negative_fetch_size_are_refused() {
 
 /// A read of `t` under `guard`, with nothing asked before it.
 async fn guarded(target: &Target, guard: Guard) -> Result<Rows, ReadError> {
-    let reader = Reader::open_with(target, |_| true, Free, guard).await?;
-    let options = options(&[]);
     let read = ReadAs {
-        decoder: Decoder::of(INT4, -1, false),
+        decoder: Decoder::Int4,
         dimensions: 0,
     };
-    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int32, true)]));
-    let statement = Statement::rows(&options, &[Select::Column("n")], &[]);
+    expecting(target, guard, &options(&[]), read).await
+}
+
+/// A read of `t` whose column was described as `read` tells.
+async fn expecting(
+    target: &Target,
+    guard: Guard,
+    options: &Options,
+    read: ReadAs,
+) -> Result<Rows, ReadError> {
+    let reader = Reader::open_with(target, |_| true, Free, guard).await?;
+    let data_type = match read.dimensions {
+        0 => read.decoder.arrow_type(false),
+        dimensions => crate::array::arrow_type(read.decoder, false, dimensions),
+    };
+    let schema = Arc::new(Schema::new(vec![Field::new("n", data_type, true)]));
+    let statement = Statement::rows(options, &[Select::Column("n")], &[]);
     reader
-        .rows(&options, &statement, schema, &[read], 2, 1 << 20)
+        .rows(options, &statement, schema, &[read], 2, 1 << 20)
         .await
+}
+
+/// The server's column is an `int4`: as a `real` its bits would be another number.
+#[tokio::test]
+async fn a_column_whose_type_changed_since_it_was_described_is_not_read() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let lent = Guard {
+        read_only: true,
+        ..Guard::default()
+    };
+    for guard in [Guard::default(), lent] {
+        for (decoder, dimensions) in [(Decoder::Float4, 0), (Decoder::Date, 0), (Decoder::Int4, 1)]
+        {
+            let read = ReadAs {
+                decoder,
+                dimensions,
+            };
+            let error = expecting(&target, guard, &options(&[]), read)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ReadError::ColumnsChanged), "{error}");
+        }
+    }
+    let copies = |event: &Seen| matches!(event, Seen::Parsed(text) if text.starts_with("COPY"));
+    assert!(!all(&mut seen).iter().any(copies));
+}
+
+#[test]
+fn only_a_lent_session_refuses_another_precision() {
+    let numeric = |precision, scale| Decoder::Numeric { precision, scale };
+    assert!(readable(numeric(10, 2), numeric(12, 4), false));
+    assert!(!readable(numeric(10, 2), numeric(12, 4), true));
+    assert!(readable(numeric(10, 2), numeric(10, 2), true));
+    assert!(!readable(numeric(10, 2), Decoder::Float8, false));
+    assert!(readable(Decoder::ServerText, Decoder::Text, true));
+    assert!(!readable(Decoder::Timestamp, Decoder::TimestampTz, false));
+}
+
+#[tokio::test]
+async fn a_session_with_limits_runs_no_statement_of_the_caller_before_them() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let options = options(&[("sessionInitStatement", "DELETE FROM t")]);
+    let read = ReadAs {
+        decoder: Decoder::Int4,
+        dimensions: 0,
+    };
+    for guard in [
+        Guard {
+            read_only: true,
+            ..Guard::default()
+        },
+        Guard {
+            statement_timeout: Some(Duration::from_secs(1)),
+            ..Guard::default()
+        },
+    ] {
+        let error = expecting(&target, guard, &options, read).await.unwrap_err();
+        assert!(matches!(error, ReadError::InitStatement), "{error}");
+    }
+    assert_eq!(all(&mut seen), []);
+    // Without limits it runs first, outside the transaction, as Spark's does.
+    drop(
+        expecting(&target, Guard::default(), &options, read)
+            .await
+            .unwrap(),
+    );
+    let got = all(&mut seen);
+    assert_eq!(
+        got[..2],
+        [
+            Seen::Parsed("DELETE FROM t".to_owned()),
+            Seen::Simple("BEGIN".to_owned())
+        ]
+    );
 }
 
 fn all(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {

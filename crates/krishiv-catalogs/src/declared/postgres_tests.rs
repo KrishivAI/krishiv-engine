@@ -34,6 +34,7 @@ const SERVER_TEXT: &str = "marker-server-text";
 pub(super) struct Database {
     pub(super) host: String,
     pub(super) port: u16,
+    pub(super) name: String,
     pub(super) user: String,
     pub(super) password: String,
     pub(super) max_rows: u64,
@@ -46,6 +47,7 @@ impl Database {
         Self {
             host: host.to_owned(),
             port,
+            name: "crm".to_owned(),
             user: "krishiv_ro".to_owned(),
             password: PASSWORD.to_owned(),
             max_rows: 1_000_000,
@@ -69,7 +71,7 @@ pub(super) fn granted(r: &Seen, database: &Database) -> Reply {
         200,
         json!({
             "read_id": asked["read_id"], "schema": asked["schema"], "table": asked["table"],
-            "target": {"host": database.host, "port": database.port, "database": "crm",
+            "target": {"host": database.host, "port": database.port, "database": database.name,
                        "user": database.user, "password": database.password, "tls": "verify-full"},
             "limits": {"statement_timeout_seconds": database.timeout,
                        "max_estimated_rows": database.max_rows},
@@ -252,6 +254,37 @@ fn a_busy_connection_is_asked_again_with_a_new_identifier() {
     assert_eq!(asked.len(), 2);
     assert_ne!(asked[0], asked[1]);
     assert!(ended.is_empty(), "{ended:?}");
+}
+
+/// The platform keeps a session for each of these answers, or may: only its end frees it.
+#[test]
+fn a_grant_that_cannot_be_read_is_ended() {
+    let too_large = || {
+        let answer = json!({"read_id": "x", "filler": "x".repeat(2 << 20)});
+        Reply::Json(200, answer.to_string())
+    };
+    let nested = || Reply::Json(200, format!("{}{}", "[".repeat(5000), "]".repeat(5000)));
+    let by_a_proxy = || Reply::Json(504, String::new());
+    let answers: [fn() -> Reply; 3] = [too_large, nested, by_a_proxy];
+    for answer in answers {
+        let server = platform(move |_| answer());
+        let runtime = EngineRuntime::builder()
+            .config("krishiv.catalog.maxMetadataBytes", "1m")
+            .catalogs(catalogs(&server))
+            .build()
+            .unwrap();
+        let s = Session::builder()
+            .runtime(runtime)
+            .principal(Principal::new("alice", PrincipalKind::User))
+            .build()
+            .unwrap();
+        error(&s, "SELECT * FROM crm.public.orders");
+        assert_eq!(ends(&server, 1), [json!({"outcome": "done"})]);
+        let (mut asked, ended) = identifiers(&server);
+        // An answer a proxy lost is asked for once more, with the same identifier.
+        asked.dedup();
+        assert_eq!(asked, ended);
+    }
 }
 
 /// A database that has no TLS: it answers `N` and records what else it is sent.
