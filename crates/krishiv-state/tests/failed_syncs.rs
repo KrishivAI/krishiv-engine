@@ -6,7 +6,7 @@
 //! never pass for the right one. The store is the anchored local one over `faults/disk.rs`, which knows what is on
 //! disk; time is real.
 
-#![cfg(feature = "test-store")]
+#![cfg(all(feature = "slatedb", feature = "test-store"))]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"

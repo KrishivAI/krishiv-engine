@@ -6,7 +6,7 @@
 //! Time is tokio's paused time: five minutes of outage take no real time. The tests know nothing of a store's files,
 //! so they run on every backend of [`stores`].
 
-#![cfg(feature = "test-store")]
+#![cfg(all(feature = "slatedb", feature = "test-store"))]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"

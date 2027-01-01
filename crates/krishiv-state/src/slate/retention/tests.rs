@@ -127,6 +127,27 @@ async fn named_checkpoints(b: &SlateDbBackend, snapshot: &StateSnapshot) -> Vec<
     names
 }
 
+/// Releases up to `through` until only the checkpoints `left` are there: a release runs in the background, and a call
+/// that finds one running leaves its own work to the next call.
+async fn release_until(
+    b: &SlateDbBackend,
+    h: &mut Box<dyn StateHandle>,
+    last: &StateSnapshot,
+    through: u64,
+    left: &[&str],
+) {
+    let mut found = Vec::new();
+    for _ in 0..3_000 {
+        h.release(EpochId(through)).await;
+        found = named_checkpoints(b, last).await;
+        if found == left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("checkpoints {found:?}, expected {left:?}");
+}
+
 #[test]
 fn only_this_backends_directory_names_have_a_generation() {
     let id = Uuid::new_v4();
@@ -157,13 +178,12 @@ async fn release_deletes_the_handles_own_checkpoints_up_to_the_epoch() {
     for e in 1..=4 {
         commit(&mut h, e, "a").await;
     }
+    // The commit may overlap the release.
     h.release(EpochId(2)).await;
     let last = commit(&mut h, 5, "b").await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e3", "e4", "e5"]);
-    // Again, and past the newest epoch: an idle handle reports its newest snapshot again.
-    h.release(EpochId(2)).await;
-    h.release(EpochId(9)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e5"]);
+    release_until(&b, &mut h, &last, 2, &["e3", "e4", "e5"]).await;
+    // Past the newest epoch: an idle handle reports its newest snapshot again.
+    release_until(&b, &mut h, &last, 9, &["e5"]).await;
 }
 
 /// The checkpoint after the released ones names the newest snapshot at or before it.
@@ -178,10 +198,8 @@ async fn release_keeps_the_snapshot_an_idle_epoch_reported_again() {
         assert_eq!(idle.unwrap_or_else(|e| panic!("{e}")), second);
     }
     let last = commit(&mut h, 6, "c").await;
-    h.release(EpochId(4)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e2", "e6"]);
-    h.release(EpochId(5)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e6"]);
+    release_until(&b, &mut h, &last, 4, &["e2", "e6"]).await;
+    release_until(&b, &mut h, &last, 5, &["e6"]).await;
 }
 
 /// Else the state of an idle query would stay in the instance of its first generation, which no sweep removes.

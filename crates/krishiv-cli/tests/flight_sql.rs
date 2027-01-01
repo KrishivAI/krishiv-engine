@@ -384,6 +384,25 @@ fn adbc_flight_sql_tpch_q1_tls() {
     adbc_q1(true);
 }
 
+/// The Python push ingest client loses and doubles no row while its server is killed again and
+/// again (`tests/scripts/push_ingest.py`, which starts and kills its own servers).
+#[cfg(all(unix, feature = "delta"))]
+#[test]
+#[ignore = "needs uv and the network (pyarrow and the ADBC driver): --run-ignored only"]
+fn python_push_ingest_survives_kills() {
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scripts/push_ingest.py");
+    let out = Command::new("uv")
+        .args(["run", "--quiet", "--script"])
+        .arg(&script)
+        .args(["--server", env!("CARGO_BIN_EXE_krishiv"), "check"])
+        .output()
+        .expect("uv runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+}
+
 /// Apache Superset 6.1 over Flight SQL with the `flightsql-dbapi` SQLAlchemy dialect (IE-8c): its
 /// "Test connection" command, the dataset picker's schema, table and column lists, a SQL Lab
 /// query with Superset's row limit and a chart's count-and-sum by group, each through Superset's

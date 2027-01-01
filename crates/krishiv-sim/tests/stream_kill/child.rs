@@ -423,6 +423,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        ..SlateDbOptions::default()
     };
     let state = match &disk {
         Some(disk) => disk.state(),

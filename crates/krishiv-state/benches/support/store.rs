@@ -99,31 +99,23 @@ impl Counts {
 /// The counters and the written sizes, shared by a store and its uploads.
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
-    /// q5's and everything else, then q8's (the state path names the operator).
-    counts: Mutex<[Counts; 2]>,
+    counts: Mutex<Counts>,
     sizes: Mutex<HashMap<String, u64>>,
 }
 
 impl Counters {
     /// The counts so far.
     pub(crate) fn counts(&self) -> Counts {
-        let [a, b] = *self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        a.plus(&b)
+        *self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The counts so far of q5 (`false`) or q8.
-    pub(crate) fn counts_of(&self, q8: bool) -> Counts {
-        self.counts.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(q8)]
-    }
-
-    fn add(&self, path: &str, f: impl FnOnce(&mut Counts)) {
-        let q8 = path.contains("state/8/") || path.contains("state/9/");
-        f(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(q8)]);
+    fn add(&self, f: impl FnOnce(&mut Counts)) {
+        f(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
     fn wrote(&self, path: &str, bytes: u64) {
         if class_of(path) == 1 {
-            self.add(path, |c| c.ssts += 1);
+            self.add(|c| c.ssts += 1);
         }
         self.sizes
             .lock()
@@ -138,7 +130,7 @@ impl Counters {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(path)
             .unwrap_or(0);
-        self.add(path, |c| {
+        self.add(|c| {
             c.requests[DELETE] += 1;
             c.freed_bytes += size;
         });
@@ -204,13 +196,21 @@ impl SoakStore {
         }
     }
 
+    /// The same store and latency model with counters of its own, for a second query.
+    pub(crate) fn sibling(&self) -> Self {
+        Self {
+            counters: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// The counters.
     pub(crate) fn counters(&self) -> Arc<Counters> {
         Arc::clone(&self.counters)
     }
 
-    async fn request(&self, kind: usize, path: &str) {
-        self.counters.add(path, |c| c.requests[kind] += 1);
+    async fn request(&self, kind: usize) {
+        self.counters.add(|c| c.requests[kind] += 1);
         self.latency.wait(kind).await;
     }
 }
@@ -234,20 +234,18 @@ impl MultipartUpload for Upload {
     fn put_part(&mut self, data: PutPayload) -> UploadPart {
         let n = data.content_length() as u64;
         self.bytes += n;
-        let path = self.path.clone();
+        let class = class_of(&self.path);
         let store = self.store.clone();
         let part = self.inner.put_part(data);
         Box::pin(async move {
-            store.request(PUT, &path).await;
-            store
-                .counters
-                .add(&path, |c| c.put_bytes[class_of(&path)] += n);
+            store.request(PUT).await;
+            store.counters.add(|c| c.put_bytes[class] += n);
             part.await
         })
     }
 
     async fn complete(&mut self) -> Result<PutResult> {
-        self.store.request(PUT, &self.path).await;
+        self.store.request(PUT).await;
         let done = self.inner.complete().await?;
         self.store.counters.wrote(&self.path, self.bytes);
         Ok(done)
@@ -267,11 +265,10 @@ impl ObjectStore for SoakStore {
         opts: PutOptions,
     ) -> Result<PutResult> {
         let n = payload.content_length() as u64;
-        self.request(PUT, location.as_ref()).await;
+        self.request(PUT).await;
         let done = self.inner.put_opts(location, payload, opts).await?;
         let path = location.as_ref();
-        self.counters
-            .add(path, |c| c.put_bytes[class_of(path)] += n);
+        self.counters.add(|c| c.put_bytes[class_of(path)] += n);
         self.counters.wrote(path, n);
         Ok(done)
     }
@@ -281,7 +278,7 @@ impl ObjectStore for SoakStore {
         location: &Path,
         opts: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        self.request(PUT, location.as_ref()).await;
+        self.request(PUT).await;
         let inner = self.inner.put_multipart_opts(location, opts).await?;
         Ok(Box::new(Upload {
             inner,
@@ -299,11 +296,11 @@ impl ObjectStore for SoakStore {
         } else {
             GET
         };
-        self.request(kind, location.as_ref()).await;
+        self.request(kind).await;
         let found = self.inner.get_opts(location, options).await?;
         if kind != HEAD {
             let n = found.range.end - found.range.start;
-            self.counters.add(location.as_ref(), |c| c.get_bytes += n);
+            self.counters.add(|c| c.get_bytes += n);
         }
         Ok(found)
     }
@@ -337,8 +334,7 @@ impl ObjectStore for SoakStore {
         let store = self.clone();
         let prefix = prefix.cloned();
         stream::once(async move {
-            let path = prefix.as_ref().map_or("", |p| p.as_ref());
-            store.request(LIST, path).await;
+            store.request(LIST).await;
             store.inner.list(prefix.as_ref())
         })
         .flatten()
@@ -346,12 +342,12 @@ impl ObjectStore for SoakStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
-        self.request(LIST, prefix.map_or("", |p| p.as_ref())).await;
+        self.request(LIST).await;
         self.inner.list_with_delimiter(prefix).await
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
-        self.request(COPY, to.as_ref()).await;
+        self.request(COPY).await;
         self.inner.copy_opts(from, to, options).await
     }
 }

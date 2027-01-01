@@ -21,8 +21,8 @@ default = []
 slatedb = ["krishiv-state/slatedb"]
 # The shared state store `native`: under construction, never in a shipped build.
 native = ["dep:tokio", "krishiv-state/native"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true

@@ -27,8 +27,9 @@ use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 #[cfg(feature = "native")]
 use krishiv_state::native::NativeBackend;
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
+    StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
+    VerifyDepth,
 };
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
@@ -152,7 +153,8 @@ impl fmt::Debug for QueryState {
 
 impl QueryState {
     /// The backend for a query: none when it is not `stateful`, memory when it has no checkpoint
-    /// `location`, durable state under the location otherwise.
+    /// `location`, durable state under the location otherwise, read through `cache`: the one cache of
+    /// the engine runtime, which all its queries share.
     ///
     /// The durable store is the one the location has already (`recorded`, from
     /// [`recorded_store`](super::recorded_store)), so that a new default changes nothing for a
@@ -171,6 +173,7 @@ impl QueryState {
         stateful: bool,
         config: &Config,
         recorded: Option<&RecordedStore>,
+        cache: &Arc<StateCache>,
     ) -> Result<Self, KrishivError> {
         match location {
             _ if !stateful => Ok(Self {
@@ -184,16 +187,20 @@ impl QueryState {
                 .into())
             }
             Some(location) => match store_for(config, recorded)? {
-                SLATEDB => Self::slate_at(location, config),
+                SLATEDB => Self::slate_at(location, config, cache),
                 other => Err(no_store(other, recorded)),
             },
         }
     }
 
     #[cfg(feature = "slatedb")]
-    fn slate_at(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(
+        location: &CheckpointLocation,
+        config: &Config,
+        cache: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
-        Ok(Self::slatedb(match location {
+        let backend = match location {
             CheckpointLocation::OwnDirectory(dir) => SlateDbBackend::local(dir, &options)?,
             CheckpointLocation::Unprotected(_) => {
                 return Err(InternalError {
@@ -212,11 +219,16 @@ impl QueryState {
                 url.key.clone(),
                 &options,
             ),
-        }))
+        };
+        Ok(Self::slatedb(backend.with_cache(Arc::clone(cache))))
     }
 
     #[cfg(not(feature = "slatedb"))]
-    fn slate_at(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(
+        _: &CheckpointLocation,
+        _: &Config,
+        _: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
             feature: "a stateful streaming query with a checkpoint location in a build without \
                       the `slatedb` feature, which keeps its state durable; use a build that has \
@@ -323,6 +335,18 @@ impl QueryState {
             Inner::Native(_) => None,
         }
     }
+
+    /// The block cache of a durable backend.
+    fn cache(&self) -> Option<&Arc<StateCache>> {
+        match &self.inner {
+            Inner::Stateless | Inner::Memory(_) => None,
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(slate) => Some(slate.cache()),
+            // Its blocks are kept by the store itself.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
+        }
+    }
 }
 
 /// The store of a query with durable state: that of its checkpoint, else the setting's, else the
@@ -412,8 +436,10 @@ impl StatePlan {
 #[must_use = "dropping the claim gives the instances and the memory back"]
 pub struct StateClaim {
     instances: InstanceReservation,
-    /// Keeps its consumer registered.
+    /// The write buffers. Keeps its consumer registered.
     _bytes: Reservation,
+    /// Its part in the shared block cache.
+    _cache: Option<StateCacheClaim>,
 }
 
 impl fmt::Debug for StateClaim {
@@ -513,9 +539,11 @@ impl StateStart {
             ConsumerHandle::register(Arc::clone(&self.pool), "streaming state", None).reservation();
         let per_instance = usize::try_from(per_instance).unwrap_or(usize::MAX);
         bytes.try_grow(needed.saturating_mul(per_instance))?;
+        let cache = self.state.cache().map(StateCache::claim).transpose()?;
         *claim = Some(StateClaim {
             instances,
             _bytes: bytes,
+            _cache: cache,
         });
         Ok(())
     }

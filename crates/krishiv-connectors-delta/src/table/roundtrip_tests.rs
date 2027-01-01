@@ -291,6 +291,7 @@ fn staged(
         table: format!("delta.`{name}`"),
         write_id: format!("rt-{name}-{}", uuid_like()),
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation,
         operation_parameters: parameters
             .iter()
