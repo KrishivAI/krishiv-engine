@@ -53,6 +53,11 @@ pub struct Principal {
     /// named it when it allowed the session (MCP-E3 F3). It is shown beside `delegated_by` in the
     /// audit and the system tables, decides nothing, and never enters [`Self::id`].
     pub actor: Option<String>,
+    /// The app this principal's token was made for (`orders` for the token claim
+    /// `azp = "app:orders"`): the person signed in to that app, and the app holds the token. It
+    /// can only take rights away (such a session cannot change the catalog, and the principal
+    /// never acts for someone else), and never enters [`Self::id`].
+    pub acting_app: Option<String>,
     /// The reader this principal acts for while it reads the query of a `SQL SECURITY DEFINER`
     /// view as the view's definer (P3-T062 §2.4), or `scheduler` for a materialized view refresh
     /// run as its owner. `None` for a principal that acts for itself. Such a principal holds
@@ -83,6 +88,7 @@ impl Principal {
             kind,
             delegated_by: None,
             actor: None,
+            acting_app: None,
             definer_for: None,
         }
     }
@@ -110,6 +116,13 @@ impl Principal {
     #[must_use]
     pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
         self.actor = Some(actor.into());
+        self
+    }
+
+    /// This principal, signed in to the app `app` (see [`Self::acting_app`]).
+    #[must_use]
+    pub fn with_acting_app(mut self, app: impl Into<String>) -> Self {
+        self.acting_app = Some(app.into());
         self
     }
 
@@ -284,6 +297,10 @@ mod tests {
         let agent = via.clone().with_actor("assistant");
         assert_eq!(agent.actor.as_deref(), Some("assistant"));
         assert_eq!((via.actor.as_deref(), agent.id()), (None, alice.id()));
+        let app = alice.clone().with_acting_app("orders");
+        assert_eq!(app.acting_app.as_deref(), Some("orders"));
+        assert_eq!((alice.acting_app.as_deref(), app.id()), (None, alice.id()));
+        assert_ne!(app, alice);
     }
 
     #[test]

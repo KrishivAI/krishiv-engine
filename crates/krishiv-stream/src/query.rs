@@ -318,6 +318,16 @@ async fn run_generation(
     }
     let mut stored =
         Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
+    if !run.lowered.delays_ms().is_empty()
+        && !assignment.operators.is_empty()
+        && let Some(epoch) =
+            switch::open_epoch_of_another_loop(&stored, restored.map(|m| m.epoch), profile.kind())
+    {
+        return Err(unsupported(&format!(
+            "a change between continuous and micro-batch execution while epoch {} of the last run, which failed, is still to be replayed: a query with a watermark and state would take other rows for late. Start the query with its previous trigger, stop it, and then change the trigger",
+            epoch.0
+        )));
+    }
     let cuts = switch::switch(&mut stored, started, profile.kind());
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
@@ -328,6 +338,7 @@ async fn run_generation(
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
+    run.lowered.check_at_start(&settings, profile)?;
 
     let start = local_start(restored, &run.sink_id);
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
@@ -757,6 +768,7 @@ pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> Loca
             .and_then(|sink| sink.committed_through),
         restored: Some(manifest.epoch),
         split_watermarks: switch::split_watermarks(manifest),
+        watermark_us: manifest.watermarks.values().copied().max(),
     }
 }
 
@@ -791,7 +803,9 @@ pub(crate) fn watermarks(
     Ok(restore_watermarks(tracker, newest, restored))
 }
 
-/// `tracker` at the later of the newest record's watermark and the restored manifest's.
+/// `tracker` at the later of the newest record's watermark and the restored manifest's. The value
+/// that makes a row of the next epoch late is the newest record's, as in Spark, except after a
+/// continuous run: its operators had gone on to the manifest's and dropped rows by it.
 fn restore_watermarks(
     mut tracker: WatermarkTracker,
     newest: Option<&EpochRecord>,
@@ -801,7 +815,13 @@ fn restore_watermarks(
         let global_ms = restored
             .and_then(|m| m.watermarks.values().max())
             .map_or(i64::MIN, |us| us.div_euclid(1000));
-        tracker.restore(record.context.watermark, global_ms);
+        let view = match record.profile {
+            ProfileKind::Continuous => WatermarkView::both(
+                (record.context.watermark.for_eviction_us).max(global_ms.saturating_mul(1000)),
+            ),
+            _ => record.context.watermark,
+        };
+        tracker.restore(view, global_ms);
     }
     tracker
 }

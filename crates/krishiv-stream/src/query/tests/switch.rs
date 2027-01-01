@@ -203,3 +203,72 @@ async fn one_checkpoint_goes_through_every_trigger_with_a_failure_in_each() {
         assert!(error.contains("the writer failed"), "{leg:?}: {error}");
     }
 }
+
+/// A running count over the query's rows behind a watermark of 10 seconds, as `leg` runs it.
+fn late_run(query: &Query, process: &Process, leg: Leg, sink: Arc<dyn StreamSink>) -> QueryRun {
+    let mut run = match leg {
+        Leg::Spark(trigger) => query.run(sink, trigger),
+        Leg::RealTime => real_time(query, sink),
+        Leg::Continuous => continuous(query, sink, "60s"),
+    };
+    let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
+    run.lowered = lowered(watermark(0, leaf(), 10_000), source, vec![0]).unwrap();
+    let mut run = with_sum(run);
+    run.parallelism = 1;
+    run.key_group_ranges = 1;
+    run.start.state_backends = process.state.names();
+    run
+}
+
+/// Runs `leg` until it has read `rows` rows, and stops it.
+async fn stop_after(query: &Query, process: &Process, leg: Leg, rows: u64) {
+    let env = Reports::default();
+    let run = late_run(query, process, leg, keep(&Seen::default()));
+    let canceller = Mutex::new(None);
+    let checks = process.checks();
+    let started = |cancel| *canceller.lock().unwrap() = Some(cancel);
+    let (ended, ()) = tokio::join!(run_query(run, &checks, &env, started), async {
+        until("the rows", || env.rows_read() == rows).await;
+        canceller.lock().unwrap().as_ref().expect("started").stop();
+    });
+    ended.unwrap_or_else(|e| panic!("{leg:?}: {e}"));
+}
+
+/// The two loops take other rows for late in the same epoch, so an epoch that one of them left open
+/// is run again by that one. After a stop nothing is open, and the trigger can change.
+#[tokio::test]
+async fn an_open_epoch_with_a_watermark_and_state_keeps_its_kind_of_trigger() {
+    for leg in [Leg::RealTime, Leg::Continuous] {
+        let query = timed();
+        let process = Process::new();
+        let calls = Arc::new(Calls::default());
+        let batch = Leg::Spark(StreamTrigger::AvailableNow);
+        query.add_seconds(&[100, 200, 50]);
+        calls.fail.store(true, Ordering::SeqCst);
+        let run = late_run(&query, &process, batch, calls.sink());
+        let failed = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+        failed.unwrap_err();
+
+        let run = late_run(&query, &process, leg, keep(&Seen::default()));
+        let refused = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(error.to_string().contains("previous trigger"), "{error}");
+
+        calls.fail.store(false, Ordering::SeqCst);
+        let run = late_run(&query, &process, batch, calls.sink());
+        let end = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+        assert_eq!(end.unwrap(), DriveEnd::Terminated);
+
+        query.add_seconds(&[300]);
+        stop_after(&query, &process, leg, 1).await;
+        let before = query.views().await.len();
+        query.add_seconds(&[310]);
+        let run = late_run(&query, &process, batch, calls.sink());
+        let end = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+        assert_eq!(end.unwrap(), DriveEnd::Terminated, "{leg:?}");
+        // The continuous run dropped rows by this watermark, so the batch after it does too.
+        let next = query.views().await[before];
+        assert_eq!(next, WatermarkView::both(290 * SECOND_US), "{leg:?}");
+    }
+}

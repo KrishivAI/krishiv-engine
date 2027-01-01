@@ -11,9 +11,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStreamKeysEmpty, KrishivUnsupportedFeature,
+};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
@@ -33,10 +36,11 @@ use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
 use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::coordinator::cadence::{self, Cadence};
 use crate::dedup::StreamDedup;
 use crate::dedup::lower::{dedup_spec, dedup_state_names};
 use crate::definition::Definition;
-use crate::future_rows::EventTimeGuard;
+use crate::future_rows::{EventTimeGuard, FutureRowsPolicy, refuse_side_output};
 use crate::late::EventTimeColumn;
 use crate::local::{LocalInput, LocalOutput, LocalTask, SourceWatermark};
 use crate::operator::StreamStateOp;
@@ -47,6 +51,7 @@ use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
+use crate::trigger::{ContinuousParity, Profile};
 
 /// The source a plan's leaf reads.
 #[derive(Debug, Clone)]
@@ -122,7 +127,7 @@ pub struct LoweredQuery {
     /// What the rows after the last stage are; `None` after a stage added by [`Self::then`].
     definition: Option<Definition>,
     /// The watermarks, each with the stage whose input its event times are read from; at most one
-    /// per stage.
+    /// per stage. They have no future-row policy here: that is a conf of the run ([`Self::tasks`]).
     guards: Vec<(usize, EventTimeGuard)>,
     /// Each watermark's delay in milliseconds.
     delays_ms: BTreeMap<WatermarkId, i64>,
@@ -216,6 +221,12 @@ where
                     definition: Some(definition),
                     ..input.then(stage, schema)
                 }
+            }
+            (PhysNode::StreamDedup(dedup), _) if dedup.keys.is_empty() => {
+                let mut input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let fails = NoKeys(Arc::clone(input.schema()));
+                input.stages.push(StagePlan::Stateless(Arc::new(fails)));
+                input
             }
             (PhysNode::StreamDedup(dedup), _) => {
                 let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
@@ -460,6 +471,46 @@ impl LoweredQuery {
         })
     }
 
+    /// What the query's watermarks do with rows too far in the future, by the run's fixed confs
+    /// `conf`: `None` without a limit or without a watermark. `continuous` is the epoch interval of a
+    /// continuous run, the lowest limit it takes.
+    fn future_rows(
+        &self,
+        conf: &BTreeMap<String, String>,
+        continuous: Option<Duration>,
+    ) -> Result<Option<FutureRowsPolicy>, KrishivError> {
+        if self.guards.is_empty() {
+            return Ok(None);
+        }
+        let policy = FutureRowsPolicy::resolve(conf, continuous)?;
+        refuse_side_output(policy.as_ref())?;
+        Ok(policy)
+    }
+
+    /// Checks the confs the query's watermarks read for a run of `profile`, before a checkpoint is
+    /// touched. `run_query` checks the confs again that a checkpoint pinned.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a future-row limit or action that is not valid, for
+    /// `side_output` with a limit (no query has a future-row table yet), and for a limit below the
+    /// longest epoch of a continuous run.
+    pub fn check_at_start(
+        &self,
+        conf: &BTreeMap<String, String>,
+        profile: Profile,
+    ) -> Result<(), KrishivError> {
+        let continuous = match profile {
+            // Its epochs grow up to the ceiling.
+            Profile::Continuous {
+                spark: ContinuousParity::Krishiv,
+                ..
+            } => Some(Cadence::from_conf(conf, cadence::Profile::Continuous)?.epoch_ceiling),
+            Profile::Continuous { epoch_interval, .. } => Some(epoch_interval),
+            Profile::EpochBatched { .. } | Profile::Triggered(_) => None,
+        };
+        self.future_rows(conf, continuous).map(|_| ())
+    }
+
     /// The query with the watermark `node` on its rows: the next stage reads the event times.
     fn watermark(mut self, node: &StreamWatermarkPlan) -> Result<Self, KrishivError> {
         if self.guards.iter().any(|(at, _)| *at == self.stages.len()) {
@@ -535,7 +586,7 @@ impl LoweredQuery {
     /// # Errors
     /// Those of a stage's factory; `UNSUPPORTED_FEATURE` for a query with state in more than one
     /// task or over more than one state partition; `INTERNAL_ERROR` when `state` is not of this
-    /// query.
+    /// query; those of [`Self::check_at_start`] for the run's confs.
     pub fn tasks(
         &self,
         run: &TaskRun,
@@ -553,6 +604,17 @@ impl LoweredQuery {
             }
             .into());
         }
+        let policy = self.future_rows(&run.conf, None)?;
+        let watermark = self.source_watermark().map(|made| SourceWatermark {
+            guard: EventTimeGuard {
+                policy,
+                ..made.guard
+            },
+            ..made
+        });
+        let guards: Vec<_> = (self.guards.iter())
+            .map(|&(at, guard)| (at, EventTimeGuard { policy, ..guard }))
+            .collect();
         // A task without state owns no key group; the one task with state owns them all.
         let key_groups = if stateful { 0..KEY_GROUPS } else { 0..0 };
         let task = |partition| {
@@ -576,8 +638,8 @@ impl LoweredQuery {
                 input: LocalInput::Source(self.source.id()),
                 output: LocalOutput::Sink,
                 stages: stages.clone(),
-                guards: self.guards.clone(),
-                watermark: self.source_watermark(),
+                guards: guards.clone(),
+                watermark,
                 contexts: stage_contexts(
                     self.stages.iter().map(StagePlan::name).collect(),
                     run.clone(),
@@ -696,6 +758,40 @@ impl Operator for Select {
         Ok(OperatorOutput::NeedMoreInput(Some(
             input.project(&self.columns)?,
         )))
+    }
+}
+
+/// The stage of a deduplication by no columns (`dropDuplicates([])`). As in Spark the query starts, and
+/// its first batch with rows fails.
+struct NoKeys(SchemaRef);
+
+impl Operator for NoKeys {
+    fn name(&self) -> &'static str {
+        "StreamDedup"
+    }
+
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.0)
+    }
+
+    fn keeps_partitioning(&self) -> bool {
+        true
+    }
+
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
+    fn local_state(&self, _ctx: &TaskContext) -> krishiv_exec::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn execute(
+        &self,
+        _input: &Batch,
+        _local: &mut LocalState,
+    ) -> krishiv_exec::Result<OperatorOutput> {
+        Err(KrishivStreamKeysEmpty {}.into())
     }
 }
 

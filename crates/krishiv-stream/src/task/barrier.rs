@@ -10,10 +10,15 @@
 //!   the stateless stages' local state is rebuilt from a per-epoch krishiv-exec
 //!   [`TaskContext`] the [`EpochContexts`] factory makes. The frame is forwarded first, then
 //!   each stateful stage gets `emit(EpochStart)`, last stage first, so no stage sees rows before
-//!   its own `EpochStart`.
+//!   its own `EpochStart`. In band, a stage gets the context with the watermark this task has
+//!   reached, which is past the context's own: the record is written before the rows of the epoch
+//!   before it, so its value would take the late-row filter back. The next task gets the frame as
+//!   it came.
 //! - **`Watermark(w)`**: forwarded. In the [`WatermarkFrom::InBand`] (continuous) profile, a
 //!   watermark past the last one first gives each stateful stage, in order,
-//!   `emit(Watermark { for_late_events: last, for_eviction: w })`. The epoch-batched profile
+//!   `emit(Watermark { for_late_events: last, for_eviction: w })`, in whole milliseconds: the
+//!   records and the manifest keep no more, so a restart filters the same rows. The epoch-batched
+//!   profile
 //!   ([`WatermarkFrom::Record`]) takes the watermark from the epoch record instead.
 //! - **`Barrier(b)`**: per stage in order, a stateless stage's `finish` until `None`, then (for
 //!   `needs_flush`) `end_input` and `flush` until `Done`; a stateful stage's
@@ -258,6 +263,11 @@ impl fmt::Debug for BarrierStep {
     }
 }
 
+/// `us` down to a whole millisecond, the unit of the records and the manifest.
+fn whole_ms(us: i64) -> i64 {
+    us.saturating_sub(us.rem_euclid(1_000))
+}
+
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
@@ -363,6 +373,14 @@ impl BarrierStep {
         self
     }
 
+    /// Starts an in-band task at the watermark `us` of the checkpoint it goes on from: rows that were
+    /// late before the restart are late after it, also in an epoch whose record is older.
+    #[must_use]
+    pub fn with_watermark(mut self, us: i64) -> Self {
+        self.last_watermark = self.last_watermark.max(us);
+        self
+    }
+
     /// Defines a watermark on the input of stage `stage`: `guard` reads the event times there and
     /// judges the rows. `side` takes the future rows when the guard's action is
     /// [`FutureRowsAction::SideOutput`]; its transaction goes into the checkpoint barrier's ack.
@@ -445,9 +463,17 @@ impl BarrierStep {
         }
         // In band, the epoch's view carries the watermark the coordinator holds (seeded from
         // the checkpoint at a restore, R7): a row below it stays late (S0 §1.1).
-        if self.profile == WatermarkFrom::InBand {
+        // The record of the epoch is older than the rows the task has read since, so the stages
+        // get the later value; the next task has its own.
+        let own = if self.profile == WatermarkFrom::InBand {
             self.last_watermark = self.last_watermark.max(ctx.watermark.for_eviction_us);
-        }
+            Arc::new(EpochContext {
+                watermark: WatermarkView::both(self.last_watermark),
+                ..(*ctx).clone()
+            })
+        } else {
+            Arc::clone(&ctx)
+        };
         if !self.opened {
             for slot in &mut self.slots {
                 if let Slot::Stateful { op, local } = slot {
@@ -458,25 +484,25 @@ impl BarrierStep {
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if let Slot::Stateless { op, ctx: c, local } = slot {
-                let exec = (self.contexts)(&ctx, i)?;
+                let exec = (self.contexts)(&own, i)?;
                 *local = Some(op.local_state(&exec)?);
                 *c = Some(exec);
             }
         }
         self.drains.push_back(Drain::Forward {
-            frame: StreamFrame::EpochStart(Arc::clone(&ctx)),
+            frame: StreamFrame::EpochStart(ctx),
             ack: None,
         });
         for (stage, slot) in self.slots.iter().enumerate().rev() {
             if matches!(slot, Slot::Stateful { .. }) {
                 self.drains.push_back(Drain::Emit {
                     stage,
-                    trigger: EmitTrigger::EpochStart(Arc::clone(&ctx)),
+                    trigger: EmitTrigger::EpochStart(Arc::clone(&own)),
                 });
             }
         }
-        self.rows_of = Some((ctx.epoch, ctx.batch_timestamp_us));
-        self.epoch = Some(ctx);
+        self.rows_of = Some((own.epoch, own.batch_timestamp_us));
+        self.epoch = Some(own);
         Ok(())
     }
 
@@ -557,10 +583,11 @@ impl BarrierStep {
             }
             StreamFrame::EpochStart(ctx) => return Ok(Some(ctx)),
             StreamFrame::Watermark(w) => {
-                if self.profile == WatermarkFrom::InBand && w.event_time_us > self.last_watermark {
+                let us = whole_ms(w.event_time_us);
+                if self.profile == WatermarkFrom::InBand && us > self.last_watermark {
                     let view = WatermarkView {
                         for_late_events_us: self.last_watermark,
-                        for_eviction_us: w.event_time_us,
+                        for_eviction_us: us,
                     };
                     for (stage, slot) in self.slots.iter().enumerate() {
                         if matches!(slot, Slot::Stateful { .. }) {
@@ -570,7 +597,7 @@ impl BarrierStep {
                             });
                         }
                     }
-                    self.last_watermark = w.event_time_us;
+                    self.last_watermark = us;
                 }
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Watermark(w),

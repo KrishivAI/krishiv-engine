@@ -150,6 +150,9 @@ pub struct LocalStart {
     pub restored: Option<EpochId>,
     /// The watermark of each split in that manifest, which a continuous run goes on from.
     pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
+    /// The query's watermark in that manifest, microseconds: what the operators of a continuous run
+    /// take for late from the first row on.
+    pub watermark_us: Option<i64>,
 }
 
 /// A query to run in this process.
@@ -306,6 +309,9 @@ impl LocalQuery {
                 WatermarkFrom::Record
             };
             let mut step = BarrierStep::new(stages, watermarks, ctx, contexts)?;
+            if let Some(us) = self.start.watermark_us.filter(|_| continuous) {
+                step = step.with_watermark(us);
+            }
             for (stage, guard) in guards {
                 step = step.with_event_time(stage, guard, None)?;
             }

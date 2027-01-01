@@ -21,9 +21,7 @@ use std::time::Duration;
 use arrow_array::{Array, BooleanArray};
 use arrow_buffer::BooleanBuffer;
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::config::{
-    STREAM_FUTURE_ROWS_ACTION, STREAM_FUTURE_ROWS_MAX_AHEAD, STREAM_MAX_EPOCH_INTERVAL,
-};
+use krishiv_common::config::{STREAM_FUTURE_ROWS_ACTION, STREAM_FUTURE_ROWS_MAX_AHEAD};
 use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, WatermarkId};
@@ -99,9 +97,8 @@ impl FutureRowsPolicy {
                 raw,
                 entry.key,
                 format!(
-                    "a continuous query's epochs last up to {} ({longest:?}), and rows that are \
-                     on time at the end of one would be further ahead than this",
-                    STREAM_MAX_EPOCH_INTERVAL.key
+                    "a continuous query's epochs last up to {longest:?}, and rows that are on time \
+                     at the end of one would be further ahead than this"
                 ),
             ));
         }
@@ -142,6 +139,21 @@ pub fn check_future_rows(
         )),
         None => Ok(()),
     }
+}
+
+/// Refuses `side_output` for a query run by this process's session, which has no future-row table.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` when `policy` is `side_output`.
+pub(crate) fn refuse_side_output(policy: Option<&FutureRowsPolicy>) -> Result<(), KrishivError> {
+    if policy.is_none_or(|p| p.action != FutureRowsAction::SideOutput) {
+        return Ok(());
+    }
+    Err(refused(
+        "side_output",
+        STREAM_FUTURE_ROWS_ACTION.key,
+        "a streaming query cannot write a future-row table yet; use 'ignore' or 'cap'".to_owned(),
+    ))
 }
 
 /// The future-row table of `target`: `<target>__future`, in the target's schema.

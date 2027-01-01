@@ -6,7 +6,7 @@
 RabbitMQ sources and sink over two own clients. `connect.rs` and `broker.rs` open a connection through the egress policy and frame
 it. `amqp.rs` and `amqp/` are AMQP 0.9.1: `consumer.rs` for queues, `publisher.rs` for the sink. `stream.rs` and `stream/` are the
 stream protocol, reading only: `client.rs` subscribes, `chunk.rs` and `message.rs` decode. `queue.rs` feeds the inbox of
-`krishiv-stream`; `source.rs`, `reader.rs`, `offset.rs` are the log source; `table.rs` the batch read; `sink.rs` writes;
+`krishiv-stream`; `source.rs`, `reader.rs`, `offset.rs` are the log source (no continuous query: a reader's position has no `Seen`); `table.rs` the batch read; `sink.rs` writes;
 `options.rs` holds all options. `fake.rs` is the broker the tests talk to.
 
 ## Invariants

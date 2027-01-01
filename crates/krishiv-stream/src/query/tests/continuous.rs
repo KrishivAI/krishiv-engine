@@ -427,3 +427,47 @@ async fn a_record_without_a_cut_above_the_checkpoint_does_not_hold_up_a_batched_
     let values: Vec<i64> = seen.lock().unwrap().iter().map(|(_, v)| *v).collect();
     assert_eq!(values, [1, 2]);
 }
+
+/// A row that is on time at the end of an epoch is never a future row: the limit is at least the
+/// longest epoch, which is the trigger's interval or what `krishiv.mode=continuous` grows to.
+#[tokio::test]
+async fn a_continuous_run_refuses_a_future_row_limit_below_its_longest_epoch() {
+    let ahead = "krishiv.stream.futureRows.maxAhead";
+    let query = timed();
+    let plan = || watermark(0, leaf(), 1_000);
+
+    let mut run = with_plan(&query, plan());
+    run.settings.insert(ahead.to_owned(), "10ms".to_owned());
+    let error = refusal(run).await;
+    assert!(error.contains("epochs last up to 20ms"), "{error}");
+
+    let mut run = with_plan(&query, plan());
+    run.trigger = RunTrigger::Continuous;
+    for (key, value) in [
+        ("krishiv.stream.epochInterval", "10ms"),
+        ("krishiv.stream.maxEpochInterval", "50ms"),
+        ("krishiv.checkpointInterval", "200ms"),
+        (ahead, "20ms"),
+    ] {
+        run.settings.insert(key.to_owned(), value.to_owned());
+    }
+    let error = refusal(run).await;
+    assert!(error.contains("epochs last up to 50ms"), "{error}");
+}
+
+/// A source that a continuous run cannot read is refused before the checkpoint has a file.
+#[tokio::test]
+async fn a_source_can_refuse_a_continuous_run() {
+    let query = Query::new();
+    let seen = Seen::default();
+    for mut run in [
+        real_time(&query, keep(&seen)),
+        continuous(&query, keep(&seen), "50ms"),
+    ] {
+        let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+        run.lowered = lowered(leaf(), source, vec![0]).unwrap();
+        let refused = refusal(run).await;
+        assert!(refused.contains("over this source"), "{refused}");
+        assert!(query.names("").await.is_empty());
+    }
+}

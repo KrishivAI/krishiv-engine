@@ -355,3 +355,46 @@ fn a_continuous_run_refuses_a_watermark_that_no_source_makes() {
         .to_string();
     assert!(error.contains("that no source makes"), "{error}");
 }
+
+/// Edges that note their clock and tell of one alignment.
+struct Timed {
+    clock_set: Arc<std::sync::atomic::AtomicBool>,
+    span: Option<krishiv_exec::exchange::stream::AlignmentSpan>,
+}
+
+impl crate::task::FrameInput for Timed {
+    fn next(
+        &mut self,
+    ) -> futures::future::BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn set_clock(&mut self, _: &Arc<dyn krishiv_memory::Clock>) {
+        self.clock_set
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take_alignment(&mut self) -> Option<krishiv_exec::exchange::stream::AlignmentSpan> {
+        self.span.take()
+    }
+}
+
+/// The task's loop sees the input only through this wrapper.
+#[test]
+fn an_input_of_edges_passes_the_clock_and_the_alignment_on() {
+    use crate::task::FrameInput as _;
+    let clock: Arc<dyn krishiv_memory::Clock> = Arc::new(krishiv_memory::SystemClock::default());
+    let now = clock.now();
+    let clock_set = Arc::default();
+    let mut input = super::super::exchange::TaskInput::Edges(Box::new(Timed {
+        clock_set: Arc::clone(&clock_set),
+        span: Some(krishiv_exec::exchange::stream::AlignmentSpan {
+            start: now,
+            end: now,
+        }),
+    }));
+    input.set_clock(&clock);
+    assert!(clock_set.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(input.take_alignment().is_some());
+    assert!(input.take_alignment().is_none());
+}

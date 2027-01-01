@@ -1037,12 +1037,17 @@ impl Session {
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
-            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+            let forgotten = self.with_view_names(|| {
+                let store = &self.state.catalog.store;
+                (store.drop_table_entry(&table)).map(|_| self.forget_views_of(&table))
+            });
+            let Some(forgotten) = forgotten else {
                 return Ok(false);
-            }
+            };
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
+            forgotten?;
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }
@@ -1477,6 +1482,7 @@ impl Session {
                 // path asks.
                 #[cfg(feature = "delta")]
                 {
+                    self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
                         &qualified,

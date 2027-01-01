@@ -14,7 +14,7 @@ use arrow_schema::SchemaRef;
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::Result;
 use krishiv_memory::Clock;
 use krishiv_types::batch::Batch;
@@ -446,6 +446,15 @@ impl StreamSource for InboxSource {
 
     fn refuses_bounded_triggers(&self) -> bool {
         true
+    }
+
+    /// A read unit here is one written segment: `read_units` has no unit without an end.
+    fn check_continuous(&self) -> Result<()> {
+        Err(KrishivUnsupportedFeature {
+            feature: "a continuous query over a source whose messages are kept in the checkpoint until they are processed; use a processing time trigger"
+                .to_owned(),
+        }
+        .into())
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {

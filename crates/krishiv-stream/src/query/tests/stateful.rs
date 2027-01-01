@@ -87,7 +87,12 @@ impl StreamStateOp for RunningSum {
 
     fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let local = local.downcast_mut::<SumState>().unwrap();
-        local.total += values(&[batch.data().clone()]).iter().sum::<i64>();
+        let data = batch.data();
+        // Rows of another type count as one each.
+        local.total += match data.column(0).data_type() {
+            ArrowType::Int64 => values(&[data.clone()]).iter().sum::<i64>(),
+            _ => i64::try_from(data.num_rows()).unwrap(),
+        };
         Ok(OperatorOutput::NeedMoreInput(None))
     }
 

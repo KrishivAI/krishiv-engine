@@ -420,6 +420,9 @@ impl StreamSource for Unbounded {
     fn refuses_bounded_triggers(&self) -> bool {
         true
     }
+    fn check_continuous(&self) -> Result<(), KrishivError> {
+        Err(unsupported("a continuous query over this source"))
+    }
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
         self.0.splits()
     }

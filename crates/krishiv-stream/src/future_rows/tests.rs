@@ -116,10 +116,7 @@ fn a_continuous_query_takes_no_limit_below_its_longest_epoch() {
     let longest = |s| Some(Duration::from_secs(s));
     let err = FutureRowsPolicy::resolve(&c, longest(11)).unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::KrishivInvalidConfigValue);
-    assert!(
-        err.to_string().contains("krishiv.stream.maxEpochInterval"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("epochs last up to 11s"), "{err}");
     assert!(
         FutureRowsPolicy::resolve(&c, longest(10))
             .unwrap()

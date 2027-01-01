@@ -822,3 +822,11 @@ async fn a_start_of_a_stream_that_was_empty_when_first_asked_has_what_was_seen()
     let (position, seen) = Position::decode_seen(&start[&SplitId::new("orders")]).unwrap();
     assert_eq!((position, seen), (Position(2), Some((2, 7))));
 }
+
+/// A continuous checkpoint has positions without what was seen of the stream.
+#[tokio::test]
+async fn a_continuous_query_is_refused() {
+    let fake = orders().await;
+    let refused = source(&fake, &[ORDERS]).check_continuous().unwrap_err();
+    assert_eq!(refused.error_class(), ErrorClass::KrishivUnsupportedFeature);
+}
