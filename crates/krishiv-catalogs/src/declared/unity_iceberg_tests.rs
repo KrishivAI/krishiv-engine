@@ -141,9 +141,10 @@ fn a_table_marked_as_lance_is_loaded_as_a_lance_table() {
         let catalog = built(&server, &[PREFIXES]);
         let caller = CatalogCaller::server("lake");
         let t = ident(&["db"], "t");
-        let loaded = block_on(catalog.load_declared(&caller, &t, None, FORM))
-            .unwrap()
-            .unwrap();
+        let loaded =
+            block_on(catalog.load_declared(&caller, &t, krishiv_plan::TableRead::Current, FORM))
+                .unwrap()
+                .unwrap();
         assert_eq!(loaded.lance.as_deref(), Some("s3://bucket/t"), "{format}");
         assert!(loaded.table.is_none(), "{format}");
         assert!(sent(&server, CONFIG).is_empty());
