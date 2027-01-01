@@ -2,6 +2,12 @@
 //! The entries an operator or the platform writes without a run: a [`fence`], which stops every run
 //! with a lower token, a [`seal`], after which nothing starts, and the fence over a newest entry
 //! that cannot be read ([`fence_damaged`]). [`headers`] is the platform's look at the log.
+//!
+//! No start stands behind these actions, so each syncs for itself: on a local disk the entry it
+//! found may be one whose directory sync failed, and a power failure would take it back. It is made
+//! durable before it answers for the action and before another entry goes on top of it. The first
+//! entry of a log is synced too: the directories above it may be ones that a killed process made and
+//! did not sync. If a sync fails, the action fails and may be sent again.
 
 use std::collections::BTreeSet;
 
@@ -74,6 +80,7 @@ async fn operator_entry(
                 return Err(LogHeadError::Sealed { slot }.into());
             }
             check_not_lower(token, slot, &entry.header)?;
+            log.sync_entry(slot).await?;
             if sealed || (!sealing && entry.header.max_token == Some(token)) {
                 return Ok(Fenced {
                     slot,
@@ -89,6 +96,9 @@ async fn operator_entry(
         let header = EntryHeader::operator(head.map(|(_, e)| &e.header), token);
         if !log.create_entry(slot, &header, &body).await? {
             continue;
+        }
+        if head.is_none() {
+            log.sync_entry(slot).await?;
         }
         match log.above(slot, Some(token)).await? {
             None => {
@@ -203,6 +213,7 @@ pub async fn fence_damaged(
                 && e.header.token == Some(action.token)
                 && e.header.rebuilt_slot == Some(slot) =>
         {
+            log.sync_entry(slot).await?;
             return Ok(Fenced {
                 slot,
                 header: e.header.clone(),
@@ -243,6 +254,7 @@ pub async fn fence_damaged(
     let body = EntryBody::Fence(OperatorBody {
         update_id: action.update_id.clone(),
     });
+    log.sync_entry(action.slot).await?;
     if !log.create_entry(slot, &header, &body).await? {
         return Err(concurrent_update(&entry_path(slot)));
     }

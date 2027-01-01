@@ -865,6 +865,8 @@ impl CheckpointWriter for LocalWriter {
             query_id: self.facts.query_id,
             generation: self.facts.generation,
             epoch,
+            // The loop sets it when it hands the checkpoint to the store.
+            kept_from: None,
             source_offsets: state.offsets.clone(),
             state: BTreeMap::new(),
             watermarks: BTreeMap::new(),

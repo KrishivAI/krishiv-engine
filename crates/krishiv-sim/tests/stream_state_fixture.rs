@@ -681,6 +681,7 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
     }
 
@@ -910,8 +911,9 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
             other => panic!("the source always has a step: {other:?}"),
         }
     }
+    let position = epochs.log_position();
     drop(epochs);
-    let sweeper = Sweeper::new(Arc::new(root), backend, generation);
+    let sweeper = Sweeper::new(Arc::new(root), backend, generation, position);
     match sweeper.sweep().await {
         SweepOutcome::Swept(_) => {}
         other => panic!("the sweep gave {other:?}"),

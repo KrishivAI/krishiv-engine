@@ -327,6 +327,7 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
     }
 
@@ -486,7 +487,12 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
     }
     // The state of killed generations goes too, and what is left still restores (the next process checks that).
     let backend = state.backend().unwrap();
-    let sweeper = Sweeper::new(Arc::new(Files(store)), backend, generation);
+    let sweeper = Sweeper::new(
+        Arc::new(Files(store)),
+        backend,
+        generation,
+        epochs.log_position(),
+    );
     let swept = sweeper.sweep().await;
     // A damaged checkpoint stops every sweep while its entry is in the log: what it names is unknown.
     match (skipped_entry(dir), &swept) {

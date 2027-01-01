@@ -12,20 +12,26 @@
 //! A range read of a cut or overwritten file fails like a store failure does, so a read that fails under
 //! `Structure` is repeated on a whole copy of the file: only an unreadable object is a store failure. The same holds
 //! for a manifest that does not decode, which `SlateDB` reports as an internal error without its cause.
+//!
+//! `SlateDB` refuses a file of a version it does not know as it refuses damage. So every file it refuses is copied and
+//! asked for its version ([`versions`]) before it is called damaged: a start never falls back from an unknown version.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use ::slatedb::admin::Admin;
 use ::slatedb::manifest::{SsTableHandle, SsTableId, SsTableInfo};
-use ::slatedb::{ErrorKind, PathResolver, SstFile, SstReader, VersionedManifest};
+use ::slatedb::{PathResolver, SstFile, SstReader, VersionedManifest};
+use bytes::Bytes;
 use futures::stream::{self, StreamExt as _, TryStreamExt as _};
+use krishiv_common::error::KrishivError;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 
 use super::handle_bytes::{SlateHandle, reads_format};
-use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err};
+use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err, versions};
+use crate::confined::{is_changed, is_outside};
 use crate::snapshot::StateSnapshot;
 use crate::verify::{VerifyDepth, VerifyError};
 
@@ -58,6 +64,32 @@ impl SlateDbBackend {
         let files = self.snapshot_files(&handle).await?;
         stream::iter(files)
             .map(|file| async move { self.check_file(&file, depth).await })
+            .buffer_unordered(FILE_CONCURRENCY)
+            .try_collect::<()>()
+            .await
+    }
+
+    /// Checks only that this build knows the versions of the snapshot, its manifests and its data files, of which it
+    /// reads the last two bytes. For a start, before it writes anything.
+    ///
+    /// Damaged and missing files pass: [`StateBackend::verify`](crate::StateBackend::verify) finds them, and a start
+    /// may fall back from them.
+    ///
+    /// # Errors
+    /// The version error, or the store's.
+    pub async fn check_formats(&self, snapshot: &StateSnapshot) -> Result<(), KrishivError> {
+        let files = async { self.snapshot_files(&readable(snapshot)?).await };
+        let files = match files.await {
+            Ok(files) => files,
+            Err(e) => return not_damage(e),
+        };
+        stream::iter(files)
+            .map(|file| async move {
+                match self.read_version(&file).await {
+                    Ok(version) => version.map_err(|e| e.error(file.path.as_ref())),
+                    Err(e) => not_damage(read_failed(&file.path, e)),
+                }
+            })
             .buffer_unordered(FILE_CONCURRENCY)
             .try_collect::<()>()
             .await
@@ -96,14 +128,13 @@ impl SlateDbBackend {
             .and_then(|f| f.strip_suffix(".sst"))
             .and_then(|f| f.parse().ok())
             .ok_or_else(|| damaged(&path, "it is not named as a state file".to_owned()))?;
-        let copy = self.copy_of(&path).await?;
+        let (copy, bytes) = self.copy_of(&path).await?;
+        versions::check_file(&bytes, None).map_err(|e| unknown(&path, e))?;
         let check = async {
             let sst = reader_of(copy, &path).open(id).await?;
             check_sst(&sst, None, VerifyDepth::Full).await
         };
-        check
-            .await
-            .map_err(|(Bad::Damage(cause) | Bad::Read(cause))| damaged(&path, cause))
+        check.await.map_err(|Bad(cause)| damaged(&path, cause))
     }
 
     /// The name of the object at `path` under the backend's root.
@@ -141,6 +172,22 @@ impl SlateDbBackend {
             .collect())
     }
 
+    /// The version of `file` by its last two bytes; the outer error is of the read.
+    async fn read_version(
+        &self,
+        file: &SnapshotFile,
+    ) -> object_store::Result<Result<(), versions::Unknown>> {
+        let size = self.store.head(&file.path).await?.size;
+        if versions::is_cut(size, Some(&file.sst.info)) {
+            return Ok(Ok(()));
+        }
+        let end = self
+            .store
+            .get_range(&file.path, size.saturating_sub(2)..size)
+            .await?;
+        Ok(versions::check_file_end(&end))
+    }
+
     async fn check_file(&self, file: &SnapshotFile, depth: VerifyDepth) -> Result<(), VerifyError> {
         if depth == VerifyDepth::Structure {
             // A missing file is told apart here; the reader's error does not say it.
@@ -148,21 +195,20 @@ impl SlateDbBackend {
                 .head(&file.path)
                 .await
                 .map_err(|e| read_failed(&file.path, e))?;
-            match file.check_in(Arc::clone(&self.store), depth).await {
-                Ok(()) => return Ok(()),
-                Err(Bad::Damage(cause)) => return Err(damaged(&file.path, cause)),
-                // Damage or the store: the whole copy below tells.
-                Err(Bad::Read(_)) => {}
+            // Damage, an unknown version or the store: the whole copy below tells.
+            if file.check_in(Arc::clone(&self.store), depth).await.is_ok() {
+                return Ok(());
             }
         }
-        let copy = self.copy_of(&file.path).await?;
+        let (copy, bytes) = self.copy_of(&file.path).await?;
+        versions::check_file(&bytes, Some(&file.sst.info)).map_err(|e| unknown(&file.path, e))?;
         file.check_in(copy, depth)
             .await
-            .map_err(|(Bad::Damage(cause) | Bad::Read(cause))| damaged(&file.path, cause))
+            .map_err(|Bad(cause)| damaged(&file.path, cause))
     }
 
     /// Manifest `id` of the instance at `root`, or its latest one.
-    async fn read_manifest(
+    pub(super) async fn read_manifest(
         &self,
         root: &Path,
         id: Option<u64>,
@@ -178,14 +224,26 @@ impl SlateDbBackend {
         match self.admin(root.clone()).read_manifest(id).await {
             Ok(Some(manifest)) => Ok(manifest),
             Ok(None) => Err(VerifyError::Missing { file: file() }),
-            Err(e) if e.kind() == ErrorKind::Data => Err(damaged(e)),
-            // Damage or the store: a copy of the object tells. Without a copy it is the store.
+            // Damage, an unknown version or the store: a copy of the object tells. Without a copy it is the store.
             Err(e) => {
                 let failed = || VerifyError::Store(load_err(&file(), &e));
-                let Ok(Some(path)) = self.manifest_path(root, id).await else {
-                    return Err(failed());
+                let path = match self.manifest_path(root, id).await {
+                    Ok(Some(path)) => path,
+                    // The snapshot names an instance outside the state directory, or a manifest changed.
+                    Err(e) if is_outside(&e) || is_changed(&e) => {
+                        return Err(VerifyError::Damaged {
+                            file: file(),
+                            cause: e.to_string(),
+                        });
+                    }
+                    Ok(None) | Err(_) => return Err(failed()),
                 };
-                let copy = self.copy_of(&path).await.map_err(|_| failed())?;
+                let (copy, bytes) = self.copy_of(&path).await.map_err(|e| match e {
+                    // The bytes are not those that this process wrote.
+                    e @ VerifyError::Damaged { .. } => e,
+                    _ => failed(),
+                })?;
+                versions::check_manifest(&bytes).map_err(|e| unknown(&path, e))?;
                 let admin = Admin::builder(root.clone(), copy).build();
                 match admin.read_manifest(id).await {
                     Ok(Some(manifest)) => Ok(manifest),
@@ -216,33 +274,24 @@ impl SlateDbBackend {
             .map(|(_, path)| path))
     }
 
-    /// The whole object at `path`, read once, in a store of its own.
-    async fn copy_of(&self, path: &Path) -> Result<Arc<dyn ObjectStore>, VerifyError> {
+    /// The whole object at `path`, read once: in a store of its own, and its bytes.
+    async fn copy_of(&self, path: &Path) -> Result<(Arc<dyn ObjectStore>, Bytes), VerifyError> {
         let read = async { self.store.get(path).await?.bytes().await };
         let bytes = read.await.map_err(|e| read_failed(path, e))?;
         let copy = InMemory::new();
-        copy.put(path, PutPayload::from_bytes(bytes))
+        copy.put(path, PutPayload::from_bytes(bytes.clone()))
             .await
             .map_err(|e| read_failed(path, e))?;
-        Ok(Arc::new(copy))
+        Ok((Arc::new(copy), bytes))
     }
 }
 
-/// Why [`check_sst`] refused a file.
-enum Bad {
-    /// Its bytes are wrong.
-    Damage(String),
-    /// A read failed: the store's fault, or an offset taken from damaged bytes.
-    Read(String),
-}
+/// Why [`check_sst`] refused a file: its bytes, or a read that failed. Only a whole copy tells them apart.
+struct Bad(String);
 
 impl From<::slatedb::Error> for Bad {
     fn from(e: ::slatedb::Error) -> Self {
-        if e.kind() == ErrorKind::Data {
-            Self::Damage(e.to_string())
-        } else {
-            Self::Read(e.to_string())
-        }
+        Self(e.to_string())
     }
 }
 
@@ -262,8 +311,8 @@ async fn check_sst(
     depth: VerifyDepth,
 ) -> Result<(), Bad> {
     if named.is_some_and(|named| sst.info() != named) {
-        return Err(Bad::Damage(
-            "its footer is not the one the manifest names".to_owned(),
+        return Err(Bad(
+            "its footer is not the one the manifest names".to_owned()
         ));
     }
     let blocks = sst.index().await?.len();
@@ -291,6 +340,14 @@ fn readable(s: &StateSnapshot) -> Result<SlateHandle, VerifyError> {
     })
 }
 
+/// Damage and a missing file are nothing for a check of versions.
+fn not_damage(e: VerifyError) -> Result<(), KrishivError> {
+    match e {
+        VerifyError::Store(e) => Err(e),
+        VerifyError::Damaged { .. } | VerifyError::Missing { .. } => Ok(()),
+    }
+}
+
 fn damaged(path: &Path, cause: String) -> VerifyError {
     VerifyError::Damaged {
         file: path.to_string(),
@@ -298,11 +355,19 @@ fn damaged(path: &Path, cause: String) -> VerifyError {
     }
 }
 
+/// A version that this build does not read: the start fails, and does not fall back.
+fn unknown(path: &Path, e: versions::Unknown) -> VerifyError {
+    VerifyError::Store(e.error(path.as_ref()))
+}
+
 fn read_failed(path: &Path, e: object_store::Error) -> VerifyError {
     match e {
         object_store::Error::NotFound { .. } => VerifyError::Missing {
             file: path.to_string(),
         },
+        // A name that leads out of the state directory was read from damaged or foreign bytes.
+        // A changed one is not the file that this process wrote.
+        e if is_outside(&e) || is_changed(&e) => damaged(path, e.to_string()),
         e => VerifyError::Store(load_err(&format!("file {path}"), &e)),
     }
 }

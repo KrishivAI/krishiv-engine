@@ -12,6 +12,7 @@ use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
@@ -49,6 +50,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
 
@@ -82,6 +84,7 @@ async fn filled(log: &CheckpointLog, epochs: &[u64]) -> Vec<EntryHeader> {
     let body = EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     });
     assert!(log.create_entry(0, &first, &body).await.unwrap());
     let mut headers = vec![first];
@@ -160,6 +163,7 @@ async fn above_tells_a_checkpoint_from_a_newer_start() {
     let body = EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     });
     assert!(log.create_entry(3, &newer, &body).await.unwrap());
     let replaced = Above::Replaced {

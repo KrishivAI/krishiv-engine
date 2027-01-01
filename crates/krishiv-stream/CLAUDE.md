@@ -43,6 +43,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `checkpoint_log.rs` the typed layer over the root
 - `metadata.rs` the query id file
 - `log_entry.rs` the numbered log's entries (`log/<n>.json`); `log_view.rs` what a listing of the log says
+- `checkpoint_level.rs` one number for the formats of all files of a checkpoint; raise it with any of them
 - `source_log.rs` a file source's batches (`sources/<id>/<n>`)
 - `generation.rs` generation, restore and end files; the downgrade check
 - `source_ids.rs` the ids a plan's sources keep across starts
@@ -68,7 +69,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
-  a source is told, `sweep.rs` the state sweeper
+  a source is told, `sweep.rs` the state sweeper,
+  `log_position.rs` where the run's checkpoints stand in the log, `retention.rs` what a run keeps and its release limit
 - `watermark.rs` Spark's `WatermarkTracker`
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks

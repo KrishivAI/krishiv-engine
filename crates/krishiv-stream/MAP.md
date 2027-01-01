@@ -64,7 +64,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
   identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete,
   and `require_exclusive_create`, the check every start makes that the store refuses a second create;
-  also the coordinator's `CheckpointStore` (D7).
+  `SyncFound` / `sync_found` (a local disk: a found file is made durable before a decision rests on it) and
+  `sync_all_found` (a start does it for all it found; after that `get` syncs a file it does not know); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
   entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
@@ -72,7 +73,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
 - `log_entry.rs` (+ `log_entry/tests.rs`): `log/<n>.json`, the numbered log that replaced `manifests/<e>.json`:
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
-  A slot is created once and never rewritten.
+  A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
+- `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
+  every start entry and generation record; a test fails when a format version rises without a new level.
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
@@ -88,6 +91,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, every read-only check, then the `start` entry at
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
+  A fall-back below the release limit (`Manifest::kept_from`, read by `retention::fall_back_limit`) is refused.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
@@ -96,6 +100,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   stands above this run's newest).
   `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
   `fence_damaged` (over a newest entry that cannot be read) and `headers`, the platform's look at the log.
+  The first three sync the entry they found before they answer or write on top of it.
   `recovery/replay.rs` (+ `recovery/replay/tests.rs`): `plan_replay`, pure: the chain of epoch records above the
   restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed; two
   branches above an operator's fence are refused (`ReplayError::TwoBranches`), never guessed.
@@ -108,7 +113,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
+  `test-store`): `QueryState` (the backend follows from the checkpoint location, `CheckpointLocation`: a local
+  directory a user named is `Anchored`, in a store that never looks it up by name again; SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
@@ -212,9 +218,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `BarrierKind::EpochOnly`, with no entry and no marker, and close one group at the first checkpoint past them.
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
-  of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
-  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. No product code spawns `run` yet
+  of older generations no checkpoint from the release limit up names; the first pass waits for this generation's first checkpoint,
+  then one every `SWEEP_PERIOD`. It reads the entries by their number, never from a listing. An unreadable or missing entry stops
+  the pass, another writer's entry above this run's ends the run. No product code spawns `run` yet
   (the run driver will); krishiv-sim's kill test makes one pass per process.
+- `coordinator/log_position.rs` (+ `log_position/tests.rs`): `LogPosition`, where the run's checkpoints stand in the log and
+  which entry it is making; the loop moves it, the sweep reads it.
+- `coordinator/retention.rs` (+ `retention/tests.rs`): `Retention`, which checkpoints a run keeps and the release limit it
+  writes into each one: nothing is removed before the limit that allows it stands in a durable checkpoint that another follows.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
 - `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).

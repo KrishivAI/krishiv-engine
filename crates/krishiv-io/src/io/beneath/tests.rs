@@ -338,7 +338,7 @@ async fn a_fifo_is_headed_without_blocking_and_has_no_body() {
 }
 
 #[tokio::test]
-async fn put_modes_other_than_overwrite_and_create_are_refused() {
+async fn a_conditional_overwrite_without_durable_writes_and_a_copy_are_refused() {
     let f = fixture();
     let s = store(&f, false);
     let opts = PutOptions {
@@ -613,19 +613,39 @@ async fn a_link_as_the_final_name_is_replaced_never_written_through() {
     }
 }
 
+/// A write whose staging file was removed fails; the staging file that a later write to the same name
+/// made is another one, and is not published by it.
 #[tokio::test]
-async fn staging_names_that_exist_are_skipped_with_o_excl() {
+async fn a_swept_upload_fails_and_never_publishes_the_next_ones_bytes() {
     for components in [false, true] {
         let f = fixture();
         let s = store(&f, components);
-        std::fs::create_dir_all(f.root.join("a/t")).unwrap();
-        // `.part#1` is a link to an outside file, `.part#2` a plain file.
-        symlink(f.outside.join("keep"), f.root.join("a/t/.part#1")).unwrap();
-        std::fs::write(f.root.join("a/t/.part#2"), b"mine").unwrap();
-        put(&s, &obj(&f, "t/part"), b"data").await.unwrap();
-        assert_eq!(std::fs::read(f.outside.join("keep")).unwrap(), b"outside");
-        assert_eq!(std::fs::read(f.root.join("a/t/.part#2")).unwrap(), b"mine");
-        assert_eq!(std::fs::read(f.root.join("a/t/part")).unwrap(), b"data");
+        let at = obj(&f, "t/part");
+        let staged = || -> Vec<PathBuf> {
+            let dir = std::fs::read_dir(f.root.join("a/t")).unwrap();
+            dir.map(|e| e.unwrap().path()).collect()
+        };
+        let mut slow = object_store::ObjectStoreExt::put_multipart(&s, &at)
+            .await
+            .unwrap();
+        slow.put_part(bytes::Bytes::from_static(b"slow").into())
+            .await
+            .unwrap();
+        for path in staged() {
+            std::fs::remove_file(path).unwrap();
+        }
+        let mut next = object_store::ObjectStoreExt::put_multipart(&s, &at)
+            .await
+            .unwrap();
+        next.put_part(bytes::Bytes::from_static(b"half").into())
+            .await
+            .unwrap();
+        let e = slow.complete().await.unwrap_err();
+        assert!(matches!(e, object_store::Error::Generic { .. }), "{e}");
+        assert!(!f.root.join("a/t/part").exists());
+        assert_eq!(staged().len(), 1);
+        next.complete().await.unwrap();
+        assert_eq!(std::fs::read(f.root.join("a/t/part")).unwrap(), b"half");
     }
 }
 

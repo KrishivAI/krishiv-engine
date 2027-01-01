@@ -21,12 +21,29 @@
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
 //!   (it clones a checkpoint into a new instance), and the sweep of a later generation removes the instance (`retention.rs`).
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "a restore calls it once snapshots name their manifest"
+    )
+)]
+mod clone_check;
 mod compaction_store;
 mod handle_bytes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the sweep calls it once snapshots name their manifest"
+    )
+)]
+mod needed;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
 mod verify;
+mod versions;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -165,12 +182,16 @@ impl Default for SlateDbOptions {
     }
 }
 
+/// The directory of every instance under the backend root. The backend reaches nothing outside it.
+const STATE_DIR: &str = "state";
+
 /// A source of instance ids. Two calls must never return the same id.
 type InstanceIds = Arc<dyn Fn() -> u128 + Send + Sync>;
 
 /// The SlateDB state backend: instances under `root` in `store`, one per open handle.
 #[derive(Clone)]
 pub struct SlateDbBackend {
+    /// Limited to [`STATE_DIR`] under `root`.
     store: Arc<dyn ObjectStore>,
     root: Path,
     cache: Arc<dyn DbCache>,
@@ -199,7 +220,8 @@ impl fmt::Debug for SlateDbBackend {
 }
 
 impl SlateDbBackend {
-    /// A backend keeping its instances under `root` in `store`.
+    /// A backend keeping its instances under `root` in `store`. It refuses every file outside `root/state`, also
+    /// one that a state file names.
     #[must_use]
     pub fn new(store: StateStore, root: Path, options: &SlateDbOptions) -> Self {
         let cache = MokaCache::new_with_opts(MokaCacheOptions {
@@ -211,7 +233,7 @@ impl SlateDbBackend {
             .max_unflushed_bytes
             .max(SlateDbOptions::MIN_UNFLUSHED_BYTES);
         Self {
-            store: store.into_inner(),
+            store: store.confined(root.clone().join(STATE_DIR)),
             root,
             cache: Arc::new(cache),
             next_cache_id: Arc::new(AtomicU64::new(1)),
@@ -382,7 +404,7 @@ impl SlateDbBackend {
         }
         let restored = entered.filter(|_| !owned.is_empty());
         let rel = Path::from_iter([
-            "state".to_owned(),
+            STATE_DIR.to_owned(),
             ns.operator.to_string(),
             format!("{}-{}", groups.start, groups.end),
             format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),

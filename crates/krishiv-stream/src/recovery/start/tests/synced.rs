@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+//! On a disk whose files can be in place and still be lost: a start syncs what it found before it
+//! writes, and a run syncs what another process added since.
+
+use std::sync::atomic::Ordering;
+
+use super::operator::{entry, on_disk};
+use super::*;
+
+/// `ran(&[1])` by a build of `level`.
+async fn ran_at(level: u16) -> Arc<InMemory> {
+    let (store, _) = ran(&[1]).await;
+    let record = GenerationStart {
+        checkpoint_level: level,
+        ..gen_start(1)
+    };
+    let bytes = record.encode(W).unwrap();
+    put_raw(&store, &GenerationStart::path(0), bytes).await;
+    store
+}
+
+/// The names in the root's directories, and the root's own.
+const DIRS: [&str; 4] = ["q/", "q/epochs/", "q/generations/", "q/log/"];
+
+#[tokio::test]
+async fn a_start_syncs_the_directories_it_found_files_in() {
+    let store = ran_at(CHECKPOINT_LEVEL).await;
+    put_raw(&store, "sources/0/0", b"x".to_vec()).await;
+    put_raw(&store, "state/g0/SST", b"x".to_vec()).await;
+    put_raw(&store, "lost+found/x", b"x".to_vec()).await;
+    let (synced, log) = on_disk(&store);
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.start_slot), (1, 2));
+    let mut want = DIRS.to_vec();
+    want.push("q/sources/0/");
+    assert_eq!(synced.take(), want, "each once, and no file");
+}
+
+#[tokio::test]
+async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
+    let store = ran_at(1).await;
+    let (synced, log) = on_disk(&store);
+    start(&log, &config(), &Fake::default()).await.unwrap();
+    let got = synced.take();
+    let (files, dirs) = got.split_at(got.len() - DIRS.len());
+    assert_eq!(dirs, DIRS, "the names after the bytes");
+    for file in [&entry(0), &entry(1), "q/metadata", "q/generations/0"] {
+        assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+    }
+    // The next start finds a generation of this level.
+    let (synced, log) = on_disk(&store);
+    start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(synced.take(), DIRS);
+}
+
+#[tokio::test]
+async fn a_failed_sync_fails_the_start_and_writes_nothing() {
+    for level in [1, CHECKPOINT_LEVEL] {
+        let store = ran_at(level).await;
+        let (synced, log) = on_disk(&store);
+        synced.fails.store(true, Ordering::Relaxed);
+        let e = start(&log, &config(), &Fake::default()).await.unwrap_err();
+        assert!(chain(&e).contains("injected"), "{e}");
+        wrote_nothing(&log, &[0, 1], 0).await;
+    }
+}
+
+#[tokio::test]
+async fn a_file_added_after_the_start_is_synced_once_when_it_is_read() {
+    let store = ran_at(CHECKPOINT_LEVEL).await;
+    let (synced, log) = on_disk(&store);
+    start(&log, &config(), &Fake::default()).await.unwrap();
+    synced.take();
+    // What the start found, what it wrote and what is not there need no sync.
+    assert!(log.has_metadata().await.unwrap());
+    assert!(log.restore(1).await.is_ok());
+    assert!(log.marker(EpochId(1)).await.is_ok());
+    assert_eq!(synced.take(), [""; 0]);
+
+    let marker = crate::marker::encode_marker(EpochId(1), W).unwrap();
+    put_raw(&store, "commits/1", marker).await;
+    synced.fails.store(true, Ordering::Relaxed);
+    assert!(log.marker(EpochId(1)).await.is_err());
+    for want in [&["q/commits/1"][..], &[]] {
+        assert!(log.marker(EpochId(1)).await.is_ok());
+        assert_eq!(synced.take(), want);
+    }
+}
+
+#[tokio::test]
+async fn before_a_start_and_on_an_object_store_a_read_syncs_nothing() {
+    let store = ran_at(1).await;
+    let (synced, log) = on_disk(&store);
+    assert!(log.has_metadata().await.unwrap());
+    assert_eq!(synced.take(), [""; 0]);
+    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+    assert!(!root.sync_all_found(true).await.unwrap());
+}

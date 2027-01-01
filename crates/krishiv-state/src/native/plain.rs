@@ -33,10 +33,13 @@ impl PlainFiles {
     /// The files of the checkpoint root `root` in `store`.
     #[must_use]
     pub fn new(store: StateStore, root: Path) -> Self {
-        Self {
-            store: store.into_inner(),
-            root,
-        }
+        let (store, prefix) = store.into_parts();
+        let root = if prefix.as_ref().is_empty() {
+            root
+        } else {
+            prefix.parts().chain(root.parts()).collect()
+        };
+        Self { store, root }
     }
 
     fn path(&self, name: &str) -> Path {

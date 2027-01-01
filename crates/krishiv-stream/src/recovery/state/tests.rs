@@ -17,6 +17,7 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
@@ -119,6 +120,7 @@ async fn append(log: &TestLog, m: &Manifest) {
             let body = EntryBody::Start(StartBody {
                 update_id: None,
                 expected_checkpoint: None,
+                checkpoint_level: CHECKPOINT_LEVEL,
             });
             assert!(log.create_entry(0, &start, &body).await.unwrap());
             let restore = crate::generation::GenerationRestore {
@@ -672,9 +674,10 @@ mod restart;
 #[cfg(feature = "test-store")]
 mod durable {
     use futures::TryStreamExt as _;
-    use object_store::ObjectStore as _;
+    use futures::future::BoxFuture;
 
     use super::*;
+    use crate::checkpoint_root::SyncFound;
 
     /// What one instance claims here.
     pub(super) const PER_INSTANCE: usize = 8 * MIB;
@@ -760,6 +763,115 @@ mod durable {
         assert_eq!(budget.reserved(), 4);
         drop(open.close().await);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Counts what it is asked to sync.
+    #[derive(Debug, Default)]
+    struct Syncs(std::sync::Mutex<Vec<Path>>);
+
+    impl SyncFound for Syncs {
+        fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+            self.0.lock().unwrap().push(path.clone());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn sync_all(&self, _: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
+            unreachable!("the state syncs one file at a time")
+        }
+    }
+
+    /// The state of an anchored location goes into the given store, below the checkpoint's directory, and a second
+    /// backend of the same location restores it, after it synced the manifests that it found there.
+    #[tokio::test]
+    async fn an_anchored_location_keeps_its_state_in_the_given_store() {
+        let store = Arc::new(InMemory::new());
+        let syncs = Arc::new(Syncs::default());
+        let location = CheckpointLocation::Anchored {
+            store: Arc::clone(&store) as _,
+            dir: Path::from("srv/q"),
+            sync: Arc::clone(&syncs) as _,
+        };
+        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let state = choose();
+        assert_eq!(state.names(), ["slatedb"]);
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+        drop(open.close().await);
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let below = Path::from("srv/q/state");
+        assert!(!files.is_empty());
+        for file in &files {
+            assert!(file.location.prefix_matches(&below), "{}", file.location);
+        }
+
+        syncs.0.lock().unwrap().clear();
+        let state = choose();
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(4, 1));
+        drop(open.close().await);
+        let synced = syncs.0.lock().unwrap().clone();
+        let manifests = synced.iter().filter(|p| p.extension() == Some("manifest"));
+        assert!(manifests.count() >= 4, "{synced:?}");
+        assert!(
+            synced.iter().all(|p| p.prefix_matches(&below)),
+            "{synced:?}"
+        );
+    }
+
+    /// The checkpoint's parent directory is moved away and a link to another directory put in its place while
+    /// the query runs: the state goes on in the directory that was opened, and nothing lands behind the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn anchored_state_does_not_follow_a_directory_that_becomes_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        let (parent, moved, outside) = (top.join("a"), top.join("moved"), top.join("outside"));
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let target = parent.join("q");
+        let names: Vec<String> = target
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(name) => Some(name.to_str().unwrap().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let store = Arc::new(krishiv_io::BeneathStore::anchor(&target).unwrap().durable());
+        let location = CheckpointLocation::Anchored {
+            store: Arc::clone(&store) as _,
+            dir: krishiv_io::local_object_path(&names).unwrap(),
+            sync: store,
+        };
+        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let state = choose();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+
+        std::fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+        drop(open.close().await);
+
+        let state = choose();
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(4, 1));
+        drop(open.close().await);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(moved.join("q/state").is_dir());
     }
 
     /// A restart whose operator has a further state: the stored one keeps its rows, the new one is

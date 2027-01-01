@@ -4,6 +4,7 @@
 use krishiv_common::error::ErrorClass;
 
 use super::*;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 
 const W: WriterId = WriterId([3; 16]);
 const N: u16 = 1;
@@ -15,6 +16,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
 
@@ -95,6 +97,18 @@ fn the_three_files_round_trip_at_their_paths() {
         GenerationEnd::decode(&bytes),
         Err(CheckpointFileError::Kind { .. })
     ));
+}
+
+/// Format 1 did not name the checkpoint level: its runs wrote the first one.
+#[test]
+fn a_record_without_a_checkpoint_level_is_of_the_first_level() {
+    let mut body = serde_json::to_value(start(N)).unwrap_or_default();
+    if let Some(fields) = body.as_object_mut() {
+        assert!(fields.remove("checkpoint_level").is_some());
+    }
+    let bytes = checkpoint_file::encode(START, 1, W, &body).unwrap_or_default();
+    let read = GenerationStart::decode(&bytes).map(|s| s.checkpoint_level);
+    assert_eq!(read, Ok(1));
 }
 
 /// r4: a newer build that started, cloned and died before a manifest (no `.end`) is refused with
