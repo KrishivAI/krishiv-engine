@@ -1,0 +1,1 @@
+Server: a query that calls a registered Python or WebAssembly function by name, also through a view or in a subquery, now needs `USAGE` on `SYSTEM udf` each time. Before, a function registered while the right was held still ran after the right was revoked.
