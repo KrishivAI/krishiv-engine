@@ -46,10 +46,11 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "capabilities",
     "caches",
     "catalogs",
+    "ingest_streams",
     "materialized_view_checks",
     "materialized_views",
     "memory",
@@ -266,6 +267,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "ingest_streams" => crate::ingest_streams::layout(),
         "materialized_view_checks" => crate::mv::checks::layout(),
         "pipelines" => crate::system_pipelines::layout(),
         "pipeline_runs" => crate::system_pipelines::run_layout(),
@@ -510,6 +512,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("ingest_streams") {
+        return crate::ingest_streams::columns(sources);
     }
     if table.eq_ignore_ascii_case("pipelines") {
         return crate::system_pipelines::columns(sources);
@@ -1643,6 +1648,7 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "ingest_streams",
                 "materialized_view_checks",
                 "resource_groups",
                 "partition_advice",

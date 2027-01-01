@@ -833,6 +833,7 @@
  {"name":"SparkSession.new_session_as_with_profile","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.new_session_for","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.new_session_with_profile","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"SparkSession.open_push","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.parser_options","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.principal","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.put_source_provider","kind":"method","python":"no","rust":"yes","js":"no"},

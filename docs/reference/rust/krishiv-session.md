@@ -17268,6 +17268,30 @@ pub use table_commands::ingest::IfTableMissing;
 pub use table_commands::ingest::IngestTarget;
 ```
 
+### Re-export `PushClock`
+
+```rust
+pub use table_commands::push_group::PushClock;
+```
+
+### Re-export `PushIngest`
+
+```rust
+pub use table_commands::push_ingest::PushIngest;
+```
+
+### Re-export `PushStart`
+
+```rust
+pub use table_commands::push_ingest::PushStart;
+```
+
+### Re-export `PushTarget`
+
+```rust
+pub use table_commands::push_ingest::PushTarget;
+```
+
 ### Re-export `SessionFunctions`
 
 Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,

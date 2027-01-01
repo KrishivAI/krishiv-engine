@@ -25,6 +25,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/statement.rs` `GetFlightInfo(CommandStatementQuery)`, `DoGet(TicketStatementQuery)`, `described`, `CancelFlightInfo`
 - `src/update.rs` `DoPut(CommandStatementUpdate)`
 - `src/ingest.rs` `DoPut(CommandStatementIngest)`, bulk loads
+- `src/push_ingest.rs` `DoPut(krishiv.ingest.v1.OpenStream)`, push streams; `src/ingest_proto.rs` its messages
+- `src/ingest_client.rs` (feature `client`) `IngestStream`, the Rust client of a push stream
 - `src/prepared.rs` prepared statements: `CreatePreparedStatement` classifies with `sql_query_with`
 - `src/metadata.rs` catalog metadata: `GetCatalogs`, `GetDbSchemas`, `GetTables`, `GetTableTypes` and the key commands
 - `src/gate.rs` `FlightGate`: the tonic `FlightService` in front of the arrow-rs dispatch
