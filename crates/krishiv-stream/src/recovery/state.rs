@@ -20,8 +20,8 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, StateBackend, StateHandle, StateNamespace,
-    StateOperatorId, StateSnapshot, VerifyDepth,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateHandle,
+    StateNamespace, StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
 };
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
@@ -35,6 +35,7 @@ use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
     definition_changes,
 };
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
@@ -44,6 +45,14 @@ const OPEN_AT_ONCE: usize = 16;
 pub enum CheckpointLocation {
     /// A directory of this machine that exists.
     Directory(PathBuf),
+    /// A directory of this machine that the store holds open, so that a link put in its path later is not followed.
+    #[cfg(unix)]
+    Anchored {
+        /// The store that holds it open.
+        store: krishiv_io::BeneathStore,
+        /// The checkpoint root's path in the store.
+        root: object_store::path::Path,
+    },
     /// An object store location.
     Remote {
         /// Builds the store.
@@ -58,6 +67,8 @@ impl fmt::Debug for CheckpointLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            #[cfg(unix)]
+            Self::Anchored { root, .. } => f.debug_tuple("Anchored").field(root).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -115,6 +126,11 @@ impl QueryState {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            #[cfg(unix)]
+            CheckpointLocation::Anchored { store, root } => {
+                let store = StateStore::anchored(store.clone(), root.clone());
+                SlateDbBackend::new(store, object_store::path::Path::default(), &options)
+            }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
@@ -230,8 +246,11 @@ pub struct StatePlan {
 }
 
 impl StatePlan {
-    fn states(&self) -> usize {
-        self.operators.iter().map(|op| op.states.len()).sum()
+    /// The operators that keep state; each has one instance per partition.
+    fn with_state(&self) -> usize {
+        (self.operators.iter())
+            .filter(|op| !op.states.is_empty())
+            .count()
     }
 }
 
@@ -310,8 +329,8 @@ impl StateStart {
     /// Claims the instances and memory of `partitions` partitions, all or nothing. A claim of
     /// that size is kept; another is given back first, so a fall-back never holds two.
     fn claim(&self, partitions: u32) -> Result<(), KrishivError> {
-        let states = self.plan.states();
-        if states == 0 {
+        let operators = self.plan.with_state();
+        if operators == 0 {
             return Ok(());
         }
         if partitions == 0 || partitions > KEY_GROUPS {
@@ -326,7 +345,7 @@ impl StateStart {
         let Some(per_instance) = self.state.bytes_per_instance() else {
             return Ok(());
         };
-        let needed = states.saturating_mul(usize::try_from(partitions).unwrap_or(usize::MAX));
+        let needed = operators.saturating_mul(usize::try_from(partitions).unwrap_or(usize::MAX));
         let mut claim = self.claim.lock().unwrap_or_else(PoisonError::into_inner);
         if claim
             .as_ref()
@@ -398,9 +417,28 @@ impl StateStart {
         Ok(ids)
     }
 
-    /// Every instance to open: the operator's states over the partitions' key groups, with the
-    /// snapshot each restores. A state the stored operator does not declare starts empty; one it
-    /// declares must have its snapshots.
+    /// The slots of every plan operator, and the first one no state has had: a state the restored
+    /// operator holds keeps its own, by name; another is new and starts empty.
+    fn layouts(
+        &self,
+        ids: &[Option<StateOperatorId>],
+        manifest: Option<&Manifest>,
+    ) -> Result<(Vec<OperatorLayout>, u32), KrishivError> {
+        let mut next = manifest.map_or(0, |m| m.next_state_slot);
+        let none = BTreeMap::new();
+        let layouts = (self.plan.operators.iter().zip(ids))
+            .map(|(op, id)| {
+                let stored = id
+                    .and_then(|id| manifest?.operators.get(&id))
+                    .map_or(&none, |stored| &stored.places);
+                OperatorLayout::assign(op.states.keys().map(String::as_str), stored, &mut next)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((layouts, next))
+    }
+
+    /// Every instance to open: each operator with state over the partitions' key groups, with the
+    /// snapshot it restores. An operator that had state must have its snapshots.
     fn openings<'m>(
         &self,
         ids: &[(StateOperatorId, bool)],
@@ -409,29 +447,24 @@ impl StateStart {
     ) -> Result<Vec<Opening<'m>>, KrishivError> {
         let mut openings = Vec::new();
         for (op, (id, restored)) in self.plan.operators.iter().zip(ids) {
-            let stored = manifest
-                .filter(|_| *restored)
-                .and_then(|m| Some((m, m.operators.get(id)?)));
-            for name in op.states.keys() {
-                // States pair by name (`plan_check`): one the stored operator has not is new.
-                let from =
-                    stored.filter(|(_, operator)| operator.descriptor.states.contains_key(name));
-                let name: Arc<str> = Arc::from(name.as_str());
-                for p in 0..partitions {
-                    let groups = key_group_range(p, partitions);
-                    let from = from
-                        .map(|(m, _)| snapshot_of(m, *id, &name, &groups))
-                        .transpose()?;
-                    openings.push(Opening {
-                        ns: StateNamespace {
-                            query: self.plan.query,
-                            operator: *id,
-                            name: Arc::clone(&name),
-                        },
-                        groups,
-                        from,
-                    });
-                }
+            if op.states.is_empty() {
+                continue;
+            }
+            let from = manifest.filter(|m| {
+                let stored = m.operators.get(id).filter(|_| *restored);
+                stored.is_some_and(|stored| !stored.descriptor.states.is_empty())
+            });
+            for p in 0..partitions {
+                let groups = key_group_range(p, partitions);
+                let from = from.map(|m| snapshot_of(m, *id, &groups)).transpose()?;
+                openings.push(Opening {
+                    ns: StateNamespace {
+                        query: self.plan.query,
+                        operator: *id,
+                    },
+                    groups,
+                    from,
+                });
             }
         }
         Ok(openings)
@@ -446,6 +479,7 @@ impl StateStart {
             Some(m) => (self.restored_ids(m)?, m.next_operator_id),
             None => (vec![None; self.plan.operators.len()], 0),
         };
+        let (layouts, next_state_slot) = self.layouts(&stored, manifest)?;
         let mut ids = Vec::with_capacity(stored.len());
         for id in stored {
             ids.push(if let Some(id) = id {
@@ -460,7 +494,9 @@ impl StateStart {
         }
         Ok(Assigned {
             ids,
+            layouts,
             next,
+            next_state_slot,
             partitions,
         })
     }
@@ -475,7 +511,7 @@ impl StateStart {
 
     /// Assigns the state of a start that passed its checks to the plan's operators, which open it
     /// themselves ([`StreamStateOp::local_state`](crate::operator::StreamStateOp::local_state)):
-    /// each one's id, and the snapshots it restores. Nothing is opened here.
+    /// each one's id, the slots of its states, and the snapshots it restores. Nothing is opened here.
     ///
     /// The claim moves into the [`StateAssignment`], which must live until the operators closed
     /// their state.
@@ -487,16 +523,32 @@ impl StateStart {
         let manifest = started.restored.as_ref();
         let Assigned {
             ids,
+            layouts,
             next,
+            next_state_slot,
             partitions,
         } = self.assigned(manifest)?;
         let mut operators: Vec<AssignedState> = ids
             .iter()
             .zip(&self.plan.operators)
-            .map(|((id, _), descriptor)| AssignedState {
-                id: *id,
-                descriptor: descriptor.clone(),
-                restore: Vec::new(),
+            .zip(layouts)
+            .map(|(((id, restored), descriptor), layout)| {
+                let stored = manifest
+                    .filter(|_| *restored)
+                    .and_then(|m| m.operators.get(id));
+                let is_new = |name: &&String| {
+                    stored.is_none_or(|stored| !stored.places.contains_key(name.as_str()))
+                };
+                AssignedState {
+                    id: *id,
+                    descriptor: descriptor.clone(),
+                    new_states: layout.states.keys().filter(is_new).cloned().collect(),
+                    layout,
+                    restore: manifest.map(|m| RestoreFrom {
+                        epoch: m.epoch,
+                        snapshots: Vec::new(),
+                    }),
+                }
             })
             .collect();
         let backend = self.state.backend();
@@ -505,8 +557,9 @@ impl StateStart {
             for opening in self.openings(&ids, partitions, manifest)? {
                 if let Some(from) = opening.from
                     && let Some(op) = operators.iter_mut().find(|op| op.id == opening.ns.operator)
+                    && let Some(restore) = &mut op.restore
                 {
-                    op.restore.push(from.clone());
+                    restore.snapshots.push(from.clone());
                 }
             }
             claim = self
@@ -518,6 +571,7 @@ impl StateStart {
         Ok(StateAssignment {
             operators,
             next_operator_id: next,
+            next_state_slot,
             partitions,
             partitions_kept: self.partitions_kept(partitions),
             backend,
@@ -544,14 +598,18 @@ impl StateStart {
         let manifest = started.restored.as_ref();
         let Assigned {
             ids,
+            layouts,
             next,
+            next_state_slot,
             partitions,
         } = self.assigned(manifest)?;
 
         let mut state = OpenState {
             handles: BTreeMap::new(),
             operators: ids.iter().map(|(id, _)| *id).collect(),
+            layouts,
             next_operator_id: next,
+            next_state_slot,
             partitions,
             partitions_kept: self.partitions_kept(partitions),
             claim: None,
@@ -563,24 +621,30 @@ impl StateStart {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
+            let slots: BTreeMap<_, _> = (state.operators.iter().zip(&state.layouts))
+                .map(|(id, layout)| (*id, layout.slots()))
+                .collect();
+            let no_slots = StateSlots::default();
             let mut opened = futures::stream::iter(&openings)
                 .map(|o| {
                     backend.open(
                         &o.ns,
                         started.generation,
                         o.groups.clone(),
-                        o.from.map_or(&[], std::slice::from_ref),
+                        slots.get(&o.ns.operator).unwrap_or(&no_slots),
+                        manifest.map(|m| Restore {
+                            epoch: m.epoch,
+                            snapshots: o.from.map_or(&[], std::slice::from_ref),
+                        }),
                     )
                 })
                 .buffered(OPEN_AT_ONCE);
             let mut failed = None;
             for o in &openings {
                 match opened.next().await {
-                    Some(Ok(handle)) => state
-                        .handles
-                        .entry((o.ns.operator, Arc::clone(&o.ns.name)))
-                        .or_default()
-                        .push(handle),
+                    Some(Ok(handle)) => {
+                        state.handles.entry(o.ns.operator).or_default().push(handle);
+                    }
                     Some(Err(e)) => {
                         failed = Some(e);
                         break;
@@ -599,10 +663,12 @@ impl StateStart {
     }
 }
 
-/// The operators' ids of a start (`true`: restored), the next free one and the partition count.
+/// The operators' ids (`true`: restored) and state slots of a start, the next free ones and the partition count.
 struct Assigned {
     ids: Vec<(StateOperatorId, bool)>,
+    layouts: Vec<OperatorLayout>,
     next: u32,
+    next_state_slot: u32,
     partitions: u32,
 }
 
@@ -613,9 +679,13 @@ pub struct AssignedState {
     pub id: StateOperatorId,
     /// What it keeps.
     pub descriptor: OperatorDescriptor,
-    /// Its snapshots in the restored manifest, one per state and partition; empty when it starts
-    /// with no state.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states: those of the restored manifest, or new ones.
+    pub layout: OperatorLayout,
+    /// The names of the states the restored manifest does not hold, which start empty.
+    pub new_states: Vec<String>,
+    /// The restored checkpoint with the operator's snapshots in it, one per partition; none when
+    /// the operator starts with no state. `None` for a new query.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The state of a start for operators that open their own.
@@ -625,6 +695,8 @@ pub struct StateAssignment {
     pub operators: Vec<AssignedState>,
     /// The next id to give, for the manifest.
     pub next_operator_id: u32,
+    /// The next state slot to give, for the manifest.
+    pub next_state_slot: u32,
     /// The partition count the run uses: the checkpoint's, else the plan's.
     pub partitions: u32,
     /// Set when the checkpoint's partition count won over the configured one.
@@ -642,6 +714,7 @@ impl StateAssignment {
         Self {
             operators: Vec::new(),
             next_operator_id: 0,
+            next_state_slot: 0,
             partitions: 1,
             partitions_kept: None,
             backend: None,
@@ -657,11 +730,10 @@ struct Opening<'m> {
     from: Option<&'m StateSnapshot>,
 }
 
-/// The snapshot in `manifest` of state `name` of operator `id` over exactly `groups`.
+/// The snapshot in `manifest` of operator `id` over exactly `groups`.
 fn snapshot_of<'m>(
     manifest: &'m Manifest,
     id: StateOperatorId,
-    name: &str,
     groups: &Range<u32>,
 ) -> Result<&'m StateSnapshot, KrishivError> {
     manifest
@@ -669,12 +741,12 @@ fn snapshot_of<'m>(
         .get(&id)
         .into_iter()
         .flatten()
-        .find(|s| &*s.namespace.name == name && s.groups == *groups)
+        .find(|s| s.groups == *groups)
         .ok_or_else(|| {
             InternalError {
                 message: format!(
-                    "the checkpoint of epoch {} has no snapshot of state `{name}` of operator {} for \
-                     key groups {}..{}",
+                    "the checkpoint of epoch {} has no state snapshot of operator {} for key groups \
+                     {}..{}",
                     manifest.epoch.0,
                     id.0,
                     groups.start,
@@ -703,8 +775,10 @@ impl StartChecks for StateStart {
     /// count.
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError> {
         check_sources(&self.plan.sources, manifest)?;
-        let ids: Vec<_> = self
-            .restored_ids(manifest)?
+        let ids = self.restored_ids(manifest)?;
+        // Before any state is opened: the slots may be used up.
+        self.layouts(&ids, Some(manifest))?;
+        let ids: Vec<_> = ids
             .into_iter()
             // A new operator restores nothing, so its id does not matter here.
             .map(|id| (id.unwrap_or(StateOperatorId(u32::MAX)), id.is_some()))
@@ -717,6 +791,7 @@ impl StartChecks for StateStart {
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
         check_plan_names(&self.plan.operators)?;
+        self.layouts(&vec![None; self.plan.operators.len()], None)?;
         self.claim(self.plan.partitions)
     }
 
@@ -774,8 +849,8 @@ impl StartChecks for StateStart {
             None => Err(VerifyError::Store(
                 InternalError {
                     message: format!(
-                        "a stateless query was asked to check state `{}`",
-                        snapshot.namespace.name
+                        "a stateless query was asked to check the state of operator {}",
+                        snapshot.namespace.operator.0
                     ),
                 }
                 .into(),
@@ -794,18 +869,22 @@ pub struct PartitionsKept {
     pub checkpointed: u32,
 }
 
-/// Open handles by operator and state name, in partition order.
-type OpenHandles = BTreeMap<(StateOperatorId, Arc<str>), Vec<Box<dyn StateHandle>>>;
+/// Open handles by operator, in partition order.
+type OpenHandles = BTreeMap<StateOperatorId, Vec<Box<dyn StateHandle>>>;
 
 /// A query's open state.
 pub struct OpenState {
-    /// The handles of each operator's state, by partition. Declared before `claim`, so that they
+    /// The handles of each operator with state, by partition. Declared before `claim`, so that they
     /// drop first.
     pub handles: OpenHandles,
     /// The id of each plan operator, in plan order.
     pub operators: Vec<StateOperatorId>,
+    /// Where each plan operator's states are in its handles, in plan order.
+    pub layouts: Vec<OperatorLayout>,
     /// The first id no operator has had.
     pub next_operator_id: u32,
+    /// The first slot no state has had: the `next_state_slot` of this run's manifests.
+    pub next_state_slot: u32,
     /// The partitions of a stateful operator.
     pub partitions: u32,
     /// Set when the checkpoint's partition count overrode the configured one.

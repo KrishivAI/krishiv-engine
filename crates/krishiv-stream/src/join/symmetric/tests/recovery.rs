@@ -2,6 +2,7 @@
 //! The join's state over restarts, more tasks, a hot key and a long run.
 
 use super::*;
+use crate::state_layout::RestoreFrom;
 
 /// The key group a row's key is in, which decides the task that gets it.
 fn routed(op: &SymmetricJoin, rows: &[Row]) -> Vec<u32> {
@@ -64,7 +65,7 @@ async fn equal_rows_all_match_before_and_after_a_restore() {
     let restore = run.checkpoint().await;
 
     let mut spec = interval(&backend);
-    spec.restore = restore;
+    spec.restore = RestoreFrom::for_tests(&restore);
     let mut again = Run::new(spec).await;
     again.epoch = 2;
     again.begin(NO_WATERMARK).await;
@@ -122,7 +123,7 @@ async fn more_tasks_take_over_the_state_of_fewer() {
             tasks.clear();
             for groups in parts(8) {
                 let mut spec = interval(&backend);
-                spec.restore.clone_from(&restore);
+                spec.restore = RestoreFrom::for_tests(&restore);
                 tasks.push((groups.clone(), task_over(spec, groups, at).await));
             }
         }
@@ -253,7 +254,7 @@ async fn fewer_tasks_take_over_the_state_of_more() {
         tasks.clear();
         for groups in parts(new) {
             let mut spec = interval(&backend);
-            spec.restore.clone_from(&restore);
+            spec.restore = RestoreFrom::for_tests(&restore);
             let mut run = task_over(spec, groups.clone(), epoch).await;
             run.begin(NO_WATERMARK).await;
             tasks.push((groups, run));

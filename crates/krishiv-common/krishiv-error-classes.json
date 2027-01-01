@@ -40,6 +40,24 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_ASSISTANT_FAILED" : {
+    "message" : [
+      "The assistant could not run the question: <reason>."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_ASSISTANT_SESSION_STORE" : {
+    "message" : [
+      "The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory."
+    ],
+    "sqlState" : "58030"
+  },
+  "KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED" : {
+    "message" : [
+      "This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_AUTH_IMPERSONATION_DENIED" : {
     "message" : [
       "The caller may not act for this user. An administrator grants acting for others with \"krishiv.auth.principals.CALLER.privileges\" = impersonate and lists whom in \"krishiv.auth.principals.CALLER.impersonates\", where CALLER is the caller's principal name; the server's audit log has the reason."
@@ -272,6 +290,12 @@
       "The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise \"krishiv.flightSql.maxStatementBytes\"."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_FLUSS_CLIENT_ERROR" : {
+    "message" : [
+      "The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_GRANTS_STORE_FAILURE" : {
     "message" : [
@@ -1297,6 +1321,12 @@
   "KRISHIV_STATE_KEY_TOO_LARGE" : {
     "message" : [
       "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATE_SLOTS_EXHAUSTED" : {
+    "message" : [
+      "The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location."
     ],
     "sqlState" : "54000"
   },

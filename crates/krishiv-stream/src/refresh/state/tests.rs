@@ -5,12 +5,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use futures::TryStreamExt as _;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction};
 use krishiv_exec::physical::{ScanFilter, StreamDeltaJoinPlan};
+use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_plan::{
     BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr,
     ResolvedFunction, TableVersionSpec, TimeTravel,
 };
+use krishiv_state::{KeyRef, StateSlot, StateSlots};
+use krishiv_types::stream::EpochId;
 
 use super::*;
 use crate::delta_scan::tests::MemoryChanges;
@@ -136,7 +140,7 @@ fn tables() -> [Arc<MemoryChanges>; 2] {
 }
 
 fn operators(root: PhysNode) -> Vec<(OperatorId, OperatorDescriptor)> {
-    let lowered = lower(root, &tables(), (None, 0), &backend(), Restore::new()).unwrap();
+    let lowered = lower(root, &tables(), (None, 0), &backend(), &Restore::new()).unwrap();
     lowered.operators().to_vec()
 }
 
@@ -233,7 +237,7 @@ fn an_operator_is_known_by_what_is_below_it() {
 #[test]
 fn a_table_that_is_pinned_or_read_with_options_is_refused() {
     let refused = |root| {
-        let error = lower(root, &tables(), (None, 0), &backend(), Restore::new()).unwrap_err();
+        let error = lower(root, &tables(), (None, 0), &backend(), &Restore::new()).unwrap_err();
         assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     };
     refused(scan_with(|scan| {
@@ -298,14 +302,38 @@ async fn a_descriptor_names_every_state_its_operator_writes() {
         ("recompute", recomputed()),
     ];
     for (what, plan) in plans {
-        let lowered = lower(plan, &tables(), (None, 0), &backend(), Restore::new()).unwrap();
+        let kept = backend();
+        let lowered = lower(plan, &tables(), (None, 0), &kept, &Restore::new()).unwrap();
         let (_, state) = run(&lowered, 0, 2).await;
         assert!(!state.is_empty(), "{what}");
         for (id, descriptor) in lowered.operators() {
-            let written: BTreeSet<&str> = (state.get(id).into_iter().flatten())
-                .map(|snapshot| &*snapshot.namespace.name)
+            let snapshots = &state[id];
+            // As `lower` places them: from slot 0, in the order the operator names them.
+            let named: BTreeSet<u16> = (0..).take(descriptor.states.len()).collect();
+            let slots = StateSlots::new(named.iter().copied().map(StateSlot), []);
+            let restore = krishiv_state::Restore {
+                epoch: EpochId(0),
+                snapshots,
+            };
+            let handle = kept
+                .open(
+                    &snapshots[0].namespace,
+                    2,
+                    0..KEY_GROUPS,
+                    &slots,
+                    Some(restore),
+                )
+                .await
+                .unwrap();
+            let rows: Vec<_> = handle
+                .scan_range(KeyRef(&[]), KeyRef(&[0xff; 2]), EpochId(0))
+                .try_collect()
+                .await
+                .unwrap();
+            // A key is its group, then its slot.
+            let written: BTreeSet<u16> = (rows.iter())
+                .map(|(key, _)| u16::from_be_bytes([key[2], key[3]]))
                 .collect();
-            let named: BTreeSet<&str> = descriptor.states.keys().map(|name| &**name).collect();
             assert_eq!(written, named, "{what}: {id:?}");
         }
     }
@@ -335,7 +363,7 @@ async fn a_plan_takes_the_ids_its_state_has() {
             .clone()
     };
     let (kept, tables) = (backend(), tables());
-    let first = lower(numbered(), &tables, (None, 0), &kept, Restore::new()).unwrap();
+    let first = lower(numbered(), &tables, (None, 0), &kept, &Restore::new()).unwrap();
     let got: Vec<u32> = first.operators().iter().map(|(id, _)| id.0).collect();
     assert_eq!(got, [40, 12]);
     let same = operators(joined())
@@ -350,7 +378,7 @@ async fn a_plan_takes_the_ids_its_state_has() {
 
     let (mut view, state) = run(&first, 0, 2).await;
     assert!(state.keys().eq(&[OperatorId(12), OperatorId(40)]));
-    let next = lower(numbered(), &tables, (Some(0), 1), &kept, state).unwrap();
+    let next = lower(numbered(), &tables, (Some(0), 1), &kept, &state).unwrap();
     apply(&mut view, run(&next, 1, 2).await.0);
     let expected = rows(&[([1, 1], 1), ([2, 1], 1), ([3, 1], 1), ([4, 1], 1)]);
     assert_eq!(view, expected);

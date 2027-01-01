@@ -443,7 +443,8 @@ pub trait MvStore: Send + Sync {
     fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError>;
 
     /// Replaces the entry of `entry.name` when it is still at `revision`, and returns the new
-    /// revision; `None`, writing nothing, when it has changed or is gone.
+    /// revision; `None`, writing nothing, when it has changed or is gone. An entry with another id is another view:
+    /// it starts without the history and the checks of the one it replaces.
     ///
     /// # Errors
     /// The store cannot be written.
@@ -577,6 +578,10 @@ impl MvStore for MemoryMvStore {
         else {
             return Ok(None);
         };
+        if held.stored.entry.id != entry.id {
+            held.history.clear();
+            held.checks.clear();
+        }
         held.stored = StoredMv {
             entry,
             revision: next,

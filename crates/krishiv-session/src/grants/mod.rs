@@ -285,7 +285,9 @@ impl GrantsPolicy {
     /// allows (review R2): the most specific table location containing it decides, so an
     /// external table's location inside another table's managed directory stays that table's
     /// (review re-check 2 r2-m1). A managed table's directory follows its table: reading needs
-    /// `Select` there, anything else `Modify` or `Drop` (an owner holds both). An external
+    /// `Select` there, anything else `Modify` or `Drop` (an owner holds both). A view's saved state follows no
+    /// right on the view, its ownership included: it holds rows of the sources that the view does not show, so only
+    /// an admin or a path grant opens it (a refresh does not ask, it opens the folder itself). An external
     /// table's location (and what is under it) is left to path grants. The lookup is a
     /// precomputed table (no catalog walk, no filesystem call per check).
     fn managed_location_allows(
@@ -299,11 +301,11 @@ impl GrantsPolicy {
             return false;
         };
         let index = self.index.get(store);
-        let Some((relation, managed)) = index.owner_of_dir(key) else {
+        let Some((relation, managed, state_folder)) = index.owner_of_dir(key) else {
             return false;
         };
-        if !managed {
-            // An external location is left to path grants.
+        if !managed || state_folder {
+            // An external location and a view's saved state are left to path grants.
             return false;
         }
         let exact = self.exact_for(relation);

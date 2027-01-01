@@ -317,6 +317,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 name: vec!["t".into(), "a".into()],
                 plan_id: Some(PlanId(3)),
                 by_identifier: false,
+                metadata: false,
             })),
         ),
         (
@@ -860,6 +861,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         output: vec![bound(1, "a")],
         output_declared: Vec::new(),
         output_comments: Vec::new(),
+        output_metadata: Vec::new(),
         pins: BTreeMap::new(),
         securables: Vec::new(),
         found: std::collections::BTreeSet::new(),
@@ -875,6 +877,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         warnings: Vec::new(),
         single_partition: false,
         views: Vec::new(),
+        view_reads: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));
     assert_ne!(CacheKey::of(&analyzed("b", 7)), base, "principals");

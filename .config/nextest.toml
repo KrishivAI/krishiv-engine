@@ -9,6 +9,11 @@
 # The nightly all-features run: every test gets one retry, so a test that passes only on a retry shows as FLAKY
 # (`cargo xtask quarantine --flaky`). The per-test overrides of the default profile still apply to the five
 # tests below; a command-line `--retries` would replace them.
+# A hung test is ended and fails by name after 30 minutes, instead of holding the job until its own limit
+# cancels the whole run without a result. The slowest test takes about 5 minutes under coverage.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 [profile.nightly]
 retries = 1
 

@@ -19,11 +19,12 @@ use krishiv_io::ScalarValue;
 use krishiv_memory::MemoryPool;
 
 use super::manifest_avro::parse_avro;
+use super::manifest_read::read_manifest;
 use super::metadata_tables::{
     MetadataTableKind, Value, internal, optional, partition_summaries, partition_types,
     record_batch, required, schema, unsupported,
 };
-use super::scan::{MANIFEST_CONCURRENCY, content_file, iceberg_type, read_capped};
+use super::scan::{MANIFEST_CONCURRENCY, content_file, iceberg_type};
 use super::storage::from_iceberg;
 use super::table::IcebergTable;
 use crate::plan::bounds::decode;
@@ -770,17 +771,10 @@ impl IcebergTable {
     }
 
     async fn manifest_entries(&self, manifest: &ManifestFile) -> Result<Vec<Entry>, KrishivError> {
-        if manifest.key_metadata.is_some() {
-            return Err(unsupported("encrypted Iceberg manifests".to_owned()));
-        }
-        let declared = u64::try_from(manifest.manifest_length)
-            .ok()
-            .filter(|length| *length > 0);
-        let bytes = read_capped(
+        let bytes = read_manifest(
             self.table.file_io(),
-            "manifest",
-            &manifest.manifest_path,
-            declared,
+            manifest,
+            "encrypted Iceberg manifests",
             self.max_metadata_bytes(),
         )
         .await?;
