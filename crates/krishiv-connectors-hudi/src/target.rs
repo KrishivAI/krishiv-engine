@@ -35,7 +35,7 @@ use crate::options::{PART, invalid};
 use crate::row_level::HudiRowLevel;
 use crate::sink::{Change, HudiWrite, IfExists, Job};
 use crate::store::IoStore;
-use crate::table::HudiTable;
+use crate::table::{HudiTable, differ_in_case, stored_schema};
 use crate::write_options::{HudiWriteOptions, Operation};
 
 /// The columns Hudi adds to every row.
@@ -114,7 +114,13 @@ impl Place {
         }
         let table = open.build().await.map_err(failed)?;
         let properties = table.hudi_options();
-        self.options.agree_with(&properties)?;
+        self.options.agree_with(&properties, false)?;
+        // In a table with the columns `a` and `A`, a name in another case is another column.
+        if let Err(e) = self.options.agree_with(&properties, true)
+            && differ_in_case(stored_schema(&table, &self.name).await?.fields())
+        {
+            return Err(e);
+        }
         let fields = |key: &str| {
             let names = properties.get(key).map_or("", String::as_str);
             names.split(',').filter(|n| !n.trim().is_empty()).count()
@@ -157,8 +163,10 @@ impl Place {
 }
 
 impl HudiWriteOptions {
-    /// Refuses options that say something else than the table's properties do, as Hudi does.
-    fn agree_with(&self, table: &HashMap<String, String>) -> Result<(), KrishivError> {
+    /// Refuses options that say something else than the table's properties do, as Hudi does. Column names are compared with
+    /// their case when `exact`.
+    fn agree_with(&self, table: &HashMap<String, String>, exact: bool) -> Result<(), KrishivError> {
+        let same = |a: &str, b: &str| a == b || (!exact && a.eq_ignore_ascii_case(b));
         let list = |names: &Option<Vec<String>>| names.as_ref().map(|n| n.join(","));
         let kind = self.table_type.as_ref().map(|t| t.as_ref().to_owned());
         let flag = |f: Option<bool>| f.map(|f| f.to_string());
@@ -180,13 +188,14 @@ impl HudiWriteOptions {
         ] {
             let Some(given) = given else { continue };
             let stored = table.get(key).map_or(default, String::as_str);
-            if !given.eq_ignore_ascii_case(stored) {
+            let columns = key.ends_with(".fields");
+            if !(same(&given, stored) || !columns && given.eq_ignore_ascii_case(stored)) {
                 return Err(invalid(key, &given, &format!("the table has '{stored}'")));
             }
         }
         let stored = ordering_fields(table);
         match (list(&self.ordering), stored) {
-            (Some(given), Some(stored)) if !given.eq_ignore_ascii_case(stored) => Err(invalid(
+            (Some(given), Some(stored)) if !same(&given, stored) => Err(invalid(
                 "hoodie.table.ordering.fields",
                 &given,
                 &format!("the table has '{stored}'"),

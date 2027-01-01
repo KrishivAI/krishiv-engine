@@ -45,6 +45,17 @@ pub(super) fn is_meta(name: &str) -> bool {
         .any(|meta| meta.eq_ignore_ascii_case(name))
 }
 
+/// Whether `a` and `b` name one column of the tables with the columns `tables`. Case is ignored unless a table has two
+/// names that differ in nothing else.
+fn same_column(a: &str, b: &str, tables: [&[String]; 2]) -> bool {
+    let alike = |name: &&String| name.eq_ignore_ascii_case(a);
+    a == b
+        || (a.eq_ignore_ascii_case(b)
+            && tables
+                .iter()
+                .all(|names| names.iter().filter(alike).count() <= 1))
+}
+
 /// Checks that the Hudi table `shown` still has the columns `planned`, for which the statement's values were
 /// cast and checked: another writer can have changed them since. The names count with their case, as `a` and `A`
 /// can be two columns. The commit checks it again under its lock.
@@ -512,6 +523,12 @@ impl Session {
         }
         let shown = super::quoted(&table.namespace, &table.name);
         let existing = env.catalog.hudi().existing_columns(&source).await?;
+        let written: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+        let stored: Vec<String> = match &existing {
+            Some(columns) => columns.iter().map(|c| c.name.clone()).collect(),
+            None => written.clone(),
+        };
+        let same = |a: &str, b: &str| same_column(a, b, [&written, &stored]);
         match (&existing, df) {
             (Some(_), Some(_)) => {
                 return Err(PathAlreadyExists {
@@ -520,12 +537,11 @@ impl Session {
                 .into());
             }
             (Some(columns), None) => {
-                let same = |c: &StoreColumn| {
-                    let mut found = columns.iter();
-                    found
-                        .any(|e| e.name.eq_ignore_ascii_case(&c.name) && e.data_type == c.data_type)
+                let found = |c: &StoreColumn| {
+                    let mut stored = columns.iter();
+                    stored.any(|e| same(&c.name, &e.name) && e.data_type == c.data_type)
                 };
-                if let Some(c) = table.columns.iter().find(|c| !same(c)) {
+                if let Some(c) = table.columns.iter().find(|c| !found(c)) {
                     return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
                         table_name: shown,
                         operation: format!(
@@ -540,7 +556,7 @@ impl Session {
                 let own = env.catalog.hudi().partition_columns(&source).await?;
                 let declared = &table.layout.partition_columns;
                 let agrees = declared.len() == own.len()
-                    && (declared.iter().zip(&own)).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                    && (declared.iter().zip(&own)).all(|(a, b)| same(a, b));
                 if !declared.is_empty() && !agrees {
                     return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
                         table_name: shown,
@@ -574,7 +590,7 @@ impl Session {
                         };
                         let named: Vec<&str> = named.split(',').map(str::trim).collect();
                         let agrees = named.len() == declared.len()
-                            && (named.iter().zip(declared)).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                            && (named.iter().zip(declared)).all(|(a, b)| same(a, b));
                         if !agrees {
                             return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
                                 table_name: shown,
@@ -632,16 +648,8 @@ impl Session {
         };
         // The files keep no default, comment or length of a column: those stay as declared.
         let declared = std::mem::take(&mut table.columns);
-        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let of = |c: TableColumn| {
-            // `a` and `A` can be two columns, and a declaration is for one of them.
-            let same = declared.iter().find(|d| d.name == c.name);
-            let declared = same.or_else(|| {
-                let alike = |name: &String| name.eq_ignore_ascii_case(&c.name);
-                let mut declared = declared.iter();
-                let only = names.iter().filter(|name| alike(name)).count() == 1;
-                declared.find(|d| only && alike(&d.name))
-            });
+            let declared = declared.iter().find(|d| same(&d.name, &c.name));
             let plain = StoreColumn::plain(c.name, c.data_type, c.nullable);
             match declared {
                 Some(d) => StoreColumn {

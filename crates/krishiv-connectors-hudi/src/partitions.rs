@@ -9,10 +9,11 @@
 //! in every partition read, and the files for the rest.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use arrow_array::types::Date32Type;
 use arrow_cast::parse::Parser as _;
-use arrow_schema::{DataType, Schema};
+use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::KrishivError;
 use krishiv_io::ScalarValue;
 
@@ -53,14 +54,22 @@ pub(crate) fn names(
         .map(|field| field.split(':').next().unwrap_or(field).trim())
         .filter(|name| !name.is_empty())
         .map(|name| {
-            let mut columns = schema.fields().iter();
-            let found = columns.find(|c| c.name().eq_ignore_ascii_case(name));
-            found.map(|c| c.name().clone()).ok_or_else(|| {
-                refused(
+            if schema.index_of(name).is_ok() {
+                return Ok(name.to_owned());
+            }
+            let alike = |c: &&Arc<Field>| c.name().eq_ignore_ascii_case(name);
+            let mut columns = schema.fields().iter().filter(alike);
+            match (columns.next(), columns.next()) {
+                (Some(c), None) => Ok(c.name().clone()),
+                (Some(_), Some(_)) => Err(refused(
+                    table,
+                    &format!("the partition field {name}, which could be several columns of the Hudi table"),
+                )),
+                (None, _) => Err(refused(
                     table,
                     &format!("the partition field {name}, which is not a column of the Hudi table"),
-                )
-            })
+                )),
+            }
         })
         .collect()
 }
@@ -207,8 +216,6 @@ fn decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use arrow_schema::Field;
-
     use super::*;
 
     fn schema() -> Schema {
@@ -225,6 +232,18 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn a_partition_field_is_the_column_of_its_exact_name_first() {
+        let int = |name: &str| Field::new(name, DataType::Int32, true);
+        let two = Schema::new(vec![int("id"), int("AB"), int("ab")]);
+        let of = |schema: &Schema, field: &str| names(&options(&[(FIELDS, field)]), schema, "t");
+        assert_eq!(of(&two, "ab").unwrap(), ["ab"]);
+        assert_eq!(of(&two, "AB").unwrap(), ["AB"]);
+        assert_eq!(of(&two, "ID").unwrap(), ["id"]);
+        assert!(of(&two, "Ab").is_err());
+        assert!(of(&two, "x").is_err());
     }
 
     #[test]

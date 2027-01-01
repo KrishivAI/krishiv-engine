@@ -1023,6 +1023,65 @@ fn a_declared_default_is_for_one_of_two_columns_that_differ_in_case() {
     assert_eq!(rows.collect::<Vec<_>>(), [(Some(1), None)]);
 }
 
+/// A declaration that fits no single column of the table at the location is refused, not dropped with its default.
+#[test]
+fn a_declaration_that_could_be_for_two_columns_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let create = |s: &Session, at: &str, name: &str, columns: &str, rest: &str| {
+        let sql = format!(
+            "CREATE TABLE {name} ({columns}) USING hudi {rest} LOCATION '{}' TBLPROPERTIES (primaryKey = 'id')",
+            tmp.path().join(at).display()
+        );
+        run(s, &sql)
+    };
+    let sensitive = session();
+    run(&sensitive, "SET spark.sql.caseSensitive=true").unwrap();
+    let part = "PARTITIONED BY (ab)";
+    create(&sensitive, "two", "two", "id INT, ab INT, AB INT", "").unwrap();
+    create(
+        &sensitive,
+        "types",
+        "types",
+        "id INT, ab STRING, AB INT",
+        "",
+    )
+    .unwrap();
+    create(&sensitive, "one", "one", "id INT, ab INT", "").unwrap();
+    create(&sensitive, "parts", "parts", "id INT, AB INT, ab INT", part).unwrap();
+    let by = "PARTITIONED BY (AB)";
+    for (at, columns, rest) in [
+        ("two", "id INT, Ab INT DEFAULT 1", ""),
+        ("types", "id INT, ab INT DEFAULT 1", ""),
+        ("one", "id INT, ab INT, AB INT DEFAULT 1", ""),
+        ("parts", "id INT, ab INT, AB INT", by),
+    ] {
+        let e = create(&sensitive, at, "t", columns, rest).expect_err(at);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{at}: {e}"
+        );
+    }
+    // The options of a save name the columns too: `AB` is not the partition column `ab`.
+    let (path, row) = (tmp.path().join("parts"), "SELECT 1 AS id, 2 AS AB, 3 AS ab");
+    let field = "hoodie.datasource.write.partitionpath.field";
+    let key = ("hoodie.datasource.write.recordkey.field", "id");
+    save(&sensitive, &path, row, "append", &[key, (field, "AB")]).unwrap_err();
+    save(&sensitive, &path, row, "append", &[key, (field, "ab")]).unwrap();
+    assert!(path.join("ab=3").is_dir() || path.join("3").is_dir());
+    let s = session();
+    let e = create(&s, "two", "t", "id INT, Ab INT DEFAULT 1", "").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    create(&s, "one", "t", "ID INT, Ab INT DEFAULT 1", "").unwrap();
+    run(&s, "INSERT INTO t (id) VALUES (1)").unwrap();
+    let batches = run(&s, "SELECT ab FROM t").unwrap();
+    assert_eq!(batches[0].column(0).as_primitive::<Int32Type>().value(0), 1);
+}
+
 /// Spark 4.1.0 with Hudi 1.2.1 read these tables and added a row to each (`KRISHIV_HUDI_KEEP`).
 #[test]
 fn a_table_with_decimals_takes_every_write() {
