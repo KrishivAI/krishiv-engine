@@ -19,10 +19,10 @@ from streaming_golden_lib import error_of, main, scrub
 
 CASES: dict = {}
 SCHEMA = "k STRING, t TIMESTAMP"
-STEPS = [
-    [["a", 15], ["a", 16], ["b", 17], [None, 18]],
-    [["c", 30], ["a", 19]],
-    [["d", 60]],
+STEPS: list[list[tuple[str | None, int]]] = [
+    [("a", 15), ("a", 16), ("b", 17), (None, 18)],
+    [("c", 30), ("a", 19)],
+    [("d", 60)],
 ]
 SHAPES = {
     "key": lambda F, s: s.dropDuplicates(["k"]),
@@ -220,7 +220,7 @@ def retention(env):
         feed(env, "key", [[[k, 20 + i]] for i, k in enumerate("abcde")])
     finally:
         env.spark.conf.unset("spark.sql.streaming.minBatchesToRetain")
-    out = {f"batch-{i}": read(env, batchId=i) for i in range(5)}
+    out: dict = {f"batch-{i}": read(env, batchId=i) for i in range(5)}
     out["metadata"] = read(env, "state-metadata")
     out["commits"] = sorted(p.name for p in pathlib.Path(env.ckpt, "commits").iterdir() if p.name.isdigit())
     return out
@@ -245,7 +245,7 @@ def metadata_options(env):
     feed(env, "two")
     sets = [{"batchId": b} for b in ("0", "2", "99", "-1", "x", "", "+1", " 1 ")]
     sets += [{"BATCHID": "x"}, {"unknownOption": "x"}, {"operatorId": "x"}]
-    out = {json.dumps(given, sort_keys=True): read(env, "state-metadata", **given) for given in sets}
+    out: dict = {json.dumps(given, sort_keys=True): read(env, "state-metadata", **given) for given in sets}
     frame = env.spark.read.format("state-metadata").load(env.ckpt)
     out["one-operator"] = [r[0] for r in frame.where("operatorId = 1").select("operatorName").collect()]
     out["count"] = frame.count()
