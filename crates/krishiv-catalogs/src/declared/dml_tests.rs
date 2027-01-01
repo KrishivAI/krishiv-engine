@@ -5,6 +5,7 @@
 //! Iceberg's `delete` (Spark's `canDeleteWhere`); one that matches part of a file rewrites the
 //! files it touches.
 
+use arrow_array::cast::AsArray as _;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
@@ -776,4 +777,49 @@ fn an_insert_refused_with_a_class_names_it_after_one_request() {
     // One commit request reached the catalog.
     assert_eq!(operations(&server), ["append"]);
     assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+}
+
+/// `DESCRIBE TABLE` of a declared table gives its columns, and `EXTENDED` names its provider, which is what
+/// `dbt` reads a relation from.
+#[test]
+fn describe_of_a_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let names = |sql: &str| -> Vec<String> {
+        let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        let mut out = Vec::new();
+        for b in batches {
+            let text = |column: usize, row: usize| -> String {
+                let array = b.column(column);
+                array
+                    .as_string_view_opt()
+                    .map(|v| v.value(row).to_owned())
+                    .or_else(|| {
+                        array
+                            .as_string_opt::<i32>()
+                            .map(|v| v.value(row).to_owned())
+                    })
+                    .unwrap_or_default()
+            };
+            for row in 0..b.num_rows() {
+                out.push(format!("{}={}", text(0, row), text(1, row)));
+            }
+        }
+        out
+    };
+    let plain = names("DESCRIBE TABLE lake.db.t");
+    assert_eq!(plain, ["id=bigint", "name=string"]);
+    let extended = names("DESCRIBE TABLE EXTENDED lake.db.t");
+    assert!(
+        extended.contains(&"Name=lake.db.t".to_owned()),
+        "{extended:?}"
+    );
+    assert!(
+        extended.contains(&"Provider=iceberg".to_owned()),
+        "{extended:?}"
+    );
+    let e = run(&s, "DESCRIBE TABLE lake.db.missing").unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
 }

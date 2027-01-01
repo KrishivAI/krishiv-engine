@@ -24,6 +24,7 @@ use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
 
+mod describe_declared;
 mod describe_json;
 mod show_json;
 
@@ -1232,6 +1233,17 @@ impl Session {
                 as_json,
                 ..
             } => {
+                // A table of a declared Iceberg catalog: answered from the catalog itself.
+                if partition.is_none()
+                    && column.is_empty()
+                    && !*as_json
+                    && let Some(parts) = self.declared_write_parts(table, &env)?
+                    && let Some(done) = self
+                        .describe_declared_table(&parts, mode.is_some(), &env)
+                        .await
+                {
+                    return done;
+                }
                 // A table of the read-only `system` catalog: its columns, nothing stored.
                 let system_table = self.system_table_of(table, &env)?;
                 if let Some(table) = system_table {
