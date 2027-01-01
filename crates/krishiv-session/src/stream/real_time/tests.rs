@@ -16,7 +16,9 @@ use crate::{DataFrame, JoinType};
 
 const VERSIONS: [(SparkProfile, &str); 2] =
     [(SparkProfile::V4_2, "4.2.0"), (SparkProfile::V4_3, "4.3.0")];
-const PREFIX: &str = "STREAMING_REAL_TIME_MODE.";
+const NOT_ALLOWED: &str = "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST";
+const OUTPUT_MODE: &str = "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED";
+const INPUT_STREAM: &str = "STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED";
 
 /// What Spark `version` answered to the case `id`.
 fn golden(version: &str, id: &str) -> Value {
@@ -114,11 +116,16 @@ fn start_refuses_what_spark_refuses_at_start() {
                 .output_mode(mode)
                 .trigger(real_time())
         };
-        for (id, writer) in [
-            ("output-append", writer(&df, "append")),
-            ("output-complete", writer(&grouped(&df, &["k"]), "complete")),
+        for (id, class, writer) in [
+            ("output-append", OUTPUT_MODE, writer(&df, "append")),
+            (
+                "output-complete",
+                OUTPUT_MODE,
+                writer(&grouped(&df, &["k"]), "complete"),
+            ),
             (
                 "session-window",
+                "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
                 writer(
                     &grouped(&windowed, &["k", "session_window(ts, '10 seconds')"]),
                     "update",
@@ -126,10 +133,12 @@ fn start_refuses_what_spark_refuses_at_start() {
             ),
             (
                 "sink-foreach-batch",
+                NOT_ALLOWED,
                 writer(&df, "update").foreach_batch(|_, _| Ok(())),
             ),
             (
                 "sink-memory",
+                NOT_ALLOWED,
                 writer(&df, "update").format("memory").query_name("rtm_mem"),
             ),
         ] {
@@ -138,6 +147,7 @@ fn start_refuses_what_spark_refuses_at_start() {
                 panic!("{what}: started");
             };
             assert_same(&golden(version, id), &error, &what);
+            assert_eq!(class_of(&error), class, "{what}");
         }
     }
 }
@@ -170,6 +180,7 @@ fn a_source_without_a_real_time_mode_ends_the_started_query() {
                 query.await_termination().await.unwrap_err()
             });
             assert_ended_with(&golden(version, id), &error, &what);
+            assert_eq!(class_of(&error), INPUT_STREAM, "{what}");
             let written = std::fs::read_dir(checkpoint.path()).unwrap().count();
             assert!(written > 0, "{what}: the checkpoint has no query id");
         }
@@ -257,6 +268,11 @@ fn a_union_of_a_frame_with_itself_reads_one_source_twice() {
         };
         let error = refused(df.union(&df)).expect("the same source twice");
         assert_same(&golden(version, "union"), &error, version);
+        assert_eq!(
+            error.error_class().name(),
+            "STREAMING_REAL_TIME_MODE.IDENTICAL_SOURCES_IN_UNION_NOT_SUPPORTED",
+            "{version}"
+        );
         // Two loads have their own columns, so they are two sources.
         assert!(refused(df.union(&stream(&session))).is_none(), "{version}");
         // A self-join gives one side new columns.
@@ -290,27 +306,59 @@ fn the_rules_that_only_sparks_source_shows() {
         // Asynchronous progress is refused at the start before 4.3; then the source is the first thing wrong.
         let got = class(writer(&df).option("asyncProgressTrackingEnabled", "true"));
         let want = if newest {
-            "INPUT_STREAM_NOT_SUPPORTED"
+            INPUT_STREAM
         } else {
-            "ASYNC_PROGRESS_TRACKING_NOT_SUPPORTED"
+            "STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_NOT_SUPPORTED"
         };
-        assert_eq!(got, format!("{PREFIX}{want}"), "{version}");
+        assert_eq!(got, want, "{version}");
 
         // A stateful operator below a union is refused at the start from 4.3 on.
         let counts = grouped(&df, &["k"]);
         let got = class(writer(&counts.union(&grouped(&stream(&session), &["k"]))));
         let want = if newest {
-            "STATEFUL_OPERATORS_BEFORE_UNION_NOT_SUPPORTED"
+            "STREAMING_REAL_TIME_MODE.STATEFUL_OPERATORS_BEFORE_UNION_NOT_SUPPORTED"
         } else {
-            "INPUT_STREAM_NOT_SUPPORTED"
+            INPUT_STREAM
         };
-        assert_eq!(got, format!("{PREFIX}{want}"), "{version}");
+        assert_eq!(got, want, "{version}");
 
         // The allowlist only warns, so the memory sink gets to the query's thread, where the source comes first.
         session.conf().set(ALLOWLIST_CHECK, "false").unwrap();
         let got = class(writer(&df).format("memory").query_name("rtm_mem"));
-        let want = format!("{PREFIX}INPUT_STREAM_NOT_SUPPORTED");
-        assert_eq!(got, want, "{version}");
+        assert_eq!(got, INPUT_STREAM, "{version}");
+    }
+}
+
+/// Not in the goldens: read in Spark's source (`MicroBatchExecution`). Over Kafka, the one source with a real-time mode.
+#[test]
+fn a_sink_of_the_old_interface_is_refused_once_the_allowlist_only_warns() {
+    let kafka = LogicalPlan::new(PlanNode::StreamScan(StreamScan {
+        source: ReadSource::connector("kafka", BTreeMap::new()),
+        output: Vec::new(),
+    }));
+    for (profile, version) in VERSIONS {
+        let session = session(profile);
+        session.conf().set(ALLOWLIST_CHECK, "false").unwrap();
+        let refused = |sink| refusal(&session, &kafka, sink, |_| Ok("KafkaV2".to_owned())).unwrap();
+        for (sink, class) in [
+            (
+                "memory",
+                "org.apache.spark.sql.execution.streaming.sources.MemorySink",
+            ),
+            (
+                "foreachBatch",
+                "org.apache.spark.sql.execution.streaming.sources.ForeachBatchSink",
+            ),
+        ] {
+            let error = refused(sink).unwrap_or_else(|| panic!("{version} {sink}: runs"));
+            assert_eq!(
+                error.error_class().name(),
+                "STREAMING_REAL_TIME_MODE.SINK_NOT_SUPPORTED",
+                "{version} {sink}"
+            );
+            assert!(error.to_string().contains(class), "{version}: {error}");
+        }
+        assert!(refused("console").is_none(), "{version}");
     }
 }
 
