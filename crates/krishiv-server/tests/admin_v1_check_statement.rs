@@ -164,12 +164,12 @@ async fn a_role_does_not_open_it() {
         "proxy:admin:service",
     ] {
         let mut answers = Vec::new();
-        for sql in ["SELECT a FROM t", "SELECT * FROM not_there", "SELEC", ""] {
+        for sql in ["SELECT a FROM t", "SELECT * FROM not_there", "PICK", ""] {
             let (status, mut body) = check(&app, who, sql).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {sql}: {body}");
             let text = body.to_string();
             assert!(
-                !text.contains("not_there") && !text.contains("SELEC"),
+                !text.contains("not_there") && !text.contains("PICK"),
                 "{text}"
             );
             strip_request_id(&mut body);
@@ -202,7 +202,7 @@ async fn a_server_without_authentication_refuses_it() {
 async fn a_statement_that_cannot_run_answers_the_error_of_its_run() {
     let app = app(true).await;
     for (sql, class) in [
-        ("SELEC", "PARSE_SYNTAX_ERROR"),
+        ("PICK", "PARSE_SYNTAX_ERROR"),
         ("SELECT * FROM not_there", "TABLE_OR_VIEW_NOT_FOUND"),
     ] {
         let (status, body) = check(&app, "checker:viewer:service", sql).await;
@@ -312,7 +312,7 @@ async fn the_record_has_the_hash_and_not_the_statement() {
     let app = app(true).await;
     for sql in [
         "SELECT a, 'hunter2' FROM t",
-        "SELEC 'hunter2'",
+        "PICK 'hunter2'",
         "SELECT * FROM t WHERE nope = 'hunter2'",
     ] {
         check(&app, "auditor:viewer:service", sql).await;
