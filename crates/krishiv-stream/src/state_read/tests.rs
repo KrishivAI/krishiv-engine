@@ -180,7 +180,7 @@ async fn written_by_epoch(
 ) -> Vec<Vec<StateSnapshot>> {
     let (parts, _) = key_parts(keys);
     let types: Vec<_> = parts.iter().map(|p| p.data_type.clone()).collect();
-    let mut op = StreamDedup::new(StreamDedupSpec {
+    let op = StreamDedup::new(StreamDedupSpec {
         operator: OPERATOR,
         schema: input(&[]).schema(),
         layout: test_layout(&StreamDedup::state_names(&types, kind).expect("the names")),
@@ -384,7 +384,7 @@ async fn partition(
 ) -> Result<Vec<String>> {
     let exec = standalone_task_context()?;
     let batches: Vec<Batch> = read
-        .open(partition, source, Arc::clone(exec.pool()))
+        .open(partition, source, Arc::clone(exec.query().pool()))
         .try_collect()
         .await?;
     let mut rows = Vec::new();
@@ -543,7 +543,7 @@ async fn a_read_reports_memory_it_cannot_have() {
     folder.commit(1).await;
     let read = folder.plan(&[]).await.expect("a plan");
     let exec = limited_task_context(64 << 10).expect("a context");
-    let mut found = read.open(0, &source, Arc::clone(exec.pool()));
+    let mut found = read.open(0, &source, Arc::clone(exec.query().pool()));
     let error = found.next().await.expect("an item").expect_err("no memory");
     assert!(error.to_string().contains("MEMORY"), "{error}");
 }
