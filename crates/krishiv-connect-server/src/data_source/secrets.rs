@@ -14,12 +14,16 @@ const MAX_SECRETS: usize = 1_000;
 const MAX_BYTES: usize = 1 << 20;
 /// The most arrays and objects open at once in an option's JSON.
 const MAX_DEPTH: usize = 1_000;
+/// The most JSON texts that are read one inside a string of the other: each keeps its decoded text in memory
+/// until the ones inside it are read.
+const MAX_NESTED: usize = 4;
 
 /// The secrets a source was given in its options, hidden in every error its code raises: a Python exception
 /// may quote one without the label a redactor would know it by. The forms known here are masked for the
 /// client; code can write a secret in others, so the error is also marked as its client's only
 /// ([`KrishivError::for_its_client_only`]) and the query history, which other principals may read, does not
-/// keep its text. Options with more secrets than are kept here leave no text at all.
+/// keep its text. Options whose secrets cannot all be masked (too many, too deep, a number Python shows otherwise
+/// than it is written) leave no text at all.
 #[derive(Clone, Default)]
 pub struct SourceSecrets {
     /// The source's name as the client asked for it.
@@ -44,11 +48,12 @@ impl SourceSecrets {
     ) -> Self {
         let mut found = Found::default();
         for (name, value) in options {
-            let sensitive = is_sensitive_key(name);
-            found.any |= sensitive;
+            // The value was classified by the name as the client wrote it; `name` is lower-cased, and `dbPwd`
+            // is sensitive where `dbpwd` is not.
+            let sensitive = matches!(value, OptionValue::Secret(_)) || is_sensitive_key(name);
             found.value(value, sensitive);
             if let Ok(text) = super::option_text(value) {
-                found.json(&text, sensitive);
+                found.json(&text, sensitive, MAX_NESTED);
             }
         }
         Self {
@@ -63,9 +68,9 @@ impl SourceSecrets {
         if !self.found.any {
             return error;
         }
-        let error = if self.found.too_many {
+        let error = if self.found.withheld {
             error.with_message_withheld(&format!(
-                "data source `{}`: its options hold more secrets than can be masked, so the message is not shown",
+                "data source `{}`: its options hold secrets that cannot all be masked, so the message is not shown",
                 self.source
             ))
         } else {
@@ -85,8 +90,8 @@ struct Found {
     bytes: usize,
     /// A name that holds secrets or a secret was seen, whatever is under the name.
     any: bool,
-    /// A limit was passed: `texts` is not complete and no text of the source may be shown.
-    too_many: bool,
+    /// `texts` is not complete, so no text of the source may be shown.
+    withheld: bool,
 }
 
 impl Found {
@@ -101,7 +106,7 @@ impl Found {
     /// Keeps `secret` in each form it may be shown in.
     fn add(&mut self, secret: &SecretString) {
         let text = secret.expose_secret();
-        if self.too_many || text.is_empty() {
+        if self.withheld || text.is_empty() {
             return;
         }
         self.secrets += 1;
@@ -125,7 +130,7 @@ impl Found {
 
     fn stop(&mut self) {
         self.any = true;
-        self.too_many = true;
+        self.withheld = true;
         self.texts = Vec::new();
     }
 
@@ -135,19 +140,24 @@ impl Found {
     ///
     /// One pass over the text that keeps only the open levels: an option can be as long as a message, and
     /// its tree many times that. It takes what Python's `json` takes and `serde_json` does not (`NaN`, a
-    /// lone surrogate), and reads text that is not JSON as far as it looks like it.
-    fn json(&mut self, text: &str, sensitive: bool) {
+    /// lone surrogate), and reads text that is not JSON as far as it looks like it. `nested` is how many more
+    /// JSON texts may be one inside the other, this one included.
+    fn json(&mut self, text: &str, sensitive: bool, nested: usize) {
         let text = text.trim_start();
-        if !text.starts_with(['[', '{']) {
+        if !text.starts_with(['[', '{', '"']) {
             return;
         }
+        let Some(nested) = nested.checked_sub(1) else {
+            self.stop();
+            return;
+        };
         let bytes = text.as_bytes();
         // Whether the enclosing levels, this level and its next value are under a sensitive name.
         let mut outer = Vec::new();
         let (mut level, mut next) = (sensitive, sensitive);
         let mut at = 0;
         while let Some(byte) = bytes.get(at) {
-            if self.too_many {
+            if self.withheld {
                 return;
             }
             let start = at;
@@ -184,7 +194,7 @@ impl Found {
                         next = level || is_sensitive_key(&string);
                         self.any |= next;
                     } else {
-                        self.string(&string, next);
+                        self.string(&string, next, nested);
                     }
                 }
                 b':' | b' ' | b'\t' | b'\n' | b'\r' => {}
@@ -199,6 +209,10 @@ impl Found {
                         && next
                         && !matches!(word, "null" | "true" | "false")
                     {
+                        if is_rewritten(word) {
+                            self.stop();
+                            return;
+                        }
                         self.add(&SecretString::new(word));
                     }
                 }
@@ -207,15 +221,26 @@ impl Found {
     }
 
     /// A string value inside JSON, which may be JSON again.
-    fn string(&mut self, text: &str, sensitive: bool) {
+    fn string(&mut self, text: &str, sensitive: bool, nested: usize) {
         let value = if sensitive {
             OptionValue::Secret(SecretValue::Inline(SecretString::new(text)))
         } else {
             OptionValue::from_user("", text)
         };
         self.value(&value, sensitive);
-        self.json(text, sensitive);
+        // A copy of `text`, which can be long: not kept while the JSON inside is read.
+        drop(value);
+        self.json(text, sensitive, nested);
     }
+}
+
+/// Whether Python shows the JSON number `word` otherwise than it is written: `1.2e7` is `12000000.0`. An integer
+/// is shown as written. Rust's debug form is Python's `repr` but for exponents, which count as rewritten.
+fn is_rewritten(word: &str) -> bool {
+    word.contains(['.', 'e', 'E'])
+        && word
+            .parse::<f64>()
+            .is_ok_and(|number| word.contains(['e', 'E']) || format!("{number:?}") != word)
 }
 
 /// Where the JSON string whose first character is at `at` has its closing quote.
@@ -370,7 +395,7 @@ mod tests {
     }
     fn found(name: &str, text: &str) -> Found {
         let mut found = Found::default();
-        found.json(text, is_sensitive_key(name));
+        found.json(text, is_sensitive_key(name), MAX_NESTED);
         found
     }
 
@@ -379,7 +404,7 @@ mod tests {
         for conf in [
             r#"{"token":12345678}"#,
             r#"{"n":1,"inner":[{"token" : 12345678}]}"#,
-            r#"{"tokens":[1e5,12345678]}"#,
+            r#"{"tokens":[1.5,12345678]}"#,
             r#"{"token":{"value":"12345678","x":NaN}}"#,
             r#"{"x":NaN,"s":"\ud800","token":12345678}"#,
             r#"{"body":"{\"token\":12345678}"}"#,
@@ -396,6 +421,57 @@ mod tests {
     }
 
     #[test]
+    fn a_number_python_shows_otherwise_leaves_no_message() {
+        for number in [
+            "1.2345678e7",
+            "12345678.00",
+            "0.00001",
+            "1E5",
+            "12345678901234567890.5",
+        ] {
+            let conf = format!(r#"{{"token":{number}}}"#);
+            let text = hidden(&[("conf", &conf)], "12345678.0").to_string();
+            assert!(!text.contains("12345678.0"), "{number}: {text}");
+            assert!(text.contains("cannot all be masked"), "{number}: {text}");
+            let harmless = format!(r#"{{"n":{number}}}"#);
+            assert!(!found("conf", &harmless).any, "{number}");
+        }
+        for number in [
+            "1.5",
+            "-0.25",
+            "12345678.0",
+            "0.0001",
+            "12345678901234567890",
+        ] {
+            let conf = format!(r#"{{"token":{number}}}"#);
+            let text = hidden(&[("conf", &conf)], &format!("at {number}")).to_string();
+            assert!(
+                text.contains("<at *********(redacted)> fast"),
+                "{number}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_in_strings_is_read_to_a_limit() {
+        // `texts` JSON texts, each but the innermost an array with the next as its string.
+        let nested = |texts: usize| {
+            let first = r#"{"token":"innermost"}"#.to_owned();
+            (1..texts).fold(first, |inner, _| Value::from(vec![inner]).to_string())
+        };
+        let text = hidden(&[("conf", &nested(MAX_NESTED))], "innermost").to_string();
+        assert!(text.contains("<*********(redacted)> fast"), "{text}");
+        let error = hidden(&[("conf", &nested(MAX_NESTED + 1))], "innermost");
+        let text = error.to_string();
+        assert!(!text.contains("innermost"), "{text}");
+        assert!(text.contains("cannot all be masked"), "{text}");
+        assert!(error.text_for_others().is_some());
+        // A string alone is JSON too.
+        let text = hidden(&[("token", r#""in\u006eermost""#)], "innermost").to_string();
+        assert!(text.contains("<*********(redacted)> fast"), "{text}");
+    }
+
+    #[test]
     fn a_sensitive_name_alone_makes_an_error_its_clients_only() {
         for conf in [r#"{"token":null}"#, r#"{"a":[{"password":true}]}"#] {
             let error = hidden(&[("conf", conf)], "boom");
@@ -408,7 +484,7 @@ mod tests {
     fn a_large_array_under_a_harmless_name_keeps_nothing() {
         let text = format!("[{}1]", "1,".repeat(1 << 20));
         let found = found("ids", &text);
-        assert!(!found.any && !found.too_many);
+        assert!(!found.any && !found.withheld);
         assert_eq!(found.texts.capacity(), 0);
     }
 
@@ -424,15 +500,15 @@ mod tests {
             let text = error.to_string();
             assert!(!text.contains("last-one"), "{text}");
             assert!(
-                text.contains("`mine`") && text.contains("more secrets"),
+                text.contains("`mine`") && text.contains("cannot all be masked"),
                 "{text}"
             );
             assert!(!format!("{error:?}").contains("last-one"));
             assert!(error.text_for_others().is_some());
         }
         let deep = "[".repeat(MAX_DEPTH + 1);
-        assert!(found("ids", &deep).too_many);
-        assert!(!found("ids", &"[".repeat(MAX_DEPTH)).too_many);
+        assert!(found("ids", &deep).withheld);
+        assert!(!found("ids", &"[".repeat(MAX_DEPTH)).withheld);
     }
 
     #[test]

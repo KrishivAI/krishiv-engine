@@ -370,12 +370,21 @@ async fn numbers_and_too_many_secrets_in_json_options_are_not_shown() {
         assert_eq!(status.message().contains("boom"), shows, "{status:?}");
         assert!(!format!("{status:?}").contains("12345678"), "{status:?}");
     }
+    // An option's name is sensitive as the client wrote it: the class gets it in lower case.
+    let item = "raise ValueError('boom', json.loads(self.options['dbpwd'])[0])";
+    register_ok(&run, &py, "leak_item", &source("v1", DECLARED, item)).await;
+    let plan = read("leak_item", None, &[("dbPwd", "[12345678]")], &[]);
+    let status = execute(&run.channel, plan, ADMIN)
+        .await
+        .expect_err("raises");
+    assert!(status.message().contains("boom"), "{status:?}");
+    assert!(!format!("{status:?}").contains("12345678"), "{status:?}");
     let errors = "select error_message from system.queries where error_message is not null";
     let rows = execute(&run.channel, sql(errors), ADMIN)
         .await
         .expect("history");
     let shown = json_rows(&rows).1.concat();
-    assert_eq!(shown.matches("client only").count(), 2, "{shown}");
+    assert_eq!(shown.matches("client only").count(), 3, "{shown}");
     assert!(
         !shown.contains("boom") && !shown.contains("12345678"),
         "{shown}"

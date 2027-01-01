@@ -172,7 +172,8 @@ Paths are relative to this crate.
   reference is refused. `SourceSecrets` (`src/data_source/secrets.rs`) masks those values (as written, percent-decoded, as `repr`, `ascii` and JSON
   show them; also those inside a JSON value such as `paths`, with every string and number below a sensitive name) in every
   error of the class: load, plan, open and each batch. It keeps at most 1,000 secrets and 1 MiB of their forms per load, found in
-  one pass without building the JSON; options with more leave no message (`KrishivError::with_message_withheld`).
+  one pass without building the JSON; options with more, with more than four JSON texts one inside the other, or with a secret number
+  Python writes otherwise (`1.2e7`) leave no message (`KrishivError::with_message_withheld`).
   Code can write a secret in a form nobody masks, so once any option or field has a sensitive name an error is also its client's only
   (`KrishivError::for_its_client_only`): `system.queries.error_message` gets its class, the source's name and a note. `tests/udf/data_source.rs` (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
