@@ -197,15 +197,30 @@ fn struct_validity_is_counted_until_the_file_ends() {
 /// A nullable struct without a null is kept all the same, an array a batch.
 #[test]
 fn struct_validity_is_counted_without_nulls() {
-    let child: ArrayRef = Arc::new(Int8Array::from(vec![1]));
-    let field = Arc::new(Field::new("i", DataType::Int8, true));
-    let s = StructArray::new(vec![field].into(), vec![child], None);
-    let row = nullable(&[("s", Arc::new(s))]);
-    let mut e = VortexEncoder::new(&row.schema(), false).unwrap();
-    for _ in 0..1000 {
-        e.write(&row).unwrap();
-    }
-    assert!(e.buffered_bytes() >= 1000 * 256, "{}", e.buffered_bytes());
+    let held = |nullable: bool| {
+        let child: ArrayRef = Arc::new(Int8Array::from(vec![1]));
+        let field = Arc::new(Field::new("i", DataType::Int8, true));
+        let s: ArrayRef = Arc::new(StructArray::new(vec![field].into(), vec![child], None));
+        let row = RecordBatch::try_from_iter_with_nullable([("s", s, nullable)]).unwrap();
+        let mut e = VortexEncoder::new(&row.schema(), false).unwrap();
+        for _ in 0..1000 {
+            e.write(&row).unwrap();
+        }
+        e.buffered_bytes()
+    };
+    let (with, without) = (held(true), held(false));
+    assert!(with >= without + 1000 * 256, "{with} {without}");
+}
+
+/// The slices handed to Vortex end at the row blocks of the file, also when a
+/// batch starts inside one.
+#[test]
+fn slices_end_where_row_blocks_end() {
+    let of = |in_block, rows| crate::writer::slices(in_block, rows).collect::<Vec<_>>();
+    assert_eq!(of(0, 0), []);
+    assert_eq!(of(1, 8192), [(0, 8191), (8191, 1)]);
+    assert_eq!(of(0, 16_385), [(0, 8192), (8192, 8192), (16_384, 1)]);
+    assert_eq!(of(8000, 100), [(0, 100)]);
 }
 
 /// Rows too few to leave the first layout are counted all the same.

@@ -592,6 +592,42 @@ fn shared_views_are_copied_once() {
     assert_eq!(owned.num_rows(), 1000);
 }
 
+/// So do views of one allocation through different buffers, whole or sliced.
+#[test]
+fn views_of_one_allocation_are_copied_once() {
+    use arrow_array::{RecordBatch, StringViewArray};
+    use arrow_array_59::Array as _;
+    use arrow_data::ByteView;
+
+    let long: String = ('a'..='z').cycle().take(1 << 16).collect();
+    let one = StringViewArray::from(vec![long.as_str()]);
+    let buffer = one.data_buffers()[0].clone();
+    let (mut views, mut buffers) = (Vec::new(), Vec::new());
+    for i in 0..1000_u32 {
+        let skip = i % 2 * 100;
+        let value = &long.as_bytes()[skip as usize..];
+        let prefix = u32::from_le_bytes([value[0], value[1], value[2], value[3]]);
+        let view = ByteView {
+            length: u32::try_from(value.len()).unwrap(),
+            prefix,
+            buffer_index: i,
+            offset: 0,
+        };
+        views.push(view.as_u128());
+        buffers.push(buffer.slice(skip as usize));
+    }
+    let shared = StringViewArray::new(views.into(), buffers, None);
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(shared) as _)]).unwrap();
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    assert!(owned.column(0).get_array_memory_size() < 2 << 16);
+    let column = owned.column(0).as_any();
+    let column = column
+        .downcast_ref::<arrow_array_59::StringViewArray>()
+        .unwrap();
+    assert_eq!(column.value(0), long);
+    assert_eq!(column.value(999), &long[100..]);
+}
+
 /// A dictionary's values are copied, not shared with the source.
 #[test]
 fn a_dictionary_owns_its_values() {
