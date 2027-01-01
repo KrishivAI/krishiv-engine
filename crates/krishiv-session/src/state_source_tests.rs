@@ -69,7 +69,8 @@ fn a_read_has_its_own_schema() {
         .schema_ddl("a INT")
         .unwrap();
     let error = block_on(read.load(["/c"]).schema()).unwrap_err();
-    assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+    assert_eq!(class(&error), "_LEGACY_ERROR_TEMP_2242", "{error}");
+    assert!(format!("{error}").contains("StateDataSource"), "{error}");
 }
 
 #[cfg(not(feature = "streaming-state"))]
