@@ -46,7 +46,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
   query. `types.rs`: what the commit side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`,
   `Version`, `MergeJob`, the trait `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and
-  `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`.
+  `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`;
+  `retry.rs`: repeats failed reads everywhere, and creates only on an object service.
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
   reader, blocks, filter and index; `output.rs`: rows to files of a limited size; `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans

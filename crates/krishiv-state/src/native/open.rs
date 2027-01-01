@@ -24,6 +24,7 @@ use super::manifest::StoreDir;
 use super::output::OutputLimits;
 use super::release::{self, InUse};
 use super::restore::{Loads, Part, inherit};
+use super::retry::PatientReads;
 use super::seal;
 use super::shared::{Budget, Record, Restored, Shared, View, lock};
 use super::types::{DataFiles, Version};
@@ -106,6 +107,7 @@ impl NativeBackend {
         pool: Arc<dyn MemoryPool>,
         options: NativeOptions,
     ) -> Result<Self> {
+        let files: Arc<dyn StateFiles> = Arc::new(PatientReads(files));
         let cache = Arc::new(Cache::new(Arc::clone(&pool), options.cache_bytes));
         let limits = OutputLimits::default();
         let data = Arc::new(Data::new(

@@ -22,6 +22,9 @@ use crate::backend::{Result, load_err};
 #[derive(Clone)]
 pub struct StateStore {
     store: Arc<dyn ObjectStore>,
+    /// A directory of this machine, where a failed create may not be repeated.
+    #[cfg(feature = "native")]
+    local: bool,
 }
 
 impl fmt::Debug for StateStore {
@@ -41,6 +44,8 @@ impl StateStore {
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
+            #[cfg(feature = "native")]
+            local: true,
         })
     }
 
@@ -53,6 +58,8 @@ impl StateStore {
         match url.scheme {
             ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Azure => Ok(Self {
                 store: registry.store(url)?,
+                #[cfg(feature = "native")]
+                local: false,
             }),
             ObjectScheme::Http | ObjectScheme::HuggingFace => Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -69,7 +76,17 @@ impl StateStore {
     #[cfg(any(test, feature = "test-store"))]
     #[must_use]
     pub fn for_tests(store: Arc<dyn ObjectStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            #[cfg(feature = "native")]
+            local: false,
+        }
+    }
+
+    /// Whether this is a directory of this machine.
+    #[cfg(feature = "native")]
+    pub(crate) fn is_local(&self) -> bool {
+        self.local
     }
 
     pub(crate) fn into_inner(self) -> Arc<dyn ObjectStore> {

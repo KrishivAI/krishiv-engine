@@ -25,6 +25,7 @@ pub mod plain;
 pub(crate) mod read;
 mod release;
 mod restore;
+mod retry;
 mod rows;
 mod seal;
 mod shared;

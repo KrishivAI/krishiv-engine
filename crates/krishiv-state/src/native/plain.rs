@@ -9,18 +9,25 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::future::{self, BoxFuture, FutureExt as _};
 use futures::stream::{BoxStream, StreamExt as _};
+use krishiv_common::error::KrishivUnsupportedFeature;
 use object_store::path::Path;
 use object_store::{MultipartUpload, ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
+use super::retry::repeated;
 use crate::backend::load_err;
 use crate::store::StateStore;
+
+/// How much of an object is read at once to compare it.
+const COMPARE_BYTES: u64 = 1 << 20;
 
 /// The files below `root` in an object store.
 #[derive(Clone)]
 pub struct PlainFiles {
     store: Arc<dyn ObjectStore>,
     root: Path,
+    /// A directory of this machine: a failed create is final.
+    local: bool,
 }
 
 impl fmt::Debug for PlainFiles {
@@ -34,6 +41,7 @@ impl PlainFiles {
     #[must_use]
     pub fn new(store: StateStore, root: Path) -> Self {
         Self {
+            local: store.is_local(),
             store: store.into_inner(),
             root,
         }
@@ -43,6 +51,33 @@ impl PlainFiles {
         (self.root.parts())
             .chain(Path::from(name).parts())
             .collect()
+    }
+
+    /// One create of `payload`, without a second look at an error.
+    async fn put(&self, name: &str, payload: PutPayload) -> Result<(), StoreError> {
+        let done = (self.store)
+            .put_opts(&self.path(name), payload, PutMode::Create.into())
+            .await;
+        done.map(|_| ()).map_err(|e| failed(name, e))
+    }
+
+    /// Whether the object `name` consists of `payload`.
+    async fn holds(&self, name: &str, payload: &PutPayload) -> Result<bool, StoreError> {
+        let size = self.size(name).await?;
+        if size != payload.content_length() as u64 {
+            return Ok(false);
+        }
+        let mut wanted = payload.iter().flat_map(|chunk| chunk.iter());
+        let mut at = 0;
+        while at < size {
+            let to = size.min(at + COMPARE_BYTES);
+            let there = self.read(name, at..to).await?;
+            if !there.iter().eq(wanted.by_ref().take(there.len())) {
+                return Ok(false);
+            }
+            at = to;
+        }
+        Ok(true)
     }
 
     /// The name of `path` below the root.
@@ -58,6 +93,12 @@ fn failed(name: &str, e: object_store::Error) -> StoreError {
     match e {
         object_store::Error::NotFound { .. } => StoreError::Missing { file },
         object_store::Error::AlreadyExists { .. } => StoreError::Exists { file },
+        e @ (object_store::Error::NotSupported { .. }
+        | object_store::Error::NotImplemented { .. }) => {
+            let feature = format!("state file {name}: {e}");
+            let cause = KrishivUnsupportedFeature { feature }.into();
+            StoreError::Store(load_err(name, &e).with_cause(cause))
+        }
         e => StoreError::Store(load_err(&format!("state file {name}"), &e)),
     }
 }
@@ -99,22 +140,38 @@ impl StateFiles for PlainFiles {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         async move {
-            let payload = PutPayload::from_iter(chunks);
-            self.store
-                .put_opts(&self.path(name), payload, PutMode::Create.into())
-                .await
-                .map_err(|e| failed(name, e))?;
-            Ok(())
+            let payload = &PutPayload::from_iter(chunks);
+            if self.local {
+                return self.put(name, payload.clone()).await;
+            }
+            repeated(|| async move {
+                match self.put(name, payload.clone()).await {
+                    // No other store uses the name, so it can be our own request, whose answer was lost.
+                    Err(StoreError::Exists { .. }) if self.holds(name, payload).await? => Ok(()),
+                    done => done,
+                }
+            })
+            .await
         }
         .boxed()
     }
 
     fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>> {
         async move {
-            let parts = self.store.put_multipart(&self.path(name)).await;
+            let path = &self.path(name);
+            let start = || async move {
+                let parts = self.store.put_multipart(path).await;
+                parts.map_err(|e| failed(name, e))
+            };
+            // A start whose answer was lost leaves an upload without parts, which nobody can see.
+            let parts = if self.local {
+                start().await
+            } else {
+                repeated(start).await
+            }?;
             let upload = PlainUpload {
                 name: Arc::from(name),
-                parts: parts.map_err(|e| failed(name, e))?,
+                parts,
             };
             Ok(Box::new(upload) as Box<dyn Upload>)
         }
@@ -214,7 +271,10 @@ mod tests {
         let files = PlainFiles::new(store, Path::from("a/root"));
         let chunks = || vec![Bytes::from_static(b"01"), Bytes::from_static(b"234")];
         files.create("d/x", chunks()).await.unwrap();
-        let again = files.create("d/x", chunks()).await;
+        // The same bytes again count as an own create whose answer was lost.
+        files.create("d/x", chunks()).await.unwrap();
+        let other = vec![Bytes::from_static(b"01235")];
+        let again = files.create("d/x", other).await;
         assert!(matches!(again, Err(StoreError::Exists { file }) if &*file == "d/x"));
         assert_eq!(files.size("d/x").await.unwrap(), 5);
         assert_eq!(&files.read("d/x", 1..4).await.unwrap()[..], b"123");
@@ -233,6 +293,16 @@ mod tests {
         files.delete("d/x").await.unwrap();
         files.delete("d/x").await.unwrap();
         assert!(files.list("d").next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_local_directory_takes_no_second_create_for_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = PlainFiles::new(StateStore::local(dir.path()).unwrap(), Path::from("r"));
+        let chunks = || vec![Bytes::from_static(b"01")];
+        files.create("x", chunks()).await.unwrap();
+        let again = files.create("x", chunks()).await;
+        assert!(matches!(again, Err(StoreError::Exists { .. })), "{again:?}");
     }
 
     #[tokio::test]

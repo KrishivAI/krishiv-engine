@@ -116,8 +116,12 @@ pub trait StateFiles: Send + Sync + fmt::Debug {
     /// survives a power loss: locally the file is synced, and so is every directory above it, up to and including the
     /// anchor.
     ///
+    /// An object service may lose the answer to a create that took effect. So its implementation repeats a failed create
+    /// and takes an object with these very bytes for its own. A local one does neither: after a failed sync, equal bytes
+    /// do not prove that the name survives.
+    ///
     /// # Errors
-    /// [`StoreError::Exists`] if the name is taken.
+    /// [`StoreError::Exists`] if the name is taken. After any other error the object may exist all the same.
     fn create<'a>(
         &'a self,
         name: &'a str,

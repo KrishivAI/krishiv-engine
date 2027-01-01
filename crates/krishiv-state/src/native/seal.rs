@@ -11,7 +11,6 @@ use krishiv_types::stream::EpochId;
 
 use super::buffer::{Run, cuts_of, merge_runs};
 use super::compact;
-use super::files::StoreError;
 use super::handle::{self, ManifestRef, Target};
 use super::manifest::Manifest;
 use super::restore::meet;
@@ -321,24 +320,9 @@ async fn store_manifest(shared: &Shared, version: &Version) -> Result<ManifestRe
         length: bytes.len() as u64,
         crc: Manifest::checksum(&bytes),
     };
-    let failed = |e: &StoreError| write_err(&format!("manifest of epoch {}", epoch.0), e);
-    match shared.files.create(&name, vec![bytes.clone()]).await {
-        Ok(()) => Ok(manifest),
-        // Only this store uses the name, so it can be our own request, sent again after its answer was lost.
-        Err(e @ StoreError::Exists { .. }) => {
-            let size = shared.files.size(&name).await.map_err(|e| failed(&e))?;
-            if size != manifest.length {
-                return Err(failed(&e));
-            }
-            let there = shared.files.read(&name, 0..size).await;
-            if there.map_err(|e| failed(&e))? == bytes {
-                Ok(manifest)
-            } else {
-                Err(failed(&e))
-            }
-        }
-        Err(e) => Err(failed(&e)),
-    }
+    (shared.files.create(&name, vec![bytes]).await)
+        .map_err(|e| write_err(&format!("manifest of epoch {}", epoch.0), &e))?;
+    Ok(manifest)
 }
 
 /// Makes `new` (`None` after an idle epoch) the state that reads and the next seal start from.

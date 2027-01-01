@@ -25,6 +25,12 @@ use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
+#[path = "faults/store.rs"]
+#[expect(dead_code, reason = "shared with `faults.rs`, which uses the rest")]
+mod faulty;
+
+use faulty::{Faulty, Mode};
+
 type Handle = Box<dyn StateHandle>;
 type Rows = BTreeMap<Bytes, Bytes>;
 
@@ -391,7 +397,7 @@ async fn spills_with_a_full_pool(spills: u32, row_bytes: usize) {
     let (pool, fill) = small_pool();
     let backend = process_in(&store, 1, pool);
     let mut h = (try_open(&backend, 1, 0, 0..4, &live(&[A]), None).await).unwrap();
-    let _others = fill();
+    let others = fill();
     let mut expected = Rows::new();
     for i in 0..spills {
         let (k, v) = (
@@ -414,6 +420,11 @@ async fn spills_with_a_full_pool(spills: u32, row_bytes: usize) {
     tokio::time::timeout(Duration::from_secs(120), run)
         .await
         .unwrap();
+    let small = key(1, A, "small");
+    let found = h.multi_get(&[KeyRef(&small)], EpochId(11)).await.unwrap();
+    assert_eq!(found, [Some(value(11))]);
+    // A reader has to hold a large row itself, so the pool must have room for it (design, section 7).
+    drop(others);
     for (k, v) in &expected {
         let found = h.multi_get(&[KeyRef(k)], EpochId(11)).await.unwrap();
         assert!(found == [Some(v.clone())], "{k:?} differs");
@@ -521,4 +532,100 @@ async fn seventy_files_over_two_joined_stores_end() {
         .await
         .unwrap();
     assert_eq!(rows(&*h, 0..2, A, 24).await, expected);
+}
+
+/// Three operators over `epochs` epochs on `store`, in a new process after every fourth one. Every step must succeed at
+/// its first call, and every start must see exactly the rows of the last checkpoint.
+async fn run_with_restarts(store: &Faulty, epochs: u64) {
+    let mut expected = vec![Rows::new(); 3];
+    let mut last: Vec<StateSnapshot> = Vec::new();
+    let mut epoch = 0;
+    for generation in 1.. {
+        let files = PlainFiles::new(
+            StateStore::for_tests(Arc::new(store.clone())),
+            Path::from("q"),
+        );
+        let pool = TreePool::new(&MemoryConfig::default());
+        let backend = NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
+            .unwrap()
+            .with_full_buffer_at(4 << 10);
+        let mut handles = Vec::new();
+        for operator in 0..3 {
+            let slot = StateSlot(u16::try_from(operator).unwrap() + 1);
+            let from = last.get(operator as usize).map(std::slice::from_ref);
+            let from = from.map(|s| (epoch, s));
+            let h = try_open(&backend, generation, operator, 0..2, &live(&[slot]), from).await;
+            let h = h.unwrap();
+            if !last.is_empty() {
+                assert_eq!(
+                    rows(&*h, 0..2, slot, epoch).await,
+                    expected[operator as usize]
+                );
+            }
+            handles.push((slot, h));
+        }
+        if epoch == epochs {
+            return;
+        }
+        for _ in 0..4 {
+            epoch += 1;
+            for ((slot, h), expected) in handles.iter_mut().zip(&mut expected) {
+                for i in 0..40 {
+                    let key = key(
+                        i % 2,
+                        *slot,
+                        &format!("k{}", (epoch * 7 + u64::from(i)) % 90),
+                    );
+                    if i % 5 == 4 {
+                        h.delete(key.clone());
+                        expected.remove(&key);
+                    } else {
+                        let value = value(format_args!("{epoch}-{i}-{}", "x".repeat(60)));
+                        h.put(key.clone(), value.clone());
+                        expected.insert(key, value);
+                    }
+                }
+                h.flush().await.unwrap();
+            }
+            let mut all: Vec<&mut Handle> = handles.iter_mut().map(|(_, h)| h).collect();
+            last = checkpoint(&backend, epoch, &mut all).await;
+            // Lets merges run.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+fn paused<T>(work: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(work)
+}
+
+#[test]
+fn one_failed_request_in_five_stops_neither_a_run_nor_a_start() {
+    for seed in 0..16 {
+        let store = Faulty::new(seed);
+        store.set(Mode::Errors(200));
+        paused(run_with_restarts(&store, 24));
+        let seen = store.seen();
+        assert!(seen.faults > 50, "{seen:?}");
+    }
+}
+
+#[test]
+fn a_write_whose_answer_is_lost_counts() {
+    let writes = {
+        let store = Faulty::new(0);
+        paused(run_with_restarts(&store, 8));
+        store.seen().writes.values().sum::<u64>()
+    };
+    assert!(writes > 16, "{writes}");
+    for nth in 1..=writes {
+        let store = Faulty::new(0);
+        store.set(Mode::LostAnswer(nth));
+        paused(run_with_restarts(&store, 8));
+    }
 }
