@@ -218,7 +218,17 @@ impl Session {
             // error even when an earlier clause names an unknown column.
             let env = self.query_env();
             let mut targets = Vec::with_capacity(clauses.len());
+            let mut written = Vec::new();
             for clause in &clauses {
+                if let Some(parts) = self.declared_write_parts(&clause.name, &env)? {
+                    let declared = self.declared_insert_target(&parts).await?;
+                    let mut target =
+                        Target::table(self.with_declared_defaults(&declared, &env).await?);
+                    target.written_before = written.clone();
+                    written.push(declared.meta.ident.parts());
+                    targets.push(target);
+                    continue;
+                }
                 let name = self.table_or_session_view(&clause.name, &env)?;
                 if clause.replace_where.is_some()
                     || clause.replace_on.is_some()
@@ -226,7 +236,9 @@ impl Session {
                 {
                     self.refuse_replace_into_view(&name, clause.replace_where.is_some(), &env)?;
                 }
-                targets.push(self.insert_target(&clause.name, &name, &env).await?);
+                let mut target = self.insert_target(&clause.name, &name, &env).await?;
+                target.written_before = written.clone();
+                targets.push(target);
             }
             // The checks reuse those targets (one access check and one log read a clause); each
             // write below resolves its own again, after the clauses written before it.
@@ -320,12 +332,9 @@ impl Session {
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
         // A declared catalog's table (W1 step 2) is written by its own writer.
-        let declared = match target {
-            None => match self.declared_write_parts(&c.name, &env)? {
-                Some(parts) => Some(self.declared_insert_target(&parts).await?),
-                None => None,
-            },
-            Some(_) => None,
+        let declared = match self.declared_write_parts(&c.name, &env)? {
+            Some(parts) => Some(self.declared_insert_target(&parts).await?),
+            None => None,
         };
         if declared.is_some() && (replace || c.partition.is_some()) {
             return Err(unsupported(
@@ -343,10 +352,14 @@ impl Session {
         if replace {
             self.refuse_replace_into_view(&name, c.replace_where.is_some(), &env)?;
         }
+        let written_before = target
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.written_before.clone());
         let Target {
             table,
             delta_name,
             view,
+            written_before: _,
         } = match (target, &declared) {
             (_, Some(d)) => Target::table(self.with_declared_defaults(d, &env).await?),
             (Some(target), None) => target,
@@ -488,6 +501,7 @@ impl Session {
                 sql_options: &options,
                 declared: declared.as_ref(),
                 view: view.as_ref(),
+                written_before: &written_before,
             },
         )
         .await
@@ -521,6 +535,16 @@ impl Session {
             None => self.with_logged_defaults(Arc::clone(table), &env).await?,
         };
         let analysis = source.analyzed_in(self.query_env()).await?;
+        // Each clause commits on its own, so this one would read the earlier clause's rows. Spark
+        // runs the statement as one and does not.
+        if target.written_before.iter().any(|written| {
+            let source = krishiv_plan::ReadSource::table(written.clone(), BTreeMap::new());
+            crate::catalog::reads_source(analysis.analyzed.plan.root(), &source)
+        }) {
+            return Err(unsupported(
+                "a multi-table insert that reads a declared catalog's table an earlier clause writes",
+            ));
+        }
         #[cfg(feature = "delta")]
         let delta = is_delta_table(table);
         #[cfg(not(feature = "delta"))]
@@ -1550,6 +1574,7 @@ impl Session {
             sql_options: &[],
             declared: None,
             view: found.view.as_ref(),
+            written_before: &[],
         };
         self.insert_rows(&name, &found.table, df, &target).await
     }
@@ -1593,6 +1618,7 @@ impl Session {
             sql_options: &dynamic,
             declared: None,
             view: None,
+            written_before: &[],
         };
         self.insert_rows(name, &table, df, &target).await
     }
@@ -1664,6 +1690,7 @@ impl Session {
                     sql_options: &[],
                     declared: None,
                     view: None,
+                    written_before: &[],
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }

@@ -72,7 +72,7 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 (copy-on-write). A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, a writer's
+yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a writer's
 create, replace or overwrite (the SQL statements below do these), and `MERGE INTO` a table whose `write.merge.mode` is `merge-on-read` or whose format
 version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
 
