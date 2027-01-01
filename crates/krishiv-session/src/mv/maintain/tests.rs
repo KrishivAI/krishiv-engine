@@ -237,16 +237,18 @@ fn the_first_refresh_reads_its_sources_in_steps() {
     assert_eq!(last_epoch(Some("1")), whole + 1);
 }
 
-/// Whichever part comes first has sums the query never sees: a division by zero, a map with one key twice, and text that
-/// does not match a format, each with an SQLSTATE of another class.
+/// Whichever part comes first has sums the query never sees: a division by zero, a map with one key twice, text that
+/// does not match a format, each with an SQLSTATE of another class, and the bounds of a sequence, without an SQLSTATE.
 #[test]
 fn a_first_refresh_that_fails_on_a_part_reads_its_sources_whole() {
     let zero = ["(1, 5), (1, -5), (2, 1)", "(2, 5), (2, -5), (1, 1)"];
     let long = ["(1, 100), (2, -99)", "(2, 100), (1, -99)"];
+    let six = ["(1, 6), (2, 10)", "(1, 6)"];
     for (files, value) in [
         (zero, "100 / sum(v)"),
         (zero, "size(map(sum(v), 1, 0L, 2))"),
         (long, "to_number(CAST(sum(v) AS STRING), '99')"),
+        (six, "size(sequence(10L, sum(v), 1L))"),
     ] {
         let w = World::new();
         w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
