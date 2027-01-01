@@ -55,8 +55,13 @@ async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
         let (synced, log) = on_disk(&store);
         start(&log, &config(), &Fake::default()).await.unwrap();
         let got = synced.take();
-        let (files, dirs) = got.split_at(got.len() - DIRS.len());
-        assert_eq!(dirs, DIRS, "level {level}: the names after the bytes");
+        let names = got.iter().position(|f| f == DIRS[0]).unwrap();
+        let (files, after) = got.split_at(names);
+        assert_eq!(
+            after[..DIRS.len()],
+            DIRS,
+            "level {level}: names after bytes"
+        );
         for file in [&entry(0), &entry(1), "q/metadata", "q/generations/0"] {
             assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
         }
@@ -64,6 +69,80 @@ async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
         let (synced, log) = on_disk(&store);
         start(&log, &config(), &Fake::default()).await.unwrap();
         assert!(synced.take().len() > DIRS.len(), "level {level}");
+    }
+}
+
+/// The record of epoch 2, by the run that started at `start_slot`.
+fn record_2(start_slot: u64) -> Vec<u8> {
+    let header = RecordHeader::new(start_slot, Some(EpochId(1)));
+    encode_record(&one_source_record(2), &header, W).unwrap()
+}
+
+/// A run of an older build takes the slot and writes a record after the start has read the log. The
+/// start goes round again, and has to sync the bytes although it has synced the names before.
+#[tokio::test]
+async fn a_run_of_an_older_build_that_starts_meanwhile_is_noticed() {
+    let record = record_path(EpochId(2));
+    // `there`: a record of this name was there before, and the older build writes it again.
+    for there in [false, true] {
+        let store = ran_at(CHECKPOINT_LEVEL).await;
+        if there {
+            put_raw(&store, &record, record_2(0)).await;
+        }
+        let header = EntryHeader::start(headers(&[1]).last(), None, 1);
+        let body = EntryBody::Start(StartBody {
+            update_id: None,
+            expected_checkpoint: None,
+            checkpoint_level: SYNCED_LEVEL - 1,
+        });
+        let checks = Fake {
+            store: Some(Arc::clone(&store)),
+            meanwhile: Mutex::new(vec![
+                (entry_path(2), encode_entry(&header, &body, W).unwrap()),
+                (record.clone(), record_2(2)),
+            ]),
+            ..Fake::default()
+        };
+        let (synced, log) = on_disk(&store);
+        let s = start(&log, &config(), &checks).await.unwrap();
+        assert_eq!((s.generation, s.start_slot), (2, 3), "there {there}");
+        let got = synced.take();
+        for file in [entry(2), format!("q/{record}")] {
+            assert!(got.contains(&file), "there {there}, {file}: {got:?}");
+        }
+    }
+}
+
+/// A live run of an older build that writes a checkpoint in the time a sync of all files takes: the
+/// start syncs them all once, and then only what was added.
+#[tokio::test]
+async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
+    let store = ran_at(SYNCED_LEVEL - 1).await;
+    let (synced, log) = on_disk(&store);
+    let epochs: Vec<u64> = (1..=6).collect();
+    let headers = headers(&epochs);
+    for (slot, header) in (0..).zip(&headers).skip(2) {
+        let body = EntryBody::Checkpoint(Box::new(manifest(slot, 0)));
+        let record = RecordHeader::new(0, Some(EpochId(slot - 1)));
+        let record = encode_record(&one_source_record(slot), &record, W).unwrap();
+        let files = [
+            (entry_path(slot), encode_entry(header, &body, W).unwrap()),
+            (record_path(EpochId(slot)), record),
+        ];
+        let files = files.map(|(rel, bytes)| (Arc::clone(&store), rel, bytes));
+        synced.live.lock().unwrap().push_back(files.to_vec());
+    }
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.start_slot), (1, 3));
+    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(2)));
+    assert_eq!(
+        synced.live.lock().unwrap().len(),
+        4,
+        "one sync of all files"
+    );
+    let got = synced.take();
+    for file in [entry(2), format!("q/{}", record_path(EpochId(2)))] {
+        assert!(got.contains(&file), "{file}: {got:?}");
     }
 }
 
@@ -102,7 +181,7 @@ async fn a_run_of_an_older_build_after_a_newer_one_is_noticed() {
             let bytes = record.encode(W).unwrap();
             put_raw(&store, &GenerationStart::path(1), bytes).await;
         }
-        put_record(&store, 2, Some(1)).await;
+        put_raw(&store, &record_path(EpochId(2)), record_2(2)).await;
         let (synced, log) = on_disk(&store);
         let s = start(&log, &config(), &Fake::default()).await.unwrap();
         assert_eq!(s.generation, 2);
@@ -150,11 +229,24 @@ async fn a_file_added_after_the_start_is_synced_once_when_it_is_read() {
 }
 
 #[tokio::test]
+async fn a_file_that_is_deleted_before_its_sync_is_not_there() {
+    let store = ran_at(CHECKPOINT_LEVEL).await;
+    let (synced, log) = on_disk(&store);
+    start(&log, &config(), &Fake::default()).await.unwrap();
+    let marker = crate::marker::encode_marker(EpochId(1), W).unwrap();
+    put_raw(&store, "commits/1", marker).await;
+    synced.gone.store(true, Ordering::Relaxed);
+    assert!(log.marker(EpochId(1)).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn before_a_start_and_on_an_object_store_a_read_syncs_nothing() {
     let store = ran_at(1).await;
     let (synced, log) = on_disk(&store);
     assert!(log.has_metadata().await.unwrap());
     assert_eq!(synced.take(), [""; 0]);
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
-    assert!(!root.sync_all_found(true).await.unwrap());
+    let found = root.found().await.unwrap();
+    assert_eq!(found, [""; 0]);
+    assert!(!root.sync_all_found(found, true).await.unwrap());
 }
