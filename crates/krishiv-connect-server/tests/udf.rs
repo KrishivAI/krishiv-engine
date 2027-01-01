@@ -1999,6 +1999,56 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
     drop(stop);
 }
 
+/// A function registered while the caller might run client code is asked again at each call by name: once
+/// the right is revoked, no SQL text that calls it, directly or through a view, reaches a worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_udf_called_by_name_is_refused_once_the_privilege_is_revoked() {
+    let Some(py) = python() else { return };
+    let policy = Arc::new(Revocable::default());
+    let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
+    execute(
+        &run.channel,
+        register(udf(Some(&py), "kept", PLUS_ONE, long(), Vec::new())),
+        ADMIN,
+    )
+    .await
+    .expect("registers while the right holds");
+    let view = "CREATE TEMPORARY VIEW kept_view AS SELECT kept(id) AS r FROM range(3)";
+    execute(&run.channel, sql(view), ADMIN)
+        .await
+        .expect("the view");
+    let calls = [
+        "SELECT kept(id) AS r FROM range(3)",
+        "SELECT r FROM kept_view",
+        "SELECT 1 WHERE EXISTS (SELECT * FROM kept_view WHERE r > 0)",
+    ];
+    let rows = execute(&run.channel, sql(calls[0]), ADMIN)
+        .await
+        .expect("the function runs");
+    assert_eq!(longs(&rows), [Some(1), Some(2), Some(3)]);
+    let rows = execute(&run.channel, sql(calls[1]), ADMIN)
+        .await
+        .expect("the view runs");
+    assert_eq!(longs(&rows), [Some(1), Some(2), Some(3)]);
+
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut ran = Vec::new();
+    for call in calls {
+        match execute(&run.channel, sql(call), ADMIN).await {
+            Ok(_) => ran.push(call),
+            Err(refused) => {
+                assert_eq!(
+                    refused.code(),
+                    Code::PermissionDenied,
+                    "{call}: {refused:?}"
+                );
+                assert_eq!(error_class(&refused), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            }
+        }
+    }
+    assert!(ran.is_empty(), "ran after the right was revoked: {ran:?}");
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Python UDTFs (PR-26c-4, the Connect side): `register_table_function` (command 10) and a DataFrame call of a
 // UDTF object (`common_inline_user_defined_table_function`, relation 38).
