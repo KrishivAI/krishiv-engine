@@ -834,7 +834,17 @@ fn a_revoke_stops_a_running_connector_read() {
         }
     });
     let started = std::time::Instant::now();
-    let e = block_on(df.count()).unwrap_err();
+    // The read never ends by itself.
+    let timed = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let counted = timed.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), df.count()).await
+    });
+    let e = counted
+        .expect("the revoked read still runs after six refresh intervals")
+        .unwrap_err();
     revoke.join().unwrap();
     assert_eq!(e.sql_state(), Some("42501"), "{e}");
     assert!(

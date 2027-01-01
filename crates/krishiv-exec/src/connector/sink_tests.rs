@@ -319,7 +319,9 @@ fn run_keeping_executor(
     let mut request = WriteRequest::new(WriteMode::Append, "`t`", schema());
     request.write_id = write_id.map(str::to_owned);
     let sink = provider.writer(&request).unwrap();
-    let batches: Vec<Batch> = (0..4_i64)
+    // One batch makes one driver, so the secret is checked a known number of times.
+    let count: i64 = if secret_checks.is_some() { 1 } else { 4 };
+    let batches: Vec<Batch> = (0..count)
         .map(|i| {
             Batch::new(
                 RecordBatch::try_new(
@@ -428,22 +430,134 @@ fn a_failed_task_aborts_the_job_and_never_commits() {
     assert_eq!(log.count("abort w-2"), 1);
 }
 
-/// A `USAGE` taken away while a write runs: the job is aborted once and never committed, also when
-/// every row was written before.
+/// A `USAGE` taken away while a write runs stops it before its next connector call: a job that began
+/// is aborted once and never committed, also when every row was written before.
 #[test]
 fn a_write_never_commits_once_its_secret_is_revoked() {
-    // One check for each of the four batches and one before the commit.
+    // The checks of one writer with one batch: before the job begins, the writer opens, the batch is
+    // written, the writer finishes and the job commits.
     for left in 0..5 {
         let (log, out, _executor) = run_keeping_executor(false, "", Some("w-r"), Some(left));
         let e = out.expect_err("the write is refused");
         assert_eq!(e.sql_state(), Some("42501"), "{left}: {e}");
         assert_eq!(log.count("commit"), 0, "{left}");
-        assert_eq!(log.count("abort w-r"), 1, "{left}");
+        assert_eq!(log.count("begin w-r"), usize::from(left > 0), "{left}");
+        assert_eq!(log.count("abort w-r"), usize::from(left > 0), "{left}");
+        let opened = left == 2 || left == 3;
+        assert_eq!(log.count("abort_writer"), usize::from(opened), "{left}");
+        let rows = if left > 2 { 3 } else { 0 };
+        assert_eq!(log.rows.load(Ordering::Relaxed), rows, "{left}");
+        assert_eq!(log.count("finish"), usize::from(left > 3), "{left}");
     }
     let (log, out, _executor) = run_keeping_executor(false, "", Some("w-r"), Some(5));
     out.unwrap();
     assert_eq!(log.count("commit w-r"), 1);
-    assert_eq!(log.rows.load(Ordering::Relaxed), 12);
+    assert_eq!(log.rows.load(Ordering::Relaxed), 3);
+}
+
+/// Gives the secret `left` times; after that its provider never answers.
+#[derive(Debug)]
+struct Stalled {
+    left: AtomicUsize,
+    stalled: Arc<tokio::sync::Notify>,
+}
+
+impl krishiv_io::SecretResolver for Stalled {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a krishiv_common::Principal,
+        _: &'a str,
+        _: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_io::Result<krishiv_common::secret::SecretString>>
+    {
+        let given = self
+            .left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        Box::pin(async move {
+            if !given {
+                self.stalled.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(krishiv_common::secret::SecretString::new("hunter2-hunter2"))
+        })
+    }
+}
+
+/// The writer task is detached and holds the query's end: a cancel ends its wait for a secret
+/// provider that does not answer, and the writer and the job are aborted.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one sink on its own thread"
+)]
+fn a_cancel_ends_a_write_whose_secret_provider_does_not_answer() {
+    use crate::{OperatorId, TaskContext};
+
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The provider stalls before the job begins, the writer opens, the batch is written and the
+    // writer finishes.
+    for left in 0..4 {
+        let log = Arc::new(Log::default());
+        let stalled = Arc::new(tokio::sync::Notify::new());
+        let resolver = Arc::new(Stalled {
+            left: left.into(),
+            stalled: Arc::clone(&stalled),
+        });
+        let token = krishiv_common::secret::OptionValue::reference("scope", "key");
+        let sink = ConnectorTable::new(
+            "sinkhole",
+            Options::new(),
+            Arc::new(Sinkhole {
+                log: Arc::clone(&log),
+                fail_write: false,
+                fail_at: "",
+                table: schema(),
+            }),
+        )
+        .with_secrets(
+            &[("token".to_owned(), token)].into(),
+            &super::tests::asking_each_time(resolver),
+        )
+        .writer(&WriteRequest::new(WriteMode::Append, "`t`", schema()))
+        .unwrap();
+        rt.block_on(async {
+            let query = QueryContext::new(
+                QueryId(9),
+                WorkloadClass::Interactive,
+                ExecConfig::default(),
+                TreePool::new(&MemoryConfig::default()),
+            );
+            let ctx = TaskContext::new(
+                Arc::clone(&query),
+                TokioExecutor::deterministic(1).unwrap(),
+                krishiv_memory::SpillOwner::new(),
+                OperatorId(1),
+                "write",
+            );
+            let global = sink.global_state(&ctx).unwrap();
+            let mut local = sink.local_state(&ctx, &global).unwrap();
+            let rows = Arc::new(Int64Array::from(vec![1, 2, 3]));
+            let batch = Batch::new(RecordBatch::try_new(schema(), vec![rows]).unwrap());
+            sink.sink(batch, &mut local, &global).unwrap();
+            sink.combine(local, &global).unwrap();
+            tokio::time::timeout(LIMIT, stalled.notified())
+                .await
+                .expect("the writer asks for the secret");
+            query.cancel();
+            tokio::time::timeout(LIMIT, query.blocking_done())
+                .await
+                .unwrap_or_else(|_| panic!("{left}: the writer outlives the cancel"));
+        });
+        assert_eq!(log.count("begin"), usize::from(left > 0), "{left}");
+        assert_eq!(log.count("abort krishiv-"), log.count("begin"), "{left}");
+        assert_eq!(log.count("abort_writer"), usize::from(left > 1), "{left}");
+        assert_eq!(log.count("finish"), 0, "{left}");
+    }
 }
 
 #[test]

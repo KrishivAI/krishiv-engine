@@ -18,6 +18,9 @@
 //!   its work with `abort_task`.
 //! - **Once the commit request has left, nothing is undone** by a cancellation: the tasks are told the job is
 //!   settled before `commit` is awaited, since the commit may happen even if its answer never arrives.
+//! - **Secrets.** A task asks whether the query may still use the table's secrets before each connector call
+//!   that uses them, and `finalize` before the commit. A task is detached, so its wait for a secret provider
+//!   ends with the query's cancellation.
 //! - Cleanup failures are logged with the connector's secret option values scrubbed, as errors are.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,8 +36,8 @@ use krishiv_common::error::{
     KrishivError, NotNullAssertViolation,
 };
 use krishiv_connector_sdk::{
-    CommitError, CommitMessage, ConnectorError, Write, WriteContext, WriteHandle, WriteMode,
-    WriteRequest as SdkWriteRequest,
+    CommitError, CommitMessage, ConnectorError, TaskWriter, Write, WriteContext, WriteHandle,
+    WriteMode, WriteRequest as SdkWriteRequest,
 };
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
@@ -42,7 +45,7 @@ use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use super::scan::{ReadHost, Shared};
 use crate::carrier::recarried_array;
-use crate::context::{InFlight, TaskContext};
+use crate::context::{InFlight, QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
 use crate::operators::{global_ref, local_mut};
@@ -306,6 +309,7 @@ struct WriterTask {
     cx: WriteContext,
     batches: mpsc::Receiver<Queued>,
     commit: oneshot::Receiver<()>,
+    query: Arc<QueryContext>,
     done: oneshot::Sender<Outcome>,
     settled: oneshot::Receiver<bool>,
     failed: Arc<Mutex<Option<KrishivError>>>,
@@ -328,79 +332,90 @@ async fn begin(
 }
 
 impl WriterTask {
-    async fn run(mut self) {
-        let fail = |this: &Self, e: KrishivError| {
-            *this.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
-            e
-        };
-        if let Err(e) = begin(&self.shared, &self.request, &self.cx, &self.job.began).await {
-            let e = fail(&self, self.shared.error(&e));
-            self.batches.close();
-            drop(self.done.send(Err(e)));
-            return;
+    /// Passes while the query may still use the table's secrets. A provider that does not answer
+    /// holds the task, and with it the query, only until the query is cancelled.
+    async fn check_secrets(&self) -> Result<()> {
+        tokio::select! {
+            biased;
+            checked = self.shared.check_secrets() => checked,
+            () = self.query.cancelled() => Err(self.query.cancellation()),
         }
+    }
+
+    /// Ends the task with `e`: undoes what `writer` wrote, then aborts the job. The driver may end
+    /// before `combine`, and then `finalize` never runs.
+    async fn fail(mut self, writer: Option<Box<dyn TaskWriter>>, e: KrishivError) {
+        *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
+        self.batches.close();
+        if let Some(writer) = writer {
+            self.abort_writer(writer).await;
+        }
+        self.job
+            .abort_once(&self.shared, &self.request.write_id, Vec::new())
+            .await;
+        drop(self.done.send(Err(e)));
+    }
+
+    async fn abort_writer(&self, writer: Box<dyn TaskWriter>) {
+        if let Err(e) = writer.abort().await {
+            warn(&self.shared, &e, "could not abort a connector task writer");
+        }
+    }
+
+    /// Begins the job, unless another task has, and opens this task's writer.
+    async fn open(&self) -> Result<Box<dyn TaskWriter>> {
+        // The pipelines before this one may have run for long since the table was opened.
+        self.check_secrets().await?;
+        begin(&self.shared, &self.request, &self.cx, &self.job.began)
+            .await
+            .map_err(|e| self.shared.error(&e))?;
         let Some(began) = self.job.began.get() else {
-            return;
+            return Err(internal("the connector write never began".to_owned()));
         };
-        let id = &self.request.write_id;
-        let mut writer = match self
-            .shared
+        self.check_secrets().await?;
+        self.shared
             .table
             .task_writer(&began.handle, self.partition, 0, self.cx.clone())
             .await
-        {
+            .map_err(|e| self.shared.error(&e))
+    }
+
+    async fn run(mut self) {
+        let mut writer = match self.open().await {
             Ok(w) => w,
-            Err(e) => {
-                let e = fail(&self, self.shared.error(&e));
-                self.batches.close();
-                // The driver may end before `combine`, and then `finalize` never runs.
-                self.job.abort_once(&self.shared, id, Vec::new()).await;
-                drop(self.done.send(Err(e)));
-                return;
-            }
+            Err(e) => return self.fail(None, e).await,
         };
         while let Some((b, charged)) = self.batches.recv().await {
             // The batch may have been long in coming: may the query still use the table's secrets?
-            let written = match self.shared.check_secrets().await {
+            let written = match self.check_secrets().await {
                 Ok(()) => writer.write(b).await.map_err(|e| self.shared.error(&e)),
                 Err(e) => Err(e),
             };
             drop(charged);
             if let Err(e) = written {
-                let e = fail(&self, e);
-                self.batches.close();
-                if let Err(abort) = writer.abort().await {
-                    warn(
-                        &self.shared,
-                        &abort,
-                        "could not abort a connector task writer",
-                    );
-                }
-                self.job.abort_once(&self.shared, id, Vec::new()).await;
-                drop(self.done.send(Err(e)));
-                return;
+                return self.fail(Some(writer), e).await;
             }
         }
+        let id = &self.request.write_id;
         if (&mut self.commit).await.is_err() {
             // The driver ended without `combine` (cancelled or failed): `finalize` never runs.
-            if let Err(abort) = writer.abort().await {
-                warn(
-                    &self.shared,
-                    &abort,
-                    "could not abort a connector task writer",
-                );
-            }
+            self.abort_writer(writer).await;
             self.job.abort_once(&self.shared, id, Vec::new()).await;
             return;
+        }
+        // The input may have ended long after its last batch, and `finish` still writes.
+        if let Err(e) = self.check_secrets().await {
+            return self.fail(Some(writer), e).await;
         }
         let message = match writer.finish().await {
             Ok(m) => m,
             Err(e) => {
-                let e = fail(&self, self.shared.error(&e));
-                self.job.abort_once(&self.shared, id, Vec::new()).await;
-                drop(self.done.send(Err(e)));
-                return;
+                let e = self.shared.error(&e);
+                return self.fail(None, e).await;
             }
+        };
+        let Some(began) = self.job.began.get() else {
+            return;
         };
         let sent = self.done.send(Ok(message.clone())).is_ok();
         let settled = if sent { self.settled.await.ok() } else { None };
@@ -456,6 +471,7 @@ impl Sink for ConnectorSink {
             cx: Self::context(ctx),
             batches: batches_rx,
             commit: commit_rx,
+            query: Arc::clone(ctx.query()),
             done: done_tx,
             settled: settled_rx,
             failed: Arc::clone(&failed),

@@ -482,6 +482,8 @@ impl Source for ConnectorSource {
                                 l.base
                             ))
                         })?;
+                    // The planning may have taken long, by this driver or the one it waited for.
+                    self.shared.check_secrets().await?;
                     l.stream = Some(self.open(plan, partition, l.cx.clone()).await?);
                 }
                 let Some(stream) = l.stream.as_mut() else {

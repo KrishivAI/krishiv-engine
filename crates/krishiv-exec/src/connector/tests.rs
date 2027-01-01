@@ -515,9 +515,9 @@ fn a_partition_past_the_split_span_is_refused() {
     assert_eq!(class(&e), ErrorClass::KrishivConnectorIo, "{e}");
 }
 
-/// Three partitions of one row each, the row holding the partition's index.
-#[derive(Debug)]
-struct Three;
+/// Three partitions of one row each, the row holding the partition's index. Counts the partitions opened.
+#[derive(Debug, Default)]
+struct Three(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Table for Three {
     fn schema(&self) -> SchemaRef {
@@ -546,6 +546,7 @@ impl Table for Three {
     > {
         let p = i64::from(task.partition.bytes[0]);
         let schema = self.schema();
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Box::pin(async move {
             let b = arrow_array::RecordBatch::try_new(
                 schema,
@@ -576,7 +577,7 @@ fn a_batch_is_tagged_with_the_partition_it_came_from() {
     let table = super::ConnectorTable::new(
         "three",
         krishiv_connector_sdk::Options::new(),
-        Arc::new(Three),
+        Arc::new(Three::default()),
     );
     let source = table
         .scan()
@@ -654,10 +655,15 @@ impl krishiv_io::SecretResolver for Revoked {
 
 /// A context that asks [`Revoked`] at every check, as if each came a refresh interval later.
 pub(super) fn revoked_after(left: usize) -> IoContext {
+    asking_each_time(Arc::new(Revoked { left: left.into() }))
+}
+
+/// A context that asks `resolver` at every check.
+pub(super) fn asking_each_time(resolver: Arc<dyn krishiv_io::SecretResolver>) -> IoContext {
     IoScheduler::new(IoConfig::default())
         .context()
         .with_refreshed_secrets(
-            Arc::new(Revoked { left: left.into() }),
+            resolver,
             krishiv_io::SecretRefresh {
                 interval: std::time::Duration::ZERO,
                 max_stale: 0,
@@ -681,10 +687,11 @@ fn a_running_scan_stops_once_its_secret_is_revoked() {
     };
 
     let scan = |options: &BTreeMap<String, OptionValue>, left: usize| {
+        let opened = Arc::default();
         let source = super::ConnectorTable::new(
             "three",
             krishiv_connector_sdk::Options::new(),
-            Arc::new(Three),
+            Arc::new(Three(Arc::clone(&opened))),
         )
         .with_secrets(options, &revoked_after(left))
         .scan()
@@ -695,7 +702,7 @@ fn a_running_scan_stops_once_its_secret_is_revoked() {
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(async {
+        let (batches, e) = rt.block_on(async {
             let query = QueryContext::new(
                 QueryId(8),
                 WorkloadClass::Interactive,
@@ -719,18 +726,29 @@ fn a_running_scan_stops_once_its_secret_is_revoked() {
                     Err(e) => return (batches, Some(e)),
                 }
             }
-        })
+        });
+        let opened = opened.load(std::sync::atomic::Ordering::Relaxed);
+        (batches, opened, e)
     };
-    // Two checks a partition: one before it is opened and one after its only batch.
-    for (left, batches) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2)] {
-        let (got, e) = scan(&with_secret("token", "key"), left);
+    // Three checks a partition: before the scan is planned, before the partition is opened (the
+    // planning may have outlasted the right to the secret) and after its only batch.
+    for (left, batches, opens) in [
+        (0, 0, 0),
+        (1, 0, 0),
+        (2, 0, 1),
+        (3, 1, 1),
+        (4, 1, 1),
+        (5, 1, 2),
+        (6, 2, 2),
+    ] {
+        let (got, opened, e) = scan(&with_secret("token", "key"), left);
         let e = e.expect("the scan is refused");
-        assert_eq!(got, batches, "{left}");
+        assert_eq!((got, opened), (batches, opens), "{left}");
         assert_eq!(e.sql_state(), Some("42501"), "{left}: {e}");
     }
-    let (got, e) = scan(&with_secret("token", "key"), 100);
+    let (got, _, e) = scan(&with_secret("token", "key"), 100);
     assert!(got == 3 && e.is_none(), "{got} {e:?}");
-    let (got, e) = scan(&opts(&[("token", "plain")]), 0);
+    let (got, _, e) = scan(&opts(&[("token", "plain")]), 0);
     assert!(got == 3 && e.is_none(), "{got} {e:?}");
 }
 

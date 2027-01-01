@@ -96,7 +96,8 @@ Every use needs `USAGE` on the scope, whoever wrote the query:
 A server with secret scopes does not start without authentication.
 
 The engine asks again while a query runs, so taking `USAGE` away, or removing the secret, also stops a running query at
-its next refresh: a connector's read or write checks this at each batch.
+its next refresh: a connector's read or write checks this at each batch, before it opens a partition or a writer, and before
+it commits.
 
 In every session, `${env:..}` and `${system:..}` of a variable under an `env` scope's prefix stay as written: only
 `secret()`, which asks for `USAGE`, reads it.
