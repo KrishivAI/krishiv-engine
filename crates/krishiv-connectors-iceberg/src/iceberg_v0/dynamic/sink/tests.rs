@@ -18,6 +18,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, TaskId};
 
 use super::super::committer::tests::{Setup, key, sink_id, snapshot};
+use super::super::table::tests::Seen;
 use super::super::task::Epoch;
 use super::*;
 
@@ -96,6 +97,7 @@ fn start(setup: &Setup, spill: &Spill) -> Start {
         grammar: TypeGrammar::default(),
         zone: Arc::new(FixedOffset(0)),
         spill: Some(spill.manager.scope().unwrap()),
+        observer: None,
     }
 }
 
@@ -125,7 +127,12 @@ fn refusal(start: Start) -> KrishivError {
 #[test]
 fn the_rows_of_two_groups_are_two_snapshots() {
     let (setup, spill) = (Setup::new(), Spill::new());
-    let sink = DynamicSink::new(start(&setup, &spill)).unwrap();
+    let seen = Arc::new(Seen::default());
+    let sink = DynamicSink::new(Start {
+        observer: Some(Arc::clone(&seen) as Arc<dyn SinkCommitObserver>),
+        ..start(&setup, &spill)
+    });
+    let sink = sink.unwrap();
     let closed = Arc::clone(&setup.closed) as Arc<dyn ClosedGroups>;
     setup.run(sink.open(1, closed, false)).unwrap();
     let mut writer = sink.task_writer(&TASK).unwrap();
@@ -149,6 +156,14 @@ fn the_rows_of_two_groups_are_two_snapshots() {
     }
     let history = setup.world.catalog.history();
     assert_eq!(history, [snapshot(2, "2"), snapshot(1, "3")]);
+    // The observer hears of each, with the name that SQL finds the table by.
+    let seen = seen.take();
+    let tables: Vec<_> = seen.iter().map(|c| c.table.as_deref()).collect();
+    assert_eq!(tables, [Some("db.t"); 2]);
+    assert!(seen.iter().all(|c| c.uuid == setup.world.uuid));
+    assert!(seen.iter().all(|c| c.sizes.len() == 1 && c.sizes[0] > 0));
+    let newest = setup.world.catalog.now().current_snapshot_id();
+    assert_eq!(seen.last().map(|c| c.snapshot), newest);
     assert_eq!(sink.coordinator().metrics()["deferredTables"], "0");
 }
 

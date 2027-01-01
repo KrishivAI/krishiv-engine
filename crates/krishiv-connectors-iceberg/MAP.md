@@ -302,7 +302,7 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   task>/`, then the partition's folder; the writer id keeps the files of a copied checkpoint root apart, and `orphans` in
   `clean.rs` gives files of a writer unknown to this root as `foreign`, never to delete) also in a table with object-storage paths, because recovery lists that prefix. `enter` writes the `Touched`
   record and must return before the first file is opened in a table. The writer gets a changed copy of the metadata; the original is what is committed.
-  `committer.rs`: `Committer`, the committing half that a `StreamSink` holds for one sink id. `commit` takes over the deferred
+  `committer.rs`: `Committer`, the committing half that a `StreamSink` holds for one sink id. `Start::observer` (`SinkCommitObserver`) hears of each append to a table's main branch that added files, with the table's quoted name; an append whose answer was lost is not reported when the next load finds it. `commit` takes over the deferred
   files and intents of earlier runs before its first group. `first_start` writes floor 0 and is only for a query without a
   retained manifest of this sink: a floor written later would take a landed commit for a lost one. `OwnTable` opens its
   table by name when its commit needs it and refuses another uuid. `recover` deletes only files of writers of this root, and

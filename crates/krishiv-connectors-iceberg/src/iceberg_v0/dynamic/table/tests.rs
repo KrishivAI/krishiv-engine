@@ -45,6 +45,36 @@ pub(crate) enum Answer {
     Late,
 }
 
+/// One call of a sink's observer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SeenCommit {
+    pub(crate) table: Option<String>,
+    pub(crate) uuid: String,
+    pub(crate) snapshot: i64,
+    pub(crate) sizes: Vec<u64>,
+}
+
+/// An observer that keeps what it is told.
+#[derive(Debug, Default)]
+pub(crate) struct Seen(Mutex<Vec<SeenCommit>>);
+
+impl Seen {
+    pub(crate) fn take(&self) -> Vec<SeenCommit> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl SinkCommitObserver for Seen {
+    fn committed(&self, commit: &SinkCommitted<'_>) {
+        self.0.lock().unwrap().push(SeenCommit {
+            table: commit.table.map(str::to_owned),
+            uuid: commit.table_uuid.to_owned(),
+            snapshot: commit.snapshot_id,
+            sizes: commit.file_sizes.to_vec(),
+        });
+    }
+}
+
 type Request = (Vec<TableRequirement>, Vec<TableUpdate>);
 
 pub(crate) struct Catalog {
@@ -357,6 +387,7 @@ impl World {
             query_id,
             sink_id: "s",
             fence: None,
+            told: None,
         }
     }
 
@@ -617,6 +648,54 @@ fn an_append_is_one_snapshot_with_the_sinks_marks() {
             (Some("5".into()), "40".into())
         ]
     );
+}
+
+#[test]
+fn the_observer_hears_of_the_appends_that_landed() {
+    let world = World::new();
+    let seen = Seen::default();
+    let sink = SinkContext {
+        told: Some(Told {
+            observer: &seen,
+            table: "db.`a b`".into(),
+        }),
+        ..world.sink("q")
+    };
+    let table = world.table(&sink);
+    let append = |mark, sections: &[Files<StagedFile>]| {
+        world.env.rt.block_on(async {
+            let on = table.load().await.unwrap();
+            table.append(&on, mark, sections).await.is_ok()
+        })
+    };
+    let newest = |sizes: &[u64]| SeenCommit {
+        table: Some("db.`a b`".into()),
+        uuid: world.uuid.clone(),
+        snapshot: world.catalog.now().current_snapshot_id().unwrap(),
+        sizes: sizes.to_vec(),
+    };
+
+    // A deferred group's files count with those of the newest.
+    assert!(append(2, &[world.files(1), world.files(2)]));
+    assert_eq!(seen.take(), [newest(&[4; 4])]);
+    // Only the mark.
+    assert!(append(3, &[]));
+    assert!(seen.take().is_empty());
+    // Refused, but an earlier copy of the request is in the table.
+    world.catalog.script([Answer::Classed { applied: true }]);
+    assert!(append(4, &[world.files(4)]));
+    assert_eq!(seen.take(), [newest(&[4; 2])]);
+    // Not in the table, or not known to be.
+    for answer in [
+        Answer::Conflict,
+        Answer::Dropped,
+        Answer::Applied,
+        Answer::Classed { applied: false },
+    ] {
+        world.catalog.script([answer]);
+        assert!(!append(5, &[world.files(5)]));
+        assert!(seen.take().is_empty());
+    }
 }
 
 #[test]

@@ -188,6 +188,7 @@ impl Lake {
             grammar: TypeGrammar::default(),
             zone: Arc::new(FixedOffset(0)),
             spill: Some(self.spill.manager.scope().unwrap()),
+            observer: None,
         });
         let sink = sink.unwrap();
         let closed = Arc::clone(&self.closed) as Arc<dyn ClosedGroups>;

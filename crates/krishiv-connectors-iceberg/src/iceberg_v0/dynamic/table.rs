@@ -16,11 +16,11 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivStreamCommitMarkLost, KrishivStreamStagedFileMissing,
 };
 use krishiv_exec::files::PathLocator;
-use krishiv_exec::mv_table::{SINK_FENCE, SinkFence};
+use krishiv_exec::mv_table::{SINK_FENCE, SinkCommitObserver, SinkCommitted, SinkFence};
 use krishiv_io::IoContext;
 
 use super::super::append::{
-    NewManifests, QUERY_ID_PROP, WriteIds, prepare_attempt, write_new_manifests,
+    MAIN_BRANCH, NewManifests, QUERY_ID_PROP, WriteIds, prepare_attempt, write_new_manifests,
 };
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use super::super::data_file::data_file;
@@ -74,6 +74,15 @@ pub(crate) struct SinkContext<'a, S> {
     /// The start's writer token. Every state a table is loaded in is compared with it, and every
     /// append stores it. `None`: no check.
     pub(crate) fence: Option<&'a SinkFence>,
+    /// Who is told about each append to the main branch.
+    pub(crate) told: Option<Told<'a>>,
+}
+
+/// The sink's observer, and the name it knows the table by.
+pub(crate) struct Told<'a> {
+    pub(crate) observer: &'a dyn SinkCommitObserver,
+    /// The table's name in the sink's catalog, quoted where SQL needs it.
+    pub(crate) table: String,
 }
 
 /// One table of the sink.
@@ -265,6 +274,31 @@ impl<S> SinkTable<'_, S> {
             })
     }
 
+    /// Keeps the state that has this sink's `snapshot` and tells the observer about it. A state
+    /// that cannot be used tells nobody: the next load decides what landed.
+    fn landed(
+        &self,
+        after: TableMetadata,
+        snapshot: i64,
+        sections: &[Files<StagedFile>],
+    ) -> Result<Loaded, Failure<KrishivError>> {
+        let kept = self.keep(after)?;
+        if let Some(told) = self
+            .sink
+            .told
+            .as_ref()
+            .filter(|_| self.branch == MAIN_BRANCH)
+        {
+            let files = sections.iter().flat_map(|s| &s.files);
+            let sizes: Vec<u64> = files.map(StagedFile::size).collect();
+            if !sizes.is_empty() {
+                let commit = SinkCommitted::new(self.uuid, snapshot, &sizes);
+                told.observer.committed(&commit.of_table(&told.table));
+            }
+        }
+        Ok(kept)
+    }
+
     /// The manifest entries of the sections' files, in the sections' order. A partition column may
     /// have been widened since a file was staged, so its values take the column's type of today.
     fn entries(
@@ -454,13 +488,15 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
             .await;
         match outcome {
             // The commit is in the table. If its answer cannot be used, the next load decides.
-            CommitOutcome::Committed(after) => self.keep(*after).map_err(unusable),
+            CommitOutcome::Committed(after) => {
+                self.landed(*after, snapshot, sections).map_err(unusable)
+            }
             // Final: never sent again. One look, as an earlier copy of the request may be in the
             // table; without an answer to it the files stay.
             CommitOutcome::Refused { class, status } => {
                 match self.catalog.load(true).await {
                     Ok(now) if now.snapshot_by_id(snapshot).is_some() => {
-                        return self.keep(now).map_err(unusable);
+                        return self.landed(now, snapshot, sections).map_err(unusable);
                     }
                     Ok(_) => delete_attempt(io, &new, Some(&list)).await,
                     Err(_) => {}
