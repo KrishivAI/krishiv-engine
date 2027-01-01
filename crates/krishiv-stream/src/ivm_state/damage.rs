@@ -108,11 +108,13 @@ impl StateHandle for DamagedHandle {
         keys: &'a [KeyRef<'a>],
         at: EpochId,
     ) -> BoxFuture<'a, Result<Vec<Option<Bytes>>>> {
+        // A handle is not `Sync`, so the future may not hold `self`.
+        let damage = self.damage;
+        let values = self.inner.multi_get(keys, at);
         Box::pin(async move {
-            let values = self.inner.multi_get(keys, at).await?;
-            let values = values.into_iter();
+            let values = values.await?.into_iter();
             Ok(values
-                .map(|value| value.map(|value| Self::value(self.damage, value)))
+                .map(|value| value.map(|value| Self::value(damage, value)))
                 .collect())
         })
     }
@@ -123,9 +125,10 @@ impl StateHandle for DamagedHandle {
         to: KeyRef<'a>,
         at: EpochId,
     ) -> BoxStream<'a, Result<(Bytes, Bytes)>> {
+        let damage = self.damage;
         let entries = self.inner.scan_range(from, to, at);
         entries
-            .map(|entry| entry.map(|(key, value)| (key, Self::value(self.damage, value))))
+            .map(move |entry| entry.map(|(key, value)| (key, Self::value(damage, value))))
             .boxed()
     }
 

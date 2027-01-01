@@ -709,7 +709,8 @@ fn ordered(
 
     let by: Vec<usize> = order_by.iter().map(|key| key.column).collect();
     let key = fields(&input.schema, &at)?;
-    let read = key.iter().chain(&fields(&input.schema, &by)?).cloned();
+    let by = fields(&input.schema, &by)?;
+    let read = key.iter().chain(&by);
     let types: Vec<DataType> = read.map(|field| field.data_type().clone()).collect();
     let whole: Vec<usize> = (0..input.schema.fields().len()).collect();
     let row = fields(&input.schema, &whole)?;

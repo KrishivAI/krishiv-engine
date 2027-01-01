@@ -470,7 +470,7 @@ impl StreamStateOp for StreamAsOfJoin {
     fn take_late(&self, local: &mut LocalState) -> Vec<LateRows> {
         task_of(local).map_or_else(
             |_| Vec::new(),
-            |task| take_dropped(self.spec.operator, &mut task.late_dropped),
+            |task| take_dropped(self.join.spec.operator, &mut task.late_dropped),
         )
     }
 }

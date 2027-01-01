@@ -73,7 +73,7 @@ pub(in crate::refresh) fn describe_loop(
     states.insert(
         LEVELS.to_owned(),
         schemas(
-            vec![StructField::new("level", DataType::Int, false)],
+            vec![StructField::new("level", DataType::Integer, false)],
             vec![StructField::new("rows", DataType::Long, false)],
         ),
     );

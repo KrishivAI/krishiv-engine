@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, StringArray};
+use arrow_array::{ArrayRef, BooleanArray, RecordBatch, StringArray};
 use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_exec::{Filter, Predicate};

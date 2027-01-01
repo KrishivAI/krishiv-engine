@@ -77,6 +77,15 @@ pub struct StreamDeltaLoopSpec {
     pub(crate) chains: Vec<Vec<Arc<dyn Operator>>>,
 }
 
+impl fmt::Debug for StreamDeltaLoopSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamDeltaLoopSpec")
+            .field("operator", &self.operator)
+            .field("term", &self.term)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The recursive term over the changes of its inputs.
 #[derive(Debug, Clone)]
 pub(crate) enum Term {
@@ -111,19 +120,11 @@ pub(crate) fn join_state(join: usize, side: &str) -> String {
 }
 
 /// The incremental recursive CTE (see the module).
+#[derive(Debug)]
 pub struct StreamDeltaLoop {
     spec: StreamDeltaLoopSpec,
     /// The first table of each join in [`Task::tables`].
     first: Vec<usize>,
-}
-
-impl fmt::Debug for StreamDeltaLoop {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StreamDeltaLoop")
-            .field("operator", &self.spec.operator)
-            .field("term", &self.spec.term)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Why an epoch's evaluation ended early. The state is as it was.
