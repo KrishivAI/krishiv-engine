@@ -5,16 +5,47 @@ use std::collections::BTreeSet;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::ByteViewType;
-use arrow_array::{Array, ArrayRef, GenericByteViewArray, GenericListViewArray, OffsetSizeTrait};
-use arrow_buffer::{Buffer, NullBuffer};
-use arrow_data::ArrayData;
-use arrow_schema::DataType;
+use arrow_array::{Array, ArrayRef, GenericByteViewArray, OffsetSizeTrait};
+use arrow_buffer::Buffer;
+use arrow_schema::{DataType, Schema};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::batch::Batch;
+
+/// Refuses a column whose copies cannot be measured here: list views, unions and run-end encoded values, at any depth.
+/// None of them stores a type of the engine ([`krishiv_types::DataType::from_arrow`]), so the source of a query never
+/// has one. The values of a list view can be read by many rows, each of which copies them.
+pub(crate) fn check_measured(schema: &Schema) -> Result<(), KrishivError> {
+    fn unmeasured(data_type: &DataType) -> Option<&DataType> {
+        match data_type {
+            DataType::ListView(_)
+            | DataType::LargeListView(_)
+            | DataType::Union(_, _)
+            | DataType::RunEndEncoded(_, _) => Some(data_type),
+            DataType::List(field)
+            | DataType::LargeList(field)
+            | DataType::FixedSizeList(field, _)
+            | DataType::Map(field, _) => unmeasured(field.data_type()),
+            DataType::Struct(fields) => {
+                (fields.iter()).find_map(|field| unmeasured(field.data_type()))
+            }
+            DataType::Dictionary(_, values) => unmeasured(values),
+            _ => None,
+        }
+    }
+    match (schema.fields().iter()).find_map(|field| unmeasured(field.data_type())) {
+        Some(data_type) => Err(KrishivUnsupportedFeature {
+            feature: format!("a column of the Arrow type {data_type} in a streaming aggregate"),
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
 
 /// About what both parts of a split of `batch` take together: its rows, and of a nested column only the values those
 /// rows refer to. Arrow makes room for one value a row at every level below a list, also when the lists are empty.
 ///
-/// It leaves out how far Arrow's buffers grow beyond their contents: [`new_bytes`] says what a copy took.
+/// The schema of `batch` passed [`check_measured`]. It leaves out how far Arrow's buffers grow beyond their contents:
+/// [`new_bytes`] says what a copy took.
 pub(crate) fn split_bytes(batch: &Batch) -> usize {
     (batch.data().columns().iter())
         .map(|column| copy_bytes(column.as_ref(), None))
@@ -50,8 +81,6 @@ fn copy_bytes(array: &dyn Array, room: Option<usize>) -> usize {
             );
             offset_bytes::<i64>(slots).saturating_add(values)
         }
-        DataType::ListView(_) => list_view_bytes(array.as_list_view::<i32>(), slots, room),
-        DataType::LargeListView(_) => list_view_bytes(array.as_list_view::<i64>(), slots, room),
         DataType::Map(_, _) => {
             let map = array.as_map();
             let values = copy_bytes(referred(map.value_offsets(), map.entries()).as_ref(), below);
@@ -72,11 +101,8 @@ fn copy_bytes(array: &dyn Array, room: Option<usize>) -> usize {
         // A copy shares the data buffers of views and the values of a dictionary.
         DataType::Utf8View | DataType::BinaryView => slots.saturating_mul(size_of::<u128>()),
         DataType::Dictionary(keys, _) => slots.saturating_mul(keys.primitive_width().unwrap_or(0)),
-        other => match other.primitive_width() {
-            Some(width) => slots.saturating_mul(width),
-            None => (array.to_data().get_slice_memory_size())
-                .unwrap_or_else(|_| array.get_array_memory_size()),
-        },
+        // Only the null type has no width: an array of it has no buffer.
+        other => slots.saturating_mul(other.primitive_width().unwrap_or(0)),
     };
     // Below a list each of the two parts has its own lists of those data buffers.
     let lists = match (room, array.data_type()) {
@@ -92,40 +118,6 @@ fn copy_bytes(array: &dyn Array, room: Option<usize>) -> usize {
     nulls.saturating_add(values).saturating_add(lists)
 }
 
-/// The bytes of a copy of `list`, as [`copy_bytes`]. It shares the values, unless it is below a list: then Arrow copies
-/// those of one row after the other, also when rows share some.
-fn list_view_bytes<O: OffsetSizeTrait>(
-    list: &GenericListViewArray<O>,
-    slots: usize,
-    mut room: Option<usize>,
-) -> usize {
-    let own = slots.saturating_mul(2 * size_of::<O>());
-    if room.is_none() {
-        return own;
-    }
-    // Rows whose values follow each other are one run: its first value, and how many it has.
-    let (mut first, mut count) = (0, 0);
-    let mut bytes = own;
-    for (offset, size) in list.offsets().iter().zip(list.sizes().iter()) {
-        let (offset, size) = (offset.as_usize(), size.as_usize());
-        if size == 0 {
-            continue;
-        }
-        if count > 0 && first + count != offset {
-            // The room is there once, whatever the number of runs.
-            let run = list.values().slice(first, count);
-            bytes = bytes.saturating_add(copy_bytes(run.as_ref(), room.replace(0)));
-            count = 0;
-        }
-        if count == 0 {
-            first = offset;
-        }
-        count += size;
-    }
-    let run = list.values().slice(first, count);
-    bytes.saturating_add(copy_bytes(run.as_ref(), room))
-}
-
 /// The bytes of the lists of data buffers that the view arrays in `array` have, without the data.
 fn buffer_lists(array: &dyn Array) -> usize {
     let of_all = |arrays: &[ArrayRef]| {
@@ -138,8 +130,6 @@ fn buffer_lists(array: &dyn Array) -> usize {
         DataType::BinaryView => size_of_val::<[Buffer]>(array.as_binary_view().data_buffers()),
         DataType::List(_) => buffer_lists(array.as_list::<i32>().values().as_ref()),
         DataType::LargeList(_) => buffer_lists(array.as_list::<i64>().values().as_ref()),
-        DataType::ListView(_) => buffer_lists(array.as_list_view::<i32>().values().as_ref()),
-        DataType::LargeListView(_) => buffer_lists(array.as_list_view::<i64>().values().as_ref()),
         DataType::FixedSizeList(_, _) => buffer_lists(array.as_fixed_size_list().values().as_ref()),
         DataType::Map(_, _) => of_all(array.as_map().entries().columns()),
         DataType::Struct(_) => of_all(array.as_struct().columns()),
@@ -207,18 +197,6 @@ fn add_array(array: &dyn Array, seen: &mut BTreeSet<usize>) -> usize {
             let offsets = add_buffer(list.offsets().inner().inner(), seen);
             (offsets, std::slice::from_ref(list.values()))
         }
-        DataType::ListView(_) => {
-            let list = array.as_list_view::<i32>();
-            let offsets = add_buffer(list.offsets().inner(), seen);
-            let sizes = add_buffer(list.sizes().inner(), seen);
-            (offsets + sizes, std::slice::from_ref(list.values()))
-        }
-        DataType::LargeListView(_) => {
-            let list = array.as_list_view::<i64>();
-            let offsets = add_buffer(list.offsets().inner(), seen);
-            let sizes = add_buffer(list.sizes().inner(), seen);
-            (offsets + sizes, std::slice::from_ref(list.values()))
-        }
         DataType::FixedSizeList(_, _) => {
             (0, std::slice::from_ref(array.as_fixed_size_list().values()))
         }
@@ -235,7 +213,11 @@ fn add_array(array: &dyn Array, seen: &mut BTreeSet<usize>) -> usize {
             ),
             None => (0, &[]),
         },
-        _ => (add_data(&array.to_data(), seen), &[]),
+        _ => {
+            let data = array.to_data();
+            let own = (data.buffers().iter()).map(|buffer| add_buffer(buffer, seen));
+            (own.fold(0, usize::saturating_add), &[])
+        }
     };
     (values.iter())
         .map(|values| add_array(values.as_ref(), seen))
@@ -261,17 +243,6 @@ fn add_buffer(buffer: &Buffer, seen: &mut BTreeSet<usize>) -> usize {
     } else {
         0
     }
-}
-
-/// The buffers of an array without views below it.
-fn add_data(data: &ArrayData, seen: &mut BTreeSet<usize>) -> usize {
-    let nulls = data.nulls().map(NullBuffer::buffer);
-    let own = (data.buffers().iter().chain(nulls))
-        .map(|buffer| add_buffer(buffer, seen))
-        .fold(0, usize::saturating_add);
-    (data.child_data().iter())
-        .map(|child| add_data(child, seen))
-        .fold(own, usize::saturating_add)
 }
 
 #[cfg(test)]

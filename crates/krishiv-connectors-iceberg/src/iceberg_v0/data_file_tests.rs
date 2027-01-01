@@ -194,11 +194,17 @@ fn java_hash_dirs(name: &str) -> String {
 #[test]
 fn file_names_are_unique_per_task_and_count() {
     assert_eq!(
-        file_name(3, 17, "w-1", 2),
+        file_name(3, 17, "w-1", 2, "parquet"),
         "00003-17-w-1-00002.parquet".to_owned()
     );
-    assert_ne!(file_name(0, 1, "w", 0), file_name(0, 2, "w", 0));
-    assert_ne!(file_name(0, 1, "w", 0), file_name(0, 1, "w", 1));
+    assert_ne!(
+        file_name(0, 1, "w", 0, "parquet"),
+        file_name(0, 2, "w", 0, "parquet")
+    );
+    assert_ne!(
+        file_name(0, 1, "w", 0, "parquet"),
+        file_name(0, 1, "w", 1, "parquet")
+    );
 }
 
 /// A tuple that does not fit its spec is an error, never one of iceberg-rust's

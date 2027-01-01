@@ -39,6 +39,9 @@ Paths are relative to this crate.
 - `tests/stream_topn_oracle.rs` (P4-T034) the same for `StreamTopN`: without a partition, by key, by key and event time or window; changes, the
   whole result and closed partitions; ties, NULL, NaN and rows taken back, against the batch rank functions
 - `tests/stream_oracle/mod.rs` what those three share: `Rng`, `batch_of`, `run_batch`
+- `tests/stream_state_fixture.rs` (0.4 A3, ADR 0026) release N reads the checkpoints of N-1: every `tests/fixtures/stream-state/<version>/` (a whole
+  checkpoint root of a stream-stream join under an aggregate, and `rows.txt` with its state and results) goes through the real start, runs on and
+  restores again; `current` also has to be the state this build writes. An `#[ignore]`d test writes `current`; the release freezes it under its version
 - `tests/lookup_join_sim.rs` (0.4 S18 part B) the lookup join over krishiv-testkit's `FakeLookupSource` while a seeded writer changes its values: each row joins values held during its call (with a cache, at most the TTL older), order and barriers hold, no call is in flight at a barrier, after a cancel at any await point or after a dropped `next`, a replay from the last barrier emits each row once more; the 1 h run is `#[ignore]`d
 - `src/wire.rs` the length-prefixed request/reply messages (`Reply::Done` carries a map task's partials and the bytes it read; the worker counts them with a `ReadBudget` of the task's own set on the task's `QueryContext`, which its scans charge through `IoContext::charging`, and the coordinator charges them to the query's `QueryContext::read_budget`, AGN2); `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)

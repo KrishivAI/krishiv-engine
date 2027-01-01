@@ -25,6 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
+- `read_format.rs` the format a data or delete file is read with, from its manifest entry; goldens `file_format_tests.rs`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
 - `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
@@ -34,6 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
 - `manifest_avro.rs` `parse_avro`, the one manifest parser
+- `manifest_read.rs` `read_manifest`, the one read of a manifest's bytes; refuses an encrypted one
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
@@ -42,7 +44,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
+- push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
+- `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules
@@ -80,7 +84,7 @@ result. `roundtrip_tests.rs`: two `#[ignore]`d steps of `tests/scripts/iceberg_r
 Spark makes `mor2`/`mor3`/`evolved` (position deletes, a DV, a promoted and a renamed column, a spec added), Krishiv
 reads them, appends, runs copy-on-write DELETE/UPDATE and, on `mor2`/`mor3`, merge-on-read DELETE (v2 also UPDATE), on `evolved` a copy-on-write MERGE (`cow_tests`' `Dml`, over `sink_tests`' `Catalog::with_metadata` on
 Spark's metadata), Spark lists Krishiv's delete files and time travels to Krishiv's snapshots and runs merge-on-read DML on top, Krishiv reads the
-result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (two Krishiv writers pinned at one base) and `race_s` (Krishiv pinned before Spark's `DELETE`, committing onto it; `Dml::open_at`), `race_tables`/`check_races`. See
+result. Pending: a `MERGE` on Spark's `mor2`/`mor3` files. Concurrent writers: `race_k` (two Krishiv writers pinned at one base) and `race_s` (Krishiv pinned before Spark's `DELETE`, committing onto it; `Dml::open_at`), `race_ms`/`race_mn` (a merge-on-read `MERGE` against an append, a `DELETE` of its file and a compaction, `serializable`/`snapshot`), `race_tables`/`check_races`. See
 `tests/scripts/iceberg_write_conformance.README.md`.
 
 ## Invariants

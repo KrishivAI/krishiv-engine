@@ -193,9 +193,9 @@ fn snapshot() -> StateSnapshot {
         namespace: StateNamespace {
             query: krishiv_types::stream::QueryId(7),
             operator: StateOperatorId(1),
-            name: Arc::from("s"),
         },
         groups: 0..128,
+        epoch: EpochId(0),
         backend: Arc::from("memory"),
         format_version: 1,
         handle: Arc::from(&b"h"[..]),

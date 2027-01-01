@@ -20,19 +20,20 @@ use krishiv_exec::physical::{
 use krishiv_exec::{Result, TaskContext};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_plan::TableVersion;
-use krishiv_state::{StateBackend, StateSnapshot};
+use krishiv_state::StateBackend;
 use krishiv_types::stream::{EdgeId, SourceId, TaskId};
 
 use super::state::{Input, Rows, describe};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::context::StreamTaskContext;
 use crate::delta_scan::delta_scan;
-use crate::ivm::{IvmEnv, ivm_operator};
+use crate::ivm::{IvmEnv, ivm_operator, ivm_state_names};
 use crate::ivm_state::internal;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::lower::{Select, TaskRun, node_name, stage_contexts};
 use crate::plan_check::OperatorDescriptor;
 use crate::source::StreamSource;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::Stage;
 
 #[cfg(test)]
@@ -63,8 +64,11 @@ pub struct ChangeBinding {
 pub struct RefreshState {
     /// Where state is kept.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots each operator starts from; empty for a refresh that reads its tables whole.
-    pub restore: BTreeMap<OperatorId, Vec<StateSnapshot>>,
+    /// The checkpoint each operator starts from; empty for a refresh that reads its tables whole.
+    pub restore: BTreeMap<OperatorId, RestoreFrom>,
+    /// The slots of each operator's states. Empty for a plan without a checkpoint: its states then take the first
+    /// slots, in the order the operators are built.
+    pub layouts: BTreeMap<OperatorId, OperatorLayout>,
     /// How aggregates are evaluated.
     pub eval: StreamAggregateEval,
 }
@@ -126,8 +130,10 @@ pub fn lower_refresh(
         eval: state.eval.clone(),
         backend: Arc::clone(&state.backend),
         restore: state.restore.clone(),
+        layouts: state.layouts.clone(),
     };
     let mut cut = Cut {
+        new_slot: state.layouts.is_empty().then_some(0),
         env,
         bind,
         sources: Vec::new(),
@@ -159,6 +165,8 @@ struct Open {
 
 struct Cut<'a, B> {
     env: IvmEnv<'a>,
+    /// The next slot of a plan whose layouts are made here.
+    new_slot: Option<u32>,
     bind: B,
     sources: Vec<Arc<dyn StreamSource>>,
     fragments: Vec<Fragment>,
@@ -242,8 +250,22 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
             edges.push(edge);
             schemas.push(schema);
         }
+        if let Some(next) = &mut self.new_slot {
+            let names = ivm_state_names(node, &schemas)?;
+            let names = names.iter().map(String::as_str);
+            let layout = OperatorLayout::assign(names, &BTreeMap::new(), next)?;
+            self.env.layouts.insert(id, layout);
+        }
         let operator = ivm_operator(node, schemas, &self.env)?;
         let (descriptor, rows) = describe(node, &read, &operator.schema())?;
+        let places = self.env.layouts.get(&id).map(|layout| &layout.states);
+        if !places.is_some_and(|places| places.keys().eq(descriptor.states.keys())) {
+            return Err(internal(format!(
+                "the descriptor of the {} {} does not name the states it writes",
+                node_name(node),
+                id.0
+            )));
+        }
         if let Some(place) = self.operators.get_mut(at) {
             *place = Some((id, descriptor));
         }

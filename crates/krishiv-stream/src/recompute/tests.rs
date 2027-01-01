@@ -10,13 +10,15 @@ use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode, Str
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::parse_data_type;
 use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
-use super::lower::recompute_spec;
+use super::lower::{recompute_spec, recompute_state_names};
 use super::*;
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<i64>, i64);
@@ -86,6 +88,13 @@ fn spec(
     keyed: bool,
     aggregates: Vec<AggregateExpr>,
 ) -> StreamRecomputeSpec {
+    let key_types = if keyed {
+        vec![DataType::String]
+    } else {
+        Vec::new()
+    };
+    let names =
+        StreamRecomputeGroups::state_names(StateOperatorId(6), &key_types).expect("the names");
     StreamRecomputeSpec {
         operator: StateOperatorId(6),
         aggregate: AggregateSpec {
@@ -100,14 +109,11 @@ fn spec(
             unsorted_map_keys_from: usize::MAX,
             udafs: None,
         },
-        key_types: if keyed {
-            vec![DataType::String]
-        } else {
-            Vec::new()
-        },
+        key_types,
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names),
+        restore: None,
     }
 }
 
@@ -174,7 +180,11 @@ impl Run {
         Self {
             epoch: self.epoch,
             sink: self.sink,
-            ..Self::new(StreamRecomputeSpec { restore, ..spec }).await
+            ..Self::new(StreamRecomputeSpec {
+                restore: RestoreFrom::for_tests(&restore),
+                ..spec
+            })
+            .await
         }
     }
 
@@ -238,7 +248,7 @@ impl Run {
             .epoch(batches, BarrierKind::Checkpoint)
             .await
             .expect("a checkpoint");
-        assert_eq!(snapshots.len(), 2, "the stored rows and the output rows");
+        assert_eq!(snapshots.len(), 1, "one state instance");
         snapshots
     }
 
@@ -402,8 +412,11 @@ async fn a_group_larger_than_a_chunk_is_folded_whole() {
 async fn equal_keys_that_are_not_identical_are_one_group() {
     let backend = Arc::new(MemoryBackend::default());
     let lcase = parse_data_type("string collate utf8_lcase").expect("a type");
+    let key_types = vec![lcase];
+    let names = StreamRecomputeGroups::state_names(StateOperatorId(6), &key_types);
     let mut run = Run::new(StreamRecomputeSpec {
-        key_types: vec![lcase],
+        key_types,
+        layout: test_layout(&names.expect("the names")),
         ..spec(&backend, true, vec![max()])
     })
     .await;
@@ -644,13 +657,15 @@ fn lower(plan: &StreamAggregatePlan) -> Result<StreamRecomputeSpec> {
         ansi: true,
         ..StreamAggregateEval::default()
     };
+    let layout = test_layout(&recompute_state_names(plan, &schema())?);
     recompute_spec(
         plan,
         schema(),
         LateRetraction::WarnDrop,
         eval,
         Arc::new(MemoryBackend::default()),
-        Vec::new(),
+        layout,
+        None,
     )
 }
 
@@ -661,7 +676,7 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
     assert_eq!(spec.key_types, [DataType::Long, DataType::String]);
     assert_eq!(spec.aggregate.group_by, [1, 0]);
     assert_eq!(spec.late, LateRetraction::WarnDrop);
-    assert!(spec.aggregate.ansi && spec.restore.is_empty());
+    assert!(spec.aggregate.ansi && spec.restore.is_none());
     StreamRecomputeGroups::new(spec).expect("an operator");
 }
 

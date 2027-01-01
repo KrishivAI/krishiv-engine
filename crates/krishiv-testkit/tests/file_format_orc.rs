@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The ORC format (read only) passes the file-format conformance suite on
+//! The ORC format passes the file-format conformance suite on
 //! files written by Spark 4.2.0 (`tests/fixtures/orc/spark-4.2.0`), directly
 //! and through the executor.
 
@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int16Array, Int32Array, Int64Array, RecordBatch, StringViewArray};
+use arrow_schema::DataType;
 use krishiv_io::{FileFormat, FormatRegistry};
 use krishiv_testkit::file_format::drive::ThroughExecutor;
 use krishiv_testkit::file_format::{FormatFixture, ReadOnlyFixture, Sample, SuiteResult};
@@ -16,6 +17,24 @@ use krishiv_testkit::file_format::{FormatFixture, ReadOnlyFixture, Sample, Suite
 struct OrcFixture;
 
 impl FormatFixture for OrcFixture {
+    fn supports(&self, dt: &DataType) -> bool {
+        // Spark's ORC source refuses VOID columns.
+        !matches!(dt, DataType::Null)
+    }
+
+    /// The ORC writer stores no field ids.
+    fn supports_field_ids(&self) -> bool {
+        false
+    }
+    /// The test's Variant column is a tagged struct, not the engine's Variant
+    /// (which the writer refuses): ORC writes it as a plain struct.
+    fn keeps_extension_tags(&self) -> bool {
+        false
+    }
+    fn writes_on_close(&self) -> bool {
+        true
+    }
+
     fn format(&self) -> Arc<dyn FileFormat> {
         FormatRegistry::with_defaults()
             .get("orc")
@@ -71,5 +90,27 @@ impl ReadOnlyFixture for OrcFixture {
     }
 }
 
-krishiv_testkit::file_format_conformance!(read_only orc, OrcFixture);
-krishiv_testkit::file_format_conformance!(read_only orc_exec, ThroughExecutor(OrcFixture));
+krishiv_testkit::file_format_conformance!(orc, OrcFixture);
+krishiv_testkit::file_format_conformance!(orc_exec, ThroughExecutor(OrcFixture));
+
+/// The files other writers made (see the module docs).
+mod samples {
+    use krishiv_testkit::file_format::{read_projection, read_samples, read_selection};
+
+    use super::OrcFixture;
+
+    #[test]
+    fn rows_and_counts() {
+        read_samples(&OrcFixture).expect("samples read");
+    }
+
+    #[test]
+    fn projection() {
+        read_projection(&OrcFixture).expect("samples project");
+    }
+
+    #[test]
+    fn selection_and_row_index() {
+        read_selection(&OrcFixture).expect("samples select");
+    }
+}

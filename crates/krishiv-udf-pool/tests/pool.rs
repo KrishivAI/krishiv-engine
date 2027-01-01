@@ -126,6 +126,7 @@ fn spec(name: &str, eval_type: PythonEvalType, return_arrow: ArrowType) -> UdfCa
         version: 1,
         eval_type,
         thread_safe: true,
+        digest: None,
         arg_types: vec![DataType::Long],
         arg_names: Vec::new(),
         return_type,

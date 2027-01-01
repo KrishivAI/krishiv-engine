@@ -7,10 +7,10 @@ use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder}
 use arrow_array::types::Int32Type;
 use arrow_array::{
     ArrayRef, BooleanArray, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray, Int64Array,
-    ListArray, ListViewArray, RecordBatch, StringArray, StringViewArray, StructArray,
+    ListArray, RecordBatch, StringArray, StringViewArray, StructArray,
 };
 use arrow_buffer::OffsetBuffer;
-use arrow_schema::{Field, Schema};
+use arrow_schema::{Field, Schema, UnionFields, UnionMode};
 
 use super::*;
 
@@ -47,23 +47,6 @@ fn in_lists(values: ArrayRef, each: usize) -> ArrayRef {
     let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
     let offsets = OffsetBuffer::from_lengths(vec![each; values.len() / each]);
     Arc::new(ListArray::new(field, offsets, values, None))
-}
-
-/// As [`in_lists`], in list views; backwards, the last values are the first row's.
-fn in_list_views(values: ArrayRef, each: usize, backwards: bool) -> ArrayRef {
-    let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
-    let rows = values.len() / each;
-    let at = |row| if backwards { rows - 1 - row } else { row };
-    let int = |n: usize| i32::try_from(n).expect("a small number");
-    let offsets: Vec<i32> = (0..rows).map(|row| int(at(row) * each)).collect();
-    let sizes = vec![int(each); rows];
-    Arc::new(ListViewArray::new(
-        field,
-        offsets.into(),
-        sizes.into(),
-        values,
-        None,
-    ))
 }
 
 /// Strings in views, each in a data buffer of its own.
@@ -123,19 +106,6 @@ fn what_is_asked_for_is_about_what_the_copies_take() {
         ("lists of empty lists", in_lists(lists(100 * ROWS, 0), 100)),
         ("lists of maps", in_lists(maps(5 * ROWS, 2), 5)),
         ("lists of views", in_lists(views(5 * ROWS), 5)),
-        ("list views", in_list_views(views(5 * ROWS), 5, false)),
-        (
-            "lists of list views",
-            in_lists(in_list_views(lists(10 * ROWS, 1), 5, false), 2),
-        ),
-        (
-            "lists of list views, backwards",
-            in_lists(in_list_views(lists(10 * ROWS, 1), 5, true), 2),
-        ),
-        (
-            "lists of list views of views",
-            in_lists(in_list_views(views(10 * ROWS), 5, true), 2),
-        ),
         (
             "booleans",
             Arc::new((0..ROWS).map(|i| Some(i % 3 > 0)).collect::<BooleanArray>()),
@@ -183,8 +153,6 @@ fn the_lists_of_buffers_below_a_list_are_counted() {
         lists_of(views(buffers)),
         structs(lists_of(views(buffers))),
         lists_of(Arc::new(dictionary)),
-        lists_of(in_list_views(views(buffers), 1, false)),
-        lists_of(in_list_views(views(buffers), 1, true)),
     ] {
         let (asked, taken) = asked_and_taken(column);
         let lists = 2 * buffers * size_of::<Buffer>();
@@ -195,24 +163,62 @@ fn the_lists_of_buffers_below_a_list_are_counted() {
     for column in [
         views(buffers).slice(0, 4),
         structs(views(buffers)).slice(0, 4),
-        in_list_views(views(buffers), 1, false).slice(0, 4),
     ] {
         let (asked, taken) = asked_and_taken(column);
         assert!(asked < 1_024 && taken < 1_024, "{asked} {taken}");
     }
 }
 
-/// Rows of a list view may share values; below a list each row gets its own copy of them.
 #[test]
-fn values_that_rows_share_are_asked_for_once_a_row() {
-    let values: ArrayRef = Arc::new(Int64Array::from_iter_values(0..1_000));
-    let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
-    let (offsets, sizes) = (vec![0; 100], vec![1_000; 100]);
-    let shared = ListViewArray::new(field, offsets.into(), sizes.into(), values, None);
-    let (asked, taken) = asked_and_taken(in_lists(Arc::new(shared), 1));
-    assert!(asked >= 100 * 1_000 * size_of::<i64>(), "{asked}");
-    assert!(taken <= 2 * asked + 1_024, "{asked} {taken}");
-    assert!(asked <= taken + taken / 4, "{asked} {taken}");
+fn types_no_column_of_the_engine_has_are_refused_at_any_depth() {
+    let item = |data_type| Arc::new(Field::new_list_field(data_type, true));
+    let long = || item(DataType::Int64);
+    let runs = DataType::RunEndEncoded(
+        Arc::new(Field::new("run_ends", DataType::Int32, false)),
+        long(),
+    );
+    let refused = [
+        DataType::ListView(long()),
+        DataType::LargeListView(long()),
+        DataType::Union(UnionFields::empty(), UnionMode::Dense),
+        runs,
+    ];
+    let check = |data_type: &DataType| {
+        let fields = vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("c", data_type.clone(), true),
+        ];
+        check_measured(&Schema::new(fields))
+    };
+    for data_type in refused {
+        for column in [
+            data_type.clone(),
+            DataType::List(item(data_type.clone())),
+            DataType::LargeList(item(data_type.clone())),
+            DataType::FixedSizeList(item(data_type.clone()), 2),
+            DataType::Struct(vec![long(), item(data_type.clone())].into()),
+            DataType::Map(
+                item(DataType::Struct(
+                    vec![long(), item(data_type.clone())].into(),
+                )),
+                false,
+            ),
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(data_type.clone())),
+        ] {
+            let error = check(&column).expect_err("a refusal").to_string();
+            assert!(error.contains(&data_type.to_string()), "{error}");
+            // No source of a query can have it.
+            krishiv_types::DataType::from_arrow(&column).expect_err("no type of the engine");
+        }
+    }
+    for column in [
+        lists(1, 1),
+        maps(1, 1),
+        pairs(1, 1),
+        structs(in_lists(views(1), 1)),
+    ] {
+        check(column.data_type()).expect("a type of the engine");
+    }
 }
 
 #[test]

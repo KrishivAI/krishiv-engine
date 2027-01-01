@@ -30,6 +30,7 @@ mod fused_probe;
 mod group_code;
 mod group_limit;
 mod hints;
+mod hits_shapes;
 mod incremental;
 mod key_count;
 mod late_fetch;
@@ -71,6 +72,7 @@ mod sum_rewrite;
 mod table_write;
 mod tail;
 mod top_n_bound;
+mod tpcds;
 mod tpcds_merge;
 mod tpch;
 mod two_phase;
@@ -308,21 +310,17 @@ thread_local! {
     static DETERMINISTIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The batches or the error of a run, and its query.
+type Ran = (Result<Vec<RecordBatch>, KrishivError>, Arc<QueryContext>);
+
 /// Runs `plan` to completion as a query of `root`; also returns the query
 /// (for its metrics).
-fn run_in(
-    plan: &Runnable,
-    root: &TreePool,
-) -> (Result<Vec<RecordBatch>, KrishivError>, Arc<QueryContext>) {
+fn run_in(plan: &Runnable, root: &TreePool) -> Ran {
     run_on(plan, root, &ExecutorConfig::default())
 }
 
 /// [`run_in`] on an executor of `executor`'s threads.
-fn run_on(
-    plan: &Runnable,
-    root: &TreePool,
-    executor: &ExecutorConfig,
-) -> (Result<Vec<RecordBatch>, KrishivError>, Arc<QueryContext>) {
+fn run_on(plan: &Runnable, root: &TreePool, executor: &ExecutorConfig) -> Ran {
     let agg_row_layout = (AGG_ROW_LAYOUT.get()
         || std::env::var("KRISHIV_AGG_ROW_LAYOUT").is_ok_and(|v| v == "1"))
         && !std::env::var("KRISHIV_AGG_ROW_LAYOUT").is_ok_and(|v| v == "0");

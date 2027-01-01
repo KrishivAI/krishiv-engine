@@ -111,10 +111,7 @@ fn windowed_spec(
         aggregates.push(v);
     }
     let input = timed_schema("window", ArrowType::Struct(window_fields()));
-    StreamAggregateSpec {
-        time,
-        ..spec_of(backend, input, keys, aggregates, output)
-    }
+    with_time(spec_of(backend, input, keys, aggregates, output), time)
 }
 
 /// The rows of `batches` with the window as Spark's runs select it: its start `ws` and end `we` in seconds.
@@ -266,16 +263,14 @@ async fn a_query_restarts_with_larger_tumbling_windows() {
 /// `count(*) AS c` by the timestamp `t` and `k`.
 fn by_time(backend: &Arc<MemoryBackend>, output: StreamAggregateOutput) -> StreamAggregateSpec {
     let count = vec![AggregateExpr::count_star("c")];
-    StreamAggregateSpec {
-        time: Some(TIMESTAMP),
-        ..spec_of(
-            backend,
-            timed_schema("t", timestamp()),
-            &[0, 1],
-            count,
-            output,
-        )
-    }
+    let spec = spec_of(
+        backend,
+        timed_schema("t", timestamp()),
+        &[0, 1],
+        count,
+        output,
+    );
+    with_time(spec, Some(TIMESTAMP))
 }
 
 fn by_time_rows(input: &[(Option<i64>, String)]) -> RecordBatch {
@@ -368,7 +363,7 @@ fn an_event_time_decides_the_mode_and_the_state() {
 
     let of = |spec| {
         let op = StreamAggregate::new(spec).expect("an operator");
-        (op.no_data_epoch(), op.state_name())
+        (op.no_data_epoch(), op.name())
     };
     let (advance, name) = of(by_time(&backend, Append));
     assert_eq!(advance, NoDataEpoch::OnWatermarkAdvance);
@@ -377,21 +372,15 @@ fn an_event_time_decides_the_mode_and_the_state() {
     // Complete mode evicts nothing and has the same state, so a restart may change the mode.
     let complete = of(by_time(&backend, Complete));
     assert_eq!(complete, (NoDataEpoch::Never, name.clone()));
-    let untimed = of(StreamAggregateSpec {
-        time: None,
-        ..by_time(&backend, Update)
-    });
+    let untimed = of(with_time(by_time(&backend, Update), None));
     assert_eq!(untimed.0, NoDataEpoch::Never);
     assert_ne!(untimed.1, name, "its keys have another layout");
     let types = [DataType::Timestamp, DataType::Timestamp];
-    let second = aggregate_state_name(
-        &NormKeyEncoder::new(&types).expect("an encoder"),
-        &types,
-        Some(StreamAggregateTime {
-            key: 1,
-            ..TIMESTAMP
-        }),
-    );
+    let time = StreamAggregateTime {
+        key: 1,
+        ..TIMESTAMP
+    };
+    let second = StreamAggregate::state_name(&types, Some(time)).expect("a name");
     assert_ne!(second, name, "another key comes first");
 }
 
@@ -405,13 +394,9 @@ fn the_state_name_says_where_the_end_of_the_window_is() {
         let count = vec![AggregateExpr::count_star("c")];
         let backend = Arc::new(MemoryBackend::new());
         let spec = spec_of(&backend, timed_schema("w", window), &[0], count, Update);
-        let spec = StreamAggregateSpec {
-            time: Some(WINDOW),
-            ..spec
-        };
-        StreamAggregate::new(spec)
+        StreamAggregate::new(with_time(spec, Some(WINDOW)))
             .expect("an operator")
-            .state_name()
+            .name()
     };
     assert_eq!(name(&["start", "end"]), "wagg0.k1");
     assert_eq!(name(&["end", "start"]), "wagg0e0.k1");
@@ -485,10 +470,8 @@ fn with_lists(rows: usize, each: usize) -> RecordBatch {
 fn over_lists(batch: &RecordBatch) -> StreamAggregateSpec {
     let count = vec![AggregateExpr::count_star("c")];
     let backend = Arc::new(MemoryBackend::new());
-    StreamAggregateSpec {
-        time: Some(TIMESTAMP),
-        ..spec_of(&backend, batch.schema(), &[0, 1], count, Append)
-    }
+    let spec = spec_of(&backend, batch.schema(), &[0, 1], count, Append);
+    with_time(spec, Some(TIMESTAMP))
 }
 
 /// Arrow's buffers grow beyond what was asked for: the rest is paid before the state is read, or the copies go and the
@@ -584,6 +567,30 @@ async fn a_batch_of_late_rows_only_is_not_paid_for() {
     let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
     assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
     assert_eq!(late_groups(&mut run, 2).await, (20_000, 20_000));
+}
+
+/// Many rows of a list view may read the same values, and a copy has them once a row: no memory is asked for it.
+#[tokio::test]
+async fn a_batch_with_a_list_view_is_refused_before_it_is_measured() {
+    let batch = with_lists(1_000, 1);
+    let item = Arc::new(Field::new_list_field(arrow_schema::DataType::Int64, true));
+    let views =
+        arrow_array::new_null_array(&arrow_schema::DataType::ListView(item), batch.num_rows());
+    let mut fields = batch.schema().fields().to_vec();
+    fields[3] = Arc::new(Field::new("l", views.data_type().clone(), true));
+    let mut columns = batch.columns().to_vec();
+    columns[3] = views;
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("a batch");
+    let mut run = Run::with(over_lists(&batch), Some(1 << 20), 0..KEY_GROUPS).await;
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    let error = (run.op)
+        .prefetch(0, &Batch::new(batch), 1 << 20, &mut run.local)
+        .await
+        .expect_err("a refusal");
+    assert!(error.to_string().contains("ListView"), "{error}");
+    let task = run.task();
+    assert!(task.split.is_none());
+    assert_eq!(task.pinned.size(), 0);
 }
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,
