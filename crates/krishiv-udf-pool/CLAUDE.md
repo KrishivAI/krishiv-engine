@@ -23,7 +23,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/wire.rs` control messages, memfds
 - `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`
 - `src/relation.rs` the relation kinds: `prepare_relation` checks the payload's eval type
-- `src/stateful/` `transformWithState` and `applyInPandasWithState`: the caller, the state protocol, its socket and pickles; `batch.rs` a batch query's `transformWithState`
+- `src/stateful/` `transformWithState` and `applyInPandasWithState`: the caller, the state protocol, its socket and pickles; `batch.rs` a batch query's `transformWithState`; `host.rs` `StatefulHost`, where the code runs (a worker, or the embedded session's process)
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
 - `src/source_read.rs` `PartitionRead`, a partition's batches one at a time, and its `BatchSender`
 - `src/sources.rs` a Connect client's Python data sources

@@ -915,6 +915,21 @@ pub struct PyGroupedData {
     owned: Vec<Arc<OwnedTable>>,
 }
 
+impl PyGroupedData {
+    fn applied(
+        &self,
+        py: Python<'_>,
+        applied: Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>,
+    ) -> PyResult<PyDataFrame> {
+        applied
+            .map(|inner| PyDataFrame {
+                inner,
+                owned: self.owned.clone(),
+            })
+            .map_err(|e| crate::errors::to_py(py, &e))
+    }
+}
+
 #[pymethods]
 impl PyGroupedData {
     /// Pivots on `col` with literal `values`: the next `agg` gives one column per value.
@@ -940,12 +955,47 @@ impl PyGroupedData {
         py: Python<'_>,
         udf: &crate::udf::PyAnonymousUdf,
     ) -> PyResult<PyDataFrame> {
-        self.inner
-            .apply_in_python(udf.def(), udf.version())
-            .map(|df| PyDataFrame {
-                inner: df,
-                owned: self.owned.clone(),
-            })
-            .map_err(|e| crate::errors::to_py(py, &e))
+        self.applied(py, self.inner.apply_in_python(udf.def(), udf.version()))
+    }
+
+    /// `transformWithState` / `transformWithStateInPandas` with the stateful processor `udf`.
+    #[pyo3(signature = (udf, output_mode, time_mode, initial_state = None))]
+    fn transform_with_state_in_python(
+        &self,
+        py: Python<'_>,
+        udf: &crate::udf::PyAnonymousUdf,
+        output_mode: &str,
+        time_mode: &str,
+        initial_state: Option<&Self>,
+    ) -> PyResult<PyDataFrame> {
+        let applied = self.inner.transform_with_state_in_python(
+            udf.def(),
+            udf.version(),
+            output_mode,
+            time_mode,
+            initial_state.map(|i| &i.inner),
+        );
+        self.applied(py, applied)
+    }
+
+    /// `applyInPandasWithState` with the function `udf` and a state row of the DDL type `state`.
+    fn apply_in_pandas_with_state(
+        &self,
+        py: Python<'_>,
+        udf: &crate::udf::PyAnonymousUdf,
+        state: &str,
+        output_mode: &str,
+        timeout: &str,
+    ) -> PyResult<PyDataFrame> {
+        let applied = krishiv_types::parse_data_type(state).and_then(|state| {
+            self.inner.apply_in_pandas_with_state(
+                udf.def(),
+                udf.version(),
+                &state,
+                output_mode,
+                timeout,
+            )
+        });
+        self.applied(py, applied)
     }
 }

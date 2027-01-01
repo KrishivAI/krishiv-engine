@@ -99,6 +99,17 @@ _RELATION_RUNNABLE = frozenset(
     }
 )
 
+#: The kinds that keep state for each key (``transformWithState*``, ``applyInPandasWithState``).
+_STATEFUL_RUNNABLE = frozenset(
+    {
+        PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF_WITH_STATE,
+        PythonEvalType.SQL_TRANSFORM_WITH_STATE_PANDAS_UDF,
+        PythonEvalType.SQL_TRANSFORM_WITH_STATE_PANDAS_INIT_STATE_UDF,
+        PythonEvalType.SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_UDF,
+        PythonEvalType.SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_INIT_STATE_UDF,
+    }
+)
+
 
 def _engine_ddl(dt: DataType, *, not_null: bool = False) -> str:
     """``dt`` as a DDL string the engine parses (struct field names backquoted). ``not_null`` keeps ``NOT NULL`` on the
@@ -121,9 +132,7 @@ def _engine_ddl(dt: DataType, *, not_null: bool = False) -> str:
     return dt.simpleString()
 
 
-def _engine_registration(
-    func: Callable[..., Any], return_type: DataType, eval_type: int
-) -> tuple[int, str, Callable[..., Any]]:
+def _engine_registration(func: Callable[..., Any], return_type: DataType, eval_type: int) -> tuple[int, str, Any]:
     """What the engine registers a UDF with: the eval type it runs, the return type's DDL and the wrapper.
     The wrapper sees the return type as the engine declares it (from the DDL). A relation kind's result columns
     keep their ``NOT NULL``, which the engine enforces; the other kinds' results are nullable."""
@@ -135,6 +144,13 @@ def _engine_registration(
 
         ddl = _engine_ddl(return_type, not_null=True)
         return eval_type, ddl, make_relation(func, eval_type, _parse_datatype_string(ddl))
+
+    if eval_type in _STATEFUL_RUNNABLE:
+        # The engine's task hands it to `run_in_process`, which takes a copy of `func` for each epoch.
+        from krishiv._udf.stateful import InProcessStateful
+
+        ddl = _engine_ddl(return_type, not_null=True)
+        return eval_type, ddl, InProcessStateful(func, _parse_datatype_string(ddl), eval_type)
 
     run = _RUNNABLE.get(eval_type)
     if run is None:

@@ -39,6 +39,11 @@ Apache Spark
   python/krishiv/_udf/worker.py (from pyspark/worker.py, pyspark/util.py and
   sql/pandas/serializers.py), python/krishiv/sql/udf.py (from sql/udf.py) and
   python/krishiv/sql/pandas/functions.py (from sql/pandas/functions.py).
+  python/krishiv/sql/streaming/{stateful_processor,stateful_processor_api_client,stateful_processor_util,state,
+  value_state_client,list_state_client,map_state_client}.py: copies of PySpark v4.2.0's files of the same names in
+  python/pyspark/sql/streaming/ (Apache-2.0), changed in their imports and in how they reach the state; each keeps
+  its license header. python/krishiv/sql/streaming/_state_io.py: the conversions are ported from
+  python/pyspark/sql/types.py of v4.2.0.
   python/krishiv/sql/plot/: PySpark v4.2.1's sql/plot/ (with require_minimum_plotly_version and
   linspace of sql/utils.py), changed in its imports and where it calls Spark-internal functions;
   python/tests/test_plot.py: an adapted copy of sql/tests/plot/test_frame_plot_plotly.py and

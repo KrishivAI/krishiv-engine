@@ -488,8 +488,41 @@ fn runner_of<'py>(
     }
 }
 
+/// `batch` as a `pyarrow.RecordBatch` with columns called `names`; a VARIANT column is refused unless `takes_variant`.
+pub(super) fn export_batch<'py>(
+    py: Python<'py>,
+    array_type: &Bound<'py, PyType>,
+    batch_type: &Bound<'py, PyType>,
+    batch: &RecordBatch,
+    names: &[impl AsRef<str>],
+    takes_variant: bool,
+) -> Result<Bound<'py, PyAny>, KrishivError> {
+    let mut columns = Vec::with_capacity(batch.num_columns());
+    for column in batch.columns() {
+        if !takes_variant {
+            refuse_variant_input(column.data_type())?;
+        }
+        columns.push(to_pyarrow(py, array_type, column)?);
+    }
+    let build = || {
+        if columns.is_empty() {
+            // `from_arrays([], [])` has no length to carry: a zero-column input keeps its row count as a
+            // struct array of empty structs.
+            let pa = py.import("pyarrow")?;
+            let rows = PyList::new(py, (0..batch.num_rows()).map(|_| PyDict::new(py)))?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("type", pa.call_method1("struct", (PyList::empty(py),))?)?;
+            let array = pa.call_method("array", (rows,), Some(&kwargs))?;
+            return batch_type.call_method1("from_struct_array", (array,));
+        }
+        let names = PyList::new(py, names.iter().map(AsRef::as_ref))?;
+        batch_type.call_method1("from_arrays", (PyList::new(py, columns)?, names))
+    };
+    build().map_err(|e| python_error(py, &e))
+}
+
 /// A runner's result batch (a `pyarrow.RecordBatch`) as the engine's, checked against the declared schema.
-fn import_batch(
+pub(super) fn import_batch(
     py: Python<'_>,
     array_type: &Bound<'_, PyType>,
     batch_type: &Bound<'_, PyType>,
@@ -618,14 +651,6 @@ impl FrameSource {
         side: u8,
         batch: &RecordBatch,
     ) -> Result<Bound<'py, PyAny>, KrishivError> {
-        let array_type = self.array_type.bind(py);
-        let mut columns = Vec::with_capacity(batch.num_columns());
-        for column in batch.columns() {
-            if !self.takes_variant {
-                refuse_variant_input(column.data_type())?;
-            }
-            columns.push(to_pyarrow(py, array_type, column)?);
-        }
         let names = self.names.get(usize::from(side)).ok_or_else(|| {
             KrishivError::from(InternalError {
                 message: format!(
@@ -634,33 +659,14 @@ impl FrameSource {
                 ),
             })
         })?;
-        if columns.is_empty() {
-            // `from_arrays([], [])` has no length to carry: a zero-column input keeps its row count as a
-            // struct array of empty structs.
-            let pa = py.import("pyarrow").map_err(|e| python_error(py, &e))?;
-            let empty_type = pa
-                .call_method1("struct", (PyList::empty(py),))
-                .map_err(|e| python_error(py, &e))?;
-            let rows = PyList::new(py, (0..batch.num_rows()).map(|_| PyDict::new(py)))
-                .map_err(|e| python_error(py, &e))?;
-            let kwargs = PyDict::new(py);
-            kwargs
-                .set_item("type", empty_type)
-                .map_err(|e| python_error(py, &e))?;
-            let array = pa
-                .call_method("array", (rows,), Some(&kwargs))
-                .map_err(|e| python_error(py, &e))?;
-            return self
-                .batch_type
-                .bind(py)
-                .call_method1("from_struct_array", (array,))
-                .map_err(|e| python_error(py, &e));
-        }
-        let columns = PyList::new(py, columns).map_err(|e| python_error(py, &e))?;
-        self.batch_type
-            .bind(py)
-            .call_method1("from_arrays", (columns, names.clone()))
-            .map_err(|e| python_error(py, &e))
+        export_batch(
+            py,
+            self.array_type.bind(py),
+            self.batch_type.bind(py),
+            batch,
+            names,
+            self.takes_variant,
+        )
     }
 }
 

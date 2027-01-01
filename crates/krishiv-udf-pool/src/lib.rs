@@ -12,6 +12,8 @@
 //! - [`Pool`]: the workers, keyed by [`Owner`] and interpreter, with caps, reuse and an idle timeout.
 //! - [`SessionUdfs`]: a session's registered UDFs as an executor `UdfRuntime`, for the scalar and the relation
 //!   kinds (map, grouped map, cogrouped map, grouped aggregate).
+//! - [`StatefulHost`]: where the code of a stateful operator runs; an embedded session implements it for its own
+//!   process, on every platform.
 //! - [`Interpreter`]: the administrator's interpreters, recorded at startup.
 //! - [`run_trampoline_if_requested`]: the binary's dispatch of the hidden subcommand.
 #![forbid(unsafe_code)]
@@ -39,7 +41,6 @@ mod runtime;
 mod source_read;
 #[cfg(target_os = "linux")]
 mod sources;
-#[cfg(target_os = "linux")]
 mod stateful;
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 mod stream_adapter;
@@ -71,8 +72,10 @@ pub use runtime::{ConfSource, SessionUdfs};
 pub use source_read::PartitionRead;
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
-#[cfg(target_os = "linux")]
-pub use stateful::{SchemaParser, StatefulCallSpec};
+pub use stateful::{
+    LaunchTask, LaunchedTask, SchemaParser, StatefulCallSpec, StatefulHost, TaskCall, TaskPort,
+    change_schema, prepare_batch, stream_callers,
+};
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 pub use stream_adapter::PythonStreamSource;
 #[cfg(all(target_os = "linux", feature = "streaming"))]

@@ -1,29 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`ProcessorCaller`] over a worker of the pool (G19).
+//! [`ProcessorCaller`] over the user's Python code, wherever a [`StatefulHost`] runs it (G19).
 //!
-//! **Threads.** A streaming task holds one worker, and so one relation slot, for its whole life: the pool job
-//! ([`drive`]) owns the worker and exchanges [`Order`]s and [`Event`]s with the operator. The state socket of
-//! `transformWithState` has a thread of its own ([`socket::serve`]), so the worker can ask for state while the job
-//! waits for its next message. The state itself is only touched by the operator's task, in [`ProcessorCaller::step`].
+//! The task's thread owns the code and exchanges [`Order`]s and [`Event`]s with the operator; the requests of
+//! PySpark's state client come beside them. The state itself is only touched by the operator's task, in
+//! [`ProcessorCaller::step`].
 //!
-//! **End.** The caller has no end of its own: dropping it kills the worker, which ends the job and the state thread.
+//! **End.** The caller has no end of its own: dropping it stops the code, which ends the task.
 
-use std::os::fd::{AsFd, OwnedFd};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::any::Any;
+use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int8Type, Int64Type};
 use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, RecordBatch, RecordBatchOptions};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Schema};
 use futures::channel::mpsc;
-use futures::executor::block_on;
 use futures::future::{BoxFuture, Either, select};
 use futures::{SinkExt, StreamExt};
-use krishiv_common::error::{
-    InternalError, KrishivError, KrishivPythonWorkerExited, OperationCanceled,
-};
-use krishiv_exec::python_relation::{Frame, RunnerConf};
+use krishiv_common::error::KrishivError;
+use krishiv_exec::python_relation::{RelationSlot, RunnerConf};
 use krishiv_stream::stateful::{
     Call, CallStep, GroupStateChange, GroupStateTimeout, KeyRows, KeyedStateServer,
     ProcessorCaller, ProcessorCallerFactory, ProcessorKind, ProcessorSpec, StateKey, TimeMode,
@@ -32,16 +28,11 @@ use krishiv_types::StructType;
 use serde_json::{Value, json};
 
 use super::convert::RowCodec;
+use super::host::{
+    Event, Failure, LaunchTask, LaunchedTask, Order, Request, Result, StatefulHost, TaskCall,
+    breach, internal, task_port,
+};
 use super::protocol::{SchemaParser, StateProtocol};
-use super::socket::{self, Request, Stopped};
-use crate::artifacts::ArtifactSet;
-use crate::calls::TaskSlot;
-use crate::pool::{Owner, Pool};
-use crate::runtime::{CallState, CancelOnDrop, Registered, with_worker};
-use crate::worker::Worker;
-use crate::worker::stateful::{StatefulEvent, StatefulStart};
-
-type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
 /// Group states in one answer: at most this many, and no further one past [`PAGE_BYTES`].
 const PAGE_STATES: usize = 1_000;
@@ -89,54 +80,9 @@ impl std::fmt::Debug for StatefulCallSpec {
     }
 }
 
-/// From the operator to the job.
-enum Order {
-    /// The next call: its message, its keys and the rows that follow on demand.
-    Call {
-        header: Value,
-        keys: Option<RecordBatch>,
-        rows: Vec<RecordBatch>,
-    },
-    /// The answer to [`Event::States`].
-    States(RecordBatch),
-    /// No more calls: the worker ends the task and goes back to the pool (a batch query's task).
-    End,
-}
-
-/// From the job to the operator.
-enum Event {
-    Output(RecordBatch),
-    /// The worker wants the group states from this key on.
-    States(usize),
-    Changes(RecordBatch),
-    Finished,
-    /// The answer to [`Order::End`], sent once the worker is ready for the pool.
-    Ended,
-}
-
-type Failure = Arc<Mutex<Option<KrishivError>>>;
-
-fn internal(message: impl Into<String>) -> KrishivError {
-    InternalError {
-        message: message.into(),
-    }
-    .into()
-}
-
-/// The worker broke the protocol.
-fn breach(what: impl std::fmt::Display) -> KrishivError {
-    KrishivPythonWorkerExited {
-        reason: format!("it broke the worker protocol: {what}"),
-    }
-    .into()
-}
-
 /// Makes the callers of one operator, one for each of its tasks.
 pub(crate) struct CallerFactory {
-    pub(crate) pool: Pool,
-    pub(crate) owner: Owner,
-    pub(crate) registered: Registered,
-    pub(crate) artifacts: Arc<ArtifactSet>,
+    pub(crate) host: Arc<dyn StatefulHost>,
     /// The call, its settings merged with the session's.
     pub(crate) spec: StatefulCallSpec,
 }
@@ -160,21 +106,18 @@ impl CallerFactory {
 
 impl ProcessorCallerFactory for CallerFactory {
     fn caller(&self) -> Result<Box<dyn ProcessorCaller>> {
-        // At once or not at all: the operator's other tasks never give theirs back, so waiting could hang the query.
-        let slot = self.pool.calls().try_take_now(&self.owner).ok_or_else(|| {
-            self.pool.worker_limit(
-                "A stateful Python operator (one task per partition)",
-                1,
-                &self.owner,
-            )
-        })?;
-        Ok(Box::new(self.caller_in(slot, false)?))
+        Ok(Box::new(self.caller_in(self.host.reserve()?, false)?))
     }
 }
 
 impl CallerFactory {
-    /// A caller that holds `slot`, for a task of a `batch` query (one epoch without a watermark) or of a stream.
-    pub(crate) fn caller_in(&self, slot: TaskSlot, batch: bool) -> Result<Caller> {
+    /// Room for a task of a batch query.
+    pub(crate) fn reserve_in(&self, slot: Option<RelationSlot>) -> Result<LaunchTask> {
+        self.host.reserve_in(slot)
+    }
+
+    /// A caller that starts its task with `launch`, for a `batch` query (one epoch without a watermark) or a stream.
+    pub(crate) fn caller_in(&self, launch: LaunchTask, batch: bool) -> Result<Caller> {
         let as_bytes = self
             .spec
             .conf
@@ -190,12 +133,8 @@ impl CallerFactory {
         };
         Ok(Caller {
             running: None,
-            pool: self.pool.clone(),
-            owner: self.owner.clone(),
-            registered: self.registered.clone(),
-            artifacts: Arc::clone(&self.artifacts),
             spec: self.spec.clone(),
-            slot: Some(slot),
+            launch: Some(launch),
             state,
             processor: None,
             pending: None,
@@ -214,20 +153,21 @@ enum StateAccess {
     Groups(RowCodec),
 }
 
-/// The job and the state thread of an open caller.
+/// The task of an open caller.
 struct Running {
-    /// First, so that the worker is killed before the channels close.
-    _cancel: CancelOnDrop,
+    /// First, so that the user's code stops before the channels close.
+    _guard: Box<dyn Any + Send>,
     orders: mpsc::Sender<Order>,
     events: mpsc::Receiver<Event>,
-    /// The state socket's requests, until the worker closes it; `None` from the start without one.
+    /// The state client's requests, until it is closed; `None` from the start without one.
     requests: Option<mpsc::Receiver<Request>>,
-    thread: Option<JoinHandle<Result<(), Stopped>>>,
+    /// The host's thread that reads them.
+    thread: Option<JoinHandle<Result<()>>>,
     failure: Failure,
 }
 
 impl Running {
-    /// Why the job ended.
+    /// Why the task ended.
     fn ended(&self) -> KrishivError {
         self.failure
             .lock()
@@ -240,12 +180,12 @@ impl Running {
         if self.orders.send(order).await.is_ok() {
             return Ok(());
         }
-        // The job drops its end of `events` after it wrote the failure.
+        // The task drops its end of `events` after it wrote the failure.
         while self.events.next().await.is_some() {}
         Err(self.ended())
     }
 
-    /// Ends the task after its last call and waits until its worker is back in the pool and its slot is free.
+    /// Ends the task after its last call and waits until it holds nothing any more.
     async fn finish(mut self) -> Result<()> {
         // Nobody answers a state request from here on.
         self.requests = None;
@@ -257,19 +197,16 @@ impl Running {
         if ended { Ok(()) } else { Err(self.ended()) }
     }
 
-    /// The state thread stopped: fine when the worker closed the socket, whose end the job reports.
-    fn socket_closed(&mut self) -> Result<()> {
+    /// No more state requests: fine when the code closed its client, whose end the task reports.
+    fn requests_closed(&mut self) -> Result<()> {
         self.requests = None;
-        match self.thread.take().map(JoinHandle::join) {
-            None | Some(Ok(Ok(()) | Err(Stopped::Closed))) => Ok(()),
-            Some(Ok(Err(Stopped::Malformed(what)))) => Err(breach(what)),
-            Some(Ok(Err(Stopped::Io(e)))) => Err(internal(format!(
-                "cannot serve a Python worker's state requests: {e}"
-            ))),
-            Some(Err(_)) => Err(internal(
-                "the thread of a Python worker's state requests panicked",
-            )),
-        }
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread.join().unwrap_or_else(|_| {
+                Err(internal(
+                    "the thread of a Python worker's state requests panicked",
+                ))
+            })
+        })
     }
 }
 
@@ -280,15 +217,11 @@ enum Next {
 }
 
 pub(crate) struct Caller {
-    /// Before the slot and everything else, so that the worker goes first.
+    /// Before everything else, so that the code stops first.
     running: Option<Running>,
-    pool: Pool,
-    owner: Owner,
-    registered: Registered,
-    artifacts: Arc<ArtifactSet>,
     spec: StatefulCallSpec,
-    /// Until [`ProcessorCaller::open`], which gives it to the job.
-    slot: Option<TaskSlot>,
+    /// Until [`ProcessorCaller::open`].
+    launch: Option<LaunchTask>,
     state: StateAccess,
     processor: Option<ProcessorSpec>,
     /// A started call, sent by the first step (which has the epoch's clocks).
@@ -355,68 +288,25 @@ impl Caller {
             )));
         }
         let task = self.task_spec(processor)?;
-        let slot = self
-            .slot
+        let launch = self
+            .launch
             .take()
             .ok_or_else(|| internal("a stateful Python caller was opened twice"))?;
-        let (server, worker_end) =
-            socket::pair().map_err(|e| internal(format!("cannot make a state socket: {e}")))?;
-        let (requests, thread) = match &self.state {
-            // The worker's end is part of every task's start; without requests nobody listens.
-            StateAccess::Groups(_) => (None, None),
-            StateAccess::Processor(_) => {
-                let (send, receive) = mpsc::channel(0);
-                let thread = std::thread::Builder::new()
-                    .name("krishiv-udf-state".to_owned())
-                    .spawn(move || socket::serve(server, send))
-                    .map_err(|e| internal(format!("cannot start a state thread: {e}")))?;
-                (Some(receive), Some(thread))
-            }
-        };
-        let (orders, job_orders) = mpsc::channel(0);
-        let (job_events, events) = mpsc::channel(0);
-        let failure = Failure::default();
-        let call = Arc::new(Mutex::new(CallState::default()));
-        let running = Running {
-            _cancel: CancelOnDrop(Arc::clone(&call)),
-            orders,
-            events,
-            requests,
-            thread,
-            failure: Arc::clone(&failure),
-        };
-        let job = Job {
+        let (port, operator) = task_port(
             task,
-            conf: self.spec.conf.clone(),
-            udf: self.registered.id,
-            output: Arc::clone(&processor.output_schema),
-            max_result: self.pool.max_result_bytes(),
-            orders: job_orders,
-            events: job_events,
-        };
-        let (pool, owner) = (self.pool.clone(), self.owner.clone());
-        let (registered, artifacts) = (self.registered.clone(), Arc::clone(&self.artifacts));
-        let report = Report(failure);
-        self.pool.submit_task(
-            &self.owner,
-            Box::new(move || {
-                let mut job = job;
-                let outcome =
-                    with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                        drive(worker, &mut job, worker_end)
-                    });
-                drop(slot);
-                match outcome {
-                    // Last of all: the operator may start another task of the session now.
-                    Ok(()) => drop(block_on(job.events.send(Event::Ended))),
-                    Err(e) => report.set(e),
-                }
-                // Before the channels close, so that the operator finds the reason.
-                drop(report);
-                drop(job);
-            }),
-        )?;
-        self.running = Some(running);
+            self.spec.conf.clone(),
+            Arc::clone(&processor.output_schema),
+            matches!(self.state, StateAccess::Processor(_)),
+        );
+        let LaunchedTask { guard, requests } = launch(port)?;
+        self.running = Some(Running {
+            _guard: guard,
+            orders: operator.orders,
+            events: operator.events,
+            requests: operator.requests,
+            thread: requests,
+            failure: operator.failure,
+        });
         Ok(())
     }
 
@@ -519,11 +409,11 @@ impl Caller {
             },
             "watermark_present": self.spec.watermark_present,
         });
-        Ok(Order::Call {
+        Ok(Order::Call(TaskCall {
             header,
             keys,
             rows: call.rows,
-        })
+        }))
     }
 
     fn running(&mut self) -> Result<&mut Running> {
@@ -578,7 +468,7 @@ impl Caller {
                     };
                     write_states(codec, self.keys, &changes, server).await?;
                 }
-                Next::Request(None) => running.socket_closed()?,
+                Next::Request(None) => running.requests_closed()?,
                 Next::Request(Some(request)) => {
                     let StateAccess::Processor(protocol) = &mut self.state else {
                         return Err(internal("a state request without a state protocol"));
@@ -586,7 +476,7 @@ impl Caller {
                     let answer = protocol
                         .respond(server, request.version, &request.message)
                         .await?;
-                    // A worker that left meanwhile is reported by the job.
+                    // Code that stopped meanwhile is reported by the task.
                     let _ = request.answer.send(answer);
                 }
             }
@@ -762,118 +652,4 @@ fn keys_batch(mut columns: Vec<ArrayRef>, last: Vec<i64>) -> Result<RecordBatch>
         .collect();
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
         .map_err(|e| internal(format!("cannot build the keys of a call: {e}")))
-}
-
-/// Says why the job ended, also when it panicked or never ran.
-struct Report(Failure);
-
-impl Report {
-    fn set(&self, error: KrishivError) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-    }
-}
-
-impl Drop for Report {
-    fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| {
-                internal(
-                    "a stateful Python task ended without finishing (it panicked or never ran)",
-                )
-            });
-    }
-}
-
-/// The job's part of a task.
-struct Job {
-    task: Value,
-    conf: RunnerConf,
-    udf: u64,
-    output: SchemaRef,
-    max_result: u64,
-    orders: mpsc::Receiver<Order>,
-    events: mpsc::Sender<Event>,
-}
-
-impl Job {
-    /// The operator's next order; an error once it dropped the caller.
-    fn order(&mut self, worker: &mut Worker) -> Result<Order> {
-        block_on(self.orders.next()).ok_or_else(|| cancelled(worker))
-    }
-
-    fn report(&mut self, worker: &mut Worker, event: Event) -> Result<()> {
-        block_on(self.events.send(event)).map_err(|_| cancelled(worker))
-    }
-}
-
-fn cancelled(worker: &mut Worker) -> KrishivError {
-    worker.abandon();
-    OperationCanceled {}.into()
-}
-
-/// Runs the task on `worker` until the caller ends it ([`Order::End`]) or is dropped, which is an error; `state` is the worker's end of the state socket.
-fn drive(worker: &mut Worker, job: &mut Job, state: OwnedFd) -> Result<()> {
-    worker.start_stateful(
-        &StatefulStart {
-            udf: job.udf,
-            spec: &job.task,
-            conf: &job.conf.settings,
-            max_rows: job.conf.max_records_per_batch,
-        },
-        state.as_fd(),
-    )?;
-    // With this copy open, the state thread would not see the worker close its own.
-    drop(state);
-    // The rows still to send of the current call; `None` between calls, `Some(None)` after the end was sent.
-    let mut call: Option<Option<std::vec::IntoIter<RecordBatch>>> = None;
-    loop {
-        match worker.stateful_event(&job.output, job.max_result)? {
-            StatefulEvent::Want => match &mut call {
-                None => match job.order(worker)? {
-                    Order::Call { header, keys, rows } => {
-                        worker.send_call(header, keys.as_ref())?;
-                        call = Some(Some(rows.into_iter()));
-                    }
-                    Order::End => {
-                        worker.send_frame(&Frame::End, false)?;
-                        return match worker.stateful_event(&job.output, job.max_result)? {
-                            StatefulEvent::Done => Ok(()),
-                            _ => Err(worker.broke("a message after the end of its task")),
-                        };
-                    }
-                    Order::States(_) => {
-                        worker.abandon();
-                        return Err(internal("group states between two calls"));
-                    }
-                },
-                Some(None) => return Err(worker.broke("a request for rows after the last")),
-                Some(rows) => match rows.as_mut().and_then(Iterator::next) {
-                    // Only the scalar kinds take a VARIANT.
-                    Some(batch) => worker.send_frame(&Frame::Batch { side: 0, batch }, false)?,
-                    None => {
-                        *rows = None;
-                        worker.send_frame(&Frame::End, false)?;
-                    }
-                },
-            },
-            _ if call.is_none() => return Err(worker.broke("a message outside a call")),
-            StatefulEvent::WantStates(from) => {
-                job.report(worker, Event::States(from))?;
-                let Order::States(states) = job.order(worker)? else {
-                    worker.abandon();
-                    return Err(internal("a call inside another"));
-                };
-                worker.send_states(&states)?;
-            }
-            StatefulEvent::Changes(changes) => job.report(worker, Event::Changes(changes))?,
-            StatefulEvent::Result(rows) => job.report(worker, Event::Output(rows))?,
-            StatefulEvent::Finished => {
-                call = None;
-                job.report(worker, Event::Finished)?;
-            }
-            StatefulEvent::Done => return Err(worker.broke("the end of a task that goes on")),
-        }
-    }
 }

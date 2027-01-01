@@ -75,6 +75,8 @@ krishiv-server = { path = "../krishiv-server", features = ["session"], optional 
 krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
+# The stateful operators' Python side on every platform; its worker pool is for Linux only.
+krishiv-udf-pool = { path = "../krishiv-udf-pool" }
 futures = { workspace = true, features = ["executor"] }
 # `extension-module` is deprecated: maturin sets PYO3_BUILD_EXTENSION_MODULE.
 pyo3 = { workspace = true, features = ["macros"] }
@@ -88,5 +90,4 @@ libmimalloc-sys = { workspace = true, optional = true, features = ["extended"] }
 
 # The local Connect server's Python UDF worker pool (QA2-4): Linux only, like the pool itself.
 [target.'cfg(target_os = "linux")'.dependencies]
-krishiv-udf-pool = { path = "../krishiv-udf-pool" }
 krishiv-udf-sandbox = { path = "../krishiv-udf-sandbox" }

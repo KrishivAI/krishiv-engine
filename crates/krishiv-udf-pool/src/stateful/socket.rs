@@ -14,19 +14,14 @@ use futures::SinkExt;
 use futures::channel::{mpsc, oneshot};
 use futures::executor::block_on;
 
+use super::host::Request;
+
 /// The largest request the server reads: a value of the user's state has to fit in one.
 const MAX_REQUEST: usize = 64 << 20;
 /// What is read before more memory is taken: a length alone reserves nothing.
 const FIRST_READ: usize = 64 << 10;
 /// Spark's server skips a request with this version: no message follows.
 const SKIPPED: i32 = -1;
-
-/// One request, and where its answer goes. A dropped `answer` ends the connection.
-pub(super) struct Request {
-    pub(super) version: i32,
-    pub(super) message: Vec<u8>,
-    pub(super) answer: oneshot::Sender<Vec<u8>>,
-}
 
 /// Both ends of a task's state socket: the server's, and the one the worker is given.
 pub(super) fn pair() -> std::io::Result<(UnixStream, OwnedFd)> {

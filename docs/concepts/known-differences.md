@@ -538,6 +538,15 @@ Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Ser
 no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
 alike.
 
+## Objects a stateful Python function shares in an embedded session
+
+For each batch, Spark starts a stateful function (`transformWithState`, `transformWithStateInPandas`,
+`applyInPandasWithState`) in a worker that unpickles it, so nothing the function keeps in Python outlives the batch.
+An embedded session (`krishiv.session()`) runs the function in your own process. The `StatefulProcessor` itself is
+copied for each batch, so an attribute set on `self` is gone in the next one, as in Spark. Global variables and the
+variables a function closes over are not copied: a change to them stays, and your program sees it. Keep what must
+outlive a batch in state. A server runs the function in a worker process, as Spark does.
+
 ## Python UDF workers per session (server mode)
 
 In server mode each running Python relation UDF (`mapInPandas`, `applyInPandas`, a `pandas_udf` aggregate, ...)

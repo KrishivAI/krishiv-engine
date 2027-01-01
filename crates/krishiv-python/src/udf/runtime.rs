@@ -74,6 +74,11 @@ const RUNNER_KEYS: [&str; 10] = [
     "spark.sql.execution.pythonUDF.arrow.concurrency.level",
 ];
 
+/// `key` if it is one of [`RUNNER_KEYS`].
+pub(super) fn runner_key(key: &str) -> Option<&'static str> {
+    RUNNER_KEYS.into_iter().find(|known| *known == key)
+}
+
 /// The values of [`RUNNER_KEYS`] one query prepared its calls with.
 pub(super) type RunnerConf = Vec<(&'static str, String)>;
 
@@ -290,7 +295,18 @@ impl UdfRuntime for PyUdfRuntime {
         &self,
         spec: &krishiv_exec::python_relation::RelationCallSpec,
     ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::python_relation::PreparedRelationUdf>> {
+        if spec.stateful.is_some() {
+            return self.prepare_stateful(spec);
+        }
         self.prepare_relation_call(spec)
+    }
+
+    fn stream_callers(
+        &self,
+        spec: &krishiv_exec::python_relation::RelationCallSpec,
+        watermark_present: bool,
+    ) -> krishiv_exec::Result<Box<dyn std::any::Any + Send + Sync>> {
+        self.stateful_callers(spec, watermark_present)
     }
 
     fn prepare_grouped_aggs(
