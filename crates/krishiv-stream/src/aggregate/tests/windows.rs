@@ -111,10 +111,7 @@ fn windowed_spec(
         aggregates.push(v);
     }
     let input = timed_schema("window", ArrowType::Struct(window_fields()));
-    StreamAggregateSpec {
-        time,
-        ..spec_of(backend, input, keys, aggregates, output)
-    }
+    with_time(spec_of(backend, input, keys, aggregates, output), time)
 }
 
 /// The rows of `batches` with the window as Spark's runs select it: its start `ws` and end `we` in seconds.
@@ -266,16 +263,14 @@ async fn a_query_restarts_with_larger_tumbling_windows() {
 /// `count(*) AS c` by the timestamp `t` and `k`.
 fn by_time(backend: &Arc<MemoryBackend>, output: StreamAggregateOutput) -> StreamAggregateSpec {
     let count = vec![AggregateExpr::count_star("c")];
-    StreamAggregateSpec {
-        time: Some(TIMESTAMP),
-        ..spec_of(
-            backend,
-            timed_schema("t", timestamp()),
-            &[0, 1],
-            count,
-            output,
-        )
-    }
+    let spec = spec_of(
+        backend,
+        timed_schema("t", timestamp()),
+        &[0, 1],
+        count,
+        output,
+    );
+    with_time(spec, Some(TIMESTAMP))
 }
 
 fn by_time_rows(input: &[(Option<i64>, String)]) -> RecordBatch {
@@ -368,7 +363,7 @@ fn an_event_time_decides_the_mode_and_the_state() {
 
     let of = |spec| {
         let op = StreamAggregate::new(spec).expect("an operator");
-        (op.no_data_epoch(), op.state_name())
+        (op.no_data_epoch(), op.name())
     };
     let (advance, name) = of(by_time(&backend, Append));
     assert_eq!(advance, NoDataEpoch::OnWatermarkAdvance);
@@ -377,21 +372,15 @@ fn an_event_time_decides_the_mode_and_the_state() {
     // Complete mode evicts nothing and has the same state, so a restart may change the mode.
     let complete = of(by_time(&backend, Complete));
     assert_eq!(complete, (NoDataEpoch::Never, name.clone()));
-    let untimed = of(StreamAggregateSpec {
-        time: None,
-        ..by_time(&backend, Update)
-    });
+    let untimed = of(with_time(by_time(&backend, Update), None));
     assert_eq!(untimed.0, NoDataEpoch::Never);
     assert_ne!(untimed.1, name, "its keys have another layout");
     let types = [DataType::Timestamp, DataType::Timestamp];
-    let second = aggregate_state_name(
-        &NormKeyEncoder::new(&types).expect("an encoder"),
-        &types,
-        Some(StreamAggregateTime {
-            key: 1,
-            ..TIMESTAMP
-        }),
-    );
+    let time = StreamAggregateTime {
+        key: 1,
+        ..TIMESTAMP
+    };
+    let second = StreamAggregate::state_name(&types, Some(time)).expect("a name");
     assert_ne!(second, name, "another key comes first");
 }
 
@@ -405,13 +394,9 @@ fn the_state_name_says_where_the_end_of_the_window_is() {
         let count = vec![AggregateExpr::count_star("c")];
         let backend = Arc::new(MemoryBackend::new());
         let spec = spec_of(&backend, timed_schema("w", window), &[0], count, Update);
-        let spec = StreamAggregateSpec {
-            time: Some(WINDOW),
-            ..spec
-        };
-        StreamAggregate::new(spec)
+        StreamAggregate::new(with_time(spec, Some(WINDOW)))
             .expect("an operator")
-            .state_name()
+            .name()
     };
     assert_eq!(name(&["start", "end"]), "wagg0.k1");
     assert_eq!(name(&["end", "start"]), "wagg0e0.k1");
@@ -485,10 +470,8 @@ fn with_lists(rows: usize, each: usize) -> RecordBatch {
 fn over_lists(batch: &RecordBatch) -> StreamAggregateSpec {
     let count = vec![AggregateExpr::count_star("c")];
     let backend = Arc::new(MemoryBackend::new());
-    StreamAggregateSpec {
-        time: Some(TIMESTAMP),
-        ..spec_of(&backend, batch.schema(), &[0, 1], count, Append)
-    }
+    let spec = spec_of(&backend, batch.schema(), &[0, 1], count, Append);
+    with_time(spec, Some(TIMESTAMP))
 }
 
 /// Arrow's buffers grow beyond what was asked for: the rest is paid before the state is read, or the copies go and the

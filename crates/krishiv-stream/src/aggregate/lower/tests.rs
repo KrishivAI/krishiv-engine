@@ -8,6 +8,7 @@ use krishiv_state::MemoryBackend;
 
 use super::*;
 use crate::aggregate::StreamAggregate;
+use crate::state_layout::test_layout;
 
 fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> StreamAggregatePlan {
     StreamAggregatePlan {
@@ -41,13 +42,15 @@ fn lower(plan: &StreamAggregatePlan) -> Result<StreamAggregateSpec> {
         ansi: true,
         ..StreamAggregateEval::default()
     };
+    let layout = test_layout(&[aggregate_state_name(plan, &input)?]);
     aggregate_spec(
         plan,
         input,
         StreamAggregateOutput::Complete,
         eval,
         Arc::new(MemoryBackend::new()),
-        Vec::new(),
+        layout,
+        None,
     )
 }
 
@@ -59,7 +62,7 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
     assert_eq!(spec.output, StreamAggregateOutput::Complete);
     assert_eq!(spec.aggregate.group_by, [1, 0]);
     assert_eq!(spec.aggregate.unsorted_map_keys_from, usize::MAX);
-    assert!(spec.aggregate.ansi && spec.restore.is_empty());
+    assert!(spec.aggregate.ansi && spec.restore.is_none());
     StreamAggregate::new(spec).expect("an operator");
 }
 

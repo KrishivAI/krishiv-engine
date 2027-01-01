@@ -246,7 +246,7 @@ async fn a_new_editor_session_is_admitted_first() {
                 }
                 .into())
             } else {
-                Ok(())
+                Ok(None)
             }
         })
     }));

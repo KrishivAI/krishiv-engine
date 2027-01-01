@@ -44,7 +44,9 @@ use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
     StreamWindowPlan, TableWriteRequest,
 };
-use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
+use krishiv_exec::planner::{
+    DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
+};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction, WindowPlan};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -152,6 +154,7 @@ registry! {
     (histogram_numeric, HistogramNumeric, POST_MIGRATION_READER_VERSION, Semantic, "The `histogram_numeric` aggregate (Spark's `NumericHistogram`, with its folded number of bins)."),
     (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
+    (ingest_mark, IngestMark, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the offset of a push ingest stream in the commit of its rows (the write option `krishiv.write.ingestMark`, design 0.4-push-ingest §4). A reader without it would write the rows and lose the offset, so a client that resumes would send them again."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
     (ivm_match_join_v1, IvmMatchJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's outer, semi, anti or existence join: two change streams, the join type and the condition that decides a match, with its stable operator id."),
     (ivm_v1, IvmV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream nodes of an incremental refresh (0.4 M1): a source's change feed between two table versions, the n-way delta join, the incremental and recompute-per-group aggregates and the distinct weight counter, each stateful one with its stable operator id."),
@@ -183,6 +186,7 @@ registry! {
     (partial_aggregate, PartialAggregate, POST_MIGRATION_READER_VERSION, Optimization, "Partial aggregates below a join, whose states a later aggregate merges (eager aggregation)."),
     (partitioned_writes, PartitionedWrites, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` laid out by partition columns (Spark's directory layout)."),
     (percentile_aggregates, PercentileAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The percentile family and `approx_count_distinct` aggregates (`percentile`, `percentile_approx`, `percentile_disc`, `approx_count_distinct` with their folded parameters)."),
+    (pinned_schema, PinnedSchema, POST_MIGRATION_READER_VERSION, Semantic, "A table read at a version under another schema than that version's own (`ScanNode.schema_id`, `TableRef.schema_id`, ADR 0037 §4): an Iceberg branch is read under the table's current schema; a reader without it would return the columns of the snapshot's schema."),
     (product_aggregate, ProductAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The DataFrame `product` aggregate (`F.product`)."),
     (python_udf, PythonUdf, POST_MIGRATION_READER_VERSION, Semantic, "Python UDF calls (`PythonUdfFunction`, by name and registration version) and the `PythonEval` node evaluating them; a worker without a UDF runtime refuses the plan."),
     (python_udf_named_args, PythonUdfNamedArgs, POST_MIGRATION_READER_VERSION, Semantic, "A Python UDF call passing arguments by name (`f(b => 1, a => 2)`, `PythonUdfFunction.arg_names`); an older reader would pass them by position."),
@@ -212,6 +216,7 @@ registry! {
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
+    (table_write_branch, TableWriteBranch, POST_MIGRATION_READER_VERSION, Semantic, "The branch a `TableWrite` commits to (`TableRef.branch`, design 0.4-iceberg-branches-tags §2.4), where it is not the table's main branch. A reader without it would commit the rows to main."),
     (table_write_conflict, TableWriteConflict, POST_MIGRATION_READER_VERSION, Optimization, "A row-level rewrite's resolved conflict filter and the target's columns it reads (`RowLevelWrite` `conflict_filter` and `conflict_columns`, design 0.4-iceberg-merge-on-read §4): the commit's conflict check looks only at files that may hold a row the filter keeps. The equivalent plan without them has neither, and the check takes every row as read."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
@@ -224,6 +229,7 @@ registry! {
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
     (variant_scan_request, VariantScanRequest, POST_MIGRATION_READER_VERSION, Semantic, "Variant extractions pushed into a scan (`ScanNode.variant_requests`, design 0.4-VS1 §3): the scan returns each named variant column as the struct of its extracted fields; a reader without it would return the variant itself, a different column type."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
+    (wasm_udf, WasmUdf, POST_MIGRATION_READER_VERSION, Semantic, "WebAssembly UDF calls (`WasmUdfFunction`, by name, registration version and content digest), evaluated by the `PythonEval` node; a worker without a WebAssembly runtime refuses the call."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
     (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
     (window_frame_offsets, WindowFrameOffsets, POST_MIGRATION_READER_VERSION, Semantic, "`ROWS` window frame bounds at an offset from the current row (`n PRECEDING`, `n FOLLOWING`)."),
@@ -321,8 +327,12 @@ pub enum Construct<'a> {
     FileSourceSchema,
     /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
     TableDeleteWhere,
+    /// An append that carries the mark of a push ingest stream (`INGEST_MARK_OPTION`).
+    IngestMark,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
+    /// The branch a table write commits to, other than main.
+    TableWriteBranch,
     /// A row-level write's conflict filter and its columns.
     TableWriteConflict,
     /// A scan of a local relation (`ReadSource::Local`).
@@ -345,6 +355,8 @@ pub enum Construct<'a> {
     SparkDppFilter,
     /// Variant extractions pushed into a scan (`Scan::variant_requests`).
     VariantScanRequest,
+    /// A table version read under another schema than its own (`Pin::schema_id`).
+    PinnedSchema,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
     /// A Python UDF call passing arguments by name.
@@ -461,8 +473,8 @@ fn indeterminate_field(field: &arrow_schema::Field) -> bool {
 /// The constructs of a source a plan reads or writes: a declared file schema, or the stored
 /// batches of a local relation. Inferred file reads and table reads need nothing here (the
 /// encoder refuses a table read it cannot write).
-/// What a scan node names: its source, a Spark DPP mark and pushed variant
-/// extractions (the scan of a change feed too: its encoding writes the whole
+/// What a scan node names: its source, a Spark DPP mark, pushed variant
+/// extractions and a pinned schema (the scan of a change feed too: its encoding writes the whole
 /// scan).
 fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut(Construct<'a>)) {
     visit_read_source(&scan.scan.source, f);
@@ -471,6 +483,14 @@ fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut
     }
     if !scan.scan.variant_requests.is_empty() {
         f(Construct::VariantScanRequest);
+    }
+    visit_pin(&scan.scan, f);
+}
+
+/// The schema a table's version is read under, where it is not the version's own.
+fn visit_pin<'a>(table: &krishiv_plan::Scan, f: &mut impl FnMut(Construct<'a>)) {
+    if table.version.is_some_and(|p| p.schema_id.is_some()) {
+        f(Construct::PinnedSchema);
     }
 }
 
@@ -742,7 +762,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
+        Construct::IngestMark => Some(Feature::IngestMark),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
+        Construct::TableWriteBranch => Some(Feature::TableWriteBranch),
         Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
@@ -750,6 +772,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
+        Construct::PinnedSchema => Some(Feature::PinnedSchema),
         Construct::PythonNamedArgs => Some(Feature::PythonUdfNamedArgs),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
@@ -925,6 +948,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::Function(id) => match id {
             FunctionId::Udf { .. } => Some(Feature::RustUdf),
             FunctionId::PythonUdf { .. } => Some(Feature::PythonUdf),
+            FunctionId::WasmUdf { .. } => Some(Feature::WasmUdf),
             FunctionId::Builtin(b) if b.is_analyzer_internal() => Some(Feature::IntervalTypes),
             FunctionId::Builtin(_) => None,
             // A future identity is baseline until it is classified
@@ -1049,8 +1073,19 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         // scan's is.
         PhysNode::TableWrite { request, table, .. } => {
             visit_read_source(&table.source, f);
+            visit_pin(table, f);
+            if crate::encode_source::names_branch(&table.source) {
+                f(Construct::TableWriteBranch);
+            }
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
+            }
+            if let TableWriteRequest::Write(w) = request
+                && w.options
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
+            {
+                f(Construct::IngestMark);
             }
             if let TableWriteRequest::RowLevel(r) = request
                 && r.options.contains_key(DELETE_WHERE_OPTION)

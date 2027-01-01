@@ -260,6 +260,12 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         first(ErrorClass::ParseSyntaxError),
         "org.apache.spark.sql.catalyst.parser.ParseException"
     );
+    // A delay of `withWatermark` that is no interval: `AnalysisException` in Spark 4.2.0 and 4.3.0 (golden
+    // `streaming/watermark`), which its SQLSTATE 22006 does not say.
+    assert_eq!(
+        first(ErrorClass::CannotParseInterval),
+        "org.apache.spark.sql.AnalysisException"
+    );
     // SQL-18: unnamed errors by their number range (no SQLSTATE).
     assert_eq!(
         first(ErrorClass::LegacyErrorTemp1035),

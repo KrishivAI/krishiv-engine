@@ -10,7 +10,7 @@ use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_session::{BatchSource, Session};
+use krishiv_session::{BatchSource, PythonSourceIdentity, Session, SourceLoad};
 
 fn count(session: &Session, sql: &str) -> i64 {
     let rows = block_on(async { session.sql(sql).await?.collect().await }).unwrap();
@@ -215,7 +215,7 @@ mod planned {
     use std::sync::Mutex;
 
     use krishiv_exec::SourceFilter;
-    use krishiv_session::{PlannedRead, SourcePlanner};
+    use krishiv_session::{PlannedRead, SourcePlanner, SourceRead};
 
     use super::*;
 
@@ -235,7 +235,7 @@ mod planned {
             let schema = Arc::clone(&self.schema);
             Ok(PlannedRead {
                 pushed: vec![true; filters.len()],
-                read: Arc::new(move || {
+                read: SourceRead::Whole(Arc::new(move || {
                     Ok(vec![
                         RecordBatch::try_new(
                             Arc::clone(&schema),
@@ -243,7 +243,7 @@ mod planned {
                         )
                         .unwrap(),
                     ])
-                }),
+                })),
             })
         }
     }
@@ -377,7 +377,7 @@ mod planned {
             let schema = Arc::clone(&self.schema);
             Ok(PlannedRead {
                 pushed: vec![false; filters.len()],
-                read: Arc::new(move || {
+                read: SourceRead::Whole(Arc::new(move || {
                     Ok(vec![
                         RecordBatch::try_new(
                             Arc::clone(&schema),
@@ -385,7 +385,7 @@ mod planned {
                         )
                         .unwrap(),
                     ])
-                }),
+                })),
             })
         }
     }
@@ -440,5 +440,519 @@ mod planned {
         assert_eq!(count(&session, "SELECT count(*) FROM range(3)"), 3);
         drop(held);
         assert_eq!(blocked.join().unwrap(), 2);
+    }
+}
+
+/// A source read partition by partition (`SourceRead::Partitions`).
+mod partitioned {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::task::{Context, Waker};
+
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int32Type;
+    use krishiv_common::error::InternalError;
+    use krishiv_session::{
+        PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+    };
+
+    use super::*;
+
+    /// `partitions` partitions of two one-row batches each: `10 * partition` and the next number.
+    struct Numbers {
+        schema: Arc<Schema>,
+        partitions: usize,
+        /// The partition whose second batch fails.
+        fails: Option<usize>,
+        plans: Arc<AtomicUsize>,
+    }
+
+    impl PartitionedSource for Numbers {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            self.plans.fetch_add(1, Ordering::SeqCst);
+            Ok(Arc::new(Planned {
+                schema: Arc::clone(&self.schema),
+                partitions: self.partitions,
+                fails: self.fails,
+            }))
+        }
+    }
+
+    struct Planned {
+        schema: Arc<Schema>,
+        partitions: usize,
+        fails: Option<usize>,
+    }
+
+    impl PlannedPartitions for Planned {
+        fn count(&self) -> usize {
+            self.partitions
+        }
+
+        fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+            let schema = Arc::clone(&self.schema);
+            let fails = self.fails == Some(partition);
+            Ok(Box::new((0..2).map(move |i| {
+                if fails && i == 1 {
+                    return Err(InternalError {
+                        message: format!("partition {partition} broke"),
+                    }
+                    .into());
+                }
+                let value = i32::try_from(partition).unwrap() * 10 + i;
+                Ok(RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int32Array::from(vec![value]))],
+                )
+                .unwrap())
+            })))
+        }
+    }
+
+    fn session(partitions: usize, fails: Option<usize>) -> (Session, Arc<AtomicUsize>) {
+        let session = Session::new().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let plans = Arc::new(AtomicUsize::new(0));
+        let source = Numbers {
+            schema: Arc::clone(&schema),
+            partitions,
+            fails,
+            plans: Arc::clone(&plans),
+        };
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(source)),
+                None,
+            )
+            .unwrap();
+        (session, plans)
+    }
+
+    fn values(session: &Session, sql: &str) -> Result<Vec<i32>, KrishivError> {
+        let batches = block_on(async { session.sql(sql).await?.collect().await })?;
+        Ok(batches
+            .iter()
+            .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+            .collect())
+    }
+
+    #[test]
+    fn rows_come_in_partition_order_and_a_filter_applies() {
+        let (session, plans) = session(3, None);
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers").unwrap(),
+            [0, 1, 10, 11, 20, 21]
+        );
+        assert_eq!(plans.load(Ordering::SeqCst), 1, "one scan plans once");
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers WHERE k > 10").unwrap(),
+            [11, 20, 21]
+        );
+        assert_eq!(count(&session, "SELECT count(*) FROM numbers"), 6);
+        assert_eq!(
+            plans.load(Ordering::SeqCst),
+            1,
+            "every query of one source shares its plan"
+        );
+    }
+
+    #[test]
+    fn no_partitions_are_no_rows() {
+        let (session, _) = session(0, None);
+        assert_eq!(count(&session, "SELECT count(*) FROM numbers"), 0);
+    }
+
+    #[test]
+    fn a_partition_that_fails_midway_fails_the_query() {
+        let (session, _) = session(3, Some(1));
+        let err = values(&session, "SELECT k FROM numbers").unwrap_err();
+        assert!(err.to_string().contains("partition 1 broke"), "{err}");
+    }
+
+    type Steps = Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
+
+    fn note_thread(steps: &Steps) {
+        steps.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// Endless rows; notes the thread of every step, and its own drop.
+    struct Endless {
+        steps: Steps,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl Iterator for Endless {
+        type Item = Result<RecordBatch, KrishivError>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            note_thread(&self.steps);
+            let schema = Schema::new(vec![Field::new("k", DataType::Int32, true)]);
+            let column = Arc::new(Int32Array::from(vec![7]));
+            Some(Ok(
+                RecordBatch::try_new(Arc::new(schema), vec![column]).unwrap()
+            ))
+        }
+    }
+
+    impl Drop for Endless {
+        fn drop(&mut self) {
+            note_thread(&self.steps);
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone)]
+    struct EndlessSource {
+        steps: Steps,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl PartitionedSource for EndlessSource {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Ok(Arc::new(self.clone()))
+        }
+    }
+
+    impl PlannedPartitions for EndlessSource {
+        fn count(&self) -> usize {
+            1
+        }
+
+        fn open(&self, _partition: usize) -> Result<PartitionBatches, KrishivError> {
+            note_thread(&self.steps);
+            Ok(Box::new(Endless {
+                steps: Arc::clone(&self.steps),
+                dropped: Arc::clone(&self.dropped),
+            }))
+        }
+    }
+
+    /// A read that waits for a batch until its stop guard is dropped.
+    struct Waiting {
+        waiting: mpsc::Sender<()>,
+        stopped: mpsc::Receiver<()>,
+        ended: mpsc::Sender<()>,
+    }
+
+    impl Iterator for Waiting {
+        type Item = Result<RecordBatch, KrishivError>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.waiting.send(()).ok()?;
+            // The guard is the only sender: its drop ends the wait.
+            assert!(self.stopped.recv().is_err());
+            self.ended.send(()).ok();
+            None
+        }
+    }
+
+    struct WaitingSource(std::sync::Mutex<Option<(Waiting, mpsc::Sender<()>)>>);
+
+    struct Waits(Arc<WaitingSource>);
+
+    impl PartitionedSource for Waits {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Ok(Arc::clone(&self.0) as Arc<dyn PlannedPartitions>)
+        }
+    }
+
+    impl PlannedPartitions for WaitingSource {
+        fn count(&self) -> usize {
+            1
+        }
+
+        fn open(&self, _partition: usize) -> Result<PartitionBatches, KrishivError> {
+            unreachable!("the scan asks for a stoppable read")
+        }
+
+        fn open_stoppable(
+            &self,
+            _partition: usize,
+        ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
+            let taken = self.0.lock().ok().and_then(|mut slot| slot.take());
+            let Some((read, stop)) = taken else {
+                unreachable!("the one partition is opened once")
+            };
+            Ok((Box::new(read), Some(Box::new(stop))))
+        }
+    }
+
+    /// A dropped query stops a read that is waiting for its next batch.
+    #[test]
+    fn a_dropped_query_stops_a_read_that_waits() {
+        let (waiting, is_waiting) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let (ended, has_ended) = mpsc::channel();
+        let read = Waiting {
+            waiting,
+            stopped,
+            ended,
+        };
+        let source = Arc::new(WaitingSource(std::sync::Mutex::new(Some((read, stop)))));
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let session = Session::new().unwrap();
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(Waits(source))),
+                None,
+            )
+            .unwrap();
+        let limit = std::time::Duration::from_secs(10);
+        let df = block_on(session.sql("SELECT k FROM numbers")).unwrap();
+        let mut query = Box::pin(df.collect());
+        let mut context = Context::from_waker(Waker::noop());
+        let end = std::time::Instant::now() + limit;
+        while is_waiting.try_recv().is_err() {
+            assert!(std::time::Instant::now() < end, "the read never started");
+            assert!(query.as_mut().poll(&mut context).is_pending());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(query);
+        has_ended.recv_timeout(limit).expect("the read went on");
+    }
+
+    /// A reader may hold things tied to its thread (a `sqlite3` connection): it is opened, read
+    /// and dropped on one, also when a limit ends the read early.
+    #[test]
+    fn a_partition_is_opened_read_and_dropped_on_one_thread() {
+        let steps = Steps::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let source = EndlessSource {
+            steps: Arc::clone(&steps),
+            dropped: Arc::clone(&dropped),
+        };
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let session = Session::new().unwrap();
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(source)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers LIMIT 2").unwrap(),
+            [7, 7]
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while dropped.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the reader was not dropped"
+        );
+        let steps = steps.lock().unwrap();
+        assert!(
+            steps.len() >= 4,
+            "opened, read twice, dropped: {}",
+            steps.len()
+        );
+        assert!(steps.iter().all(|t| *t == steps[0]), "{steps:?}");
+    }
+}
+
+/// Allows everything but, once revoked, `USAGE` on `System("udf")`: the right to run client code.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>> {
+        let client_code = *securable == krishiv_session::Securable::System("udf".to_owned())
+            && privilege == krishiv_session::Privilege::Usage;
+        let decision = if client_code && self.0.load(Ordering::SeqCst) {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A source of two rows that counts its runs, with its schema.
+fn counted() -> (Arc<Schema>, BatchSource, Arc<AtomicI32>) {
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let runs = Arc::new(AtomicI32::new(0));
+    let (s, c) = (Arc::clone(&schema), Arc::clone(&runs));
+    let source: BatchSource = Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        let ks = Arc::new(Int32Array::from(vec![1, 2]));
+        Ok(vec![
+            RecordBatch::try_new(Arc::clone(&s), vec![ks]).unwrap(),
+        ])
+    });
+    (schema, source, runs)
+}
+
+/// The name a client's data source is held under.
+fn client_source() -> String {
+    PythonSourceIdentity {
+        registration: "demo",
+        class_digest: b"v1",
+        options: &[],
+        user_schema: None,
+    }
+    .table_name(SourceLoad::Counter(1))
+}
+
+fn revocable() -> (Arc<Revocable>, Session) {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    (policy, session)
+}
+
+fn run(session: &Session, sql: &str) -> Result<(), KrishivError> {
+    block_on(async { session.sql(sql).await?.collect().await }).map(drop)
+}
+
+/// A view keeps its source after the load that made it: each read of it asks for the right to run client
+/// code again, before the source or its planner runs.
+#[test]
+fn a_view_over_a_source_is_refused_once_the_right_is_revoked() {
+    let (policy, session) = revocable();
+    let (schema, source, runs) = counted();
+    let src = client_source();
+    let _guard = session
+        .put_source_provider(&src, "demo", schema, source, None)
+        .unwrap();
+    let run = |sql: &str| run(&session, sql);
+    run(&format!("CREATE TEMPORARY VIEW v AS SELECT k FROM {src}")).unwrap();
+    run("CREATE GLOBAL TEMPORARY VIEW gv AS SELECT k FROM v").unwrap();
+    let frame = block_on(session.sql(&format!("SELECT k FROM {src}"))).unwrap();
+    block_on(frame.create_temp_view("of_frame")).unwrap();
+    run("CREATE TABLE plain (k INT) USING parquet").unwrap();
+    let held = block_on(session.sql("SELECT k FROM v")).unwrap();
+    block_on(held.collect()).unwrap();
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+    // The use is in the analysis: no check of its privileges takes the query for a plain read.
+    let analysis = block_on(session.analyze("SELECT k FROM v")).unwrap();
+    assert!(analysis.info.securables.iter().any(|used| {
+        used.securable == krishiv_session::Securable::System("udf".to_owned())
+            && used.privilege == krishiv_session::Privilege::Usage
+    }));
+    assert!(analysis.check_read_only().is_err());
+    let before = runs.load(Ordering::SeqCst);
+    assert!(before > 0);
+
+    policy.0.store(true, Ordering::SeqCst);
+    let by_name = format!("SELECT * FROM {src}");
+    for sql in [
+        by_name.as_str(),
+        "SELECT * FROM v",
+        "SELECT * FROM of_frame",
+        "SELECT * FROM global_temp.gv WHERE k = 1",
+        "SELECT 1 WHERE EXISTS (SELECT * FROM v)",
+        "INSERT INTO plain SELECT * FROM v",
+        "CREATE TABLE copied USING parquet AS SELECT * FROM v",
+        "CACHE TABLE cached AS SELECT * FROM v",
+    ] {
+        let e = run(sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{sql}: {e}"
+        );
+    }
+    let _ = run("EXPLAIN SELECT * FROM v WHERE k = 1");
+    let e = block_on(held.collect()).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        before,
+        "no refused read ran the source"
+    );
+    // Reads without client code go on.
+    assert_eq!(count(&session, "SELECT count(*) FROM plain"), 0);
+
+    policy.0.store(false, Ordering::SeqCst);
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+}
+
+/// User code does not come along into a read-only copy. A view made from a DataFrame keeps its source in the
+/// copy, and is refused there though the session itself may run it; one of SQL text does not find its source.
+#[test]
+fn a_read_only_copy_never_runs_a_clients_source() {
+    let (_policy, session) = revocable();
+    let (schema, source, runs) = counted();
+    let src = client_source();
+    let _guard = session
+        .put_source_provider(&src, "demo", schema, source, None)
+        .unwrap();
+    let select = format!("SELECT k FROM {src}");
+    run(
+        &session,
+        &format!("CREATE TEMPORARY VIEW of_text AS {select}"),
+    )
+    .unwrap();
+    let frame = block_on(session.sql(&select)).unwrap();
+    block_on(frame.create_temp_view("v")).unwrap();
+    block_on(frame.create_global_temp_view("gv")).unwrap();
+    for view in ["of_text", "v", "global_temp.gv"] {
+        assert_eq!(count(&session, &format!("SELECT count(*) FROM {view}")), 2);
+    }
+    let before = runs.load(Ordering::SeqCst);
+    let copy = session.clone_read_only().unwrap();
+    for (sql, class) in [
+        // What a read-only session answers for a privilege that is no read.
+        ("SELECT * FROM v", "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        (
+            "SELECT * FROM global_temp.gv",
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        ),
+        (
+            "SELECT 1 WHERE EXISTS (SELECT * FROM v)",
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        ),
+        ("SELECT * FROM of_text", "TABLE_OR_VIEW_NOT_FOUND"),
+    ] {
+        let e = run(&copy, sql).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), before);
+}
+
+/// The embedder's own source is no client code: it needs no right, and a read-only copy reads it by name
+/// and through a view.
+#[test]
+fn an_embedders_source_needs_no_right_to_run_client_code() {
+    let (policy, session) = revocable();
+    policy.0.store(true, Ordering::SeqCst);
+    let (schema, source, _) = counted();
+    session
+        .register_batch_source("src", "src", schema, source)
+        .unwrap();
+    run(&session, "CREATE TEMPORARY VIEW v AS SELECT k FROM src").unwrap();
+    let copy = session.clone_read_only().unwrap();
+    for session in [&session, &copy] {
+        for sql in ["SELECT count(*) FROM src", "SELECT count(*) FROM v"] {
+            assert_eq!(count(session, sql), 2, "{sql}");
+            block_on(session.analyze(sql))
+                .unwrap()
+                .check_read_only()
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
     }
 }

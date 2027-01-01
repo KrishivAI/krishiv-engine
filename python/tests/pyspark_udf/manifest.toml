@@ -618,9 +618,7 @@ status = "included"
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_input_nested_structs"
-status = "xfail"
-category = "engine-feature"
-reason = "createDataFrame with nested struct columns (the test input cannot be built)"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"

@@ -376,6 +376,15 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -2135,6 +2144,11 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request
@@ -2439,7 +2453,7 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
@@ -2458,6 +2472,9 @@ pub mod function {
         /// feature: python_udf
         #[prost(message, tag = "11")]
         PythonUdf(super::PythonUdfFunction),
+        /// feature: wasm_udf
+        #[prost(message, tag = "12")]
+        WasmUdf(super::WasmUdfFunction),
     }
 }
 /// A function of the registry, by name and registry id. A worker must run
@@ -2504,6 +2521,21 @@ pub struct PythonUdfFunction {
 pub struct PythonUdfArgName {
     #[prost(string, optional, tag = "1")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// A session-registered WebAssembly UDF (Rust, JavaScript or any language
+/// compiled to a module), by name and registration version. The plan never
+/// carries the module; the worker resolves it through its UDF runtime.
+/// feature: wasm_udf
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WasmUdfFunction {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub version: u64,
+    /// SHA-256 (32 bytes) of the module and its setup payload: a worker holding
+    /// other code under this name and version refuses the call.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

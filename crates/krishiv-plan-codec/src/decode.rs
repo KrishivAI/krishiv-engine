@@ -28,7 +28,7 @@ use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
-    SourceId, Span, TableVersion, YearMonthField,
+    SourceId, Span, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
@@ -108,10 +108,9 @@ impl PlanFeatures {
     }
 }
 
-/// The epoch and features of an encoded plan, read from its header without
-/// decoding the plan (the header is checked against the plan on decode, so
-/// it can be trusted). A plan written before the header existed is decoded
-/// under the default [`Limits`] to find its features.
+/// The epoch and features of an encoded plan, read from its header without decoding the plan (the
+/// header is checked against the plan on decode, so it can be trusted). A plan written before the
+/// header existed is decoded under the default [`Limits`] to find its features.
 ///
 /// # Errors
 /// [`CodecError::Corrupt`] for a malformed header,
@@ -850,13 +849,13 @@ impl Decoder {
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
             table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
+                source: crate::decode_scan::write_source(table)?,
                 output: table
                     .output
                     .iter()
                     .map(bound_column)
                     .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
+                version: crate::decode_scan::pin(table.version, table.schema_id)?,
                 variant_requests: Vec::new(),
             },
             request,
@@ -1159,6 +1158,7 @@ impl Decoder {
                 thread_safe: u.thread_safe,
                 arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
+            pb::function::Id::WasmUdf(u) => crate::decode_udf::wasm(u)?,
         };
         let names = id.arg_names().len();
         if names != 0 && names != f.args.len() {

@@ -1,0 +1,2 @@
+{"kind":"start","format_version":1,"length":45,"writer":"01010101010101010101010101010101","token":null,"generation":0,"epoch":null,"max_token":null,"max_generation":0,"max_epoch":null,"rollback_slot":null,"rollback_epoch":null,"rollback_token":null,"txn_ids":[],"rebuilt_epoch":null,"rebuilt_slot":null,"crc32c":"238dcd18","header_crc32c":"642de765"}
+{"update_id":null,"expected_checkpoint":null}

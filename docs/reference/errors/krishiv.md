@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -361,6 +385,14 @@ SQLSTATE `54000`.
 The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise "krishiv.flightSql.maxStatementBytes".
 ~~~
 
+## KRISHIV_FLUSS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details.
+~~~
+
 ## KRISHIV_GRANTS_STORE_FAILURE
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -540,6 +572,30 @@ SQLSTATE `40003`.
 The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
 ~~~
 
+## KRISHIV_ICEBERG_VIEW_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg view <view>: <message>
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -556,6 +612,22 @@ SQLSTATE `42501`.
 This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
+## KRISHIV_INGEST_CONNECTION_LOST
+
+SQLSTATE `08006`.
+
+~~~text
+The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_FENCED
+
+SQLSTATE `55000`.
+
+~~~text
+Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+~~~
+
 ## KRISHIV_INGEST_HISTORY_GAP
 
 SQLSTATE `55000`.
@@ -564,12 +636,84 @@ SQLSTATE `55000`.
 The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
 ~~~
 
+## KRISHIV_INGEST_IDLE
+
+SQLSTATE `HY008`.
+
+~~~text
+No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
+~~~
+
+## KRISHIV_INGEST_INVALID_MESSAGE
+
+SQLSTATE `22023`.
+
+~~~text
+The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again.
+~~~
+
+## KRISHIV_INGEST_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there.
+~~~
+
+## KRISHIV_INGEST_MARK_EXPIRES
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new.
+~~~
+
+## KRISHIV_INGEST_MARK_LOST
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new.
+~~~
+
+## KRISHIV_INGEST_OFFSET
+
+SQLSTATE `22023`.
+
+~~~text
+A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_STREAM_ID
+
+SQLSTATE `22023`.
+
+~~~text
+An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, "_" or "-".
+~~~
+
+## KRISHIV_INGEST_TABLE_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
 ## KRISHIV_INGEST_TARGET_NOT_EMPTY
 
 SQLSTATE `55000`.
 
 ~~~text
 The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
+## KRISHIV_INGEST_UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have.
 ~~~
 
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
@@ -874,6 +1018,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
+~~~
+
+## KRISHIV_MQTT_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_MV_CATALOG_UNREADABLE
@@ -1260,6 +1412,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PUBSUB_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_PULSAR_CLIENT_ERROR
 
 SQLSTATE `08000`.
@@ -1281,7 +1441,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> has <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read or write less per query or batch (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -1314,6 +1474,14 @@ SQLSTATE `54000`.
 
 ~~~text
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
+~~~
+
+## KRISHIV_PYTHON_WORKER_MEMORY
+
+SQLSTATE `53200`.
+
+~~~text
+A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise "krishiv.session.memoryLimit" (or "krishiv.memory.limit" when that is the smaller), or lower "krishiv.python.worker.maxPerSession" so fewer workers run at once.
 ~~~
 
 ## KRISHIV_PYTHON_WORKER_MODULE_MISSING
@@ -1370,6 +1538,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_RABBITMQ_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REDIS_CLIENT_ERROR
@@ -1521,7 +1697,7 @@ Another run of the query commits to the table <table> as the <sink>: the newest 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase "krishiv.spill.maxBytes" or run fewer spilling queries at once.
+Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase "krishiv.spill.maxBytes" or run fewer queries at once.
 ~~~
 
 ## KRISHIV_SPILL_FILE_CORRUPT
@@ -1578,6 +1754,22 @@ SQLSTATE `42501`.
 
 ~~~text
 The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+The server already checks <limit> statements, the most at once. Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The check of the statement took longer than <limit> and was stopped.
 ~~~
 
 ## KRISHIV_STATEMENT_EXPIRED
@@ -1698,6 +1890,14 @@ SQLSTATE `54000`.
 
 ~~~text
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
 ~~~
 
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
@@ -1826,6 +2026,22 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_INBOX_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_KEYS_EMPTY
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition.
 ~~~
 
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
@@ -2084,6 +2300,14 @@ SQLSTATE `42K0E`.
 <message>
 ~~~
 
+## KRISHIV_UDF_LANGUAGE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+Functions written in <language> are not allowed on this server. The operator can allow them with "krishiv.udf.wasm.enabled".
+~~~
+
 ## KRISHIV_UDF_NOT_AVAILABLE
 
 SQLSTATE `39000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -2138,6 +2362,22 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: delay threshold (<delay>) should not be negative.
+~~~
+
+## KRISHIV_WEBHOOK_ADDRESS_REFUSED
+
+SQLSTATE `42501`.
+
+~~~text
+A webhook cannot be sent to <host>: <reason>
+~~~
+
+## KRISHIV_WEBHOOK_SIGNATURE_INVALID
+
+SQLSTATE `28000`.
+
+~~~text
+The webhook signature is not valid: <reason>
 ~~~
 
 ## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN

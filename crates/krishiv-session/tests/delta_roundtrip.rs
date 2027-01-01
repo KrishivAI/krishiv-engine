@@ -335,6 +335,18 @@ fn krishiv_reads_spark_sql_on_top() {
                 }
                 "update" => {
                     assert_eq!(h["operation"], "UPDATE", "{name}: operation of {v}");
+                    // `SET name = 'k' WHERE id IN (3, 102)`, and every other value as it was.
+                    let mut expected = previous.clone();
+                    for row in &mut expected {
+                        if row[0] == 3 || row[0] == 102 {
+                            row[2] = "k".into();
+                        }
+                    }
+                    assert_eq!(
+                        sorted(rows.clone()),
+                        sorted(expected),
+                        "{name}: rows at {v}"
+                    );
                     assert_eq!(
                         h["isBlindAppend"],
                         Value::Null,
@@ -353,6 +365,27 @@ fn krishiv_reads_spark_sql_on_top() {
                 }
                 "merge" => {
                     assert_eq!(h["operation"], "MERGE", "{name}: operation of {v}");
+                    // The statement's source applied to the rows before it.
+                    let mut expected = previous.clone();
+                    for (id, x, word) in [
+                        (4, 1, "m"),
+                        (103, 1, "m"),
+                        (6, 0, "d"),
+                        (106, 1, "d"),
+                        (120, 0, "n120"),
+                        (121, 1, "n121"),
+                    ] {
+                        match expected.iter().position(|row| row[0] == id) {
+                            Some(i) if word == "d" => drop(expected.remove(i)),
+                            Some(i) => expected[i][2] = word.into(),
+                            None => expected.push(serde_json::json!([id, x, word])),
+                        }
+                    }
+                    assert_eq!(
+                        sorted(rows.clone()),
+                        sorted(expected),
+                        "{name}: rows at {v}"
+                    );
                     assert_eq!(
                         h["isBlindAppend"],
                         Value::Null,

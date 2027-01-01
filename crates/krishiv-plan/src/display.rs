@@ -301,7 +301,7 @@ impl Display for NodeLine<'_> {
                 }
                 f.write_str("]")?;
                 scan.version
-                    .map_or(Ok(()), |v| write!(f, " @ version {}", v.0))
+                    .map_or(Ok(()), |pin| write!(f, " @ version {}", pin.version.0))
             }
             PlanNode::StreamScan(scan) => {
                 write!(f, "StreamScan {} [", SourceText(&scan.source))?;
@@ -846,16 +846,16 @@ impl Display for SourceText<'_> {
             }
         };
         match self.0.time_travel() {
-            None => {}
-            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::Version(v))) => {
-                // Spark's `AsOfVersion` quotes the version, a number too.
-                write!(f, " VERSION AS OF '{v}'")?;
-            }
-            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::TimestampMicros(m))) => {
-                write!(f, " TIMESTAMP AS OF {m}us")?;
-            }
+            None | Some(crate::TimeTravel::Resolved(crate::Canonical::Current)) => {}
+            Some(crate::TimeTravel::Spec(spec)) => version_spec(f, spec)?,
             Some(crate::TimeTravel::Timestamp(e)) => write!(f, " TIMESTAMP AS OF {}", Text(e))?,
             Some(crate::TimeTravel::Unlowered) => f.write_str(" TIMESTAMP AS OF <expression>")?,
+            Some(crate::TimeTravel::Resolved(crate::Canonical::Branch(b))) => {
+                write!(f, " VERSION AS OF '{b}'")?;
+            }
+            Some(crate::TimeTravel::Resolved(crate::Canonical::Snapshot(id))) => {
+                write!(f, " VERSION AS OF '{id}'")?;
+            }
         }
         if !options.is_empty() {
             f.write_str(" {")?;
@@ -1135,11 +1135,12 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));
@@ -1181,7 +1182,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             )));
         }
         // Spark prints the item only.
-        ExprNode::Pipe { expr, .. } | ExprNode::StoredField { expr, .. } => {
+        ExprNode::Pipe { expr, .. }
+        | ExprNode::StoredField { expr, .. }
+        | ExprNode::WithMetadata { expr, .. } => {
             out.push(Piece::Expr(expr));
         }
         ExprNode::MultiAlias { expr, names } => {
@@ -1672,5 +1675,18 @@ fn special(v: f64) -> &'static str {
         "Infinity"
     } else {
         "-Infinity"
+    }
+}
+
+/// The clause of a version spec. Reference options print with the read's other options.
+fn version_spec(f: &mut fmt::Formatter<'_>, spec: &crate::TableVersionSpec) -> fmt::Result {
+    match spec {
+        // Spark's `AsOfVersion` quotes the version, a number too.
+        crate::TableVersionSpec::Version(v) => write!(f, " VERSION AS OF '{v}'"),
+        crate::TableVersionSpec::TimestampMicros(m) => write!(f, " TIMESTAMP AS OF {m}us"),
+        crate::TableVersionSpec::ReaderOptions { clause, .. } => match clause {
+            None => Ok(()),
+            Some(c) => version_spec(f, &c.clone().into()),
+        },
     }
 }

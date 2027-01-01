@@ -16,17 +16,14 @@ use crate::physical::{
 
 impl Planner<'_> {
     /// The first row of each of `keys`: for ever or until the watermark reaches the event time among them, or with
-    /// `within_watermark` until it reaches the first row's event time plus the delay.
+    /// `within_watermark` until it reaches the first row's event time plus the delay. Without keys (`dropDuplicates([])`)
+    /// the plan has a [`fault`](StreamDedupPlan::fault): as in Spark, its query starts and its first batch fails.
     pub(super) fn stream_deduplicate(
         &mut self,
         input: &Arc<LogicalPlan>,
         keys: &[Arc<Expr>],
         within_watermark: bool,
     ) -> Result<Planned> {
-        // `dropDuplicates([])`: Spark's query starts and then fails with STREAM_FAILED.
-        if keys.is_empty() {
-            return Err(unsupported("a stream deduplication over no columns"));
-        }
         let times = EventTimes::of(input);
         let mut timed = (input.resolved_output().into_iter().flatten())
             .filter_map(|c| Some((times.delay_ms(input, c.id)?, c)));

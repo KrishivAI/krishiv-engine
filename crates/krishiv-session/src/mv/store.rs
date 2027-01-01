@@ -175,6 +175,10 @@ pub struct PendingRoot {
     pub reasons: Vec<String>,
     /// Whether the refresh must overwrite the table, not commit the difference to it.
     pub overwrite: bool,
+    /// The sources by table root, as the refresh found them. A refresh of other tables may not go on with the
+    /// root; without a value none may.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_reads: BTreeMap<String, SourceMark>,
 }
 
 /// A checkpoint root that was given up.

@@ -430,7 +430,7 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy adbc-driver-flightsql \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql plotly \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
@@ -651,6 +651,87 @@ jobs:
       - name: Unity Catalog client against the OSS server
         run: tests/scripts/unity_catalog_fixture.sh
 
+  # The MQTT connector against Mosquitto in Docker: restarts, a lost session, receivers, QoS 0. The tests are
+  # `#[ignore]`d, so the PR gate never needs Docker.
+  mqtt-server:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      MQTT_IMAGE: eclipse-mosquitto@sha256:8c7d1b58606baca19f7e5ccbaececac9a92f34ae6c56e7ce3b8f78a05cf98210 # 2.0.22, amd64
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: MQTT connector against a real broker
+        run: tests/scripts/mqtt_server.sh
+
+  # The Pub/Sub connector against Google's emulator in Docker: a crash, several receivers, ordering keys. The tests are
+  # `#[ignore]`d, so the PR gate never needs Docker.
+  pubsub-server:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      PUBSUB_IMAGE: gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:55cf33351a227abfa9c10eae592d6ace0dad407a5285469fd46e4788822446d6 # 548.0.0-emulators, amd64
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Pub/Sub connector against Google's emulator
+        run: tests/scripts/pubsub_server.sh
+
+  # krishiv-connectors-rabbitmq against a RabbitMQ broker in Docker: classic and quorum queues, streams and a super
+  # stream, over restarts of the broker. `#[ignore]`d tests, so the PR gate never needs Docker.
+  rabbitmq-server:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      RABBITMQ_IMAGE: rabbitmq@sha256:c8df2ed5624222932b933f3a90f822e3e278d3061007281bf192e4f8c74601e6 # 4.2.2, amd64
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: RabbitMQ connector against a real broker
+        run: tests/scripts/rabbitmq_server.sh
+
   # The Pulsar connector against a broker in Docker: restarts, a data loss, codecs, chunks and partitions. The test is
   # `#[ignore]`d, so the PR gate never needs Docker.
   pulsar-server:
@@ -815,6 +896,12 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/delta_roundtrip.sh
+      - name: Krishiv writes classic checkpoints itself, Spark reads the tables from them
+        env:
+          OUT: ${{ runner.temp }}/delta-roundtrip/checkpoint
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/delta_checkpoint_readback.sh
       - name: Keep the tables and the JSON records of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1337,7 +1424,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     uses: $/.github/workflows/math-exact.yml
 
-  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  # Pull requests run these only when their own build files change (main-push.yml runs them by hand).
   binaries:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1355,7 +1442,7 @@ jobs:
     with:
       unpublished: true
 
-  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them by hand).
   js-packages:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1392,6 +1479,50 @@ jobs:
           else
             gh issue create --repo "$REPO" --title "$title" --body "$body"
           fi
+
+  # The guest modules of JavaScript UDFs are a workspace of their own (crates/krishiv-ext-js/guest), which the root
+  # commands never see: its lints and tests, and a build that must give the committed modules byte for byte.
+  # The image has the clang that crates/krishiv-ext-js/modules/BUILD names.
+  js-udf-guests:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - name: Pinned tools (cargo-deny)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-deny
+      - name: Lints, licenses and tests
+        working-directory: crates/krishiv-ext-js/guest
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo deny --config ../../../deny.toml --target wasm32-unknown-unknown check
+          cargo test --workspace --locked
+      - name: The committed modules are what the sources build
+        run: |
+          sysroot=$(rustc --print sysroot)
+          docker run --rm -v "$PWD:/w" -v "$sysroot:/toolchain:ro" -v "$HOME/.cargo/registry:/cargo/registry" \
+            -w /w/crates/krishiv-ext-js/guest \
+            -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/build -e CLANG=clang-21 \
+            ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd bash -euc '
+              apt-get -o Acquire::Retries=3 update -qq
+              apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends \
+                ca-certificates clang-21 llvm-21 gcc libc6-dev python3 > /dev/null
+              export PATH=/toolchain/bin:$PATH
+              ./build.sh --check'
 
   # The MCAP files krishiv writes, read by the MCAP project's Python library and CLI and by Rerun.
   mcap-interop:
@@ -1432,7 +1563,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect, math-exact, pulsar-server, queue-servers]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1450,7 +1581,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, mlflow-connect, math-exact, pulsar-server, queue-servers]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

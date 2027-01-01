@@ -123,8 +123,12 @@ pub struct EngineRuntime {
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The streaming queries (`system.streams`).
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The push ingest calls (`system.ingest_streams`).
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// The push ingest streams by table, which share commits.
+    pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -141,6 +145,10 @@ pub struct EngineRuntime {
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
+    /// The block cache of durable streaming state, one for every query of the runtime. Its memory is
+    /// reserved from `memory_tree` only while a query uses it.
+    #[cfg(feature = "streaming")]
+    pub(crate) state_cache: Arc<krishiv_stream::recovery::StateCache>,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
@@ -375,6 +383,25 @@ impl EngineRuntime {
         }
     }
 
+    /// The store registry of one query over `config`. The only place that lets a registry open
+    /// `hdfs://`: an embedded runtime, whose one caller is the process owner. A server
+    /// ([`DeclMode::Server`](crate::catalog_decl::DeclMode)) refuses it whatever its egress
+    /// settings say (ADR 0080).
+    pub(crate) fn query_stores(&self, config: Arc<Config>) -> krishiv_io::StoreRegistry {
+        let registry = krishiv_io::query_registry(config, &self.io);
+        #[cfg(feature = "hdfs")]
+        if self.opens_hdfs() {
+            return registry.with_local_hdfs();
+        }
+        registry
+    }
+
+    /// Whether this runtime's registries may open `hdfs://` (see [`Self::query_stores`]).
+    #[cfg(feature = "hdfs")]
+    pub(crate) fn opens_hdfs(&self) -> bool {
+        self.catalogs.mode() == crate::catalog_decl::DeclMode::Embedded
+    }
+
     /// The egress policy fixed at startup (design P3-T067 §5): catalog clients scope it to
     /// their own declared hosts.
     #[must_use]
@@ -513,6 +540,11 @@ impl EngineRuntime {
                 crate::catalog_decl::DeclMode::Embedded,
             ),
         });
+        #[cfg(feature = "streaming")]
+        let state_cache = krishiv_stream::recovery::StateCache::from_config(
+            &config,
+            Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>,
+        );
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
@@ -639,15 +671,19 @@ impl EngineRuntime {
             streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
                 &work,
             ))),
+            ingest_streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            pushes: Arc::default(),
             io,
             egress,
             catalogs,
             #[cfg(feature = "streaming")]
             stream_sources,
+            #[cfg(feature = "streaming")]
+            state_cache,
             private,
             delta,
             #[cfg(feature = "delta")]
@@ -681,6 +717,28 @@ impl EngineRuntime {
     #[must_use]
     pub fn memory(&self) -> Arc<dyn MemoryPool> {
         Arc::<TreePool>::clone(&self.memory_tree)
+    }
+
+    /// A pool under the memory root for memory no query owns, such as a
+    /// server's idle Python workers; bounded by the root alone.
+    #[must_use]
+    pub fn external_memory(&self, name: &str) -> Arc<dyn MemoryPool> {
+        let cap = self.memory_tree.effective_limit().unwrap_or(usize::MAX);
+        self.memory_tree.external(name, cap)
+    }
+
+    /// Adds a gauge the embedding program reads for the runtime's metrics
+    /// (`/metrics` and OTLP); `None` reads emit no sample.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a name that is not an unlabelled gauge of the
+    /// metric catalogue.
+    pub fn add_gauge(
+        &self,
+        metric: &str,
+        read: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Result<(), KrishivError> {
+        self.metrics.add_gauge(metric, Vec::new(), read)
     }
 
     /// The executor every query of the runtime runs on.
@@ -1092,6 +1150,7 @@ impl EngineRuntime {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
             streams: Arc::clone(&self.streams),
+            ingest_streams: Arc::clone(&self.ingest_streams),
         })
     }
 
@@ -1105,16 +1164,27 @@ impl EngineRuntime {
         reason: CancelReason,
         end: crate::sessions::End,
     ) -> Option<usize> {
-        let (number, state) = self.sessions.find(session_id)?;
+        let (_, state) = self.sessions.find(session_id)?;
+        self.end_state(&state, reason, end)
+    }
+
+    /// [`Self::end_session`] for the session `state` is of; `None` when it already ended.
+    pub(crate) fn end_state(
+        &self,
+        state: &crate::session::SessionState,
+        reason: CancelReason,
+        end: crate::sessions::End,
+    ) -> Option<usize> {
         // One caller ends it: a second kill, expire or `close` finds the flag set.
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        state.grant.end();
         #[cfg(feature = "streaming")]
         state.streams.request_close();
-        let n = self.cancel_session(number, reason);
-        self.sessions.retire(number, || {
-            crate::sessions::SessionRow::of(&state, Some(end), 0)
+        let n = self.cancel_session(state.number, reason);
+        self.sessions.retire(state.number, || {
+            crate::sessions::SessionRow::of(state, Some(end), 0)
         });
         Some(n)
     }
@@ -1365,6 +1435,9 @@ impl EngineRuntime {
                 Some(slot.as_ref().map_or(0, SpillManager::used_bytes))
             })?;
         }
+        metrics.add_gauge("krishiv.iceberg.signer.calls", Vec::new(), || {
+            Some(krishiv_io::signer_calls::total())
+        })?;
         #[cfg(feature = "delta")]
         {
             use krishiv_connectors_delta::engine::pool::LogPool;

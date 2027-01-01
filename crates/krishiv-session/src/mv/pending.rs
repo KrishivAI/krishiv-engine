@@ -17,7 +17,7 @@ pub(super) const REMEMBER_US: i64 = 14 * 24 * 60 * 60 * 1_000_000;
 pub(super) enum Pending {
     /// There is none.
     Nothing,
-    /// It is of another plan: give it up ([`MvState::abandon_pending`]) and choose as if it were not there.
+    /// It is of another plan or other tables: give it up ([`MvState::abandon_pending`]) and choose as if it were not there.
     Abandon,
     /// Its commit is in the view's table, at this version: record it ([`MvState::adopt_pending`]).
     Adopt { table_version: i64 },
@@ -27,7 +27,11 @@ pub(super) enum Pending {
     TakeOver,
 }
 
-/// Decides about the pending root of `state` for a refresh whose plan has the fingerprint `plan_fp`.
+/// Decides about the pending root of `state` for a refresh whose plan has the fingerprint `plan_fp` and whose
+/// sources are at `sources`.
+///
+/// A commit in the table says itself what it read, so it is adopted whatever the sources are now. An epoch that
+/// is only prepared does not: finished later, its rows would be recorded as those of the tables of today.
 ///
 /// `newest_commit` gives the version of the newest commit with the pending root's mark in the view's table. It is
 /// asked only when the answer matters.
@@ -37,6 +41,7 @@ pub(super) enum Pending {
 pub(super) async fn resolve(
     state: &MvState,
     plan_fp: &str,
+    sources: &BTreeMap<String, SourceMark>,
     newest_commit: impl AsyncFnOnce(&PendingRoot) -> Result<Option<i64>, KrishivError>,
 ) -> Result<Pending, KrishivError> {
     let Some(pending) = &state.pending_root else {
@@ -50,7 +55,17 @@ pub(super) async fn resolve(
     {
         return Ok(Pending::Adopt { table_version });
     }
-    Ok(Pending::TakeOver)
+    let same_tables = !pending.source_reads.is_empty()
+        && (pending.source_reads.iter()).all(|(root, began)| {
+            sources
+                .get(root)
+                .is_some_and(|now| now.table_id == began.table_id && now.version >= began.version)
+        });
+    Ok(if same_tables {
+        Pending::TakeOver
+    } else {
+        Pending::Abandon
+    })
 }
 
 /// What a full refresh with saved state has to record once it committed.

@@ -36,6 +36,8 @@ Paths are relative to this crate.
 - `src/parser/optimize.rs` (ice-d3, delta-spark's `DeltaSqlBase.g4`) `OPTIMIZE` and `REORG TABLE .. APPLY (PURGE)`; tests `tests/optimize.rs`
 - `src/parser/ddl/data.rs` `INSERT`: the target's alias before `REPLACE` and the alias of a parenthesised query are Spark 4.2's (`ParserOptions::spark_4_1_grammar` is the older grammar: `REPLACE WHERE` only, no aliases, no `WITH SCHEMA EVOLUTION`); Spark drops the query's alias from the plan and refuses column aliases of `REPLACE ON` (`validate/`); goldens `tests/fixtures/spark-{4.1.0,4.2.0,4.3.0}/insert-query-alias.json` (`src/tests/insert_query_alias.rs`)
 - `src/classify.rs` statement classifier (`classify` → `StatementClass`, `explain_kind`, `statement_queries`, `statement_targets`: the privileges a statement needs on what it writes, creates or drops); goldens `tests/fixtures/statement-classes.tsv` (`tests/classify.rs`), corpus goldens in `krishiv-testkit` `tests/statement_classes.rs`
+- `src/app_limits.rs` what an app session (DP-E2) may not run or set (`app_refusal`: one arm per `Statement`, no wildcard; `is_app_refused_setting`, `is_schema_change_option`)
+- `src/check_rule.rs` (ADR 0077) what `CheckStatement` can say of each statement kind, and `IncompleteReason`; exhaustive match, no wildcard arm: a new `Statement` needs a rule, `Other` when completeness is not known
 - `src/explain_incremental.rs` (P4-T046 shell) the five fixed sections of `EXPLAIN INCREMENTAL` (`SECTIONS`, `IncrementalExplain::render`: empty sections say "not available", lints `None` say "not evaluated", `Some(empty)` "(none)") and the two lints as functions over facts M1 will supply (`lint_all_columns_key`, `lint_implicit_cast_join_keys`); `tests/explain_incremental.rs`
 
 ## Extension points
@@ -62,11 +64,12 @@ Paths are relative to this crate.
   (`SetExprKind::Pipe`: input plus a flat `PipeOp` list; pipes bind below set operators; `lower/pipe.rs`) lower,
   each behind a `PipeOperator` boundary. `TABLESAMPLE` lowers `n ROWS` to a limit and `PERCENT` / `BUCKET x OUT OF y` (with
   `REPEATABLE`) to `PlanNode::Sample` (goldens `tests/fixtures/spark-4.2.0/tablesample.json`, `src/tests/sample.rs`);
-  `SYSTEM` is `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `NEAREST BY`, `TABLE(...)` arguments,
+  `SYSTEM` is `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `TABLE(...)` arguments,
   `IDENTIFIER(...)` (names, function names, identifier literals unless `legacy_identifier_clause`), variant paths
   and `TRANSFORM`. Spark 4.3's `ASOF JOIN` is Spark's `UNSUPPORTED_FEATURE.ASOF_JOIN` while
   `spark.sql.join.asofJoin.enabled` is off, and lowers to `PlanNode::AsOfJoin` when it is on; it is parsed with its
   `AstBuilder` checks in `validate/relation.rs` (the gate, `ParserOptions::asof_join`, and the match operator).
+  `NEAREST BY` joins lower through `krishiv_plan::nearest_by_join` (shared with the DataFrame API and Connect).
 - `FROM ... SELECT ...` stores its `FROM` once (`FromStatement`); never copy subtrees per use.
 - Ambiguities ANTLR resolves by prediction are decided deterministically; every decision is checked
   against a real Spark run (`tests/fixtures/spark-4.2.0/sql-parse-probe.json`,
@@ -82,7 +85,8 @@ Paths are relative to this crate.
   Recursion follows the tree (bounded by the parser) and hops to a fresh stack every `STEP` levels; join lists
   and dotted names are loops; the plan is checked against `MAX_DEPTH`.
 - Query text reaches sinks only as `RedactedSql` (ADR 0038 update): option values of sensitive keys, URL
-  credentials in literals and quoted identifiers, and comments (pattern redaction) are masked; nothing else.
+  credentials in literals and quoted identifiers, AES call arguments, the source of a function in another language
+  (`LANGUAGE WASM AS $$...$$`), and comments (pattern redaction) are masked; nothing else.
 - `classify` is an exhaustive match without a wildcard arm: a new `Statement` variant (or a sub-kind it branches on) needs a class and a golden line (the coverage test reads `src/ast.rs`). Unplaceable statements are `Admin`, and every `Admin` arm carries `// cluster-scope: <reason>` (`cargo xtask source-guard`).
 - Error messages/classes match Spark; `insta` snapshots for errors.
 - `#![forbid(unsafe_code)]`.
@@ -92,6 +96,8 @@ Paths are relative to this crate.
   column definitions, the body keeps its span, `name => value` lowers to the call's `arg_names`
   (the analyzer uses them for SQL functions and the built-ins with a named signature, passes them on to Python UDFs
   from Spark 4.0, and refuses them elsewhere).
+- `CREATE FUNCTION ... LANGUAGE <not SQL> AS $$...$$` (Krishiv): the body is `FunctionBodyKind::Source`, the text exactly
+  as written and never parsed as SQL; which languages exist is the session's business (`wasm_udfs.rs`).
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0003, 0008, 0012, 0038

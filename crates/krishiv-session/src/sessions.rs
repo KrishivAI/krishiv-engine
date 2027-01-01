@@ -229,6 +229,8 @@ pub(crate) struct SessionRow {
     pub(crate) delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub(crate) actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub(crate) acting_app: Option<String>,
     pub(crate) client_user_id: Option<String>,
     pub(crate) client_type: Option<String>,
     pub(crate) transport: &'static str,
@@ -263,6 +265,7 @@ impl SessionRow {
             owner: owner_key(&s.principal),
             delegated_by: s.principal.delegated_by.clone(),
             actor: s.principal.actor.clone(),
+            acting_app: s.principal.acting_app.clone(),
             client_user_id: c.client_user_id,
             client_type: c.client_type,
             transport: Transport::from_code(a.transport.load(Ordering::Relaxed)).name(),
@@ -383,6 +386,8 @@ pub(crate) struct SessionView {
     pub(crate) running: Box<dyn Fn() -> HashMap<u64, i64> + Send + Sync>,
     /// The runtime's streaming queries, for `system.streams`.
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The runtime's push ingest calls, for `system.ingest_streams`.
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
 }
 
 impl Default for SessionView {
@@ -391,6 +396,7 @@ impl Default for SessionView {
             registry: Arc::default(),
             running: Box::new(HashMap::new),
             streams: Arc::default(),
+            ingest_streams: Arc::default(),
         }
     }
 }
@@ -433,6 +439,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         long(rows.iter().map(|r| Some(r.queries_started))),
         text(rows.iter().map(|r| r.delegated_by.as_deref())),
         text(rows.iter().map(|r| r.actor.as_deref())),
+        text(rows.iter().map(|r| r.acting_app.as_deref())),
     ]
 }
 
@@ -459,5 +466,6 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
         ("queries_started", Long, false),
         ("delegated_by", Text, true),
         ("actor", Text, true),
+        ("acting_app", Text, true),
     ]
 }

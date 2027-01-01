@@ -19,7 +19,7 @@ import sys
 
 from pyspark.sql import SparkSession
 
-TABLES = ["unpart", "part", "v3", "v3part"]
+TABLES = ["unpart", "part", "v3", "v3part", "avro", "avropart", "v3avro", "orc", "orcpart", "v3orc"]
 
 
 def typed(value):
@@ -50,7 +50,7 @@ def state(spark, name, v3):
             for r in spark.sql(f"SELECT snapshot_id FROM {t}.history ORDER BY made_current_at, snapshot_id").collect()
         ],
         "schema": rows_of(spark.sql(f"DESCRIBE TABLE {t}")),
-        "files": rows_of(spark.sql(f"SELECT file_path, record_count FROM {t}.files ORDER BY file_path")),
+        "files": rows_of(spark.sql(f"SELECT file_path, record_count FROM {t}.data_files ORDER BY file_path")),
         "partitions": rows_of(spark.sql(f"SELECT record_count, file_count FROM {t}.partitions")),
         "properties": rows_of(spark.sql(f"SHOW TBLPROPERTIES {t}")),
     }

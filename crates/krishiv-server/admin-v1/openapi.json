@@ -85,6 +85,64 @@
         },
         "type": "object"
       },
+      "CheckStatementRequest": {
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sparkProfile": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CheckStatementResponse": {
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "context": {
+            "$ref": "#/components/schemas/StatementContext"
+          },
+          "incompleteReasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/StatementObject"
+            },
+            "type": "array"
+          },
+          "statementClass": {
+            "type": "string"
+          },
+          "statementSha256": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ClassLoad": {
         "properties": {
           "cpuSeconds": {
@@ -708,6 +766,17 @@
         },
         "type": "object"
       },
+      "ObjectName": {
+        "properties": {
+          "parts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "PausePipelineRequest": {
         "properties": {
           "pipelineId": {
@@ -1292,6 +1361,55 @@
         },
         "type": "object"
       },
+      "StatementContext": {
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sparkProfile": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StatementObject": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "definer": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "privilege": {
+            "type": "string"
+          },
+          "via": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectName"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "StopPipelineRequest": {
         "properties": {
           "pipelineId": {
@@ -1387,6 +1505,31 @@
         },
         "type": "object"
       },
+      "TransferPipelineRequest": {
+        "properties": {
+          "ownerKind": {
+            "type": "string"
+          },
+          "ownerName": {
+            "type": "string"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransferPipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -1413,7 +1556,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "10"
+    "version": "12"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2127,6 +2270,54 @@
         "x-privilege": "authenticated"
       }
     },
+    "/api/admin/v1/pipelines/{pipeline_id}:transfer": {
+      "post": {
+        "operationId": "TransferPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
     "/api/admin/v1/queries": {
       "get": {
         "operationId": "ListQueries",
@@ -2743,6 +2934,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KillSessionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/statements:check": {
+      "post": {
+        "operationId": "CheckStatement",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckStatementRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckStatementResponse"
                 }
               }
             },

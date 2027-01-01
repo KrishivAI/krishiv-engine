@@ -21,6 +21,8 @@ pub(crate) mod rest;
 #[cfg(feature = "session")]
 mod session_admin;
 #[cfg(feature = "session")]
+mod session_admin_check;
+#[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
 mod session_admin_diagnostics;
@@ -60,27 +62,29 @@ mod pb {
 pub use pb::admin_service_server::{AdminService, AdminServiceServer};
 pub use pb::{
     CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
-    CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
-    DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
-    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
-    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListStreamsRequest, ListStreamsResponse, LoadHistogram, PausePipelineRequest,
-    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck,
-    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumePipelineRequest,
-    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, Revocation,
-    RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse,
-    Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest,
-    SetLogLevelResponse, StopPipelineRequest, StopPipelineResponse, Stream,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    CancelQueryResponse, Capability, CheckStatementRequest, CheckStatementResponse, ClassLoad,
+    ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
+    GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
+    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
+    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
+    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
+    ListStreamsResponse, LoadHistogram, ObjectName, PausePipelineRequest, PausePipelineResponse,
+    Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
+    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
+    ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
+    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
+    RunPipelineResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    SetLogLevelRequest, SetLogLevelResponse, StatementContext, StatementObject,
+    StopPipelineRequest, StopPipelineResponse, Stream, TransferPipelineRequest,
+    TransferPipelineResponse, ValidateResourceGroupConfigRequest,
+    ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -89,7 +93,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 10;
+pub const ADMIN_V1_REVISION: i64 = 12;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -183,6 +187,8 @@ pub enum ErrorKind {
     AlreadyExists,
     /// A request over the size cap: `RESOURCE_EXHAUSTED` / 413.
     ResourceExhausted,
+    /// Too many calls of this kind at once: `RESOURCE_EXHAUSTED` / 429.
+    TooManyCalls,
     /// The service cannot answer now: `UNAVAILABLE` / 503.
     Unavailable,
     /// A bug: `INTERNAL` / 500.
@@ -430,6 +436,15 @@ pub trait AdminApi: Send + Sync + 'static {
         unsupported("SetConfigDefaults")
     }
 
+    /// `CheckStatement` (ADR 0077).
+    fn check_statement(
+        &self,
+        _call: &Call,
+        _request: CheckStatementRequest,
+    ) -> BoxFuture<'_, AdminResult<CheckStatementResponse>> {
+        unsupported("CheckStatement")
+    }
+
     /// Runs every member of a pipeline, to the end of the run. Its owner, or `Manage`.
     fn refresh_pipeline(
         &self,
@@ -572,6 +587,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: ResumePipelineRequest,
     ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
         unsupported("ResumePipeline")
+    }
+
+    /// `TransferPipeline`.
+    fn transfer_pipeline(
+        &self,
+        _call: &Call,
+        _request: TransferPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<TransferPipelineResponse>> {
+        unsupported("TransferPipeline")
     }
 }
 

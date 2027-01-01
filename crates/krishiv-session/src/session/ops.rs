@@ -119,11 +119,16 @@ impl Session {
         &self,
         config: &Arc<krishiv_common::config::Config>,
     ) -> crate::catalog_registry::ScopedStores {
-        crate::catalog_registry::ScopedStores::new(
+        let stores = crate::catalog_registry::ScopedStores::new(
             Arc::clone(config),
             Arc::clone(&self.state.io),
             self.state.cwd.clone(),
-        )
+        );
+        #[cfg(feature = "hdfs")]
+        if self.state.runtime.opens_hdfs() {
+            return stores.with_local_hdfs();
+        }
+        stores
     }
 
     /// A query that reads something besides `system.*` is refused with `KRISHIV_SERVER_DRAINING`
@@ -703,7 +708,17 @@ impl Session {
             // Every name of the write is resolved relative to the directory
             // opened here, never through a link (P2-T199). The registration
             // lives until the write is over.
-            let (store, _registration) = self.anchor_local_write(&checked, &job)?;
+            // `hf://`: the job's changes are staged and published below as one commit.
+            let staged = self
+                .stage_write(text, &options, &env.config, &at, &job)
+                .await?;
+            let (store, _registration, publish) = match staged {
+                Some((id, registration, staged)) => (id, Some(registration), Some(staged)),
+                None => {
+                    let (store, registration) = self.anchor_local_write(&checked, &job)?;
+                    (store, registration, None)
+                }
+            };
             // An overwrite deletes what it replaces here: from now on a cancel
             // reaches the write through its query, not by dropping it (`action.rs`).
             crate::action::commit_point();
@@ -828,9 +843,13 @@ impl Session {
                 if let Some(pending) = pending.as_mut() {
                     pending.disarm();
                 }
-                write
+                let committed = write
                     .commit(&io, format.as_ref(), schema, &parsed, files.clone())
-                    .await
+                    .await?;
+                if let Some(staged) = &publish {
+                    staged.publish().await?;
+                }
+                Ok(committed)
             }
             .await;
             let committed = match after_run {
@@ -904,6 +923,34 @@ impl Session {
             Some(denied) => Err(denied),
             None => written,
         }
+    }
+
+    /// For a store that publishes a write at once (`hf://`): the job's staged store, registered
+    /// for this write only. Dropped unpublished, it changes nothing.
+    async fn stage_write(
+        &self,
+        text: &str,
+        options: &BTreeMap<String, OptionValue>,
+        config: &Arc<Config>,
+        at: &krishiv_exec::files::LocatedPath,
+        job: &str,
+    ) -> Result<Option<(StoreId, StoreRegistration, Arc<dyn krishiv_io::StagedStore>)>, KrishivError>
+    {
+        let Some(staged) = self
+            .scoped_stores(config)
+            .staged_write(text, options)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let id = at.store.private_to(job);
+        let store = Arc::clone(&staged) as Arc<dyn ObjectStore>;
+        self.state.io.register_store(id.clone(), store);
+        let registration = StoreRegistration {
+            io: Arc::clone(&self.state.io),
+            id: id.clone(),
+        };
+        Ok(Some((id, registration, staged)))
     }
 
     /// The store a directory write at `at` goes through: for a local path
@@ -1011,9 +1058,19 @@ impl Session {
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
-        // Limit: the state store opens its directory by name, while the checkpoint's own files go
-        // through the anchored root below, so a link put in the path after this check is followed
-        // for state files.
+        // The state files go through the same open directory as the checkpoint's own, so a link put in the path
+        // after this check is followed for neither.
+        #[cfg(unix)]
+        if let Some(anchored) = self.anchor(&checked)? {
+            let root = checked.at.path.clone();
+            let place = krishiv_stream::recovery::CheckpointLocation::Anchored {
+                store: anchored.clone(),
+                root: root.clone(),
+            };
+            let root =
+                krishiv_stream::checkpoint_root::CheckpointRoot::new(Arc::new(anchored), root);
+            return Ok((root, checked.at.display, place));
+        }
         let place = match checked.at.display.strip_prefix("file:") {
             Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
             None => krishiv_stream::recovery::CheckpointLocation::Remote {
@@ -1021,14 +1078,6 @@ impl Session {
                 url: Box::new(parse_object_url(text)?),
             },
         };
-        #[cfg(unix)]
-        if let Some(anchored) = self.anchor(&checked)? {
-            let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
-                Arc::new(anchored),
-                checked.at.path.clone(),
-            );
-            return Ok((root, checked.at.display, place));
-        }
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
             self.state.io.object_store(&checked.at.store)?,
             checked.at.path.clone(),

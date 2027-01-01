@@ -45,8 +45,11 @@
 //!   null, the codec's own) is not applied: the Parquet writer has no level
 //!   option (zstd writes level 3, parquet-mr's default). Neither are
 //!   `write.parquet.dict-size-bytes`, `page-row-limit` nor the bloom-filter
-//!   properties. `write.format.default` (`DEFAULT_FILE_FORMAT_DEFAULT`
-//!   `parquet`) other than `parquet` is refused.
+//!   properties.
+//! - **Format:** `write.format.default` ([`WriteFormat`]): Parquet; Avro
+//!   with the codecs and header schema of Java's `Avro.WriteBuilder`, whose
+//!   files record their row count alone; or ORC with the codecs and column
+//!   attributes of Java's `ORC.WriteBuilder`.
 //! - **Names and locations:** [`file_name`], Java's `OutputFileFactory`
 //!   (`"%05d-%d-%s-%05d%s"` over partition id, task attempt id, operation id
 //!   and `fileCount.incrementAndGet()` from 0, so the first file is 1), placed
@@ -112,9 +115,10 @@ use super::storage::StorageRegistration;
 use super::storage::{Registered, warn_left};
 use super::types::file_schema;
 use super::uuid;
+use super::write_format::WriteFormat;
 use super::write_metrics::WriteMetricsConfig;
 use crate::plan::bounds::uuid_string;
-use crate::plan::file_metrics::{file_metrics, variant_metrics};
+use crate::plan::file_metrics::{FileMetrics, file_metrics, variant_metrics};
 use crate::plan::transform::partition_value;
 use crate::plan::types::{IcebergType, SchemaField, Transform};
 
@@ -139,8 +143,6 @@ const PAGE_SIZE_DEFAULT: i32 = 1024 * 1024;
 const PARQUET_SHRED_VARIANTS: &str = "write.parquet.shred-variants";
 const PARQUET_VARIANT_BUFFER: &str = "write.parquet.variant-inference-buffer-size";
 const PARQUET_VARIANT_BUFFER_DEFAULT: i32 = 100;
-/// `write.format.default`.
-const FILE_FORMAT: &str = "write.format.default";
 
 /// Rows between two checks of the target file size (Java's
 /// `RollingFileWriter.ROWS_DIVISOR`).
@@ -203,7 +205,7 @@ pub(crate) struct DataFileWriter {
     locations: DataLocations,
     /// The table's location, which errors name.
     pub(super) table: String,
-    options: FormatOptions,
+    format: WriteFormat,
     target_file_bytes: u64,
     /// The table sort order the batches come sorted by.
     sort_order_id: Option<i32>,
@@ -244,7 +246,7 @@ impl DataFileWriter {
     /// upload memory in `mem`.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a format other than Parquet, a codec
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a format or a codec
     /// Krishiv cannot write, a size property that is not a number, a
     /// partition source Krishiv cannot read (inside a list or map), and [`DataLocations::for_table`]'s; the
     /// schema's conversion errors ([`file_schema`]); `INTERNAL_ERROR` when
@@ -274,21 +276,12 @@ impl DataFileWriter {
         mem: Reservation,
     ) -> Result<Self, KrishivError> {
         let props = metadata.properties();
-        if let Some(format) = props.get(FILE_FORMAT)
-            && !format.eq_ignore_ascii_case("parquet")
-        {
-            return Err(unsupported(format!(
-                "writing Iceberg {format} data files ({FILE_FORMAT})"
-            )));
-        }
+        let format = WriteFormat::of_data(props)?;
         let schema = Arc::clone(metadata.current_schema());
         let arrow = file_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
         let fields = partition_plan(metadata, &schema, &arrow)?;
-        let options = parquet_options(props)?;
-        ParquetFormat
-            .check_write(&arrow, &options)
-            .map_err(|e| e.into_error(metadata.location()))?;
+        format.check(&arrow, metadata.location())?;
         Ok(Self {
             io: registered.io,
             paths: registered.paths,
@@ -307,7 +300,7 @@ impl DataFileWriter {
             arrow,
             spec,
             fields,
-            options,
+            format,
             max_open_files: max_open_files.max(1),
             partition_id: ids.partition_id,
             attempt_id: ids.attempt_id,
@@ -468,7 +461,7 @@ impl DataFileWriter {
             metrics: self.metrics.clone(),
             locations: self.locations.clone(),
             table: self.table.clone(),
-            options: self.options.clone(),
+            format: self.format.clone(),
             target_file_bytes: self.target_file_bytes,
             sort_order_id: self.sort_order_id,
             max_open_files: 1,
@@ -626,6 +619,7 @@ impl DataFileWriter {
             self.attempt_id,
             &self.write_id,
             self.files,
+            self.format.extension(),
         );
         let partition = partition_tuple(&self.spec, &self.schema, values)?;
         let location = self
@@ -637,14 +631,10 @@ impl DataFileWriter {
             "{}/{}/{}/{}",
             self.write_id, self.partition_id, self.attempt_id, self.files
         );
-        let encoder = ParquetFormat
-            .writer(
-                &self.io,
-                Arc::clone(&self.arrow),
-                &self.options.clone().with_write_seed(seed),
-            )
-            .await
-            .map_err(|e| e.into_error(&at.display))?;
+        let encoder = self
+            .format
+            .encoder(&self.io, &self.arrow, seed, &[], &at.display)
+            .await?;
         let upload = self
             .io
             .upload_pinned(&store, at.path.clone())?
@@ -679,10 +669,14 @@ impl DataFileWriter {
         let done = encoder.finish().map_err(|e| e.into_error(&at.display))?;
         upload.write(done.tail).await?;
         let size = upload.finish().await?;
-        let mut metrics = file_metrics(&done.statistics, &self.columns, |id| self.metrics.mode(id));
-        variant_metrics(&mut metrics, &done.statistics, &self.variants, |id| {
-            self.metrics.mode(id)
-        });
+        let metrics = if self.format.has_metrics() {
+            let mode = |id| self.metrics.mode(id);
+            let mut m = file_metrics(&done.statistics, &self.columns, mode);
+            variant_metrics(&mut m, &done.statistics, &self.variants, mode);
+            m
+        } else {
+            FileMetrics::default()
+        };
         self.finished.push(Finished {
             file: WrittenDataFile {
                 location,

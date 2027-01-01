@@ -496,6 +496,98 @@ async fn a_finalize_that_leaves_nothing_spillable_fails_the_wait_at_once() {
     drop(out.lock().take());
 }
 
+/// Rows about to be released move from one consumer to another, both marked
+/// as finishing (the nested-loop join's `finalize` takes its ended drivers'
+/// rows over): a round that plans between the two halves of the transfer
+/// waits for the finalize. It must not find both consumers empty and a full
+/// pool, and fail the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_in_the_middle_of_a_transfer_sees_the_rows_that_move() {
+    let (root, ha, a, out, hb) = finishing_case();
+    let hc = ConsumerHandle::register(Arc::clone(hb.pool()), "c", None);
+    let mut rows = out.lock().take().unwrap();
+    let (from, to) = (hb.finishing(), hc.finishing());
+    let (sent, request) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let shared = Arc::clone(&root.node().shared);
+    *sync::lock(&root.node().shared.probe.halfway) = Some(Box::new(move || {
+        let request = runtime.spawn(async move {
+            let granted = a.reserve_for(&ha, 2 * Q, || async {}).await;
+            (ha, granted)
+        });
+        // The round either plans from what it sees now, and fails, or is
+        // held up until the transfer ends.
+        while !request.is_finished() && shared.probe.blocked.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        sent.send(request).unwrap();
+    }));
+    rows.transfer_to(&hc).unwrap();
+    let request = request.recv().unwrap();
+    drop(from);
+    // The finalize ends: its rows are written and released.
+    drop(rows);
+    drop(to);
+    let (ha, granted) = request.await.unwrap();
+    granted.unwrap();
+    assert_eq!(ha.credit(), 2 * Q);
+    assert_eq!(root.stats().aborts, 0);
+}
+
+/// A consumer goes from its finalize to the spill write of its rows and back
+/// (the second guard taken before the first one goes) after every read of
+/// what it is marked as doing: a round that reads the finalize and the write
+/// at two moments finds neither, and fails the request. The round reads them
+/// at one, and waits.
+#[tokio::test(start_paused = true)]
+async fn a_round_sees_a_finalize_that_becomes_a_spill_write_while_it_plans() {
+    /// Enough for every plan up to the first wait, at several reads each.
+    const SWITCHES: usize = 40;
+    let (root, ha, a, out, hb) = finishing_case();
+    let guard: Arc<sync::Mutex<Option<Box<dyn std::any::Any + Send>>>> =
+        Arc::new(sync::Mutex::new(Some(Box::new(hb.finishing()))));
+    let switches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    hb.grant_credit().after_read(Some(Box::new({
+        let (hb, guard, switches) = (
+            Arc::downgrade(&hb),
+            Arc::clone(&guard),
+            Arc::clone(&switches),
+        );
+        move || {
+            let Some(hb) = hb.upgrade() else { return };
+            let n = switches.load(Ordering::SeqCst);
+            if n == SWITCHES {
+                return;
+            }
+            switches.store(n + 1, Ordering::SeqCst);
+            let next: Box<dyn std::any::Any + Send> = if n.is_multiple_of(2) {
+                Box::new(hb.spilling())
+            } else {
+                Box::new(hb.finishing())
+            };
+            // The next guard is held before the last one goes.
+            drop(sync::lock(&guard).replace(next));
+        }
+    })));
+    let want = tokio::spawn({
+        let ha = Arc::clone(&ha);
+        async move { a.reserve_for(&ha, 2 * Q, || async {}).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        !want.is_finished(),
+        "the request failed while b's rows were about to be released"
+    );
+    assert_eq!(switches.load(Ordering::SeqCst), SWITCHES);
+    hb.grant_credit().after_read(None);
+    // The rows are written and released.
+    drop(out.lock().take());
+    drop(sync::lock(&guard).take());
+    want.await.unwrap().unwrap();
+    assert_eq!(ha.credit(), 2 * Q);
+    assert_eq!(root.stats().aborts, 0);
+}
+
 /// What a `SpillOnly` request waits for: another driver's spill write, or
 /// its holding cohort member.
 #[derive(Clone, Copy, Debug)]

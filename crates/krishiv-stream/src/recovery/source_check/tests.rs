@@ -10,7 +10,7 @@ use krishiv_common::error::{ErrorClass, InternalError};
 use krishiv_types::stream::{EpochId, SourceId, SourceSplit};
 
 use super::*;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::{sample, sample_at};
 use crate::source::{ReadLimit, ReadUnit, SplitReader};
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -124,8 +124,7 @@ pub(in crate::recovery) fn store_facts(manifest: &mut Manifest, topic_id: u8, en
 /// What the check says about a checkpoint of `stored` (topic id, end) over a topic that is
 /// `current` now.
 async fn check(stored: (u8, u8), current: (u8, u8), may_lose: bool) -> (Result<()>, Vec<String>) {
-    let mut manifest = sample();
-    manifest.epoch = EpochId(7);
+    let mut manifest = sample_at(EpochId(7));
     store_facts(&mut manifest, stored.0, stored.1);
     let broker = Broker {
         topic_id: current.0,

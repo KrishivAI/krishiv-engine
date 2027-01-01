@@ -371,7 +371,10 @@ fn default_argument(
 /// session UDF for unqualified names, and a qualified call to the session
 /// UDF reaches the UDF.
 fn is_builtin_entry(entry: &FunctionEntry) -> bool {
-    !matches!(entry.id, FunctionId::Udf { .. })
+    !matches!(
+        entry.id,
+        FunctionId::Udf { .. } | FunctionId::WasmUdf { .. }
+    )
 }
 
 /// A bound argument as coercion sees it.
@@ -804,6 +807,17 @@ fn carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
         .flatten()
         .filter(|c| !c.star_only)
         .flat_map(|c| c.out.iter().cloned())
+        .collect()
+}
+
+/// The metadata columns of the relations carrying `id`, for `df.metadataColumn(name)`.
+fn metadata_carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
+    cx.rels
+        .iter()
+        .filter_map(|r| r.carriers.get(&id))
+        .flatten()
+        .filter(|c| !c.star_only)
+        .flat_map(|c| c.metadata.iter().cloned())
         .collect()
 }
 

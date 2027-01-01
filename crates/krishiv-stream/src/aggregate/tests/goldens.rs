@@ -4,6 +4,7 @@
 use arrow_array::{BooleanArray, Float64Array, Int64Array};
 
 use super::*;
+use crate::state_layout::RestoreFrom;
 
 const GOLDEN: &str =
     include_str!("../../../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
@@ -227,7 +228,7 @@ async fn a_query_restarts_from_update_to_complete() {
     run.push(rows(&input)).await;
     let snapshots = run.barrier(BarrierKind::Checkpoint).await.snapshots;
     let mut run = Run::new(StreamAggregateSpec {
-        restore: snapshots.expect("snapshots"),
+        restore: RestoreFrom::for_tests(&snapshots.expect("snapshots")),
         ..counts(Complete)
     })
     .await;
