@@ -38,6 +38,11 @@ const NOTICES_PER_REQUEST: usize = 10;
 /// files than this by itself goes over it, in a cut with no other file to ask for.
 const NOTICES_PER_CUT: usize = 10_000;
 
+/// How many files the messages that wait may name together. A file can wait for many cuts, and each
+/// delivery of a message that names it has a receipt of its own. Beyond it the oldest messages are
+/// left to the queue: they come back, and are acknowledged once their files are in the log.
+const FILES_OF_HELD: usize = NOTICES_PER_CUT;
+
 /// After this many messages that the queue did not remove, a cut removes no more: each try can cost
 /// a request that fails slowly.
 const FAILED_REMOVALS_PER_CUT: usize = 16;
@@ -119,14 +124,28 @@ impl State {
         self.deferred.extend(received);
     }
 
-    /// Takes out the receipts of the messages that wait for no file any more.
+    /// Takes out the receipts of the messages that wait for no file any more, and forgets the oldest
+    /// of the others when they name more than [`FILES_OF_HELD`] files.
     fn settled(&mut self) -> Vec<String> {
         let files = &self.files;
         let waits = |held: &Held| held.paths.iter().any(|p| files.contains_key(p));
         let (held, settled) = std::mem::take(&mut self.held).into_iter().partition(waits);
         self.held = held;
+        self.forget_oldest();
         let settled: Vec<Held> = settled;
         settled.into_iter().map(|held| held.receipt).collect()
+    }
+
+    fn forget_oldest(&mut self) {
+        let mut named: usize = self.held.iter().map(|held| held.paths.len()).sum();
+        let too_many = self.held.iter().take_while(|held| {
+            let over = named > FILES_OF_HELD;
+            named = named.saturating_sub(held.paths.len());
+            over
+        });
+        let too_many = too_many.count();
+        self.held.drain(..too_many);
+        self.counts.unacknowledged += too_many as u64;
     }
 
     /// Takes out the next messages, at most `most` of them and with a cost of at most `left`, and
@@ -325,6 +344,8 @@ impl Notified {
                     }
                     paths.push(path);
                 }
+                paths.sort_unstable();
+                paths.dedup();
                 if ours {
                     held.push(Held { receipt, paths });
                 }

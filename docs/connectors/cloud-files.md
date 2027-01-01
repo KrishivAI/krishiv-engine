@@ -15,14 +15,14 @@ micro-batch. You create the queue and send the storage events to it; Krishiv onl
 
 ## Options
 
-Option names ignore case. A `cloudFiles` option that is unknown or not supported yet is an error that names it.
+Option names ignore case. An error about an option that names a queue or its credentials does not show the value. A `cloudFiles` option that is unknown or not supported yet is an error that names it.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `cloudFiles.useNotifications` | `false` | Receive files from a queue. Needs exactly one of `queueUrl`, `queueName` and `subscription`. |
 | `cloudFiles.queueUrl` | none | The URL of an Amazon SQS queue. |
 | `cloudFiles.queueName` | none | The name of a queue in the storage account of the input path, on Azure. |
-| `cloudFiles.connectionString` | none | The connection string of that storage account. Only with `queueName`. Never shown in an error. |
+| `cloudFiles.connectionString` | none | The connection string of that storage account. Only with `queueName`. |
 | `cloudFiles.subscription` | none | A Google Cloud Pub/Sub subscription: its id, or `projects/<project>/subscriptions/<id>`. |
 | `cloudFiles.projectId` | the project of the credentials | The project of the subscription, when its name has none. Only with `subscription`. |
 | `cloudFiles.fetchParallelism` | `1` | How many requests read the queue at the same time, 1 to 64. |
@@ -53,9 +53,13 @@ A new SNS subscription must be confirmed by you: Krishiv never opens a URL that 
 - **Messages are not trusted.** A message only names files. Their size and time come from the store, and a file outside the input path
   is dropped. Krishiv removes a message only when it is about new files that this stream reads, and nothing else. One with another
   event (a test, a deleted file), with a file that the stream does not read (outside the input path, not matched by its pattern, a
-  name or directory that starts with `_` or `.`, a directory marker), that cannot be understood or that is too large stays in the
+  name or directory that starts with `.`, or with `_` and has no `=`, a directory marker), that cannot be understood or that is too large stays in the
   queue: it comes back after the visibility timeout until the queue's retention time or dead-letter queue takes it. So use a queue for
   this stream alone, send it only the events listed above, filter them to the prefix of the input path and the suffix of its pattern,
   and give it a dead-letter queue or a short enough retention.
+- **One stream for each queue.** Two streams on one queue take each other's messages: each file is then found by only one of them, and
+  by the other after its `backfillInterval`. Within one process a second stream on the same queue is refused. Krishiv cannot see readers
+  in other processes, on other servers or outside Krishiv, or that a Pub/Sub subscription named with the project's number is the one
+  named with its id: there it is up to you. When several streams need the same events, send the events to a queue for each.
 - **Endpoints.** Requests go only to the queue service of the cloud or to an endpoint in the server's configuration, and redirects are not
   followed.

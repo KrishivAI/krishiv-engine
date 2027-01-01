@@ -42,6 +42,8 @@ pub(crate) struct Address {
     pub(crate) endpoint: Url,
     /// The region they are signed for.
     pub(crate) region: String,
+    /// The account and the name of the queue.
+    path: String,
 }
 
 impl Address {
@@ -61,15 +63,17 @@ impl Address {
             return Err("it has more than a host and the queue's path");
         }
         let segments: Vec<_> = queue.path().split('/').skip(1).collect();
-        if segments.len() != 2 || segments.iter().any(|s| s.is_empty()) {
+        if segments.len() != 2 || segments.iter().any(|s| s.is_empty() || s.contains('%')) {
             return Err("its path must be the account and the name of the queue");
         }
+        let path = queue.path().to_owned();
         if let Some(region) = aws_region(&queue) {
             let mut own = queue.clone();
             own.set_path("/");
             return Ok(Self {
                 region: region.to_owned(),
                 endpoint: endpoint.unwrap_or(own),
+                path,
             });
         }
         let endpoint = endpoint
@@ -79,7 +83,16 @@ impl Address {
             .region
             .clone()
             .ok_or("it names no region, and the server has none configured")?;
-        Ok(Self { endpoint, region })
+        Ok(Self {
+            endpoint,
+            region,
+            path,
+        })
+    }
+
+    /// The queue's name among all queues, the same for each URL that leads to it.
+    pub(crate) fn identity(&self) -> String {
+        format!("sqs {} {} {}", self.endpoint, self.region, self.path)
     }
 
     /// The `Host` header.
@@ -184,6 +197,7 @@ mod tests {
             "https://sqs.us-east-2.amazonaws.com/q",
             "https://sqs.us-east-2.amazonaws.com//q",
             "https://sqs.us-east-2.amazonaws.com/1/q/more",
+            "https://sqs.us-east-2.amazonaws.com/1/%71",
             "https://169.254.169.254/1/q",
             "arn:aws:sqs:us-east-2:1:q",
             "MyQueue",

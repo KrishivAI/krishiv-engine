@@ -470,7 +470,7 @@ fn queue_address<'a>(
         if let Some((other, _)) = other.iter().find(|(_, given)| *given) {
             return Err(invalid(
                 SUBSCRIPTION,
-                &subscription,
+                NOT_SHOWN,
                 &format!("it cannot be used together with '{other}'"),
             ));
         }
@@ -480,17 +480,17 @@ fn queue_address<'a>(
         };
         return Ok(Some((SUBSCRIPTION, address)));
     }
-    if let Some(project) = project {
+    if project.is_some() {
         return Err(invalid(
             PROJECT,
-            &project,
+            NOT_SHOWN,
             "it needs 'cloudFiles.subscription'",
         ));
     }
     match (url, name) {
-        (Some(_), Some(name)) => Err(invalid(
+        (Some(_), Some(_)) => Err(invalid(
             NAME,
-            &name,
+            NOT_SHOWN,
             "it cannot be used together with 'cloudFiles.queueUrl'",
         )),
         (None, Some(name)) => {

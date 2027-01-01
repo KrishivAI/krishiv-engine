@@ -3,10 +3,24 @@
 
 use std::fmt;
 
-use krishiv_common::error::{KrishivCloudFilesQueueError, KrishivError};
+use krishiv_common::error::{
+    KrishivCloudFilesQueueError, KrishivError, KrishivInvalidFormatOptionValue,
+};
 use krishiv_store::egress::EgressRefusal;
 
 use crate::transport::for_log;
+
+/// An option that cannot be used. Its value is not shown: a URL or a connection string with a secret can stand in the
+/// wrong option.
+pub(crate) fn invalid(option: &str, reason: &str) -> KrishivError {
+    KrishivInvalidFormatOptionValue {
+        value: "(not shown)".to_owned(),
+        option: format!("\"{option}\""),
+        format: "\"cloudFiles\"".to_owned(),
+        reason: reason.to_owned(),
+    }
+    .into()
+}
 
 /// A failed call. Neither `Display` nor `Debug` shows text from the service or from the user's options.
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]

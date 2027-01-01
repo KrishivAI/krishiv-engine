@@ -5,6 +5,7 @@
 
 mod address;
 mod azure;
+mod claim;
 pub mod client;
 pub mod error;
 #[cfg(test)]

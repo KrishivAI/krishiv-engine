@@ -4,14 +4,27 @@
 //! <https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull>.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
 const NAME: &str = "projects/proj-1/subscriptions/events";
 
+/// A subscription of its own for each test, as a subscription has one reader in the process.
+struct Name(String);
+
+impl Default for Name {
+    fn default() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self(format!("{NAME}-{n}"))
+    }
+}
+
 /// Holds messages until they are acknowledged. Refuses calls while `down`.
 #[derive(Default)]
 struct Fake {
+    name: Name,
     waiting: Mutex<Vec<PulledMessage>>,
     pulls: Mutex<Vec<usize>>,
     acknowledges: Mutex<Vec<usize>>,
@@ -25,7 +38,7 @@ impl PubSubClient for Fake {
         max: usize,
     ) -> BoxFuture<'a, Result<Vec<PulledMessage>, QueueError>> {
         Box::pin(async move {
-            assert_eq!(subscription, NAME);
+            assert_eq!(subscription, self.name.0);
             self.pulls.lock().unwrap().push(max);
             if self.down {
                 return Err(QueueError::Protocol("down"));
@@ -41,7 +54,7 @@ impl PubSubClient for Fake {
         ack_ids: &'a [String],
     ) -> BoxFuture<'a, Result<(), QueueError>> {
         Box::pin(async move {
-            assert_eq!(subscription, NAME);
+            assert_eq!(subscription, self.name.0);
             self.acknowledges.lock().unwrap().push(ack_ids.len());
             if self.down {
                 return Err(QueueError::Protocol("down"));
@@ -65,7 +78,7 @@ fn options(subscription: &str, project: Option<&str>, parallelism: usize) -> Not
 }
 
 fn queue(client: &Arc<Fake>, parallelism: usize) -> GcsQueue {
-    let options = options(NAME, None, parallelism);
+    let options = options(&client.name.0, None, parallelism);
     GcsQueue::new(&options, "gs://foo/data", None, Arc::<Fake>::clone(client)).unwrap()
 }
 
@@ -164,6 +177,38 @@ fn a_subscription_has_a_project_and_an_id() {
     }
     let long = "a".repeat(255);
     assert!(is_id(&long) && !is_id(&format!("{long}a")));
+}
+
+/// A URL or a token given by mistake must not come back in the error.
+#[test]
+fn a_refused_name_is_not_shown() {
+    for (subscription, project) in [
+        ("https://h/s?key=hidden", None),
+        ("events?key=hidden", Some("proj-1")),
+        ("projects/?key=hidden/subscriptions/events", None),
+        ("hidden", None),
+        ("events", Some("proj-1?access_token=hidden")),
+        (NAME, Some("hidden")),
+    ] {
+        let error = full_name(subscription, project, None).unwrap_err();
+        assert!(!error.to_string().contains("hidden"), "{error}");
+    }
+}
+
+#[test]
+fn a_subscription_has_one_reader_at_a_time() {
+    let open = |subscription: &str, project: Option<&str>| {
+        let options = options(subscription, project, 1);
+        GcsQueue::new(&options, "gs://foo/data", None, Arc::new(Fake::default()))
+    };
+    let full = "projects/proj-1/subscriptions/one-reader";
+    let first = open("one-reader", Some("proj-1")).unwrap();
+    let error = open(full, None).unwrap_err().to_string();
+    assert!(error.contains("another stream"), "{error}");
+    assert!(!error.contains("one-reader"), "{error}");
+    open("one-reader", Some("proj-2")).unwrap();
+    drop(first);
+    open(full, None).unwrap();
 }
 
 #[test]

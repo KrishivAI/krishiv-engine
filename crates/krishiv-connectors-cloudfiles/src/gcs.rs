@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use futures::future::{BoxFuture, try_join_all};
 use futures::stream::{self, StreamExt};
-use krishiv_common::error::{KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 use krishiv_stream::sources::notifications::{
     Notice, NoticeBody, NotificationOptions, NotificationQueue, NotifiedFile, QueueAddress,
 };
 
-use crate::error::QueueError;
+use crate::claim::Claim;
+use crate::error::{QueueError, invalid};
 use crate::transport::{RemovalFailures, receipt};
 
 /// The most messages one request asks for. The service may answer with fewer.
@@ -64,6 +65,7 @@ pub struct GcsQueue {
     client: Arc<dyn PubSubClient>,
     subscription: String,
     parallelism: usize,
+    _claim: Claim,
 }
 
 impl fmt::Debug for GcsQueue {
@@ -75,23 +77,14 @@ impl fmt::Debug for GcsQueue {
     }
 }
 
-fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
-    KrishivInvalidFormatOptionValue {
-        value: value.to_owned(),
-        option: format!("\"{option}\""),
-        format: "\"cloudFiles\"".to_owned(),
-        reason: reason.to_owned(),
-    }
-    .into()
-}
-
 impl GcsQueue {
     /// The subscription of `options`; nothing is sent yet. Its project is the one in its name, else
     /// `cloudFiles.projectId`, else `default_project`, the project of the credentials.
     ///
     /// # Errors
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for an input path that is not in Google Cloud Storage, a name that no
-    /// subscription or project can have, two different projects, or no project.
+    /// subscription or project can have, two different projects, no project, or a subscription that another stream of this
+    /// process reads.
     pub fn new(
         options: &NotificationOptions,
         input_path: &str,
@@ -105,21 +98,22 @@ impl GcsQueue {
         else {
             return Err(invalid(
                 "cloudFiles.useNotifications",
-                "true",
                 "the events of a Google Cloud Storage bucket need 'cloudFiles.subscription'",
             ));
         };
         if !input_path.starts_with("gs://") {
             return Err(invalid(
                 "path",
-                "(not shown)",
                 "'cloudFiles.subscription' needs a path that starts with 'gs://'",
             ));
         }
+        let subscription = full_name(subscription, project.as_deref(), default_project)?;
+        let claim = Claim::new("cloudFiles.subscription", format!("pubsub {subscription}"))?;
         Ok(Self {
             client,
-            subscription: full_name(subscription, project.as_deref(), default_project)?,
+            subscription,
             parallelism: options.fetch_parallelism.max(1),
+            _claim: claim,
         })
     }
 
@@ -162,10 +156,10 @@ fn full_name(
 ) -> Result<String, KrishivError> {
     const SUBSCRIPTION: &str = "cloudFiles.subscription";
     const PROJECT: &str = "cloudFiles.projectId";
-    if let Some(project) = project.filter(|p| !is_project(p)) {
-        return Err(invalid(PROJECT, project, "it is not the id of a project"));
+    if project.is_some_and(|p| !is_project(p)) {
+        return Err(invalid(PROJECT, "it is not the id of a project"));
     }
-    let wrong = |reason| invalid(SUBSCRIPTION, subscription, reason);
+    let wrong = |reason| invalid(SUBSCRIPTION, reason);
     let (own, id) = if subscription.contains('/') {
         let parts: Vec<&str> = subscription.split('/').collect();
         let ["projects", own, "subscriptions", id] = parts[..] else {
@@ -190,7 +184,6 @@ fn full_name(
     {
         return Err(invalid(
             PROJECT,
-            project,
             "'cloudFiles.subscription' names another project",
         ));
     }

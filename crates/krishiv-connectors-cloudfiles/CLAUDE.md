@@ -6,7 +6,7 @@
 The queues behind `cloudFiles.useNotifications`: each implements `krishiv_stream::sources::notifications::NotificationQueue`,
 and the file source in krishiv-stream decides what a message means for the query. `sqs.rs` is the queue on Amazon SQS,
 `address.rs` checks `cloudFiles.queueUrl`, `client.rs` signs, sends and retries, `message.rs` reads S3 events (plain, through
-SNS, through EventBridge), `json.rs` parses untrusted JSON, `error.rs` has the failures, `fake.rs` is the service the tests
+SNS, through EventBridge), `json.rs` parses untrusted JSON, `error.rs` has the failures, `claim.rs` gives a queue one reader in the process, `fake.rs` is the service the tests
 talk to. `transport.rs` reads an answer and retries, for both clouds.
 
 `azure.rs` is the queue on Azure Queue Storage. In `azure/`: `address.rs` finds the storage account from the input path and
@@ -23,7 +23,9 @@ only Pub/Sub client in the repo.
 - An object key is decoded here, once, as its message format says; the source checks it against the input path.
 - Requests go to an SQS host, to the queue host of the input path's storage account, or to the endpoint of the server's configuration, never to another host of a queue URL. The
   endpoint is not a stream option. Redirects are not followed.
-- No queue URL, receipt, message, credential or text from the service in an error; the service's code only.
+- A queue has one reader in the process: `Claim`, taken by the constructor and released when the queue is dropped, so a query that
+  starts again must have dropped its old source. Readers in other processes are not seen.
+- No value of an option, queue URL, receipt, message, credential or text from the service in an error; the service's code only.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.
 - A failed acknowledgement is counted, not raised: the message comes back and the source drops it. Azure deletes with one attempt,
@@ -36,7 +38,7 @@ only Pub/Sub client in the repo.
   refused is not shown.
 - Limits: 500 events in a message, 4 KiB for a receipt, 128 bytes for an Azure message id, 1,000 elements in an XML document, `max` messages in an answer, and four
   answers over 1 MiB in memory at once in the process (`transport.rs`).
-- The session wiring (not written yet) must check that the user may read the queue, and use credentials of that user, never the server's.
+- The session wiring (not written yet) must check that the user may read the queue before it makes the queue (a claim keeps others out), and use credentials of that user, never the server's.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; bytes from the network give an error, never a panic.
 

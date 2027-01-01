@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures::future::{BoxFuture, try_join_all};
 use futures::stream::{self, StreamExt};
-use krishiv_common::error::{KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 use krishiv_store::PolicyConnector;
 use krishiv_stream::sources::notifications::{
@@ -15,8 +15,9 @@ use krishiv_stream::sources::notifications::{
 use serde_json::{Value, json};
 
 use crate::address::{Address, SqsSettings};
+use crate::claim::Claim;
 use crate::client::{Client, CredentialsProvider};
-use crate::error::QueueError;
+use crate::error::{QueueError, invalid};
 use crate::message::s3_notice;
 use crate::transport::{RemovalFailures, receipt};
 
@@ -40,6 +41,7 @@ pub struct SqsQueue {
     client: Client,
     url: String,
     parallelism: usize,
+    _claim: Claim,
 }
 
 impl fmt::Debug for SqsQueue {
@@ -54,7 +56,8 @@ impl SqsQueue {
     /// The queue of `options`; nothing is sent yet.
     ///
     /// # Errors
-    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a URL that is not one of an SQS queue or of the endpoint in `settings`,
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a URL that is not one of an SQS queue or of the endpoint in `settings`, or
+    /// for a queue that another stream of this process reads;
     /// `KRISHIV_CLOUD_FILES_QUEUE_ERROR` when the HTTP client cannot be built.
     pub fn new(
         options: &NotificationOptions,
@@ -62,21 +65,15 @@ impl SqsQueue {
         connector: &PolicyConnector,
         credentials: Arc<dyn CredentialsProvider>,
     ) -> Result<Self, KrishivError> {
-        let invalid = |option: &str, reason: &str| KrishivInvalidFormatOptionValue {
-            value: "(not shown)".to_owned(),
-            option: format!("\"{option}\""),
-            format: "\"cloudFiles\"".to_owned(),
-            reason: reason.to_owned(),
-        };
         let QueueAddress::Url(url) = &options.queue else {
             return Err(invalid(
                 "cloudFiles.queueName",
                 "a queue of Amazon SQS is named by 'cloudFiles.queueUrl'",
-            )
-            .into());
+            ));
         };
         let address =
             Address::new(url, settings).map_err(|reason| invalid("cloudFiles.queueUrl", reason))?;
+        let identity = address.identity();
         let client = Client::new(address, settings, connector, credentials).map_err(|e| {
             tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no SQS client");
             e.during("be opened")
@@ -85,6 +82,7 @@ impl SqsQueue {
             client,
             url: url.expose().to_owned(),
             parallelism: options.fetch_parallelism.max(1),
+            _claim: Claim::new("cloudFiles.queueUrl", identity)?,
         })
     }
 
@@ -374,6 +372,34 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, [(true, false), (false, true)]);
+    }
+
+    /// The same queue by another spelling is the same queue, and a stream that ended leaves it free.
+    #[test]
+    fn a_queue_has_one_reader_at_a_time() {
+        let open = |url: &str| {
+            let settings = SqsSettings::default();
+            let credentials = Arc::new(keys("AKID"));
+            SqsQueue::new(&options(url, 1), &settings, &connector(), credentials)
+        };
+        let first = open("https://sqs.us-east-2.amazonaws.com/1/one-reader").unwrap();
+        for same in [
+            "https://sqs.us-east-2.amazonaws.com/1/one-reader",
+            "https://SQS.us-east-2.amazonaws.com:443/1/./one-reader",
+        ] {
+            let error = open(same).unwrap_err().to_string();
+            assert!(error.contains("another stream"), "{error}");
+            assert!(!error.contains("one-reader"), "{error}");
+        }
+        for other in [
+            "https://sqs.us-east-2.amazonaws.com/1/one-reader-2",
+            "https://sqs.us-east-2.amazonaws.com/2/one-reader",
+            "https://sqs.us-east-1.amazonaws.com/1/one-reader",
+        ] {
+            open(other).unwrap();
+        }
+        drop(first);
+        open("https://sqs.us-east-2.amazonaws.com/1/one-reader").unwrap();
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use futures::future::{BoxFuture, try_join_all};
 use futures::stream::{self, StreamExt};
-use krishiv_common::error::{KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 use krishiv_store::PolicyConnector;
 use krishiv_stream::sources::notifications::{
@@ -26,8 +26,9 @@ use url::Url;
 pub use address::AzureSettings;
 pub use auth::AzureCredentials;
 
+use crate::claim::Claim;
 use crate::client::CredentialsProvider;
-use crate::error::QueueError;
+use crate::error::{QueueError, invalid};
 use crate::transport::{RemovalFailures, receipt};
 use address::Container;
 use client::Client;
@@ -49,6 +50,7 @@ pub struct AzureQueue {
     container: Container,
     messages: Url,
     parallelism: usize,
+    _claim: Claim,
 }
 
 impl fmt::Debug for AzureQueue {
@@ -59,23 +61,13 @@ impl fmt::Debug for AzureQueue {
     }
 }
 
-fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
-    KrishivInvalidFormatOptionValue {
-        value: value.to_owned(),
-        option: format!("\"{option}\""),
-        format: "\"cloudFiles\"".to_owned(),
-        reason: reason.to_owned(),
-    }
-    .into()
-}
-
 impl AzureQueue {
     /// The queue of `options` in the storage account of `input_path`; nothing is sent yet. The credentials of a
     /// `cloudFiles.connectionString` are used instead of `credentials`.
     ///
     /// # Errors
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a path that is not in a storage account, a name that no queue can have,
-    /// or a connection string of another account; `KRISHIV_CLOUD_FILES_QUEUE_ERROR` when the HTTP client cannot be built.
+    /// a connection string of another account, or a queue that another stream of this process reads; `KRISHIV_CLOUD_FILES_QUEUE_ERROR` when the HTTP client cannot be built.
     pub fn new(
         options: &NotificationOptions,
         input_path: &str,
@@ -90,22 +82,19 @@ impl AzureQueue {
         else {
             return Err(invalid(
                 "cloudFiles.queueUrl",
-                "(not shown)",
                 "a queue of an Azure storage account is named by 'cloudFiles.queueName'",
             ));
         };
-        let container =
-            Container::of(input_path).map_err(|reason| invalid("path", "(not shown)", reason))?;
+        let container = Container::of(input_path).map_err(|reason| invalid("path", reason))?;
         address::check_queue_name(name)
-            .map_err(|reason| invalid("cloudFiles.queueName", name, reason))?;
+            .map_err(|reason| invalid("cloudFiles.queueName", reason))?;
         let messages = address::messages_url(&container, name, settings)
-            .map_err(|reason| invalid("cloudFiles.queueName", name, reason))?;
+            .map_err(|reason| invalid("cloudFiles.queueName", reason))?;
         let credentials: Arc<dyn CredentialsProvider<AzureCredentials>> = match connection_string {
             None => credentials,
             Some(text) => Arc::new(
-                auth::from_connection_string(text.expose_secret(), &container).map_err(
-                    |reason| invalid("cloudFiles.connectionString", "(not shown)", reason),
-                )?,
+                auth::from_connection_string(text.expose_secret(), &container)
+                    .map_err(|reason| invalid("cloudFiles.connectionString", reason))?,
             ),
         };
         let client = Client::new(container.account.clone(), settings, connector, credentials)
@@ -113,11 +102,13 @@ impl AzureQueue {
                 tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no Azure queue client");
                 e.during("be opened")
             })?;
+        let claim = Claim::new("cloudFiles.queueName", format!("azure {messages}"))?;
         Ok(Self {
             client,
             container,
             messages,
             parallelism: options.fetch_parallelism.max(1),
+            _claim: claim,
         })
     }
 
@@ -421,6 +412,26 @@ mod tests {
         assert!(head.contains("authorization: sharedkey acct:"), "{head}");
     }
 
+    /// A container's files can be read through either host of the account, and both have the same queues.
+    #[test]
+    fn a_queue_has_one_reader_at_a_time() {
+        let open = |path: &str, name: &str| {
+            let settings = AzureSettings::default();
+            let options = options(named(name, None), 1);
+            AzureQueue::new(&options, path, &settings, &connector(), token())
+        };
+        let first = open(PATH, "one-reader").unwrap();
+        for path in [PATH, "wasbs://other@ACCT.blob.core.windows.net/x"] {
+            let error = open(path, "one-reader").unwrap_err().to_string();
+            assert!(error.contains("another stream"), "{error}");
+            assert!(!error.contains("one-reader"), "{error}");
+        }
+        open(PATH, "one-reader-2").unwrap();
+        open("abfss://in@acct2.dfs.core.windows.net/data", "one-reader").unwrap();
+        drop(first);
+        open(PATH, "one-reader").unwrap();
+    }
+
     #[test]
     fn what_cannot_be_a_queue_is_refused_without_a_secret() {
         let url = QueueAddress::Url(QueueUrl::new("https://q.example/q?sig=hidden".to_owned()));
@@ -429,6 +440,11 @@ mod tests {
             (url, PATH, "cloudFiles.queueUrl"),
             (other, PATH, "cloudFiles.connectionString"),
             (named("a/../b", None), PATH, "cloudFiles.queueName"),
+            (
+                named("https://acct.queue.core.windows.net/q?sig=hidden", None),
+                PATH,
+                "cloudFiles.queueName",
+            ),
             (named("events", None), "s3://bucket/data", "path"),
             (named("events", None), "s3://key:hidden@bucket/data", "path"),
             (

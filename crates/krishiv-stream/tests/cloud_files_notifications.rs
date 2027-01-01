@@ -137,8 +137,9 @@ struct Messages {
     /// Received and not acknowledged.
     in_flight: Vec<Notice>,
     acknowledged: BTreeSet<String>,
-    /// How often the source asked to remove messages.
+    /// How often the source asked to remove messages, and the most it named at once.
     removals: usize,
+    largest_removal: usize,
     refuses_receive: bool,
     refuses_acknowledge: bool,
     /// Removes only the first message of each call.
@@ -208,6 +209,7 @@ impl NotificationQueue for Queue {
     fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, ExecResult<usize>> {
         let mut messages = lock(&self.0);
         messages.removals += 1;
+        messages.largest_removal = messages.largest_removal.max(receipts.len());
         if messages.refuses_acknowledge {
             return ready(Ok(receipts.len())).boxed();
         }
@@ -513,6 +515,18 @@ fn a_message_for_a_file_that_is_no_input_stays() -> TestResult {
     assert_eq!(running.loaded(), [["data/a.json"]]);
     assert_eq!(query.queue.acknowledged(), [own]);
     assert_eq!(running.counts().ignored, 6);
+
+    // The same for an input path without a pattern.
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    query.bucket.put("data/_k=1/a", 1);
+    query.queue.created(&["data"]);
+    query.queue.created(&["data/_private/a"]);
+    let own = query.queue.created(&["data/_k=1/a"]);
+    running.cut()?;
+    assert_eq!(running.loaded(), [["data/_k=1/a"]]);
+    assert_eq!(query.queue.acknowledged(), [own]);
+    assert_eq!(running.counts().ignored, 2);
     Ok(())
 }
 
@@ -563,7 +577,45 @@ fn a_cut_counts_all_messages_that_stay() -> TestResult {
     }
     running.cut()?;
     assert_eq!(query.queue.removals(), 1);
+    assert_eq!(lock(&query.queue.0).largest_removal, 100);
     assert_eq!(running.counts().unacknowledged, 299);
+    Ok(())
+}
+
+/// A file can wait for many cuts while messages about it keep coming. Only 10,000 of them are kept,
+/// the newest; the others come back, and are removed once the file is in the log.
+#[test]
+fn messages_about_a_file_that_keeps_waiting_do_not_pile_up() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    query.bucket.put("data/waits", 1_000);
+    for older in 1..=3 {
+        for _ in 0..4_000 {
+            // Named twice, it still counts once.
+            query.queue.created(&["data/waits", "data/waits"]);
+        }
+        let key = format!("data/older-{older}");
+        query.bucket.put(&key, older);
+        query.queue.created(&[&key]);
+        running.cut_at_most(&ReadLimit::MaxBytes(15))?;
+        assert_eq!(query.queue.acknowledged().len(), usize::try_from(older)?);
+    }
+    assert_eq!(running.counts().received, 12_003);
+    assert_eq!(running.counts().unacknowledged, 2_000);
+
+    running.cut()?;
+    let acknowledged = query.queue.acknowledged();
+    assert_eq!(acknowledged.len(), 10_003);
+    assert!(!acknowledged.contains(&"r1".to_owned()));
+    assert!(acknowledged.contains(&"r12002".to_owned()));
+    query.queue.end_visibility_timeout();
+    running.cut()?;
+    assert_eq!(query.queue.acknowledged().len(), 12_003);
+    let loaded = running.loaded().concat();
+    assert_eq!(
+        loaded,
+        ["data/older-1", "data/older-2", "data/older-3", "data/waits"]
+    );
     Ok(())
 }
 
