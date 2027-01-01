@@ -75,7 +75,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
   A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
 - `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
-  every start entry and generation record; a test fails when a format version rises without a new level.
+  every start entry and generation record; a test fails when a format version rises without a new level. Level 3 is
+  `GenerationEnd::closed_at`.
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
@@ -83,7 +84,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (and `append`: no product caller yet).
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
   check of S0 §5.4 step 3 (`check_downgrade`, design D5). `.restore` holds the run's `sources` and `next_source_id`
-  (D9), checked on decode; the newest `.restore` is never deleted.
+  (D9), checked on decode; the newest `.restore` is never deleted. `GenerationEnd::closed_at` (format 3, only with
+  `graceful`): the epoch whose state every instance held exactly when the run closed them (`OpenState::close_at`).
+  `FailedStarts` counts an end without `state_removed`, also a graceful one.
 - `source_ids.rs` (+ `source_ids/tests.rs`): D9, pure: `SourceEntry`, `PlanSources::{Named, Unnamed}`, `match_sources`
   (the plan's sources against the newest record's list, else the newest `.restore`'s; an id is never given twice).
 - `recovery.rs` (+ `recovery/tests.rs`): the rules a start applies before it opens state (S0 §5.4, §5.5):
@@ -93,6 +96,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
   A fall-back below the release limit (`Manifest::kept_from`, read by `retention::fall_back_limit`) is refused.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
+  `Started::reopen`: the state may go on in the same instances. Only when the generation directly before ended with
+  `closed_at` equal to the restored epoch, without a fall-back; a gap (a start that left only its log entry) means no,
+  because that start may be slow and still open them. Then, as after a kill, every instance is cloned.
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
   the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,
@@ -125,7 +131,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `definition_warning` the text a Spark-API restart warns with when an operator's definition changed, for the run
   driver to log) and `open` -> `OpenState` (one handle per operator and partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
-  restart.
+  restart. `OpenState::close_at(newest manifest)` gives the epoch for `GenerationEnd::closed_at`, or `None` unless
+  every handle is here and closed with exactly the manifest's snapshots. Open a `Started` once. A run that removes its
+  own instances when it fails must leave a reopened one: older checkpoints name it (`state/tests/reopen.rs`).
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
@@ -228,7 +236,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no checkpoint from the release limit up names; the first pass waits for this generation's first checkpoint,
-  then one every `SWEEP_PERIOD`. It reads the entries by their number, never from a listing. An unreadable or missing entry stops
+  then one every `SWEEP_PERIOD`. A reopened instance carries an older generation in its name and stays because the
+  checkpoints name it. It reads the entries by their number, never from a listing. An unreadable or missing entry stops
   the pass, another writer's entry above this run's ends the run. No product code spawns `run` yet
   (the run driver will); krishiv-sim's kill test makes one pass per process.
 - `coordinator/log_position.rs` (+ `log_position/tests.rs`): `LogPosition`, where the run's checkpoints stand in the log and

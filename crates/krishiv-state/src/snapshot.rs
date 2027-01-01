@@ -141,6 +141,10 @@ pub struct Restore<'a> {
     pub epoch: EpochId,
     /// The snapshots, each at or below `epoch`; none for a state the checkpoint does not have.
     pub snapshots: &'a [StateSnapshot],
+    /// Whether the run that wrote the snapshots proved that it ended with exactly this state
+    /// ([`StateHandle::close`](crate::StateHandle::close)) and no other run has started since. Only then may a
+    /// backend go on in the instance that wrote them instead of a copy; it never has to.
+    pub in_place: bool,
 }
 
 #[cfg(any(test, feature = "test-store"))]
@@ -149,7 +153,20 @@ impl<'a> Restore<'a> {
     #[must_use]
     pub fn for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
         let epoch = snapshots.iter().map(|s| s.epoch).max()?;
-        Some(Self { epoch, snapshots })
+        Some(Self {
+            epoch,
+            snapshots,
+            in_place: false,
+        })
+    }
+
+    /// [`for_tests`](Self::for_tests) after a run that ended cleanly.
+    #[must_use]
+    pub fn in_place_for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
+        Self::for_tests(snapshots).map(|r| Self {
+            in_place: true,
+            ..r
+        })
     }
 }
 

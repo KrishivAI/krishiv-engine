@@ -218,6 +218,7 @@ fn restored(epoch: u64, groups: &[(u64, &[u64])], open: &[u64]) -> Started {
             last_cause: None,
         },
         depth: 0,
+        reopen: false,
         background: None,
         sources: Vec::new(),
         removed_sources: Vec::new(),

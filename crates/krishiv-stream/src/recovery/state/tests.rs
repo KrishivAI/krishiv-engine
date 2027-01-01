@@ -790,6 +790,9 @@ async fn a_dropped_state_is_deleted_and_comes_back_empty() {
 #[cfg(feature = "test-store")]
 mod restart;
 
+#[cfg(feature = "test-store")]
+mod reopen;
+
 /// Durable state, over an in-memory object store.
 #[cfg(feature = "test-store")]
 mod durable {

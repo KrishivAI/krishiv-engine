@@ -33,6 +33,7 @@ fn ended(
         verify: VerifyOutcome::NotNeeded,
         state_removed,
         last_manifest: None,
+        closed_at: None,
     }))
 }
 

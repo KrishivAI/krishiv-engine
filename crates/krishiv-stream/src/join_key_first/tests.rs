@@ -76,6 +76,7 @@ fn side(
     let from = from.map(|s| Restore {
         epoch: s.epoch,
         snapshots: std::slice::from_ref(s),
+        in_place: false,
     });
     let handle = block_on(backend.open(&ns, 1, 0..4, &slots, from))?;
     let expiry = offset.map(|offset| KeyFirstExpiry {

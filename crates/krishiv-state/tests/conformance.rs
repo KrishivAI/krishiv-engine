@@ -335,7 +335,11 @@ async fn open_many(be: &dyn StateBackend, groups: Range<u32>, from: &[StateSnaps
 /// The restore of the checkpoint of `epoch`.
 fn at(epoch: u64, snapshots: &[StateSnapshot]) -> Option<Restore<'_>> {
     let epoch = EpochId(epoch);
-    Some(Restore { epoch, snapshots })
+    Some(Restore {
+        epoch,
+        snapshots,
+        in_place: false,
+    })
 }
 
 /// Opens `groups` from the checkpoint of `epoch`.

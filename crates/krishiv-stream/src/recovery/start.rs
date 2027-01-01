@@ -186,6 +186,10 @@ pub struct Started {
     /// The deepest ancestry the start's clones will have: one more than the deepest snapshot of
     /// the restored manifest; 0 when nothing is cloned.
     pub depth: u16,
+    /// Whether the run directly before this one closed every instance with exactly the state of `restored`
+    /// ([`GenerationEnd::closed_at`]), so that the state may go on in the same instances. It holds for the
+    /// first open of this start: a commit after it changes the instances.
+    pub reopen: bool,
     /// The background `Full` check this start owes: a `Structure` start under an effective
     /// `previous` that restores state (S0 §5.4 step 3a r28).
     pub background: Option<BackgroundCheck>,
@@ -281,6 +285,8 @@ struct Look {
     header: EntryHeader,
     verify: VerifyDepth,
     full_due: bool,
+    /// [`GenerationEnd::closed_at`] of the generation directly before this one.
+    closed_at: Option<u64>,
     failed_starts: FailedStarts,
     formats: FormatVersions,
 }
@@ -447,9 +453,18 @@ async fn look<C: StartChecks + Sync>(
     let header = EntryHeader::start(head, config.claim.token, generation);
     let header = config.claim.named(log, &mut view, header, slot).await?;
 
-    let full_due = match log.newest_generation().await? {
-        None => false,
-        Some(previous) => full_due_after(log.end(previous).await?.as_ref()),
+    let (full_due, closed_at) = match log.newest_generation().await? {
+        None => (false, None),
+        Some(previous) => {
+            let end = log.end(previous).await?;
+            // A start that died before it wrote its generation record leaves a gap. It opened nothing, but one
+            // that is only slow may still do so: the instances are not ours alone then.
+            let closed_at = match &end {
+                Some(Ok(end)) if previous.checked_add(1) == Some(generation) => end.closed_at,
+                _ => None,
+            };
+            (full_due_after(end.as_ref()), closed_at)
+        }
     };
     let verify = if full_due || config.verify_state == VerifyDepth::Full {
         VerifyDepth::Full
@@ -546,6 +561,7 @@ async fn look<C: StartChecks + Sync>(
         header,
         verify,
         full_due,
+        closed_at,
         failed_starts,
         formats,
     })
@@ -922,6 +938,8 @@ async fn restore_point<C: StartChecks + Sync>(
     {
         return Err(concurrent_update(&GenerationStart::path(newer)).into());
     }
+    let reopen =
+        choice.fall_back.is_none() && restored_from.is_some() && look.closed_at == restored_from;
     Ok(Started {
         generation: look.generation,
         start_slot: look.slot,
@@ -932,6 +950,7 @@ async fn restore_point<C: StartChecks + Sync>(
         fall_back: choice.fall_back,
         failed_starts: look.failed_starts,
         depth: choice.depth,
+        reopen,
         background,
         sources: matched.sources,
         removed_sources: matched.removed,
@@ -1226,6 +1245,7 @@ impl Refusal<'_> {
             verify,
             state_removed: true,
             last_manifest: None,
+            closed_at: None,
         };
         // A failed write leaves the generation unexplained: counted, the safe side.
         let _ = self.log.create_end(self.generation, &end).await;

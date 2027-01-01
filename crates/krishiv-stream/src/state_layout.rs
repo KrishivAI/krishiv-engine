@@ -198,6 +198,7 @@ pub async fn open_state(
     let from = restore.map(|r| Restore {
         epoch: r.epoch,
         snapshots: &from,
+        in_place: r.in_place,
     });
     backend
         .open(&namespace, ctx.generation, groups, &slots, from)

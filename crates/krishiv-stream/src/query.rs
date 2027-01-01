@@ -657,6 +657,7 @@ async fn write_end(
             verify: started.end_verify(false),
             state_removed: true,
             last_manifest,
+            closed_at: None,
         },
     )
     .await

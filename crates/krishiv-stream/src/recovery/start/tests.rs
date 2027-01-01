@@ -254,6 +254,7 @@ fn end(reason: EndReason, verify: VerifyOutcome, state_removed: bool) -> Generat
         verify,
         state_removed,
         last_manifest: None,
+        closed_at: None,
     }
 }
 
@@ -587,6 +588,45 @@ async fn refused_fall_back(log: &CheckpointLog, fake: &Fake, why: &str) {
     let text = chain(&e);
     assert!(text.contains("a start cannot fall back to"), "{text}");
     assert!(text.contains(why), "{text}");
+}
+
+/// A query whose generation 1 closed its state at epoch `closed_at`, after the checkpoints 1 and 2.
+async fn closed(closed_at: Option<u64>) -> CheckpointLog {
+    let (_, log) = ran(&[1, 2]).await;
+    started_again(&log, &[1, 2], 1).await;
+    log.create_start(1, &gen_start(1)).await.unwrap();
+    log.create_restore(1, &fresh_restore()).await.unwrap();
+    let end = GenerationEnd {
+        closed_at,
+        ..graceful()
+    };
+    log.create_end(1, &end).await.unwrap();
+    log
+}
+
+/// The state goes on in place only from exactly the checkpoint the run directly before closed at.
+#[tokio::test]
+async fn only_a_start_from_the_closed_checkpoint_reopens_its_state() {
+    for (closed_at, reopen) in [(Some(2), true), (Some(1), false), (None, false)] {
+        let log = closed(closed_at).await;
+        let s = start(&log, &config(), &Fake::default()).await.unwrap();
+        assert_eq!(s.restored, Some(manifest(2, 0)));
+        assert_eq!(s.reopen, reopen, "{closed_at:?}");
+    }
+
+    // A fall-back to an older checkpoint, also when the close names that one.
+    for closed_at in [1, 2] {
+        let log = closed(Some(closed_at)).await;
+        let s = start(&log, &config(), &damaged(&[2])).await.unwrap();
+        assert_eq!(s.restored, Some(manifest(1, 0)));
+        assert!(!s.reopen, "{closed_at}");
+    }
+
+    // A start in between left its log entry and nothing else.
+    let log = closed(Some(2)).await;
+    started_again(&log, &[1, 2], 2).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert!(!s.reopen);
 }
 
 /// The newest checkpoint says how far older state may be removed, also when its own state is bad.

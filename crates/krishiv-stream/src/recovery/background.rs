@@ -105,6 +105,7 @@ impl BackgroundOutcome {
                 verify: VerifyOutcome::Pending,
                 state_removed,
                 last_manifest,
+                closed_at: None,
             }),
         }
     }

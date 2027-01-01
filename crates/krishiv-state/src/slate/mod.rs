@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `SlateDb` state backend (S0 §4, ADR 0019; SlateDB 0.18.1, WAL off).
 //!
-//! - **One instance per open handle**, at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root;
-//!   it holds every state name of the operator, each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
-//!   would let a replacement task read a dead attempt's flushed, uncommitted writes.
+//! - **One instance per open handle**, at a path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend
+//!   root, new for every open but one that goes on in place (`reopen.rs`); it holds every state name of the operator,
+//!   each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a
+//!   fixed path would let a replacement task read a dead attempt's flushed, uncommitted writes.
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
 //!   files). Reads go through the SlateDB snapshot taken at the last `commit_epoch`, so flushed writes stay
 //!   invisible until their epoch commits. The newest [`READ_EPOCHS`] committed epochs stay readable.
@@ -12,14 +13,16 @@
 //!   checkpoint is stored, so every object the snapshot names is durable (S0 §5.1).
 //! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
 //! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
-//!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
+//!   projected to the handle's key groups; or, when the run before ended cleanly, the snapshot's own instance.
+//!   A snapshot that does not check out is a hard error, never empty state.
 //! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
 //!   only into its own instance, and a clone reads only files its checkpoint pins, so an old writer that keeps
 //!   writing and compacting does not change a clone's reads (`slate::tests`, the clone-isolation test).
 //! - A failed `flush` or `commit_epoch` (a fenced writer, a store error, a checkpoint whose outcome is unknown)
 //!   breaks the handle: every later `flush` and `commit_epoch` fails. The operator reopens from the manifest.
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
-//!   (it clones a checkpoint into a new instance), and the sweep of a later generation removes the instance (`retention.rs`).
+//!   (it clones a checkpoint into a new instance, unless the close proved that there are none), and the sweep of a
+//!   later generation removes the instance (`retention.rs`).
 
 #[cfg_attr(
     not(test),
@@ -39,6 +42,7 @@ mod handle_bytes;
     )
 )]
 mod needed;
+mod reopen;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
@@ -254,7 +258,8 @@ impl SlateDbBackend {
     /// that a deterministic simulation gets the same paths on every run.
     ///
     /// An id must never come twice under one root, also not from another process or after a
-    /// restart: an instance opened at an existing path reads that instance's writes.
+    /// restart: an instance opened at an existing path reads that instance's writes (`reopen.rs` does
+    /// so on purpose).
     #[must_use]
     pub fn with_instance_ids(mut self, ids: impl Fn() -> u128 + Send + Sync + 'static) -> Self {
         self.instance_ids = Arc::new(ids);
@@ -406,6 +411,16 @@ impl SlateDbBackend {
                 .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
         }
         let restored = entered.filter(|_| !owned.is_empty());
+        if let Some(Restore {
+            epoch,
+            snapshots: [snapshot],
+            in_place: true,
+        }) = from
+            && let [src] = &sources[..]
+            && let Some(handle) = self.reopen(ns, &groups, slots, epoch, src, snapshot).await
+        {
+            return Ok(Box::new(handle));
+        }
         let rel = Path::from_iter([
             STATE_DIR.to_owned(),
             ns.operator.to_string(),
@@ -778,7 +793,8 @@ struct SlateDbHandle {
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
     /// The newest [`READ_EPOCHS`] epochs `commit_epoch` was called for, or the restored checkpoint's, oldest first.
     called: VecDeque<EpochId>,
-    /// The last snapshot this handle stored: an epoch without changes reports it again.
+    /// The last snapshot this handle stored, or the one it went on from in place: an epoch without changes
+    /// reports it again.
     stored: Option<StateSnapshot>,
     /// This instance's own checkpoints not yet released, oldest first.
     checkpoints: VecDeque<(EpochId, Uuid)>,
@@ -786,7 +802,7 @@ struct SlateDbHandle {
     admin: Admin,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
-    /// The ancestry depth at open (one more than the source's; 0 for a new instance).
+    /// The ancestry depth at open (one more than the source's; 0 for a new instance; the recorded one in place).
     depth: u16,
     buffer: Vec<Op>,
     buffered: usize,
@@ -810,8 +826,8 @@ impl fmt::Debug for SlateDbHandle {
 
 impl Drop for SlateDbHandle {
     fn drop(&mut self) {
-        // Stops the instance's background tasks. Nothing uncommitted needs saving: a later open restores a
-        // checkpoint into a new instance.
+        // Stops the instance's background tasks. Nothing uncommitted needs saving: after a drop a later open
+        // restores a checkpoint into a new instance, as only `close` says what the instance holds.
         if self.closed {
             return;
         }
@@ -1114,13 +1130,19 @@ impl StateHandle for SlateDbHandle {
         .boxed()
     }
 
-    fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+    fn close(mut self: Box<Self>) -> BoxFuture<'static, Option<StateSnapshot>> {
         Box::pin(async move {
             let db = self.db.clone();
-            // An error leaves nothing to undo: a later open never reuses this instance. A close
+            // The close writes the memtable out, so writes after the last commit do become part of the instance.
+            let clean = !self.unflushed.wrote
+                && self.buffer.is_empty()
+                && self.invalid.is_none()
+                && self.broken.is_none();
+            // An error leaves nothing to undo: a later open then never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.
-            drop(db.close().await);
+            let closed = db.close().await;
             self.closed = true;
+            self.stored.take().filter(|_| clean && closed.is_ok())
         })
     }
 }

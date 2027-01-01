@@ -14,7 +14,7 @@
 use crate::manifest::Manifest;
 
 /// The level this build writes: the number of rows of `LEVELS`.
-pub const CHECKPOINT_LEVEL: u16 = 2;
+pub const CHECKPOINT_LEVEL: u16 = 3;
 
 /// The first level whose builds sync the bytes of every file they write on a local disk.
 pub(crate) const SYNCED_LEVEL: u16 = 2;
@@ -61,6 +61,13 @@ const LEVELS: &[Level] = &[
         manifest: 2,
         log_entry: 2,
         generation: 2,
+        ..LEVEL_1
+    },
+    // The checkpoint a run's instances were closed at, in the end record.
+    Level {
+        manifest: 2,
+        log_entry: 2,
+        generation: 3,
         ..LEVEL_1
     },
 ];

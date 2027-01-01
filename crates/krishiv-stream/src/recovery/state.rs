@@ -603,6 +603,9 @@ impl StateStart {
     /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
     /// The claim moves into the [`OpenState`].
     ///
+    /// Open a [`Started`] once: with [`Started::reopen`] it vouches for what the instances hold, which
+    /// the first commit changes. A retry after an error here is fine, as nothing was written.
+    ///
     /// # Errors
     /// The backend's error, after the instances already opened were closed. The claim stays here,
     /// so a retry on this start cannot lose its place to another query. Opens cut short by the
@@ -665,6 +668,7 @@ impl StateStart {
                         manifest.map(|m| Restore {
                             epoch: m.epoch,
                             snapshots: o.from.map_or(&[], std::slice::from_ref),
+                            in_place: started.reopen,
                         }),
                     )
                 })
@@ -895,15 +899,37 @@ impl OpenState {
     /// Closes the handles still here and returns the claim, for an in-run retry to keep. A query
     /// that ends drops it.
     pub async fn close(self) -> Option<StateClaim> {
+        self.close_at(None).await.0
+    }
+
+    /// [`close`](Self::close) at a planned stop, where `last` is the newest manifest in the log. Also returns
+    /// its epoch when the instances hold exactly its state, for
+    /// [`GenerationEnd::closed_at`](crate::generation::GenerationEnd::closed_at). Handles that were moved out
+    /// are not known here, so there is no epoch then.
+    pub async fn close_at(self, last: Option<&Manifest>) -> (Option<StateClaim>, Option<u64>) {
         let handles = self.handles.into_values().flatten();
-        futures::future::join_all(handles.map(StateHandle::close)).await;
-        self.claim
+        let closed = futures::future::join_all(handles.map(StateHandle::close)).await;
+        let closed_at = last
+            .filter(|m| {
+                let held: Option<Vec<_>> = closed.iter().map(Option::as_ref).collect();
+                held.is_some_and(|held| same_snapshots(held, m.state.values().flatten().collect()))
+            })
+            .map(|m| m.epoch.0);
+        (self.claim, closed_at)
     }
 
     /// Takes the claim, for a caller that moves the handles into tasks. It must outlive them.
     pub fn take_claim(&mut self) -> Option<StateClaim> {
         self.claim.take()
     }
+}
+
+/// Whether `a` and `b` are the same snapshots, in any order. Each operator has one per key-group range.
+fn same_snapshots(mut a: Vec<&StateSnapshot>, mut b: Vec<&StateSnapshot>) -> bool {
+    for list in [&mut a, &mut b] {
+        list.sort_unstable_by_key(|s| (s.namespace.operator, s.groups.start));
+    }
+    a == b
 }
 
 #[cfg(test)]

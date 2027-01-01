@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reopening an instance in place (0.4 F14): a restart after a clean end goes on in the instance that wrote the
+//! snapshot, without the clone, its pin on the parent and one more level of ancestry.
+//!
+//! An instance holds more than its last checkpoint as soon as something is written after it, and nothing in it tells
+//! the two apart. So the caller must bring the proof, [`Restore::in_place`](crate::Restore): every handle's `close`
+//! returned the snapshot that is restored now, and no other run started since.
+//!
+//! What is checked here is the rest: the snapshot is the whole of one instance of this state, and the instance is still
+//! there. Where a check or the open fails, the caller clones, which is right in every case.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+
+use ::slatedb::VersionedManifest;
+use krishiv_types::stream::EpochId;
+use object_store::path::Path;
+use uuid::Uuid;
+
+use super::handle_bytes::SlateHandle;
+use super::retention::generation_of;
+use super::{SLATEDB_FORMAT_VERSION, STATE_DIR, SlateDbBackend, SlateDbHandle, Unflushed};
+use crate::backend::StateSlots;
+use crate::snapshot::{StateNamespace, StateSnapshot};
+
+/// The instance path `path`, if it is one of the state of `ns` over `groups`. It comes from a file, and a writer is
+/// opened on it.
+fn own_instance(ns: &StateNamespace, groups: &Range<u32>, path: &str) -> Option<Path> {
+    let path = Path::parse(path).ok()?;
+    let dir = Path::from_iter([
+        STATE_DIR.to_owned(),
+        ns.operator.to_string(),
+        format!("{}-{}", groups.start, groups.end),
+    ]);
+    let mut below = path.prefix_match(&dir)?;
+    let name = below.next()?;
+    let last = below.next().is_none();
+    drop(below);
+    (last && generation_of(name.as_ref()).is_some()).then_some(path)
+}
+
+/// The epoch in the name `commit_epoch` gives a checkpoint.
+fn epoch_of(name: Option<&str>) -> Option<EpochId> {
+    name?.strip_prefix('e')?.parse().ok().map(EpochId)
+}
+
+impl SlateDbBackend {
+    /// Whether a writer may go on in the instance with this manifest: it still has the checkpoint `id`, and no parent
+    /// outside this root. A copied root's instance has one, and the writer would remove the pin that protects the
+    /// original's files once it no longer reads them.
+    fn goes_on(&self, manifest: &VersionedManifest, id: Uuid) -> bool {
+        manifest.checkpoints().iter().any(|c| c.id == id)
+            && self.foreign_parent_in(manifest).is_none()
+    }
+
+    /// The handle that goes on at `epoch` in the instance that wrote `snapshot` (decoded: `src`), or `None` where only
+    /// a clone will do.
+    pub(super) async fn reopen(
+        &self,
+        ns: &StateNamespace,
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        epoch: EpochId,
+        src: &SlateHandle,
+        snapshot: &StateSnapshot,
+    ) -> Option<SlateDbHandle> {
+        if src.groups != *groups || snapshot.format_version != SLATEDB_FORMAT_VERSION {
+            return None;
+        }
+        let rel = own_instance(ns, groups, &src.path)?;
+        let admin = self.admin(self.full(&rel));
+        // A writer creates an instance that is not there, so look before.
+        let found = admin.read_manifest(None).await.ok()??;
+        if !self.goes_on(&found, src.checkpoint) {
+            return None;
+        }
+        let db = self.open_writer(&rel).await.ok()?;
+        // And after: a later run may have removed the instance in between. This one is then empty, never the state.
+        let opened = db.manifest();
+        let snap = db.snapshot().ok();
+        let Some(snap) = snap.filter(|_| self.goes_on(&opened, src.checkpoint)) else {
+            drop(db.close().await);
+            return None;
+        };
+        let mut checkpoints: Vec<_> = opened
+            .checkpoints()
+            .iter()
+            .filter_map(|c| Some((epoch_of(c.name.as_deref())?, c.id)))
+            .filter(|(e, _)| *e <= epoch)
+            .collect();
+        checkpoints.sort_unstable_by_key(|(e, _)| *e);
+        Some(SlateDbHandle {
+            db,
+            admin,
+            rel,
+            ns: ns.clone(),
+            groups: groups.clone(),
+            slots: slots.clone(),
+            retire: true,
+            snapshots: VecDeque::from([(epoch, snap)]),
+            called: VecDeque::from([epoch]),
+            stored: Some(snapshot.clone()),
+            checkpoints: checkpoints.into(),
+            history_complete: false,
+            depth: src.depth,
+            buffer: Vec::new(),
+            buffered: 0,
+            unflushed: Unflushed {
+                rows: 0,
+                max: self.max_unflushed_rows,
+                wrote: false,
+            },
+            invalid: None,
+            broken: None,
+            closed: false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

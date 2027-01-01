@@ -3,6 +3,8 @@
 //!
 //! An instance is looked at only when its directory name `g<generation>-<uuid>` is below the sweeping
 //! generation, so a newer generation's instance is never touched, and only when no retained snapshot names it.
+//! A reopened instance keeps the name of the generation that made it. The checkpoint its run started from names it,
+//! and so does every one the run makes, so it is never looked at while the run can need it.
 //!
 //! A clone keeps reading files of its parent, and protects them with an unnamed checkpoint without an expiry in the
 //! parent's manifest: the *pin*. (SlateDB's compactor writes unnamed checkpoints too, but those expire.)
@@ -18,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use ::slatedb::VersionedManifest;
 use ::slatedb::admin::Admin;
 use ::slatedb::config::GarbageCollectorOptions;
 use futures::stream::TryStreamExt as _;
@@ -57,7 +60,7 @@ enum Swept {
 }
 
 /// The generation in an instance's directory name, or `None` for a name this backend does not write.
-fn generation_of(name: &str) -> Option<u32> {
+pub(super) fn generation_of(name: &str) -> Option<u32> {
     let (generation, id) = name.strip_prefix('g')?.split_once('-')?;
     Uuid::parse_str(id).ok()?;
     generation.parse().ok()
@@ -164,7 +167,7 @@ impl SlateDbBackend {
             .collect())
     }
 
-    async fn objects(&self, prefix: &Path) -> Result<Vec<Path>, object_store::Error> {
+    pub(super) async fn objects(&self, prefix: &Path) -> Result<Vec<Path>, object_store::Error> {
         self.store
             .list(Some(prefix))
             .map_ok(|o| o.location)
@@ -227,14 +230,19 @@ impl SlateDbBackend {
     /// The first parent in the instance's manifest that is not under this backend's root. Manifests hold full
     /// paths, so a copied root's clones still name the original's instances.
     async fn foreign_parent(&self, admin: &Admin) -> Result<Option<String>, ::slatedb::Error> {
+        Ok(admin
+            .read_manifest(None)
+            .await?
+            .and_then(|manifest| self.foreign_parent_in(&manifest)))
+    }
+
+    pub(super) fn foreign_parent_in(&self, manifest: &VersionedManifest) -> Option<String> {
         let own = self.full(&Path::from(STATE_DIR));
-        Ok(admin.read_manifest(None).await?.and_then(|manifest| {
-            manifest
-                .external_dbs()
-                .iter()
-                .find(|parent| !Path::from(parent.path.as_str()).prefix_matches(&own))
-                .map(|parent| parent.path.clone())
-        }))
+        manifest
+            .external_dbs()
+            .iter()
+            .find(|parent| !Path::from(parent.path.as_str()).prefix_matches(&own))
+            .map(|parent| parent.path.clone())
     }
 
     /// One collector pass over a pinned instance, unless nothing changed since a complete one. A pass keeps young

@@ -11,7 +11,7 @@ use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
 use crate::source_ids::{SourceEntry, check_sources};
 
 /// The format version of the three generation files.
-pub const GENERATION_FORMAT_VERSION: u16 = 2;
+pub const GENERATION_FORMAT_VERSION: u16 = 3;
 /// The oldest generation file format this build reads.
 pub const GENERATION_MIN_FORMAT_VERSION: u16 = 1;
 
@@ -162,6 +162,11 @@ pub struct GenerationEnd {
     pub state_removed: bool,
     /// The last manifest it wrote (diagnostic only: step 3's listing decides M).
     pub last_manifest: Option<u64>,
+    /// The epoch of the checkpoint whose state every instance of the run held exactly when it was closed
+    /// ([`OpenState::close_at`](crate::recovery::OpenState::close_at)): the next start may then go on in these
+    /// instances. Only after a planned stop; `None` when it is not certain, and in files before format 3.
+    #[serde(default)]
+    pub closed_at: Option<u64>,
 }
 
 macro_rules! file_codec {
@@ -210,7 +215,12 @@ file_codec!(GenerationStart, START, "", |_| Ok(()));
 file_codec!(GenerationRestore, RESTORE, ".restore", |r| {
     check_sources(&r.sources, Some(r.next_source_id))
 });
-file_codec!(GenerationEnd, END, ".end", |_| Ok(()));
+file_codec!(GenerationEnd, END, ".end", |e| {
+    if e.closed_at.is_some() && e.reason != EndReason::Graceful {
+        return Err("`closed_at` is set, but the run did not end as planned".to_owned());
+    }
+    Ok(())
+});
 
 /// What a start read of one earlier generation, for [`check_downgrade`].
 #[derive(Debug, Clone, PartialEq, Eq)]
