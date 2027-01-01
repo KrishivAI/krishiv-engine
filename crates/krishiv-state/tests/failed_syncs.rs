@@ -6,7 +6,7 @@
 //! never pass for the right one. The store is the anchored local one over `faults/disk.rs`, which knows what is on
 //! disk; time is real.
 
-#![cfg(all(feature = "slatedb", feature = "test-store"))]
+#![cfg(all(feature = "slatedb", feature = "test-slatedb"))]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -231,6 +231,10 @@ struct Query {
     checkpoints: Vec<Checkpoint>,
     /// What the last sweep of this start that failed said.
     sweep_failure: Option<String>,
+    /// Whether a start goes on for one more epoch when a sync failed in its last one, so that a request is left to report it.
+    epoch_after_failure: bool,
+    /// The epoch in which a sync of the last start failed first, as far as its loop saw it.
+    failed_in: Option<u64>,
     /// The requests for each epoch of the last process that was not killed.
     requests: u64,
 }
@@ -261,6 +265,8 @@ impl Query {
             generation: 0,
             checkpoints: Vec::new(),
             sweep_failure: None,
+            epoch_after_failure: false,
+            failed_in: None,
             requests: 0,
         }
     }
@@ -317,7 +323,11 @@ impl Query {
             }
             self.check(&rows, &last.rows, from, "restored");
         }
-        for epoch in from + 1..=from + epochs {
+        let mut until = from + epochs;
+        let mut epoch = from;
+        while epoch < until {
+            epoch += 1;
+            let failed_before = self.sync_failed();
             let mut snapshots = Vec::new();
             for part in &mut parts {
                 for g in part.groups.clone() {
@@ -371,8 +381,22 @@ impl Query {
             self.retire(&backends, &mut parts).await?;
             // Compactions run between the epochs.
             sleep(Duration::from_secs(1)).await;
+            if self.sync_failed() && !failed_before {
+                self.failed_in = Some(epoch - from);
+                if self.epoch_after_failure && epoch == until {
+                    until += 1;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Whether the sync that the disk was told to fail has failed.
+    fn sync_failed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.place.disk.as_ref().is_some_and(|d| d.sync_failed());
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     /// Lets the checkpoints beyond [`RETAINED`] go, in the handles and in the sweep of older starts.
@@ -413,6 +437,7 @@ impl Query {
     fn start(&mut self, epochs: u64, kill: Option<(u64, bool)>) -> End {
         self.generation += 1;
         self.sweep_failure = None;
+        self.failed_in = None;
         self.place.objects.revive();
         let power = self.place.power.clone().unwrap_or_default();
         // The end of the process before may have left a word of its own power loss.
@@ -606,10 +631,11 @@ fn failed_syncs(store: &'static str, large: usize, shard: u64, of: u64, ends_exp
         let mut query = on_disk(&disk, store, nth);
         query.large = large;
         query.process(2, None);
+        query.epoch_after_failure = true;
         disk.set_final(ends_expected);
         disk.fail_sync(nth);
-        // One epoch more than `syncs` counts: after the failed sync there is always a request that must report it. SlateDB's
-        // collector only logs its errors.
+        // A failed sync must be reported by a request that follows it. SlateDB's collector only logs its errors, and under load
+        // it may come after the last request of the last epoch: then the start goes on for one more.
         let end = query.start(4, None);
         let failed = disk.sync_failed();
         let name = match &end {
@@ -637,7 +663,10 @@ fn failed_syncs(store: &'static str, large: usize, shard: u64, of: u64, ends_exp
                 },
                 _ => "-",
             };
-            println!("fix={ends_expected} {store}: sync {nth} of {syncs}, {at}: {name}, {named}");
+            println!(
+                "fix={ends_expected} {store}: sync {nth} of {syncs}, {at}: {name}, {named}, seen in epoch {:?}",
+                query.failed_in
+            );
             if let (End::Failed(e), true) = (&end, named != "names it") {
                 println!("TEXT fix={ends_expected} {nth}: {e}");
             }
