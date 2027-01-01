@@ -202,10 +202,13 @@ fn views_and_checkpoints_stay_in_the_session() {
 #[test]
 fn a_checkpoint_to_a_directory_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let f = Fixture::with(&[("spark.checkpoint.dir", dir.path().to_str().unwrap())]);
+    // Not there yet: the engine makes it private, which `tempdir` is not under umask 002.
+    let to = dir.path().join("checkpoints");
+    let f = Fixture::with(&[("spark.checkpoint.dir", to.to_str().unwrap())]);
     is_refusal(block_on(f.app.table("t").checkpoint(true)), "checkpoint");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    block_on(f.person.table("t").checkpoint(true)).unwrap();
+    assert!(!to.exists());
+    let _held = block_on(f.person.table("t").checkpoint(true)).unwrap();
+    assert!(to.exists());
 }
 
 /// `createTable` reads the files at `path` for their schema: an app is refused before that, so the
