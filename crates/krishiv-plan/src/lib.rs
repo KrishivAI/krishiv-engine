@@ -109,6 +109,7 @@
 //! | `ExprNode::Cast` | U, R | Q1, Q3-Q8, Q10, Q12, Q14, Q15, Q20 | `cast` |
 //! | `ExprNode::Collate` | U | - | - |
 //! | `ExprNode::StoredField` | U | - | - |
+//! | `ExprNode::WithMetadata` | U | - | - |
 //! | `ExprNode::Alias` | U | Q1, Q3-Q17, Q19, Q21, Q22 | `col.alias` |
 //! | `ExprNode::Field` | U | - | - |
 //! | `ExprNode::UpdateFields` | U | - | - |
@@ -149,6 +150,7 @@ pub mod function;
 pub mod ivm;
 mod literal;
 mod local;
+mod nearest_by;
 mod order;
 mod origin;
 mod partial;
@@ -224,6 +226,7 @@ pub use function::{
 };
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
+pub use nearest_by::{NearestBy, nearest_by_join};
 pub use origin::{Origin, PlanId, SourceId, Span};
 pub use partial::{contains_finalize_state, partial_state_columns};
 pub use pivot_build::grouped_pivot;

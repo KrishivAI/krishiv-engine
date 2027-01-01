@@ -71,7 +71,6 @@ pub(crate) enum OrcError {
         to_time_unit: TimeUnit,
     },
 
-    #[cfg(test)]
     #[error("Cannot encode timestamp value {value} in {time_unit:?} as an ORC timestamp")]
     EncodeTimestamp { value: i64, time_unit: TimeUnit },
 
@@ -397,13 +396,11 @@ impl IntoError<NoneError> for MismatchedSchemaSnafu {
 }
 leaf_methods!(MismatchedSchemaSnafu);
 
-/// Selector of [`OrcError::EncodeTimestamp`] (test-only encoder).
-#[cfg(test)]
+/// Selector of [`OrcError::EncodeTimestamp`].
 pub(crate) struct EncodeTimestampSnafu {
     pub(crate) value: i64,
     pub(crate) time_unit: TimeUnit,
 }
-#[cfg(test)]
 impl IntoError<NoneError> for EncodeTimestampSnafu {
     fn into_error(self, _: NoneError) -> OrcError {
         OrcError::EncodeTimestamp {
@@ -412,5 +409,4 @@ impl IntoError<NoneError> for EncodeTimestampSnafu {
         }
     }
 }
-#[cfg(test)]
 leaf_methods!(EncodeTimestampSnafu);

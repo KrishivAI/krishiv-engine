@@ -594,10 +594,27 @@ impl Resolver<'_> {
             alias: alias.to_owned(),
             columns: Vec::new(),
         };
+        // Spark's `View` has no metadata output, and before 4.2 an alias
+        // passes it on only over a leaf or another alias
+        // (`spark.sql.analyzer.subqueryAliasAlwaysPropagateMetadataColumns`).
+        // A permanent view reads its stored columns through a projection over its query
+        let text = match &input.node {
+            PlanNode::Project { input, .. } => input,
+            _ => input,
+        };
+        let is_view = [input, text].iter().any(|node| {
+            self.ctx.stored_view_texts.contains(node) || self.ctx.temp_view_texts.contains(node)
+        });
+        let passes = !is_view
+            && (self.ctx.profile >= crate::analyzer::SparkProfile::V4_2
+                || matches!(
+                    inner.plan.node,
+                    PlanNode::Scan(_) | PlanNode::SubqueryAlias { .. }
+                ));
         let hidden: Vec<Attr> = inner
             .hidden
             .iter()
-            .filter(|a| is_generated_metadata(a))
+            .filter(|a| passes && is_generated_metadata(a))
             .map(|a| Attr {
                 qual: Arc::clone(&qual),
                 ..a.clone()
@@ -708,9 +725,8 @@ impl Resolver<'_> {
     ) -> Result<Rel, AnalysisError> {
         let mut r = self.column_names(p, input, op, env)?;
         if let Some(id) = p.origin.plan_id {
-            let out = Arc::clone(&r.out);
-            Arc::make_mut(&mut r.carriers)
-                .insert(id, vec![super::super::resolve::Carrier::own(out)]);
+            let carrier = super::super::resolve::Carrier::of(&r);
+            Arc::make_mut(&mut r.carriers).insert(id, vec![carrier]);
         }
         Ok(r)
     }

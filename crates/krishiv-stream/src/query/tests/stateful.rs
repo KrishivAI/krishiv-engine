@@ -10,7 +10,9 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::encode_key;
-use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle, StateNamespace};
+use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle, StateSlot};
+#[cfg(feature = "test-store")]
+use krishiv_state::{StateNamespace, StateSlots};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
@@ -24,6 +26,7 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor, OperatorKind};
 use crate::recovery::{FallBackFacts, QueryState, StatePlan, StateStart};
 use crate::released::ReleasedThrough;
+use crate::state_layout::open_state;
 
 /// A sum of the rows seen so far, one output row at each barrier.
 struct RunningSum {
@@ -39,7 +42,7 @@ struct SumState {
 }
 
 fn key() -> Bytes {
-    encode_key(KeyGroup::new(0).unwrap(), b"sum")
+    encode_key(KeyGroup::new(0).unwrap(), StateSlot(0), b"sum")
 }
 
 impl StreamStateOp for RunningSum {
@@ -49,21 +52,13 @@ impl StreamStateOp for RunningSum {
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
         async move {
-            let namespace = StateNamespace {
-                query: ctx.query,
-                operator: self.state.operator,
-                name: OperatorDescriptor::DEFAULT_STATE.into(),
-            };
-            let handle = self
-                .state
-                .backend
-                .open(
-                    &namespace,
-                    ctx.generation,
-                    ctx.key_groups.clone(),
-                    &self.state.restore,
-                )
-                .await?;
+            let StageState {
+                operator,
+                backend,
+                layout,
+                restore,
+            } = &self.state;
+            let handle = open_state(&**backend, ctx, *operator, layout, restore.as_ref()).await?;
             let key = key();
             let stored = handle
                 .multi_get(&[KeyRef(&key)], EpochId(u64::MAX))
@@ -345,10 +340,13 @@ async fn a_short_run_removes_the_state_of_a_dead_attempt() {
     let namespace = StateNamespace {
         query: QueryId(7),
         operator: StateOperatorId(0),
-        name: OperatorDescriptor::DEFAULT_STATE.into(),
     };
+    let slots = StateSlots::new([StateSlot(0)], []);
     let dead = process.state.backend().unwrap();
-    let mut dead = dead.open(&namespace, 0, 0..4096, &[]).await.unwrap();
+    let mut dead = dead
+        .open(&namespace, 0, 0..4096, &slots, None)
+        .await
+        .unwrap();
     dead.put(key(), Bytes::from_static(b"12345678"));
     dead.commit_epoch(EpochId(0)).await.unwrap();
     dead.close().await;

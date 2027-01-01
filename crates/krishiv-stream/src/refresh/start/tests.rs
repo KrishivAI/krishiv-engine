@@ -7,7 +7,7 @@ use krishiv_exec::planner::MemoryTables;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_plan::TableVersion;
 use krishiv_state::{InstanceBudget, VerifyDepth};
-use krishiv_types::stream::SourceId;
+use krishiv_types::stream::{EpochId, SourceId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
@@ -89,8 +89,10 @@ async fn assigned(
 fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
     let mut manifest = sample();
     manifest.query_id = QueryId(7);
+    manifest.epoch = EpochId(0);
     manifest.key_group_ranges = assignment.partitions;
     manifest.next_operator_id = assignment.next_operator_id;
+    manifest.next_state_slot = assignment.next_state_slot;
     manifest.operators = (0..)
         .zip(&assignment.operators)
         .map(|(ordinal, op)| {
@@ -98,6 +100,7 @@ fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: op.descriptor.clone(),
+                places: op.layout.states.clone(),
                 ttl: None,
             };
             (op.id, stored)
@@ -189,7 +192,7 @@ async fn changes_without_the_state_of_the_rows_before_them_are_refused() {
     let (_, checkpoint) = first(&state, joined).await;
     let mut next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
     assert!(assigned_lower(joined(), &next, true, CHANGES).is_ok());
-    next.operators[1].restore.pop();
+    next.operators[1].restore.as_mut().unwrap().snapshots.pop();
     let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
     assert!(state_does_not_fit(&error), "{error}");
 }

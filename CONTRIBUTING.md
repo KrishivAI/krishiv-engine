@@ -293,7 +293,8 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   when the wheels can change, the dbt, Prefect and Iceberg interop suites when their paths change, clippy, docs and
   layering, so `main` stays green; `deny` only when the group changes a lock file or `deny.toml`. A failing gate takes
   the pull request out of the queue.
-- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, full coverage (`coverage-main.yml`).
+- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, full coverage (`coverage-main.yml`:
+  one push run at a time and only the newest push waits, so commits in between get none).
 - **Nightly and release branches:** each feature checked on its own (`hack`, `cargo hack check --each-feature`),
   MSRV, all Miri jobs, fuzz builds, the full wheel matrix, `--all-features`, the golden profiles, the PySpark suites,
   compatibility runs, the binaries, the image, the npm packages and the release dry run (`main-push.yml` runs the package builds and the dry run by hand); the Security and OSV scans
@@ -318,7 +319,7 @@ jobs back, for example when the Celesto credit is used up, set the repository va
 (Settings > Secrets and variables > Actions > Variables) and re-run CI; there is no automatic fallback, so without
 credit these jobs, several of them required, stay queued. Delete the variable to use Celesto again.
 
-Full coverage with the Codecov upload runs on `main` only (`coverage-main.yml`: each push, daily, or a manual
+Full coverage with the Codecov upload runs on `main` only (`coverage-main.yml`: pushes, daily, or a manual
 dispatch); release branches do not get it.
 
 ## Design records

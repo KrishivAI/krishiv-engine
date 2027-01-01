@@ -385,6 +385,14 @@ SQLSTATE `54000`.
 The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise "krishiv.flightSql.maxStatementBytes".
 ~~~
 
+## KRISHIV_FLUSS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details.
+~~~
+
 ## KRISHIV_GRANTS_STORE_FAILURE
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1722,6 +1730,14 @@ SQLSTATE `54000`.
 
 ~~~text
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
 ~~~
 
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT

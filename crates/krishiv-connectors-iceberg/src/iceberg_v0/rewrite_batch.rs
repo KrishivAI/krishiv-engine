@@ -253,13 +253,7 @@ impl IcebergRewriteBatch {
             let Some(mut files) = staged.and_then(|s| lock(&s.slot).take()) else {
                 continue;
             };
-            // Still armed while it deletes: if this future is dropped, the rest go in the background.
-            for path in files.written.data.iter().chain(&files.written.manifests) {
-                if let Err(error) = self.target.file_io.delete(path).await {
-                    tracing::warn!(%path, %error, "a file staged by an Iceberg rewrite could not be deleted");
-                }
-            }
-            files.written.armed = false;
+            files.written.delete().await;
         }
     }
 

@@ -17,7 +17,7 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::planner::{ExplainNode, MemoryTables};
 use krishiv_memory::SystemClock;
-use krishiv_state::MemoryBackend;
+use krishiv_state::{MemoryBackend, StateSnapshot};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, QueryId, SinkId, SourceSplit, WatermarkView};
 
@@ -34,6 +34,7 @@ use crate::sink::{
     StreamSink, StreamSinkWriter, TxnPayload,
 };
 use crate::source::ReadLimit;
+use crate::state_layout::RestoreFrom;
 use crate::task::SourceControl;
 
 pub(in crate::refresh) const JOIN: OperatorId = OperatorId(1);
@@ -208,7 +209,10 @@ pub(in crate::refresh) fn lower(
 ) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::clone(backend),
-        restore,
+        restore: (restore.iter())
+            .filter_map(|(id, snapshots)| Some((*id, RestoreFrom::for_tests(snapshots)?)))
+            .collect(),
+        layouts: BTreeMap::new(),
         eval: StreamAggregateEval::default(),
     };
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
@@ -269,6 +273,7 @@ pub(in crate::refresh) async fn run(
             key_groups: KEY_GROUPS,
             key_group_ranges: count,
             next_operator_id: 5,
+            next_state_slot: 0,
             // The test reads the acks itself: no manifest is written.
             operators: BTreeMap::new(),
             plan_features: Default::default(),
