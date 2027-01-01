@@ -4541,7 +4541,9 @@ dependencies = [
  "krishiv-ai-sdk",
  "krishiv-common",
  "krishiv-workspace-hack",
+ "sarathi-provider 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -8920,8 +8922,8 @@ dependencies = [
  "sarathi-context",
  "sarathi-core",
  "sarathi-log",
- "sarathi-protocol",
- "sarathi-provider",
+ "sarathi-protocol 0.1.0",
+ "sarathi-provider 0.1.0 (git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0)",
  "sarathi-tools",
  "thiserror 2.0.21",
 ]
@@ -8932,7 +8934,7 @@ version = "0.1.0"
 source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
 dependencies = [
  "sarathi-log",
- "sarathi-protocol",
+ "sarathi-protocol 0.1.0",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -8947,8 +8949,8 @@ dependencies = [
  "bytes",
  "sarathi-context",
  "sarathi-log",
- "sarathi-protocol",
- "sarathi-provider",
+ "sarathi-protocol 0.1.0",
+ "sarathi-provider 0.1.0 (git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0)",
  "sarathi-tools",
  "serde",
  "serde_json",
@@ -8961,7 +8963,7 @@ name = "sarathi-log"
 version = "0.1.0"
 source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
 dependencies = [
- "sarathi-protocol",
+ "sarathi-protocol 0.1.0",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -8981,6 +8983,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "sarathi-protocol"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e647c1a95037bbe74c62daf1e17eb0fa3e49d8f0118d99ac92d412c1a001cf7d"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-provider"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c843c78042a5bde06da1677dc53746a21583fd5169d0ad2e4a982c4bb640f32d"
+dependencies = [
+ "async-stream",
+ "bytes",
+ "futures",
+ "reqwest 0.13.5",
+ "rustls",
+ "sarathi-protocol 0.1.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "sarathi-provider"
 version = "0.1.0"
 source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
@@ -8990,7 +9021,7 @@ dependencies = [
  "futures",
  "reqwest 0.13.5",
  "rustls",
- "sarathi-protocol",
+ "sarathi-protocol 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -9002,7 +9033,7 @@ name = "sarathi-tools"
 version = "0.1.0"
 source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
 dependencies = [
- "sarathi-protocol",
+ "sarathi-protocol 0.1.0",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
