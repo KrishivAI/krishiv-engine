@@ -9,11 +9,22 @@ use super::*;
 
 /// `ran(&[1])` by a build of `level`.
 async fn ran_at(level: u16) -> Arc<InMemory> {
-    let (store, _) = ran(&[1]).await;
+    let mut m = manifest(1, 0);
+    if level == 1 {
+        m.kept_from = None;
+    }
+    let (store, _) = ran_with(vec![m]).await;
     let record = GenerationStart {
         checkpoint_level: level,
         ..gen_start(1)
     };
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+        checkpoint_level: level,
+    });
+    let entry = encode_entry(&headers(&[1])[0], &body, W).unwrap();
+    put_raw(&store, &entry_path(0), entry).await;
     let bytes = record.encode(W).unwrap();
     put_raw(&store, &GenerationStart::path(0), bytes).await;
     store

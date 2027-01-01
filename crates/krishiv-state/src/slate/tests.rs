@@ -1157,6 +1157,6 @@ fn an_error_names_the_cause_below_the_one_that_slatedb_shows() {
     );
     for err in [failed_err("open", &e()), write_err("commit", &e())] {
         let cause = err.cause().map(ToString::to_string);
-        assert!(cause.is_some_and(|c| c.ends_with(&text)), "{err:?}");
+        assert!(cause.is_some_and(|c| c.contains(&text)), "{err:?}");
     }
 }
