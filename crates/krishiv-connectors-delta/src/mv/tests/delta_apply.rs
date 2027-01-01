@@ -397,6 +397,54 @@ fn a_merge_without_room_to_sort_writes_its_inserts_as_they_are() {
     assert!(!keys.is_sorted(), "the pool had room to sort");
 }
 
+/// A grant is rounded up to the pool's quantum, so the sorted copy can keep room that the check
+/// counted for the writer: the merge then writes its inserts as they are.
+#[test]
+fn a_merge_whose_sorted_copy_leaves_no_room_for_the_writer_lands() {
+    let env = Env::seeded(vec![file(&[(-1, 10)])]);
+    let head = env.head();
+    let rows: Vec<_> = (0..8_000).rev().map(|k| (k, k, 1)).collect();
+    let d = bag(&rows);
+    let bytes: usize = d
+        .inserts()
+        .iter()
+        .map(RecordBatch::get_array_memory_size)
+        .sum();
+    assert!(bytes * 4 <= 1 << 20, "no room to sort: {bytes}");
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(64 << 20),
+            spill_scratch_reserve: 0,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let other = krishiv_memory::ConsumerHandle::register(Arc::clone(&pool), "other", None);
+    let mut taken = other.reservation();
+    taken.try_grow(63 << 20).unwrap();
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let sink = env
+        .mv
+        .clone()
+        .with_writer(super::super::MvWriter::new(pool, retry));
+    let done = env
+        .rt
+        .block_on(commit_delta(&sink, &group(10), v(head), TABLE_ID, &d))
+        .unwrap();
+    assert_eq!(committed(&done), head + 1);
+    let keys: Vec<i64> = live_rows(&env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k >= 0)
+        .collect();
+    assert_eq!(keys.len(), 8_000);
+    assert!(!keys.is_sorted(), "the pool had room to sort");
+}
+
 /// What a merge needs only to find its rows is given back when they are found.
 #[test]
 fn the_positions_are_all_a_merge_holds_after_it_found_them() {

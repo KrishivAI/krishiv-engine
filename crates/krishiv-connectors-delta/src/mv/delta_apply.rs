@@ -45,7 +45,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef};
 use krishiv_common::config::Config;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory};
+use krishiv_common::error::{
+    ErrorClass, KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory,
+};
 use krishiv_exec::mv_table::{DeltaAttempt, MvCommit, MvDelta, SinkCommit, TableVersion};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, ScanPushdowns, WorkloadClass};
 use krishiv_io::ColumnPath;
@@ -55,17 +57,43 @@ use serde_json::{Value, json};
 
 use super::locate::{self, Probes};
 use super::sink::{is_conflict, refuse_other_table, sink_txn};
-use super::{DeltaMvTable, delta, internal};
+use super::{DeltaMvTable, MvWriter, delta, internal};
 use crate::commit::commit;
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, OpenOptions};
 use crate::write::dml::{RowLevelPlan, stage};
 use crate::write::dv::{self, Marks};
-use crate::write::files::{Written, delete_files, file_uuid};
+use crate::write::files::{Plan, Written, delete_files, file_uuid};
 use crate::write::merge::MergeInfo;
 
 impl DeltaMvTable {
+    /// Writes `change`'s inserts in the order of its identity (`locate::sorted`), or as they are
+    /// when the pool refuses the writer beside the sorted copy: the order is for speed only, and a
+    /// change whose batches fit one by one must not fail because of it.
+    async fn write_inserts(
+        &self,
+        w: &MvWriter,
+        plan: &Plan,
+        table: &DeltaTable,
+        change: &MvDelta,
+    ) -> Result<Written, KrishivError> {
+        {
+            // A consumer of its own: a grant is rounded up, and dropping the consumer gives all
+            // of it back.
+            let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None);
+            let mut copy = consumer.reservation();
+            if let Some(rows) = locate::sorted(table, change, &mut copy) {
+                let rows = std::slice::from_ref(&rows);
+                match Self::write_rows(&self.engine, w, plan, rows).await {
+                    Err(e) if e.error_class() == ErrorClass::UnableToAcquireMemory => {}
+                    done => return done,
+                }
+            }
+        }
+        Self::write_rows(&self.engine, w, plan, change.inserts()).await
+    }
+
     pub(super) async fn run_apply(
         &self,
         commit_of: &MvCommit,
@@ -129,12 +157,7 @@ impl DeltaMvTable {
         }
         let written = if change.inserts().iter().any(|b| b.num_rows() > 0) {
             let plan = self.plan_on(&self.engine, &snapshot).await?;
-            let mut copy = consumer.reservation();
-            let sorted = locate::sorted(&table, change, &mut copy);
-            let rows = sorted
-                .as_ref()
-                .map_or(change.inserts(), std::slice::from_ref);
-            Self::write_rows(&self.engine, w, &plan, rows).await?
+            self.write_inserts(w, &plan, &table, change).await?
         } else {
             Written::default()
         };

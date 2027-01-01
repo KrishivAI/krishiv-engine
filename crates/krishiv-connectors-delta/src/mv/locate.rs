@@ -636,7 +636,8 @@ fn values(cells: &Cells) -> Values {
 /// written from it covers a narrow range. The order is for speed only: `None` (write them as they
 /// are) when nothing prunes, when there are too many rows to sort, or when `memory` has no room for
 /// the sort and then the writer, which takes twice the batch it writes. What `memory` holds after is
-/// the sorted batch, or nothing.
+/// the sorted batch, or nothing. The room is not kept for the writer (grants are rounded up, and
+/// another query can take it), so the caller writes the inserts as they are if it is refused.
 pub(super) fn sorted(
     table: &DeltaTable,
     change: &MvDelta,
