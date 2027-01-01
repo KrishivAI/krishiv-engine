@@ -422,8 +422,13 @@ def capabilities(data: dict, exceptions: list[dict]) -> dict:
     ] + [
         {"name": f"{m['class']}.{m['name']}", "kind": "method", **{s: m[s] for s in SURFACES}} for m in data["methods"]
     ]
+    counts = {}
+    for kind, rows in (("functions", data["functions"]), ("methods", data["methods"])):
+        spark = [r for r in rows if r["pyspark"]]
+        counts[kind] = {"pyspark": len(spark), **{s: sum(r[s] == "yes" for r in spark) for s in SURFACES}}
     return {
         "schema": "krishiv.parity-capabilities.v1",
+        "counts": counts,
         "pyspark_version": data["pyspark_version"],
         "states": ["yes", "no", "stub", "exception"],
         "exceptions": exceptions,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory` and `SlateDb`.
+//! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory` and, with the feature
+//! `slatedb`, over `SlateDb`.
 //! SlateDB's fencing and durability tests are in `src/slate/tests.rs` (they need crate-private access).
 
-#![cfg(feature = "test-store")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -15,14 +15,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
-    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
-    key,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot, key,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::memory::InMemory;
-use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt as _};
 use proptest::prelude::*;
 
 type Handle = Box<dyn StateHandle>;
@@ -66,21 +62,116 @@ fn b(s: &str) -> Bytes {
     Bytes::copy_from_slice(s.as_bytes())
 }
 
-fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
-    let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
-    SlateDbBackend::new(
-        StateStore::for_tests(store),
-        Path::from(root),
-        &SlateDbOptions::default(),
-    )
-}
-
 /// The backends under test, by name.
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-    vec![
-        ("memory", Arc::new(MemoryBackend::new())),
-        ("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1"))),
-    ]
+    let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
+        vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.extend(durable::backends());
+    all
+}
+
+/// The durable backends this build has: none.
+#[cfg(not(feature = "slatedb"))]
+mod durable {
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        Vec::new()
+    }
+}
+
+/// The durable backends this build has, and what only they can do.
+#[cfg(feature = "slatedb")]
+mod durable {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+    use object_store::{ObjectStore, ObjectStoreExt as _};
+
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        let one_delete = SlateDbBackend::new(
+            StateStore::for_tests(Arc::new(InMemory::new())),
+            Path::from("q1"),
+            &SlateDbOptions {
+                range_deletes_per_commit: 1,
+                ..SlateDbOptions::default()
+            },
+        );
+        vec![
+            ("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1"))),
+            ("slatedb, one range delete per commit", Arc::new(one_delete)),
+        ]
+    }
+
+    fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
+        let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
+        SlateDbBackend::new(
+            StateStore::for_tests(store),
+            Path::from(root),
+            &SlateDbOptions::default(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copied_checkpoint_root_restores_from_its_new_place() {
+        // Memory snapshots name process memory, not files: relocation is the durable backend's.
+        let store = Arc::new(InMemory::new());
+        let be = slate(&store, "old/root");
+        let mut h = open(&be, 0..16, None).await;
+        let k = encode_key(g(2), b"k");
+        h.put(k.clone(), b("v"));
+        let s = commit(&mut *h, 1).await;
+        drop(h);
+        let objects: Vec<_> = store
+            .list(Some(&Path::from("old/root")))
+            .try_collect()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        for o in objects {
+            let rel: Vec<_> = o.location.parts().skip(2).collect();
+            let to = Path::from_iter(Path::from("new/place").parts().chain(rel));
+            store
+                .copy(&o.location, &to)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            store
+                .delete(&o.location)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let moved = slate(&store, "new/place");
+        let r = open(&moved, 0..16, Some(&s)).await;
+        assert_eq!(get(&*r, &k, 1).await, Some(b("v")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thousand_idle_epochs_write_no_object() {
+        let store = Arc::new(InMemory::new());
+        let be = slate(&store, "q1");
+        let mut h = open(&be, 0..16, None).await;
+        for k in 0..4 {
+            h.put(mkey(k, 0), b("v"));
+        }
+        let first = commit(&mut *h, 1).await;
+        let objects = async || {
+            let listed: Vec<_> = (store.list(None).try_collect().await)
+                .unwrap_or_else(|e: object_store::Error| panic!("{e}"));
+            listed.len()
+        };
+        let before = objects().await;
+        for epoch in 2..=1_001 {
+            assert_eq!(commit(&mut *h, epoch).await, first);
+            h.release(EpochId(epoch - 1)).await;
+        }
+        assert_eq!(objects().await, before);
+        let want = all(&*h, 1_001).await;
+        assert_eq!(want.len(), 4);
+        drop(h);
+        let r = open_at(&be, 0..16, 1_001, std::slice::from_ref(&first)).await;
+        assert_eq!(all(&*r, 1_001).await, want);
+    }
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
@@ -164,38 +255,6 @@ async fn restore_returns_to_the_snapshot_epoch() {
             "{name}: group 1 projected away"
         );
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_copied_checkpoint_root_restores_from_its_new_place() {
-    // Memory snapshots name process memory, not files: relocation is the durable backend's.
-    let store = Arc::new(InMemory::new());
-    let be = slate(&store, "old/root");
-    let mut h = open(&be, 0..16, None).await;
-    let k = encode_key(g(2), b"k");
-    h.put(k.clone(), b("v"));
-    let s = commit(&mut *h, 1).await;
-    drop(h);
-    let objects: Vec<_> = store
-        .list(Some(&Path::from("old/root")))
-        .try_collect()
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    for o in objects {
-        let rel: Vec<_> = o.location.parts().skip(2).collect();
-        let to = Path::from_iter(Path::from("new/place").parts().chain(rel));
-        store
-            .copy(&o.location, &to)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        store
-            .delete(&o.location)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-    }
-    let moved = slate(&store, "new/place");
-    let r = open(&moved, 0..16, Some(&s)).await;
-    assert_eq!(get(&*r, &k, 1).await, Some(b("v")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -604,33 +663,6 @@ async fn the_last_epochs_are_readable_when_some_are_idle() {
             }
         }
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_thousand_idle_epochs_write_no_object() {
-    let store = Arc::new(InMemory::new());
-    let be = slate(&store, "q1");
-    let mut h = open(&be, 0..16, None).await;
-    for k in 0..4 {
-        h.put(mkey(k, 0), b("v"));
-    }
-    let first = commit(&mut *h, 1).await;
-    let objects = async || {
-        let listed: Vec<_> = (store.list(None).try_collect().await)
-            .unwrap_or_else(|e: object_store::Error| panic!("{e}"));
-        listed.len()
-    };
-    let before = objects().await;
-    for epoch in 2..=1_001 {
-        assert_eq!(commit(&mut *h, epoch).await, first);
-        h.release(EpochId(epoch - 1)).await;
-    }
-    assert_eq!(objects().await, before);
-    let want = all(&*h, 1_001).await;
-    assert_eq!(want.len(), 4);
-    drop(h);
-    let r = open_at(&be, 0..16, 1_001, std::slice::from_ref(&first)).await;
-    assert_eq!(all(&*r, 1_001).await, want);
 }
 
 /// Runs `steps` on `be` and checks every committed epoch's state against a `BTreeMap` model.
