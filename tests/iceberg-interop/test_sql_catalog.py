@@ -114,15 +114,6 @@ def test_a_commit_by_pyiceberg_is_seen_by_the_next_krishiv_query(
     assert session_on.sql("SELECT count(*) FROM lake.db.events").collect()[0][0] == 5
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PySparkException,
-    reason=(
-        "the session refuses VERSION AS OF on every declared catalog table on main "
-        "(UNSUPPORTED_FEATURE.TIME_TRAVEL until design 0.4-iceberg-branches-tags I1 lands); "
-        "the catalog itself serves the snapshot (declared::sql_tests). PR #1320, question 7."
-    ),
-)
 def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     lake: tuple[SqlCatalog, Path], session_on: SparkSession
 ) -> None:
@@ -131,13 +122,7 @@ def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     first = table.history()[0].snapshot_id
     expected = _rows(table.scan(snapshot_id=first).to_arrow())
     assert len(expected) == 2
-    try:
-        got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
-    except PySparkException as e:
-        # The expected failure is this one refusal only; any other error class fails the test.
-        if e.getCondition() != "UNSUPPORTED_FEATURE.TIME_TRAVEL":
-            pytest.fail(f"expected UNSUPPORTED_FEATURE.TIME_TRAVEL, got {e.getCondition()}: {e}")
-        raise
+    got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
     assert sorted(tuple(r) for r in got) == expected
 
 
