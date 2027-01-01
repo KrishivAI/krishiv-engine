@@ -145,6 +145,10 @@ pub struct EngineRuntime {
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
+    /// The block cache of durable streaming state, one for every query of the runtime. Its memory is
+    /// reserved from `memory_tree` only while a query uses it.
+    #[cfg(feature = "streaming")]
+    pub(crate) state_cache: Arc<krishiv_stream::recovery::StateCache>,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
@@ -536,6 +540,11 @@ impl EngineRuntime {
                 crate::catalog_decl::DeclMode::Embedded,
             ),
         });
+        #[cfg(feature = "streaming")]
+        let state_cache = krishiv_stream::recovery::StateCache::from_config(
+            &config,
+            Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>,
+        );
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
@@ -673,6 +682,8 @@ impl EngineRuntime {
             catalogs,
             #[cfg(feature = "streaming")]
             stream_sources,
+            #[cfg(feature = "streaming")]
+            state_cache,
             private,
             delta,
             #[cfg(feature = "delta")]

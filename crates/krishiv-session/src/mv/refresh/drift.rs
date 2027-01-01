@@ -7,7 +7,7 @@
 //! that differ are kept, in a second pass, and only the rows that differ are committed.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::BooleanArray;
 use futures::StreamExt;
@@ -209,7 +209,7 @@ impl Session {
     /// # Errors
     /// The materialized view store cannot be read or written; the refresh that called has succeeded
     /// all the same.
-    pub(super) async fn check_drift_when_due(
+    pub(in crate::mv) async fn check_drift_when_due(
         &self,
         name: &MvName,
         started_us: i64,
@@ -298,7 +298,8 @@ impl Session {
         let tables = &self.query_env().catalog.delta;
         let sink = sink_state(&entry, tables, &location).await?;
         if sink != SinkState::AsRecorded {
-            return not_checked(sink.reason().unwrap_or("commit_not_recorded"));
+            let reason = sink.reason().map(|r| r.to_string());
+            return not_checked(reason.as_deref().unwrap_or("commit_not_recorded"));
         }
         let root = tables.root_text(&crate::table_commands::delta_source(&location))?;
         let own = BTreeMap::from([(root, format!("{table_id}@{since}"))]);
@@ -445,7 +446,10 @@ impl Session {
         let version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(version);
+        entry.state.row_sum = None;
         entry.state.epoch = epoch;
+        // The state holds what made the rows the repair replaced.
+        entry.state.abandon_roots(now_us());
         self.save(entry, revision)?;
         Ok(Some(version))
     }

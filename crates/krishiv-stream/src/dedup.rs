@@ -780,6 +780,12 @@ impl StreamStateOp for StreamDedup {
         Arc::clone(&self.spec.schema)
     }
 
+    /// Spark asks whenever the watermark moved, also when no entry can leave
+    /// (`BaseStreamingDeduplicateExec.shouldRunAnotherBatch`).
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        NoDataEpoch::OnWatermarkAdvance
+    }
+
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
         Box::pin(async move { Ok(Box::new(self.start(ctx).await?) as LocalState) })
     }

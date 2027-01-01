@@ -17,12 +17,15 @@
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
 //! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
 //!
+//! [`StreamWatermarkPlan`] is the `withWatermark` of a stream (0.4 S1), under `stream_watermark_v1`.
+//!
 //! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
 //! processing-time join of each input row with the rows an external lookup source answers for its key.
 
 use arrow_schema::SchemaRef;
 use krishiv_plan::{BoundColumn, ReadSource, TableVersion};
 use krishiv_types::DataType;
+use krishiv_types::stream::WatermarkId;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
@@ -356,6 +359,28 @@ impl StreamDedupPlan {
     }
 }
 
+/// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged; the
+/// task keeps the greatest event time it saw, from which the driver moves the watermark between epochs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamWatermarkPlan {
+    /// Which of the query's watermarks it is: they are numbered from 0 in plan order.
+    pub id: WatermarkId,
+    /// The input stream.
+    pub input: Box<PhysNode>,
+    /// The event-time column's position in the input: a timestamp, or a window whose end is the event time.
+    pub column: usize,
+    /// How far the watermark stays behind the greatest event time, in microseconds.
+    pub delay_us: i64,
+}
+
+impl StreamWatermarkPlan {
+    /// Why the plan is no watermark a task can keep, if it is not. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        (self.delay_us < 0).then_some("a watermark with a negative delay")
+    }
+}
+
 /// The first `limit` rows of an append-only stream to arrive over the query's life (P4-T034). The output is the
 /// input's columns.
 #[derive(Debug, Clone, PartialEq)]
@@ -604,6 +629,7 @@ plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right,
 plan_data!(struct StreamDedupKey { column, field, data_type });
 plan_data!(struct StreamDedupTime { column, window });
 plan_data!(enum StreamDedupKind { Keys, WithinWatermark { delay_us } });
+plan_data!(struct StreamWatermarkPlan { id, input, column, delay_us });
 plan_data!(struct StreamDedupPlan { operator_id, input, keys, time, kind });
 plan_data!(struct StreamLimitPlan { operator_id, input, limit });
 plan_data!(
