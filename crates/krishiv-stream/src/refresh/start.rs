@@ -115,7 +115,10 @@ pub fn lower_assigned(
     let state = RefreshState {
         backend,
         restore: (assignment.operators.iter())
-            .map(|op| (OperatorId(op.id.0), op.restore.clone()))
+            .filter_map(|op| Some((OperatorId(op.id.0), op.restore.clone()?)))
+            .collect(),
+        layouts: (assignment.operators.iter())
+            .map(|op| (OperatorId(op.id.0), op.layout.clone()))
             .collect(),
         eval,
     };
@@ -136,24 +139,29 @@ pub fn lower_assigned(
     Ok(lowered)
 }
 
-/// Every state of every operator has a snapshot for each partition.
+/// The checkpoint holds every state of every operator, with a snapshot for each partition.
 fn check_complete(operators: &[AssignedState], partitions: u32) -> Result<()> {
-    let complete = |op: &AssignedState, name: &str| {
-        let found = (op.restore.iter())
-            .filter(|snapshot| &*snapshot.namespace.name == name)
-            .count();
-        u32::try_from(found) == Ok(partitions)
-    };
     for op in operators {
-        if let Some(name) = op.descriptor.states.keys().find(|name| !complete(op, name)) {
-            return Err(missing_state(operators, op, name));
+        if op.descriptor.states.is_empty() {
+            continue;
+        }
+        if let Some(name) = op.new_states.first() {
+            return Err(missing_state(operators, op, &format!("state `{name}`")));
+        }
+        if u32::try_from(snapshots(op)) != Ok(partitions) {
+            return Err(missing_state(operators, op, "the whole state"));
         }
     }
     Ok(())
 }
 
+/// The snapshots `op` starts from.
+fn snapshots(op: &AssignedState) -> usize {
+    (op.restore.as_ref()).map_or(0, |restore| restore.snapshots.len())
+}
+
 /// The error of the plan check for operators that do not pair, whose parameters are Spark's.
-fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) -> KrishivError {
+fn missing_state(operators: &[AssignedState], of: &AssignedState, what: &str) -> KrishivError {
     let render = |operators: &mut dyn Iterator<Item = (usize, &OperatorDescriptor)>| {
         operators
             .map(|(at, op)| {
@@ -165,7 +173,7 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
     };
     let all = || operators.iter().enumerate();
     let mut stored = all()
-        .filter(|(_, op)| !op.restore.is_empty())
+        .filter(|(_, op)| snapshots(op) > 0)
         .map(|(at, op)| (at, &op.descriptor));
     let mut plan = all().map(|(at, op)| (at, &op.descriptor));
     KrishivError::from(StreamingStatefulOperatorNotMatchInStateMetadata {
@@ -173,7 +181,7 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
         ops_in_cur_batch_seq: render(&mut plan),
     })
     .with_cause(internal(format!(
-        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
+        "the refresh reads only the changes of its tables, and the checkpoint does not have {what} of the `{}` \
          operator for the rows before them",
         of.descriptor.kind.spark_name()
     )))
