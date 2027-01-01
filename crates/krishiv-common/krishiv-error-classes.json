@@ -1330,6 +1330,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_SLOTS_EXHAUSTED" : {
+    "message" : [
+      "The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
     "message" : [
       "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
