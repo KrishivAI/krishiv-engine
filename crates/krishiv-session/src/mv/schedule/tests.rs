@@ -314,6 +314,23 @@ fn a_view_keeps_the_defaults_of_the_release_it_was_created_under() {
     assert_eq!(w.ok("SELECT * FROM v WHERE n IS NULL"), 3);
 }
 
+/// Spark 3.5 and 4.0 read two adjacent literals as one text, later releases a quote: the grammar has no setting.
+#[test]
+fn a_view_keeps_the_grammar_of_the_release_it_was_created_under() {
+    let w = world();
+    let old = w.session.new_session_with_profile(SparkProfile::V3_5);
+    let text = "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT b, 'it''s' AS t FROM src";
+    crate::mv::refresh::tests::sql(&old, text).unwrap();
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE t = 'its'"), 3);
+
+    let other = w.session.with_meaning_settings(&old.meaning_settings());
+    let other = other.unwrap();
+    assert_eq!(other.spark_profile(), SparkProfile::V3_5);
+    assert_eq!(other.meaning_settings(), old.meaning_settings());
+}
+
 /// A view over a delegated catalog is read with the token of the request, whatever the settings.
 #[test]
 fn a_session_with_other_settings_keeps_the_request() {

@@ -38,8 +38,8 @@ REFRESH MATERIALIZED VIEW daily_sales;
   again.
 - `REFRESH` does nothing when no source changed. `REFRESH MATERIALIZED VIEW daily_sales FULL` always computes every row
   again.
-- A view keeps the SQL path, the time zone and the other settings that say what its query means, as they were at
-  `CREATE`. Every refresh uses them, whatever the session that asks has set.
+- A view keeps the Spark version, the SQL path, the time zone and the other settings that say what its query means, as
+  they were at `CREATE`. Every refresh uses them, whatever the session that asks has set.
 - A refresh applies only what changed when Krishiv is built with the `delta` and `streaming-state` features. The
   released packages do not have `streaming-state`: there every refresh that finds a change recomputes the whole view,
   and with `INCREMENTAL ALWAYS` it fails, so use `INCREMENTAL AUTO`.

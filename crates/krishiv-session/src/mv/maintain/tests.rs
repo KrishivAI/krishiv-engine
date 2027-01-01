@@ -234,33 +234,38 @@ fn the_first_refresh_reads_its_sources_in_steps() {
     assert_eq!(last_epoch(Some("1")), whole + 1);
 }
 
-/// Whichever part comes first sums one key to zero: a division the query never does.
+/// Whichever part comes first has sums the query never sees: a division by zero, a map with one key twice, and text that
+/// does not match a format, each with an SQLSTATE of another class.
 #[test]
 fn a_first_refresh_that_fails_on_a_part_reads_its_sources_whole() {
-    let w = World::new();
-    w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
-    w.ok("CREATE TABLE z1 (k INT, v INT) USING delta");
-    w.ok("CREATE TABLE z2 (v INT) USING delta");
-    // One file a statement, read one a step, in any order.
-    w.ok("INSERT INTO z1 VALUES (1, 5), (1, -5), (2, 1)");
-    w.ok("INSERT INTO z1 VALUES (2, 5), (2, -5), (1, 1)");
-    let query = "SELECT k, 100 / sum(v) AS share FROM z1 GROUP BY k";
-    w.create("INCREMENTAL ALWAYS", query);
-    w.assert_holds(query);
-    let state = w.state();
-    assert_eq!(state.abandoned_roots.len(), 1);
-    assert!(state.pending_root.is_none());
-    w.ok("INSERT INTO z1 VALUES (1, 1)");
-    assert_eq!(w.refresh(query), [""; 0]);
-
-    // The same for a map with one key twice, which is no data exception.
-    let twice = "SELECT k, size(map(sum(v), 1, 0L, 2)) AS n FROM z1 GROUP BY k";
-    w.ok(&format!(
-        "CREATE MATERIALIZED VIEW m INCREMENTAL ALWAYS AS {twice}"
-    ));
-    assert_eq!(texts(&w.ok("SELECT * FROM m WHERE n = 2")).len(), 2);
+    let zero = ["(1, 5), (1, -5), (2, 1)", "(2, 5), (2, -5), (1, 1)"];
+    let long = ["(1, 100), (2, -99)", "(2, 100), (1, -99)"];
+    for (files, value) in [
+        (zero, "100 / sum(v)"),
+        (zero, "size(map(sum(v), 1, 0L, 2))"),
+        (long, "to_number(CAST(sum(v) AS STRING), '99')"),
+    ] {
+        let w = World::new();
+        w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
+        w.ok("CREATE TABLE z1 (k INT, v INT) USING delta");
+        // One file a statement, read one a step, in any order.
+        for rows in files {
+            w.ok(&format!("INSERT INTO z1 VALUES {rows}"));
+        }
+        let query = format!("SELECT k, {value} AS x FROM z1 GROUP BY k");
+        w.create("INCREMENTAL ALWAYS", &query);
+        w.assert_holds(&query);
+        let state = w.state();
+        assert_eq!(state.abandoned_roots.len(), 1, "{value}");
+        assert!(state.pending_root.is_none());
+        w.ok("INSERT INTO z1 VALUES (1, 1)");
+        assert_eq!(w.refresh(&query), [""; 0], "{value}");
+    }
 
     // A row the query does have fails the view.
+    let w = World::new();
+    w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
+    w.ok("CREATE TABLE z2 (v INT) USING delta");
     w.ok("INSERT INTO z2 VALUES (0)");
     let refused = sql(
         &w.session,
