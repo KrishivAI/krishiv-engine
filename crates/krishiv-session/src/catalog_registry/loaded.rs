@@ -5,7 +5,7 @@ use super::DeclaredTable;
 use krishiv_plan::analyzer::TableMeta;
 use std::sync::Arc;
 
-/// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
+/// What [`CallerCatalog::load_declared`](super::CallerCatalog::load_declared) found: the analyzer's metadata and, when the catalog
 /// can read the table, the [`DeclaredTable`] its scans open.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

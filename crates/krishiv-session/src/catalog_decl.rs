@@ -196,8 +196,7 @@ impl CatalogType {
                 "write",
                 "glue.skip-archive",
             ],
-            Self::Unity => &["write"],
-            Self::Paimon => &["write"],
+            Self::Unity | Self::Paimon => &["write"],
             Self::Sqlite => &["catalogName", "write"],
             Self::Memory => &[],
         }

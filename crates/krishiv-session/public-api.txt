@@ -1027,7 +1027,6 @@ pub const krishiv_session::catalog_decl::DEFAULT_CATALOG_KEY: &str
 pub const krishiv_session::catalog_decl::SPARK_CATALOG_PREFIX: &str
 pub fn krishiv_session::catalog_decl::is_catalog_key(&str) -> bool
 pub fn krishiv_session::catalog_decl::is_declaration_key(&str) -> bool
-pub fn krishiv_session::catalog_decl::is_http(&str) -> bool
 pub mod krishiv_session::catalog_registry
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::CatalogCaller
 pub krishiv_session::catalog_registry::CatalogCaller::credential: core::option::Option<krishiv_session::auth::InboundCredential>
@@ -1109,10 +1108,12 @@ impl core::marker::StructuralPartialEq for krishiv_session::catalog_registry::Id
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::LoadedDeclared
 pub krishiv_session::catalog_registry::LoadedDeclared::format: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub krishiv_session::catalog_registry::LoadedDeclared::meta: krishiv_plan::analyzer::catalog::TableMeta
+pub krishiv_session::catalog_registry::LoadedDeclared::read_only: bool
 pub krishiv_session::catalog_registry::LoadedDeclared::table: core::option::Option<alloc::sync::Arc<dyn krishiv_session::catalog_registry::DeclaredTable>>
 impl krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::format(krishiv_plan::analyzer::catalog::TableMeta, &str, alloc::string::String) -> Self
 pub fn krishiv_session::catalog_registry::LoadedDeclared::new(krishiv_plan::analyzer::catalog::TableMeta, core::option::Option<alloc::sync::Arc<dyn krishiv_session::catalog_registry::DeclaredTable>>) -> Self
+pub fn krishiv_session::catalog_registry::LoadedDeclared::read_only(self, bool) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::clone(&self) -> krishiv_session::catalog_registry::LoadedDeclared
 impl core::fmt::Debug for krishiv_session::catalog_registry::LoadedDeclared
@@ -3470,6 +3471,7 @@ pub fn krishiv_session::table_format::TableFormatReads::check_write_options(&sel
 pub fn krishiv_session::table_format::TableFormatReads::columns<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 krishiv_plan::plan::source::ReadSource) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableColumn>, krishiv_common::error::KrishivError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn krishiv_session::table_format::TableFormatReads::open_scanned<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 krishiv_plan::plan::source::ReadSource, &'life2 arrow_schema::schema::SchemaRef) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), krishiv_common::error::KrishivError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub fn krishiv_session::table_format::TableFormatReads::provider(&self, &krishiv_plan::plan::source::ReadSource) -> core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::table_format::TableFormatReads::read_only_provider(&self, &krishiv_plan::plan::source::ReadSource) -> core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::table_format::TableFormatReads::target_columns<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 krishiv_plan::plan::source::ReadSource) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableColumn>, krishiv_common::error::KrishivError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn krishiv_session::table_format::fields_columns(&arrow_schema::schema::SchemaRef) -> core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableColumn>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::table_format::same_columns(&[krishiv_plan::analyzer::catalog::TableColumn], &arrow_schema::schema::SchemaRef, impl core::ops::function::FnOnce() -> alloc::string::String) -> core::result::Result<(), krishiv_common::error::KrishivError>
