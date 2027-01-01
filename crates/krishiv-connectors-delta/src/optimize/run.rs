@@ -522,6 +522,7 @@ impl Optimize {
                 table: table.name().to_owned(),
                 write_id: write_id.clone(),
                 idempotency_key: None,
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: if self.spec.purge {
                     CommitOperation::Reorg
                 } else {

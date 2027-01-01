@@ -290,7 +290,9 @@ impl LocalQuery {
 }
 
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
-/// `Closed`, after the task and its sink writer are dropped.
+/// `Closed`, after the task and its sink writer are dropped. `TaskLost` goes out before the drop, which
+/// closes the task's side of its exchanges: a peer then fails because this task is gone, and the
+/// coordinator, which keeps the first failure, must have the cause by then.
 fn run_task(
     mut task: StreamTask<TaskInput, BarrierStep, TaskOutput>,
     query: Arc<QueryContext>,
@@ -299,7 +301,6 @@ fn run_task(
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        drop(task);
         let error = match ended {
             Ok(Ok(_times)) => None,
             Ok(Err(error)) => Some(error),
@@ -317,6 +318,7 @@ fn run_task(
                 error,
             });
         }
+        drop(task);
         let _ = events.unbounded_send(CoordinatorEvent::Closed {
             task: id,
             generation,
@@ -870,8 +872,8 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
-        let committed = self.batch_scoped().then_some(&self.sink_id);
         let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
             check_ack(ack, committed)?;
             for snapshot in &ack.state {

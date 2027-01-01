@@ -2,6 +2,9 @@
 //! Tests of a hash exchange between the tasks of one query: a key has one task, an epoch closes
 //! only after the tasks past the exchange, and edges that do not fit together fail the start.
 
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
 use krishiv_exec::exchange::stream::stream_targets;
 use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
 use krishiv_types::stream::EdgeId;
@@ -11,11 +14,33 @@ use super::*;
 /// The values each partition past the exchange got, epoch after epoch.
 type Seen = Arc<Mutex<Vec<(u32, i64)>>>;
 
+/// Holds the drop of a task until the test has seen the failure, for at most ten seconds.
+#[derive(Default)]
+struct Gate {
+    failure_seen: AtomicBool,
+    dropped_unseen: AtomicBool,
+}
+
 /// Passes rows on and notes them; panics on its first batch when `panics`.
 struct Note {
     partition: u32,
     seen: Seen,
     panics: bool,
+    gate: Option<Arc<Gate>>,
+}
+
+impl Drop for Note {
+    fn drop(&mut self) {
+        let Some(gate) = &self.gate else { return };
+        let end = Instant::now() + Duration::from_secs(10);
+        while !gate.failure_seen.load(Ordering::SeqCst) {
+            if Instant::now() > end {
+                gate.dropped_unseen.store(true, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl Operator for Note {
@@ -61,6 +86,7 @@ struct Graph {
     executor: Arc<dyn Executor>,
     seen: Seen,
     panics: bool,
+    gate: Option<Arc<Gate>>,
     tasks: Vec<LocalTask>,
 }
 
@@ -72,6 +98,7 @@ impl Graph {
             executor,
             seen: Seen::default(),
             panics: false,
+            gate: None,
             tasks: Vec::new(),
         }
     }
@@ -88,6 +115,7 @@ impl Graph {
                 partition: task.partition,
                 seen: Arc::clone(&self.seen),
                 panics: self.panics,
+                gate: self.gate.clone(),
             }),
         };
         self.tasks.push(LocalTask {
@@ -118,8 +146,13 @@ impl Graph {
 
 /// Two source tasks, three tasks past the exchange.
 fn two_to_three(panics: bool) -> Graph {
+    two_to_three_held(panics, None)
+}
+
+fn two_to_three_held(panics: bool, gate: Option<Arc<Gate>>) -> Graph {
     let mut graph = Graph::new();
     graph.panics = panics;
+    graph.gate = gate;
     for p in 0..2 {
         let to = LocalOutput::Exchange(plan(5));
         graph.add(at(0, p), LocalInput::Source(SourceId(0)), to);
@@ -217,6 +250,24 @@ async fn a_panic_past_the_exchange_fails_the_epoch_and_every_task_closes() {
     io.end_tasks();
     assert!(run.wait_for_close().await);
     assert_eq!(tables.rows("t").len(), 0);
+}
+
+/// A task's drop closes its exchanges, and its peers fail on that. Their errors must not come before the cause.
+#[tokio::test]
+async fn a_failure_is_reported_before_the_failed_task_is_dropped() {
+    let setup = Setup::new();
+    let gate = Arc::new(Gate::default());
+    let graph = two_to_three_held(true, Some(Arc::clone(&gate)));
+    let io = graph.start(&setup, &MemoryTables::new()).unwrap();
+    let aligned = (0..3).map(|p| at(1, p)).collect();
+    let mut run = loop_over(&io, &[SourceId(0)], vec![at(0, 0), at(0, 1)], aligned);
+    setup.source.add(rows(&[1])).unwrap();
+    let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();
+    gate.failure_seen.store(true, Ordering::SeqCst);
+    assert!(error.contains("past the exchange broke"), "{error}");
+    assert!(!gate.dropped_unseen.load(Ordering::SeqCst));
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
 }
 
 #[tokio::test]

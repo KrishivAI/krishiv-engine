@@ -159,6 +159,7 @@ impl PreparedCommit {
             table,
             write_id,
             idempotency_key,
+            ingest_marks,
             operation,
             operation_parameters,
             operation_metrics,
@@ -180,13 +181,15 @@ impl PreparedCommit {
         } = actions;
         // Only a rearranging commit has cubes, and it is not prepared.
         if sink.is_some()
+            || !ingest_marks.is_empty()
             || !schema_ops.is_empty()
             || metadata.is_some()
             || protocol.is_some()
             || !cubes.is_empty()
         {
             return Err(internal(
-                "a prepared Delta commit holds no sink mark and no metadata or protocol change",
+                "a prepared Delta commit holds no sink or ingest mark and no metadata or protocol \
+                 change",
             ));
         }
         operation_name(operation)?;
@@ -269,6 +272,7 @@ impl PreparedCommit {
             table: all.table,
             write_id,
             idempotency_key: user_key,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: all.operation,
             operation_parameters: all.operation_parameters,
             operation_metrics: all.operation_metrics,

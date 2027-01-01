@@ -22,8 +22,12 @@
 //! to another) changes what every row shows and lists no row. The read fails with `DELTA_MISSING_CHANGE_DATA`, also
 //! when a later commit undoes it: the files in between are read by the names of their own commits.
 //!
+//! How many rows a range changed is told from the log alone ([`ChangeSource::change_counts`], `counts.rs`).
+//!
 //! Whether a range can be applied at all (another table, a changed schema, a missing commit) is the
 //! refresh's to decide before it reads; here each is an error.
+
+mod counts;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -33,7 +37,7 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::{DeltaLogFileNotFound, ErrorClass, InternalError, KrishivError};
 use krishiv_exec::ScanPushdowns;
-use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
+use krishiv_exec::change_source::{ChangeCounts, ChangeReader, ChangeSource, ChangeUnit};
 use krishiv_io::{ColumnPath, project_batch};
 use krishiv_memory::{ConsumerHandle, MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_plan::TableVersion;
@@ -338,6 +342,14 @@ impl ChangeSource for DeltaChanges {
             let units = self.plan(from, unsigned(to)?).await?;
             units.iter().map(encode).collect()
         })
+    }
+
+    fn change_counts(
+        &self,
+        from: TableVersion,
+        to: TableVersion,
+    ) -> BoxFuture<'_, krishiv_exec::Result<Option<ChangeCounts>>> {
+        Box::pin(async move { self.counts(unsigned(from)?, unsigned(to)?).await })
     }
 
     fn reader(

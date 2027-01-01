@@ -1,0 +1,55 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_arrangements.rs
+expression: "format!(\"{tpch}\\n{tpcds}\")"
+---
+tpch: 22 incremental, 122 arrangements, 0 repeat one of the same join, 7 of another
+tpch q2: 16 arrangements, 0 repeat one of the same join, 3 of another
+tpch q11: 8 arrangements, 0 repeat one of the same join, 4 of another
+
+tpcds: 90 incremental, 1241 arrangements, 2 repeat one of the same join, 281 of another
+tpcds q1: 10 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q2: 10 arrangements, 0 repeat one of the same join, 3 of another
+tpcds q4: 34 arrangements, 0 repeat one of the same join, 12 of another
+tpcds q5: 14 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q10: 16 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q11: 21 arrangements, 0 repeat one of the same join, 7 of another
+tpcds q17: 14 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q23: 36 arrangements, 0 repeat one of the same join, 17 of another
+tpcds q24: 20 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q25: 14 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q27: 24 arrangements, 0 repeat one of the same join, 16 of another
+tpcds q30: 14 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q31: 34 arrangements, 0 repeat one of the same join, 12 of another
+tpcds q33: 24 arrangements, 0 repeat one of the same join, 8 of another
+tpcds q35: 16 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q36: 18 arrangements, 0 repeat one of the same join, 12 of another
+tpcds q39: 14 arrangements, 0 repeat one of the same join, 3 of another
+tpcds q46: 12 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q47: 22 arrangements, 0 repeat one of the same join, 12 of another
+tpcds q49: 12 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q51: 6 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q56: 24 arrangements, 0 repeat one of the same join, 8 of another
+tpcds q57: 22 arrangements, 0 repeat one of the same join, 12 of another
+tpcds q59: 14 arrangements, 0 repeat one of the same join, 4 of another
+tpcds q60: 24 arrangements, 0 repeat one of the same join, 8 of another
+tpcds q61: 22 arrangements, 0 repeat one of the same join, 5 of another
+tpcds q64: 74 arrangements, 0 repeat one of the same join, 26 of another
+tpcds q65: 10 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q66: 16 arrangements, 0 repeat one of the same join, 4 of another
+tpcds q68: 12 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q69: 16 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q70: 10 arrangements, 0 repeat one of the same join, 3 of another
+tpcds q71: 10 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q74: 22 arrangements, 0 repeat one of the same join, 7 of another
+tpcds q75: 38 arrangements, 0 repeat one of the same join, 17 of another
+tpcds q76: 12 arrangements, 0 repeat one of the same join, 4 of another
+tpcds q77: 24 arrangements, 0 repeat one of the same join, 7 of another
+tpcds q78: 16 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q80: 30 arrangements, 0 repeat one of the same join, 6 of another
+tpcds q81: 14 arrangements, 0 repeat one of the same join, 2 of another
+tpcds q83: 28 arrangements, 0 repeat one of the same join, 10 of another
+tpcds q87: 16 arrangements, 0 repeat one of the same join, 4 of another
+tpcds q88: 48 arrangements, 0 repeat one of the same join, 21 of another
+tpcds q90: 12 arrangements, 0 repeat one of the same join, 4 of another
+tpcds q92: 8 arrangements, 0 repeat one of the same join, 1 of another
+tpcds q95: 16 arrangements, 2 repeat one of the same join, 2 of another

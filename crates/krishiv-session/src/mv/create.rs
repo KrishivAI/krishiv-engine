@@ -74,7 +74,7 @@ impl Session {
             .get(query.span.start..query.span.end)
             .unwrap_or_default();
         // `check_view_query` names what only this session knows, with the spans of the statement.
-        let (df, analysis) = self.view_query(text, None).await?;
+        let (df, analysis) = self.mv_query(text, None).await?;
         self.check_view_query(&name, query, &analysis.analyzed, env)
             .await?;
         let (current_catalog, current_namespace) = self.state.catalog.position_parts();
@@ -93,7 +93,7 @@ impl Session {
 
         let warehouse = self.warehouse_dir()?;
         let location = crate::store::managed_location(&warehouse, &name.namespace, &name.name);
-        if location.exists() {
+        if resolved(&location).exists() {
             return Err(LocationAlreadyExists {
                 identifier: name.quoted(),
                 location: location.display().to_string(),
@@ -245,7 +245,7 @@ impl Session {
             old.entry.table_id.is_some()
                 && delta_location(&old.entry) == delta_location(&entry)
                 // One that cannot be looked at counts as there.
-                && matches!(location.try_exists(), Ok(false))
+                && matches!(resolved(location).try_exists(), Ok(false))
         });
         let Some(old) = old else {
             return self.record_view(entry);
