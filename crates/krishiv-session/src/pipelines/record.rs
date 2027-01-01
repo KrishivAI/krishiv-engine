@@ -461,6 +461,9 @@ pub(crate) struct PipelineDeployment {
     /// The id the client gave the deploy that made this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deploy_id: Option<String>,
+    /// The request id of the writer whose start made this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) request_id: Option<String>,
     /// The version the client expected to replace, 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_parent_version: Option<u64>,

@@ -55,6 +55,7 @@ use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::auth::{Authenticated, Method, Role, Surface};
 use krishiv_session::pipeline_graph::PipelineGraphBuilder;
+use krishiv_session::pipelines::RunWriter;
 use krishiv_session::{DataFrame, QueryId, Session, SourceGuard, Transport};
 
 use crate::artifacts::SessionArtifacts;
@@ -213,6 +214,9 @@ pub struct SessionEntry {
     /// The session's Python UDFs (P3-T014): their runtime exists from the first passed `Usage` check on
     /// `System("udf")`; its workers stop when the session is closed.
     python: Arc<SessionPython>,
+    /// The streaming queries this session started (P4 S20).
+    #[cfg(feature = "streaming")]
+    streams: crate::execute::streaming::Queries,
     /// The DataFrames the session holds for the client (`checkpoint_command`, Spark's
     /// `SessionHolder.dataFrameCache`): id to frame, ended by
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
@@ -269,7 +273,8 @@ impl Drop for ArgumentViews<'_> {
 /// A dataflow graph the session holds.
 pub(crate) struct HeldGraph {
     builder: Mutex<PipelineGraphBuilder>,
-    started: AtomicBool,
+    /// Who started the graph, once it was started: the writer that start named, if it named one.
+    started: Mutex<Option<Option<RunWriter>>>,
 }
 
 impl std::fmt::Debug for HeldGraph {
@@ -284,7 +289,7 @@ impl HeldGraph {
     fn new(builder: PipelineGraphBuilder) -> Self {
         Self {
             builder: Mutex::new(builder),
-            started: AtomicBool::new(false),
+            started: Mutex::new(None),
         }
     }
 
@@ -294,9 +299,17 @@ impl HeldGraph {
     }
 
     /// Marks the graph as started for as long as it is held; `false` when it already was. Spark runs
-    /// a graph at most once.
-    pub(crate) fn start(&self) -> bool {
-        !self.started.swap(true, Ordering::AcqRel)
+    /// a graph at most once. A start that names the same `writer` as the first one is that start
+    /// sent again, as after a lost answer: it passes, and the pipeline joins it to the first run.
+    pub(crate) fn start(&self, writer: Option<&RunWriter>) -> bool {
+        let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*started {
+            None => {
+                *started = Some(writer.cloned());
+                true
+            }
+            Some(first) => writer.is_some() && first.as_ref() == writer,
+        }
     }
 }
 
@@ -523,6 +536,12 @@ impl SessionEntry {
     /// The statement gate, exclusively (`CloneSession` around its copy).
     pub(crate) async fn exclusive(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.gate.write().await
+    }
+
+    /// The streaming queries this session started.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn streams(&self) -> &crate::execute::streaming::Queries {
+        &self.streams
     }
 
     /// The session's Python UDFs.
@@ -785,6 +804,8 @@ impl SessionManager {
             client_session_id: client_session_id.to_owned(),
             operations: Arc::default(),
             python,
+            #[cfg(feature = "streaming")]
+            streams: Default::default(),
             cached_frames: Mutex::default(),
             source_loads: Mutex::default(),
             pipelines: Mutex::default(),

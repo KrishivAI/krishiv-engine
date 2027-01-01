@@ -130,6 +130,7 @@ pub(crate) fn sample() -> PipelineDeployment {
             line: Some(3),
         }],
         deploy_id: None,
+        request_id: None,
         expected_parent_version: None,
     }
 }

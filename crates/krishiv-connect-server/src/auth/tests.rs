@@ -221,6 +221,13 @@ fn every_rpc_has_its_class() {
 
 #[test]
 fn every_command_has_its_class() {
+    let streaming = |check| {
+        if cfg!(feature = "streaming") {
+            check
+        } else {
+            Check::Unsupported("streaming commands")
+        }
+    };
     assert_eq!(check_command(&pb::Command::default()), Check::Plan);
     let cases: Vec<(CommandType, Check)> = vec![
         (CommandType::SqlCommand(Box::default()), Check::Plan),
@@ -347,7 +354,19 @@ fn every_command_has_its_class() {
             Check::Unsupported("create_resource_profile_command"),
         ),
         (
+            CommandType::WriteStreamOperationStart(Box::default()),
+            streaming(Check::Write),
+        ),
+        (
             CommandType::StreamingQueryCommand(Box::default()),
+            streaming(Check::OwnSession),
+        ),
+        (
+            CommandType::StreamingQueryManagerCommand(Box::default()),
+            streaming(Check::OwnSession),
+        ),
+        (
+            CommandType::StreamingQueryListenerBusCommand(Default::default()),
             Check::Unsupported("streaming commands"),
         ),
         (

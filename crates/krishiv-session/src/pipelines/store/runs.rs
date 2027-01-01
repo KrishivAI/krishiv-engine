@@ -12,7 +12,7 @@ use super::super::run_record::FlowRun;
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
 use super::super::{DatasetName, RunStatus, RunWriter};
 use super::PipelineImage;
-use super::{PipelineCatalog, PipelineRow, PipelineState};
+use super::{MAX_DROPPED_REQUESTS, PipelineCatalog, PipelineRow, PipelineState};
 
 /// Why the catalog refused to start a run or change a pipeline's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub(crate) enum LifecycleRefused {
     ForeignCode(Vec<DatasetName>),
     /// The request id already started a run of this pipeline with another writer token.
     RequestInUse(String),
+    /// The request id already started a run of this pipeline, which the history dropped.
+    RequestExpired(String),
 }
 
 /// A change of a pipeline's state asked for by a caller.
@@ -85,10 +87,10 @@ impl PipelineCatalog {
         run.run_as = row.owner.clone();
         run.status = RunStatus::Queued;
         let members = self.member_names(&run.pipeline_id, run.version);
-        let runs = &mut self
+        let pipeline = self
             .pipeline_mut(&run.pipeline_id)
-            .ok_or(LifecycleRefused::NotFound)?
-            .runs;
+            .ok_or(LifecycleRefused::NotFound)?;
+        let runs = &mut pipeline.runs;
         if let Some(waiting) = runs.iter_mut().find(|other| {
             other.status == RunStatus::Queued
                 && other.instance == run.instance
@@ -113,14 +115,24 @@ impl PipelineCatalog {
         // The newest `keep` stay; an open run, one a caller still waits for, or the newest of a flow is never
         // dropped.
         let mut excess = runs.len().saturating_sub(keep);
+        let mut dropped = Vec::new();
         runs.retain(|run| {
             let drop = excess > 0
                 && !run.is_open()
                 && !waited(&run.run_id)
                 && !newest.contains(&run.run_id);
             excess -= usize::from(drop);
+            if drop {
+                dropped.extend(run.writer.as_ref().map(|by| by.request_id.clone()));
+            }
             !drop
         });
+        if !dropped.is_empty() {
+            let requests = &mut pipeline.dropped_requests;
+            requests.extend(dropped);
+            let excess = requests.len().saturating_sub(MAX_DROPPED_REQUESTS);
+            requests.drain(..excess);
+        }
         Ok(run_id)
     }
 
@@ -402,7 +414,8 @@ impl PipelineCatalog {
             .find(|run| run.run_id == run_id)
     }
 
-    /// The run that `writer`'s request started before. The same request with another token is refused.
+    /// The run that `writer`'s request started before. The same request with another token is refused, and so is one
+    /// whose run the history no longer has.
     pub(crate) fn run_of_request(
         &self,
         pipeline_id: &str,
@@ -416,7 +429,14 @@ impl PipelineCatalog {
             Some((_, token)) if token != writer.token => {
                 Err(LifecycleRefused::RequestInUse(writer.request_id.clone()))
             }
-            found => Ok(found.map(|(run, _)| run)),
+            Some((run, _)) => Ok(Some(run)),
+            None => {
+                let pipeline = self.pipeline(pipeline_id);
+                if pipeline.is_some_and(|p| p.dropped_requests.contains(&writer.request_id)) {
+                    return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
+                }
+                Ok(None)
+            }
         }
     }
 

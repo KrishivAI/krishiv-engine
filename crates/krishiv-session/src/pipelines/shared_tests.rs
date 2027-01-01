@@ -307,16 +307,35 @@ const OTHER: &str = "1c8e2d63-8e4f-4b97-8d22-6f3071829304";
 
 /// A start of a pipeline of one view, `name`, by the writer of `scope` in the request `request_id`.
 fn by_writer(f: &Fixture, name: &str, scope: &str, request_id: &str) -> PipelineStart {
+    by_writer_of(f, name, "SELECT k FROM src", (1, scope, request_id))
+}
+
+/// Like [`by_writer`], with the view's `query` and the writer's token, scope and request id.
+fn by_writer_of(f: &Fixture, name: &str, query: &str, writer: (u64, &str, &str)) -> PipelineStart {
+    by_writer_with(f, name, query, writer, BTreeMap::new())
+}
+
+/// Like [`by_writer_of`], with the graph's configuration.
+fn by_writer_with(
+    f: &Fixture,
+    name: &str,
+    query: &str,
+    (token, scope, request_id): (u64, &str, &str),
+    conf: BTreeMap<String, String>,
+) -> PipelineStart {
     let catalog = f.session.catalog();
     let scope_of_names = NameScope {
         catalog: catalog.current_catalog(),
         database: catalog.current_database(),
     };
-    let mut graph = PipelineGraphBuilder::new(scope_of_names, BTreeMap::new());
-    let text = format!("CREATE MATERIALIZED VIEW {name} AS SELECT k FROM src;");
+    let mut graph = PipelineGraphBuilder::new(scope_of_names, conf);
+    let text = format!("CREATE MATERIALIZED VIEW {name} AS {query};");
     register_sql(&mut graph, "f.sql", &text, &f.session.parser_options()).unwrap();
-    let writer =
-        RunWriter::from_parts(Some(1), Some(scope.to_owned()), Some(request_id.to_owned()));
+    let writer = RunWriter::from_parts(
+        Some(token),
+        Some(scope.to_owned()),
+        Some(request_id.to_owned()),
+    );
     let graph = graph.finish().unwrap();
     PipelineStart::new(&graph, f.storage(name), RunSelection::Refresh, false)
         .unwrap()
@@ -394,6 +413,181 @@ async fn a_first_start_overtaken_by_its_repeat_joins_that_run() {
 }
 
 #[tokio::test]
+async fn a_late_copy_of_a_request_does_not_replace_a_newer_deployment() {
+    const OLD: &str = "SELECT k FROM src";
+    const NEW: &str = "SELECT k, k + 1 AS next FROM src";
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        let f = Fixture::new().await;
+        let (held, (first, newer)) = overtaken(
+            at,
+            Box::pin(started(&f, by_writer_of(&f, "a", OLD, (1, CHOSEN, "q1")))),
+            async {
+                let first = by_writer_of(&f, "a", OLD, (1, CHOSEN, "q1"));
+                let first = Box::pin(started(&f, first)).await;
+                let newer = by_writer_of(&f, "a", NEW, (2, CHOSEN, "q2"));
+                (first, Box::pin(started(&f, newer)).await)
+            },
+        )
+        .await;
+        assert_eq!((first.0.version, newer.0.version), (Some(1), Some(2)));
+        assert_eq!(held.0.version, Some(1));
+        assert_eq!(held.1.run_id, first.1.run_id);
+        let key = PipelineKey::Storage(f.storage("a"));
+        let status = f.session.pipelines().status(&key).await.unwrap();
+        assert_eq!(status.version, 2, "the newer graph stays");
+        let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+        assert_eq!(runs.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_request_id_of_another_token_deploys_nothing() {
+    let f = Fixture::new().await;
+    started(&f, by_writer(&f, "a", CHOSEN, "q1")).await;
+    let other = by_writer_of(&f, "a", "SELECT k + 1 AS k FROM src", (2, CHOSEN, "q1"));
+    let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE";
+    refused(&f, other, class).await;
+    let key = PipelineKey::Storage(f.storage("a"));
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.version, 1);
+}
+
+/// A run of everything at the storage `a`, without a graph, by the writer `token` in the request `request_id`.
+fn run_by_writer(f: &Fixture, token: u64, request_id: &str) -> RunRequest {
+    let mut run = RunRequest::new(PipelineKey::Storage(f.storage("a")), RunTrigger::Manual);
+    run.writer = RunWriter::from_parts(
+        Some(token),
+        Some(CHOSEN.to_owned()),
+        Some(request_id.to_owned()),
+    )
+    .unwrap();
+    run
+}
+
+async fn version(f: &Fixture) -> u64 {
+    let key = PipelineKey::Storage(f.storage("a"));
+    f.session.pipelines().status(&key).await.unwrap().version
+}
+
+async fn run_count(f: &Fixture) -> usize {
+    let key = PipelineKey::Storage(f.storage("a"));
+    f.session.pipelines().runs(&key, 10).await.unwrap().len()
+}
+
+const GRAPH_1: &str = "SELECT k FROM src";
+const GRAPH_2: &str = "SELECT k + 1 AS k FROM src";
+const GRAPH_3: &str = "SELECT k + 2 AS k FROM src";
+
+/// The start without a graph records no deploy, so only its run says that the request was used.
+#[tokio::test]
+async fn a_graph_overtaken_by_a_run_of_its_request_is_not_deployed() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for (query, token) in [(GRAPH_1, 1), (GRAPH_2, 1), (GRAPH_1, 2), (GRAPH_2, 2)] {
+            // An unchanged graph writes no version, so it never comes to this point.
+            if query == GRAPH_1 && at == Point::BeforeWrite {
+                continue;
+            }
+            let f = Fixture::new().await;
+            started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q1"))).await;
+            let pipelines = f.session.pipelines();
+            let other = async {
+                pipelines
+                    .start(run_by_writer(&f, token, "q2"))
+                    .await
+                    .unwrap()
+            };
+            let held = by_writer_of(&f, "a", query, (1, CHOSEN, "q2"));
+            if token == 1 {
+                let held = Box::pin(started(&f, held));
+                let ((plan, run), id) = overtaken(at, held, Box::pin(other)).await;
+                assert_eq!(run.run_id, id);
+                assert_eq!(plan.version, Some(1));
+            } else {
+                let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE";
+                let held = Box::pin(refused(&f, held, class));
+                overtaken(at, held, Box::pin(other)).await;
+            }
+            assert_eq!(version(&f).await, 1, "{query} of token {token}");
+            assert_eq!(run_count(&f).await, 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_deploy_id_that_looks_like_a_request_is_not_one() {
+    let f = Fixture::new().await;
+    let id = ("krishiv.pipelines.deployId", "request:q1");
+    let conf = BTreeMap::from([(id.0.to_owned(), id.1.to_owned())]);
+    started(
+        &f,
+        by_writer_with(&f, "a", GRAPH_1, (1, CHOSEN, "q0"), conf),
+    )
+    .await;
+    let (plan, _) = started(&f, by_writer_of(&f, "a", GRAPH_2, (1, CHOSEN, "q1"))).await;
+    assert_eq!(plan.version, Some(2), "the graph of q1 is deployed");
+}
+
+#[tokio::test]
+async fn a_start_refused_its_run_never_runs_the_graph_that_replaced_its_own() {
+    let paused = "KRISHIV_PIPELINE_PAUSED";
+    for replaced in [false, true] {
+        let f = Fixture::new().await;
+        started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q0"))).await;
+        let key = PipelineKey::Storage(f.storage("a"));
+        let pipelines = f.session.pipelines();
+        pipelines.pause(&key).await.unwrap();
+        let start = || by_writer_of(&f, "a", GRAPH_2, (1, CHOSEN, "q1"));
+        refused(&f, start(), paused).await;
+        assert_eq!(version(&f).await, 2, "deployed, not run");
+        if replaced {
+            let newer = by_writer_of(&f, "a", GRAPH_3, (1, CHOSEN, "q2"));
+            refused(&f, newer, paused).await;
+            assert_eq!(version(&f).await, 3);
+        }
+        pipelines.resume(&key).await.unwrap();
+        if replaced {
+            refused(&f, start(), "KRISHIV_PIPELINE_CONCURRENT_DEPLOY").await;
+            assert_eq!((version(&f).await, run_count(&f).await), (3, 1));
+        } else {
+            let (plan, _) = started(&f, start()).await;
+            assert_eq!((plan.version, version(&f).await), (Some(2), 2));
+            assert_eq!(run_count(&f).await, 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_whose_run_left_the_history_is_refused() {
+    let f = Fixture::new().await;
+    f.sql("SET krishiv.pipeline.historyRetention=1").await;
+    let first = || by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q1"));
+    started(&f, first()).await;
+    started(&f, by_writer_of(&f, "a", GRAPH_2, (2, CHOSEN, "q2"))).await;
+    assert_eq!(run_count(&f).await, 1);
+    let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
+    refused(&f, first(), class).await;
+    let again = f
+        .session
+        .pipelines()
+        .start(run_by_writer(&f, 1, "q1"))
+        .await;
+    assert_eq!(again.unwrap_err().error_class().name(), class);
+    assert_eq!((version(&f).await, run_count(&f).await), (2, 1));
+}
+
+#[tokio::test]
+async fn a_background_start_sent_again_after_its_end_returns_the_first_run() {
+    let f = Fixture::new().await;
+    let (_, run) = started(&f, by_writer(&f, "a", CHOSEN, "q1")).await;
+    let key = PipelineKey::Storage(f.storage("a"));
+    let mut again = RunRequest::new(key, RunTrigger::Manual);
+    again.writer =
+        RunWriter::from_parts(Some(1), Some(CHOSEN.to_owned()), Some("q1".to_owned())).unwrap();
+    let id = f.session.pipelines().start(again).await.unwrap();
+    assert_eq!(id, run.run_id);
+}
+
+#[tokio::test]
 async fn two_first_starts_with_one_scope_make_one_pipeline() {
     let f = Fixture::new().await;
     let class = "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE";
@@ -436,7 +630,10 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     let plan = plan.to_json();
     assert_eq!(keys(&plan), ["members", "pipeline_id", "version"]);
     let member = [
+        "auto_cdc",
         "change",
+        "check_actions",
+        "connections",
         "decision",
         "downstream",
         "effect",
@@ -444,6 +641,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "name",
         "refresh_reasons",
         "schema",
+        "user_code",
     ];
     assert_eq!(keys(&plan["members"][0]), member);
 
@@ -495,6 +693,8 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "error_class",
         "member",
         "refresh_id",
+        "refresh_kind",
+        "refresh_reasons",
         "status",
     ];
     assert_eq!(keys(&run["members"][0]), fields);

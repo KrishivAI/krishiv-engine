@@ -159,6 +159,7 @@ impl PreparedCommit {
             table,
             write_id,
             idempotency_key,
+            ingest_marks,
             operation,
             operation_parameters,
             operation_metrics,
@@ -182,6 +183,7 @@ impl PreparedCommit {
         // Only a rearranging commit has cubes, and only a restore puts files back: neither is
         // prepared.
         if sink.is_some()
+            || !ingest_marks.is_empty()
             || !schema_ops.is_empty()
             || metadata.is_some()
             || protocol.is_some()
@@ -189,7 +191,8 @@ impl PreparedCommit {
             || restore.is_some()
         {
             return Err(internal(
-                "a prepared Delta commit holds no sink mark and no metadata or protocol change",
+                "a prepared Delta commit holds no sink or ingest mark and no metadata or protocol \
+                 change",
             ));
         }
         operation_name(operation)?;
@@ -272,6 +275,7 @@ impl PreparedCommit {
             table: all.table,
             write_id,
             idempotency_key: user_key,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: all.operation,
             operation_parameters: all.operation_parameters,
             operation_metrics: all.operation_metrics,

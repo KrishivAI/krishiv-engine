@@ -13,6 +13,7 @@ Rules (values are the Python objects the engines return):
     value; the float-vs-float relative tolerance covers the rest, as for any double.
   * float vs float: relative tolerance 1e-6 (abs 1e-12 near zero).
   * int vs Decimal: exact numeric equality.
+  * int vs float: the float of the int is that float: an average of 1.4 is not answered by 1.
 Rows are compared as sorted multisets, unless the query has a top-level ORDER BY: then the sort-key values must match
 position by position and the rows within each run of equal keys compare as a multiset (ties may legally come in any
 order). Without known or derivable sort keys, whole rows are compared in order.
@@ -107,7 +108,9 @@ def values_equal(a, b) -> bool:
         return math.isclose(a, b, rel_tol=REL_FLOAT, abs_tol=1e-12)
     if isinstance(a, float):
         a, b = b, a
-    if isinstance(b, float):  # a is Decimal or int, b float
+    if isinstance(b, float) and isinstance(a, int):  # no scale that a rounding could come from
+        return float(a) == b
+    if isinstance(b, float):  # a is Decimal, b float
         da = Decimal(a)
         tol = Decimal("0.5") * Decimal(1).scaleb(-_scale(da)) + Decimal(REL_FLOAT) * Decimal(abs(b))
         return abs(da - Decimal(b)) <= tol

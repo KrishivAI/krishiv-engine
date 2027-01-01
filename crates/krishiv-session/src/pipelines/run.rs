@@ -75,7 +75,7 @@ impl RunLocks {
         }
     }
 
-    /// Names this process in what it writes.
+    /// Names this process, and with it the catalog it holds in memory.
     pub(crate) fn instance(&self) -> &str {
         &self.instance
     }
@@ -454,15 +454,54 @@ pub(super) async fn repeated(
     Ok(version.map(|version| deploy::repeated(store, target.id, version)))
 }
 
-async fn execute(
+/// What a request finds before it is queued.
+enum Found {
+    /// The run that an earlier send of it started, and whether it still goes on: the caller then waits for it.
+    Repeated(String, bool),
+    /// It is new: the deployment it selects from, and whether the pipeline waits for the caller to accept it.
+    New(Arc<PipelineDeployment>, bool),
+}
+
+/// Looks the request up and reads the current deployment under one lock: between two, its first send could be queued and
+/// a deploy could remove what it selects. A repeated request changes nothing, so this comes before the selections are
+/// read and before a transfer is accepted. Counts the caller among the waiters of a repeated run that is still open.
+fn find(
     session: &Session,
-    request: RunRequest,
-    events: &Events,
-    queued_id: Option<oneshot::Sender<String>>,
-    refresher: &dyn Refresher,
-) -> Result<Ran, KrishivError> {
-    lifecycle::writable(session)?;
-    let target = lifecycle::resolve(session, &request.key).await?;
+    request: &RunRequest,
+    target: &lifecycle::Target,
+) -> Result<Found, LifecycleRefused> {
+    let runtime = &session.state.runtime;
+    runtime.catalog_store.pipelines(|catalog| {
+        if let Some(writer) = &request.writer
+            && let Some(run) = catalog.run_of_request(&target.id, writer)?
+        {
+            let (id, open) = (run.run_id.clone(), run.is_open());
+            if open {
+                let mut waiters = runtime.pipeline_runs.waiters();
+                *waiters.entry(id.clone()).or_default() += 1;
+            }
+            return Ok(Found::Repeated(id, open));
+        }
+        let row = catalog.row(&target.id);
+        let row = row.ok_or(LifecycleRefused::NotFound)?;
+        let deployment = catalog
+            .deployment(&target.id, row.current_version)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
+        Ok(Found::New(Arc::clone(deployment), awaited))
+    })
+}
+
+/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns that hold on
+/// the run. `deployment` and `awaited` are what [`find`] read; `detached` is [`Waiter::detached`].
+async fn queue(
+    session: &Session,
+    request: &RunRequest,
+    target: &lifecycle::Target,
+    deployment: &PipelineDeployment,
+    awaited: bool,
+    detached: bool,
+) -> Result<Waiter, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     if request.continuous && store.pipeline_catalog_id().is_none() {
@@ -472,34 +511,7 @@ async fn execute(
         ));
     }
     let refused = |why| lifecycle::refusal(why, &target.shown);
-    if let Some(writer) = &request.writer {
-        writer.check_scope(&target.id, &target.shown)?;
-        // A repeated request changes nothing, so it is found before the resume below. A run that ended needs no wait
-        // for the pipeline either.
-        let ended = store
-            .pipelines(|catalog| {
-                let run = catalog.run_of_request(&target.id, writer)?;
-                Ok(run
-                    .filter(|run| !run.is_open())
-                    .map(|run| run.run_id.clone()))
-            })
-            .map_err(refused)?;
-        if let Some(run_id) = ended {
-            let run = outcome(session, &target.id, run_id)
-                .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
-            return Ok(Ran { run, failed: None });
-        }
-    }
-
-    let (deployment, awaited) = store
-        .pipelines(|catalog| {
-            let row = catalog.row(&target.id)?;
-            let deployment = catalog.deployment(&target.id, row.current_version)?;
-            let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
-            Some((Arc::clone(deployment), awaited))
-        })
-        .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
-    let selections = selections(session, &request, &deployment)?;
+    let selections = selections(session, request, deployment)?;
     if awaited {
         // The new owner's first run accepts the transfer.
         lifecycle::change(session, &request.key, StateChange::Resume).await?;
@@ -525,11 +537,10 @@ async fn execute(
         flows: Vec::new(),
         ended_by: None,
     };
-    let keep = history_retention(session, &deployment);
+    let keep = history_retention(session, deployment);
     let (joined, shown) = (Arc::clone(locks), Arc::downgrade(store));
-    let detached = queued_id.is_some();
     // The hold is made with the change: when the change is not written, or this caller is gone by then, it is dropped.
-    let queued = store
+    store
         .commit_pipelines(move |catalog| {
             let mut waiters = joined.waiters();
             let pipeline = record.pipeline_id.clone();
@@ -548,7 +559,47 @@ async fn execute(
             })
         })
         .await?
-        .map_err(refused)?;
+        .map_err(refused)
+}
+
+async fn execute(
+    session: &Session,
+    request: RunRequest,
+    events: &Events,
+    queued_id: Option<oneshot::Sender<String>>,
+    refresher: &dyn Refresher,
+) -> Result<Ran, KrishivError> {
+    lifecycle::writable(session)?;
+    let target = lifecycle::resolve(session, &request.key).await?;
+    let store = &session.state.runtime.catalog_store;
+    let locks = &session.state.runtime.pipeline_runs;
+    let refused = |why| lifecycle::refusal(why, &target.shown);
+    if let Some(writer) = &request.writer {
+        writer.check_scope(&target.id, &target.shown)?;
+    }
+    let detached = queued_id.is_some();
+    let queued = match find(session, &request, &target).map_err(refused)? {
+        Found::Repeated(run_id, true) => Waiter {
+            locks: Arc::clone(locks),
+            store: Arc::downgrade(store),
+            pipeline: target.id.clone(),
+            run: run_id,
+            driving: false,
+            detached,
+        },
+        // A run that ended needs no wait for the pipeline.
+        Found::Repeated(run_id, false) => {
+            if let Some(queued_id) = queued_id {
+                let _ = queued_id.send(run_id.clone());
+            }
+            let run = outcome(session, &target.id, run_id)
+                .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+            return Ok(Ran { run, failed: None });
+        }
+        Found::New(deployment, awaited) => {
+            queue(session, &request, &target, &deployment, awaited, detached).await?
+        }
+    };
     let run_id = queued.run.clone();
     if let Some(queued_id) = queued_id {
         // The caller may have stopped waiting for the id; the run goes on.
@@ -1019,7 +1070,8 @@ async fn refresh_steps(
 }
 
 /// Checks that the owner may write the pipeline's storage and that the storage is the pipeline's:
-/// no pipeline marked a directory above it, and its marker names this pipeline or is written now.
+/// no pipeline marked a directory above it, and its marker names this pipeline of this catalog or is
+/// written now.
 async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), KrishivError> {
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
@@ -1037,8 +1089,10 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
         return Err(KrishivPipelineStorageNotEmpty {}.into());
     }
     let marker = at.path.clone().join(deploy::MARKER);
-    let catalog_id = owner.state.runtime.catalog_store.pipeline_catalog_id();
-    let id = &*marker::content(catalog_id, &snapshot.run.pipeline_id);
+    let runtime = &owner.state.runtime;
+    let catalog_id = runtime.catalog_store.pipeline_catalog_id();
+    let written_by = catalog_id.unwrap_or(runtime.pipeline_runs.instance());
+    let id = &*marker::content(written_by, &snapshot.run.pipeline_id);
     let write = || id.to_vec().into();
     let found = env.io.get_object(&at.store, &marker).await?;
     if found.as_deref() == Some(id) {

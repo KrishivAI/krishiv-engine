@@ -18,7 +18,7 @@ use crate::Session;
 /// The token holds where a streaming query runs: its checkpoint refuses a lower token, and a higher one stops an older
 /// query. The refreshes of a pipeline run do not check it, so such a run is not enforced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Parts")]
 #[non_exhaustive]
 pub struct RunWriter {
     /// The writer token, 1 or more.
@@ -27,6 +27,29 @@ pub struct RunWriter {
     pub scope: String,
     /// The id of this start, chosen by the caller.
     pub request_id: String,
+}
+
+/// A stored or sent writer before its parts are checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parts {
+    token: u64,
+    scope: String,
+    request_id: String,
+}
+
+impl TryFrom<Parts> for RunWriter {
+    type Error = KrishivError;
+
+    fn try_from(parts: Parts) -> Result<Self, KrishivError> {
+        let writer = Self {
+            token: parts.token,
+            scope: parts.scope,
+            request_id: parts.request_id,
+        };
+        writer.check()?;
+        Ok(writer)
+    }
 }
 
 impl RunWriter {
@@ -86,8 +109,20 @@ impl RunWriter {
         )
     }
 
+    /// Refuses a writer with a missing part: the fields are public, so a caller can change them after
+    /// [`from_parts`](Self::from_parts).
+    fn check(&self) -> Result<(), KrishivError> {
+        let Self {
+            token,
+            scope,
+            request_id,
+        } = self.clone();
+        Self::from_parts(Some(token), Some(scope), Some(request_id)).map(drop)
+    }
+
     /// Refuses a writer whose scope is not the pipeline `id`, shown to the caller as `shown`.
     pub(super) fn check_scope(&self, id: &str, shown: &str) -> Result<(), KrishivError> {
+        self.check()?;
         if self.scope == id {
             return Ok(());
         }
@@ -100,6 +135,7 @@ impl RunWriter {
 
     /// The scope as the id of a new pipeline, shown to the caller as `shown`. `taken` says whether a pipeline has it.
     pub(super) fn new_id(&self, taken: bool, shown: &str) -> Result<String, KrishivError> {
+        self.check()?;
         if is_uuid(&self.scope) && !taken {
             return Ok(self.scope.clone());
         }

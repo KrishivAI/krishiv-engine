@@ -19,7 +19,7 @@ import sys
 
 from pyspark.sql import SparkSession
 
-TABLES = ["unpart", "part", "v3", "v3part", "avro", "avropart", "v3avro"]
+TABLES = ["unpart", "part", "v3", "v3part", "avro", "avropart", "v3avro", "orc", "orcpart", "v3orc"]
 
 
 def typed(value):

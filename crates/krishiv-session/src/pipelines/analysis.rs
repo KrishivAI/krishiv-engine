@@ -18,6 +18,7 @@ use krishiv_types::{StructField, StructType};
 
 use super::conf::check_plan;
 use super::diff::quoted;
+use super::plan_fields::connections;
 use super::plans::{names, order};
 use super::policy::AddedMembers;
 use super::record::Fp128;
@@ -118,6 +119,10 @@ pub(super) struct Found {
     pub(super) schema: StructType,
     pub(super) plan_fp: Fp128,
     pub(super) securables: Vec<SecurableUse>,
+    /// Whether it runs a function or a data source a user wrote.
+    pub(super) user_code: bool,
+    /// What it reads outside the catalog.
+    pub(super) connections: BTreeSet<String>,
 }
 
 /// What the analysis of the graph found.
@@ -476,6 +481,7 @@ async fn analyse(
     let df = prepare_definition(deploy, members, graph, definition, Form::Batch).await?;
     let env = deploy.query_env();
     let conf = env.analysis.conf;
+    let catalog = Arc::clone(&env.catalog);
     let analysis = df
         .analyzed_in_with_text(env, Some(&definition.text))
         .await?;
@@ -489,6 +495,10 @@ async fn analyse(
         ),
         plan_fp: plan_fingerprint(&analyzed.plan, deploy.state.profile, &conf).into(),
         securables: analyzed.securables.clone(),
+        user_code: !definition.code.is_empty()
+            || krishiv_plan::user_function(analyzed.plan.root()).is_some()
+            || catalog.loaded_user_code(),
+        connections: connections(analyzed.plan.root(), &catalog.loaded_view_files()),
     })
 }
 

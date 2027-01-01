@@ -17,6 +17,7 @@ use krishiv_common::error::{
 };
 use krishiv_types::stream::SinkId;
 
+use super::operator::Accepted;
 use super::start::Stop;
 use crate::checkpoint_file::{concurrent_update, refused_file};
 use crate::checkpoint_log::{Above, CheckpointLog};
@@ -151,14 +152,14 @@ impl WriterClaim {
     /// so all of them hold the same id. A log whose starts with the token have no id does not
     /// say, and the later start wins. A token only a fence brought belongs to no start yet: just
     /// the start that names its checkpoint may take it, which [`Self::named`] checks. An in-run
-    /// restart was settled by [`Self::check_head`].
+    /// restart is held to the same rule: it repeats the request of the entry it follows. Entries
+    /// that were never accepted ([`Accepted`]) decide nothing, whatever token they name.
     pub(super) async fn check_request(
         &self,
         log: &CheckpointLog,
         view: &mut LogView,
     ) -> Result<(), Stop> {
-        let (Some(token), Some(request), None) = (self.token, &self.update_id, self.restart_after)
-        else {
+        let (Some(token), Some(request)) = (self.token, &self.update_id) else {
             return Ok(());
         };
         let head = view.head().map_err(KrishivError::from)?;
@@ -178,6 +179,7 @@ impl WriterClaim {
         let mut fence = None;
         let mut whole = false;
         let mut seen = 0;
+        let mut accepted = Accepted::default();
         loop {
             // The entries read before this call come first.
             let Some((slot, entry)) = view.entries().nth(seen) else {
@@ -198,6 +200,9 @@ impl WriterClaim {
                 unknown.get_or_insert(slot);
                 continue;
             };
+            if !accepted.takes(entry) {
+                continue;
+            }
             if entry.header.max_token != Some(token) {
                 break;
             }

@@ -10,7 +10,7 @@ use super::clean::{delete, list};
 use super::*;
 use crate::pipelines::record::tests::{ann, name, sample};
 use crate::pipelines::run_record::tests::finished;
-use crate::pipelines::store::{CarriedDecision, PipelineRow, PipelineState};
+use crate::pipelines::store::{CarriedDecision, DeployNames, PipelineRow, PipelineState};
 
 /// Makes one create of a [`Files`] fail.
 #[derive(Debug, Default)]
@@ -142,7 +142,15 @@ pub(in crate::pipelines) fn image(id: &str, versions: u64) -> PipelineImage {
         epoch: Some(4),
         out_of_step: BTreeSet::from([own.clone()]),
         removed_at: BTreeMap::from([(own, 1)]),
-        unchanged_deploys: [("d-1".to_owned(), 1)].into(),
+        unchanged_deploys: [(sent(Some("d-1"), None), 1), (sent(None, Some("q-1")), 1)].into(),
+        dropped_requests: ["q-0".to_owned(), "q-9".to_owned()].into(),
+    }
+}
+
+fn sent(deploy_id: Option<&str>, request_id: Option<&str>) -> DeployNames {
+    DeployNames {
+        deploy_id: deploy_id.map(str::to_owned),
+        request_id: request_id.map(str::to_owned),
     }
 }
 

@@ -121,7 +121,8 @@ impl Session {
 
 impl DataFrame {
     /// Whether any source of the query is a stream (PySpark's `DataFrame.isStreaming`). It analyses
-    /// the frame, as Spark does when the frame is built.
+    /// the frame, as Spark does when the frame is built, for metadata only: as for
+    /// [`Self::schema_for_metadata`], the catalog tables and views it reads need `Browse`, not `Select`.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -136,9 +137,10 @@ impl DataFrame {
     pub async fn is_streaming(&self) -> Result<bool, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(
-                async move { Ok(df.analysis().await?.analyzed.plan.root().is_streaming()) },
-            )
+            .on_executor(async move {
+                let analysis = df.metadata_analysis().await?;
+                Ok(analysis.analyzed.plan.root().is_streaming())
+            })
             .await
     }
 

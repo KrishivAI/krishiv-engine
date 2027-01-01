@@ -153,6 +153,46 @@ async fn a_run_dropped_while_the_store_is_down_is_cancelled_later() {
     .expect("the cancel is tried again");
 }
 
+#[tokio::test]
+async fn a_request_whose_run_was_dropped_is_still_refused_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let session = build(dir).unwrap();
+    session
+        .sql("SET krishiv.pipeline.historyRetention=1")
+        .await
+        .unwrap();
+    let writer = |token, request_id: &str| {
+        Some(RunWriter {
+            token,
+            scope: CHOSEN.to_owned(),
+            request_id: request_id.to_owned(),
+        })
+    };
+    let mut asked = request(dir, "p", 0, "a");
+    asked.writer = writer(1, "q1");
+    deploy(&session, asked.clone()).await;
+    let recorder = Arc::new(Recorder::default());
+    let run = |token, request_id: &str| {
+        let mut run = everything(&asked.key);
+        run.writer = writer(token, request_id);
+        run
+    };
+    start(&session, run(1, "q1"), &recorder).await.unwrap();
+    start(&session, run(2, "q2"), &recorder).await.unwrap();
+    assert_eq!(runs(&session, &asked.key).await.len(), 1);
+
+    let session = build(dir).unwrap();
+    let expired = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
+    fails_with(start(&session, run(1, "q1"), &recorder).await, expired);
+    let mut late = request(dir, "p", 5, "late");
+    late.writer = writer(1, "q1");
+    fails_with(session.pipelines().deploy(late).await, expired);
+    let status = session.pipelines().status(&asked.key).await.unwrap();
+    assert_eq!(status.version, 1);
+    assert_eq!(runs(&session, &asked.key).await.len(), 1);
+}
+
 fn write_marker(dir: &Path, content: &[u8]) {
     std::fs::create_dir_all(dir.join("p")).unwrap();
     std::fs::write(dir.join("p/_krishiv_pipeline"), content).unwrap();
@@ -168,9 +208,8 @@ async fn the_storage_of_a_lost_pipeline_of_this_catalog_is_adopted_on_request() 
     let dir = dir.path();
     let session = build(dir).unwrap();
     let store = &session.state.runtime.catalog_store;
-    let catalog = store.pipeline_catalog_id().map(str::to_owned);
-    assert!(catalog.is_some());
-    write_marker(dir, &marker::content(catalog.as_deref(), "lost"));
+    let catalog = store.pipeline_catalog_id().unwrap().to_owned();
+    write_marker(dir, &marker::content(&catalog, "lost"));
 
     let mut asked = request(dir, "p", 0, "a");
     let refused = session.pipelines().deploy(asked.clone()).await;
@@ -183,7 +222,7 @@ async fn the_storage_of_a_lost_pipeline_of_this_catalog_is_adopted_on_request() 
     start(&session, everything(&asked.key), &recorder)
         .await
         .unwrap();
-    assert_eq!(read_marker(dir), marker::content(catalog.as_deref(), &id));
+    assert_eq!(read_marker(dir), marker::content(&catalog, &id));
 }
 
 #[tokio::test]
@@ -192,7 +231,7 @@ async fn a_first_start_finds_its_own_marker_and_no_other() {
     let dir = dir.path();
     let session = build(dir).unwrap();
     let store = &session.state.runtime.catalog_store;
-    let catalog = store.pipeline_catalog_id();
+    let catalog = store.pipeline_catalog_id().unwrap();
     let mut asked = request(dir, "p", 0, "a");
     asked.writer = Some(RunWriter {
         token: 1,
@@ -219,7 +258,13 @@ async fn a_marker_of_another_catalog_is_refused_even_when_adopting() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let session = build(dir).unwrap();
-    for content in [marker::content(Some("another"), CHOSEN), CHOSEN.into()] {
+    // A catalog in memory is named by its process, which may be this one.
+    let process = session.state.runtime.pipeline_runs.instance();
+    for content in [
+        marker::content("another", CHOSEN),
+        marker::content(process, CHOSEN),
+        CHOSEN.into(),
+    ] {
         write_marker(dir, &content);
         let mut asked = request(dir, "p", 0, "a");
         asked.adopt = true;
