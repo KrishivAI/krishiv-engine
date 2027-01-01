@@ -102,7 +102,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   every byte is counted against the quota before it is written. A released, swept or shut-down session removes its
   directory; the root goes with the service.
 - **Client code runs only after its `Usage` check on `System("udf")`** (ADR 0046 §3b, N1): a session that never
-  passed one has no Python UDF runtime, so no plan of it starts a worker.
+  passed one has no Python UDF runtime, so no plan of it starts a worker. A temporary view over a Python data source
+  keeps the loaded source, so the session asks again at every analysis that reads one (`authorize_user_sources`).
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)

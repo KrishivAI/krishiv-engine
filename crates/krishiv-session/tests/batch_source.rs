@@ -760,3 +760,95 @@ mod partitioned {
         assert!(steps.iter().all(|t| *t == steps[0]), "{steps:?}");
     }
 }
+
+/// Allows everything but, once revoked, `USAGE` on `System("udf")`: the right to run client code.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>> {
+        let client_code = *securable == krishiv_session::Securable::System("udf".to_owned())
+            && privilege == krishiv_session::Privilege::Usage;
+        let decision = if client_code && self.0.load(Ordering::SeqCst) {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A view keeps its source after the load that made it: each read of it asks for the right to run client
+/// code again, before the source or its planner runs.
+#[test]
+fn a_view_over_a_source_is_refused_once_the_right_is_revoked() {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let runs = Arc::new(AtomicI32::new(0));
+    let (s, c) = (Arc::clone(&schema), Arc::clone(&runs));
+    let source: BatchSource = Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        let ks = Arc::new(Int32Array::from(vec![1, 2]));
+        Ok(vec![
+            RecordBatch::try_new(Arc::clone(&s), vec![ks]).unwrap(),
+        ])
+    });
+    session
+        .register_batch_source("src", "src", schema, source)
+        .unwrap();
+    let run = |sql: &str| block_on(async { session.sql(sql).await?.collect().await });
+    run("CREATE TEMPORARY VIEW v AS SELECT k FROM src").unwrap();
+    run("CREATE GLOBAL TEMPORARY VIEW gv AS SELECT k FROM v").unwrap();
+    run("CREATE TABLE plain (k INT) USING parquet").unwrap();
+    let held = block_on(session.sql("SELECT k FROM v")).unwrap();
+    block_on(held.collect()).unwrap();
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+    let before = runs.load(Ordering::SeqCst);
+    assert!(before > 0);
+
+    policy.0.store(true, Ordering::SeqCst);
+    for sql in [
+        "SELECT * FROM src",
+        "SELECT * FROM v",
+        "SELECT * FROM global_temp.gv WHERE k = 1",
+        "SELECT 1 WHERE EXISTS (SELECT * FROM v)",
+        "INSERT INTO plain SELECT * FROM v",
+        "CREATE TABLE copied USING parquet AS SELECT * FROM v",
+        "CACHE TABLE cached AS SELECT * FROM v",
+    ] {
+        let e = run(sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{sql}: {e}"
+        );
+    }
+    let _ = run("EXPLAIN SELECT * FROM v WHERE k = 1");
+    let e = block_on(held.collect()).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        before,
+        "no refused read ran the source"
+    );
+    // Reads without client code go on.
+    assert_eq!(count(&session, "SELECT count(*) FROM plain"), 0);
+
+    policy.0.store(false, Ordering::SeqCst);
+    assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
+}
