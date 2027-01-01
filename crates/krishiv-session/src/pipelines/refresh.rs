@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The engine's refresher: a full recompute in this process, committed as one Iceberg snapshot.
+//! A full recompute of a member in this process, committed as one Iceberg snapshot: what a run does with a member that
+//! no state can be kept for, and the only refresher of a build without that state.
 //!
 //! A refresh runs the member's query as the pipeline's owner and replaces the whole table with
 //! its rows. The commit carries the member's mark ([`mark_id`]) and the next epoch, so a commit
@@ -39,6 +40,13 @@ use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
 
 /// Computes a member again in full, whatever kind of refresh it needs.
+#[cfg_attr(
+    all(not(test), feature = "delta", feature = "streaming-state"),
+    expect(
+        dead_code,
+        reason = "the refresher of a build that cannot keep the state of a view"
+    )
+)]
 pub(super) struct FullRefresher;
 
 impl Refresher for FullRefresher {

@@ -10,6 +10,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{Principal, PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
+use super::super::refresh::FullRefresher;
 use super::{Events, MemberRefresh, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
@@ -76,7 +77,7 @@ impl Refresher for Recorder {
         planned: RefreshKind,
     ) -> (RefreshKind, Option<&'static str>) {
         if self.full_only {
-            refresh::FullRefresher.effective(member, planned)
+            FullRefresher.effective(member, planned)
         } else {
             (planned, None)
         }

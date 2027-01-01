@@ -11,8 +11,7 @@
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
 //!
-//! The refresh itself is behind [`Refresher`]; the engine's is [`refresh::FullRefresher`]. The
-//! pipeline's tag is not removed yet from tables that left it (`untag_pending`).
+//! The refresh itself is behind [`Refresher`]; the engine's is [`EngineRefresher`]. The pipeline's tag is not removed yet from tables that left it (`untag_pending`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
@@ -43,7 +42,7 @@ use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
     DatasetName, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey, PipelineRun,
-    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
+    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
 };
 use crate::Session;
 
@@ -123,7 +122,7 @@ pub(super) struct RefreshJob<'a> {
     pub(super) member: &'a Member,
     /// The version the run fixed, which holds the member.
     pub(super) deployment: &'a PipelineDeployment,
-    /// What the member needs. [`refresh::FullRefresher`] computes it all again for every kind.
+    /// What the member needs. A refresher may do more: [`MemberRefresh::kind`] says what it did.
     pub(super) kind: RefreshKind,
     /// The pipeline's storage, in its canonical form.
     pub(super) storage: Option<&'a str>,
@@ -161,12 +160,19 @@ pub(super) trait Refresher: Send + Sync {
     ) -> BoxFuture<'a, Result<MemberRefresh, KrishivError>>;
 }
 
+/// The refresher of a run that names no other: this build cannot keep the state of a view.
+#[cfg(not(all(feature = "delta", feature = "streaming-state")))]
+use super::refresh::FullRefresher as EngineRefresher;
+/// The refresher of a run that names no other.
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+use super::refresh_incremental::IncrementalRefresher as EngineRefresher;
+
 pub(super) async fn run(
     session: &Session,
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<PipelineRun, KrishivError> {
-    run_with(session, request, events, Arc::new(refresh::FullRefresher)).await
+    run_with(session, request, events, Arc::new(EngineRefresher)).await
 }
 
 /// Queues a run and returns its id; the run goes on in a task of its own, which holds the session.
@@ -184,7 +190,7 @@ pub(super) async fn start(session: &Session, request: RunRequest) -> Result<Stri
                 request,
                 &Events(events),
                 Some(queued),
-                &refresh::FullRefresher,
+                &EngineRefresher,
             )
             .await
         });
@@ -225,7 +231,7 @@ pub(super) async fn start_to_end(
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<Ran, KrishivError> {
-    run_to_end(session, request, events, Arc::new(refresh::FullRefresher)).await
+    run_to_end(session, request, events, Arc::new(EngineRefresher)).await
 }
 
 /// Runs on the session's executor and hands the events to the caller as they come.
