@@ -32,6 +32,7 @@ use krishiv_plan::{
 };
 use krishiv_types::DataType;
 
+use super::legacy_continuous::{Windows, time_windows};
 use crate::Session;
 use crate::conf::SparkConfValue;
 
@@ -247,7 +248,7 @@ pub(super) fn refusal(
     describe: impl FnMut(&StreamScan) -> Result<String, KrishivError>,
 ) -> Result<Option<KrishivError>, KrishivError> {
     let streams = Streams::of(root);
-    for scan in &streams.scans {
+    for (scan, _) in &streams.scans {
         match source_class(&scan.source) {
             Source::RealTime => {}
             Source::Refused(class) => {
@@ -318,21 +319,23 @@ fn source_class(source: &ReadSource) -> Source {
 }
 
 /// Refuses a source that the plan reads in two places. As in Spark, it is the same source when the columns are the
-/// same attributes too: a self-join renames those of one side, a union of a frame with itself does not.
+/// same attributes too: a self-join renames those of one side, a union of a frame with itself does not. Every load
+/// numbers its columns from zero here, so the ids do not tell two loads apart; the relation itself does.
 fn identical_sources(
-    scans: &[&StreamScan],
+    scans: &[(&StreamScan, u64)],
     mut describe: impl FnMut(&StreamScan) -> Result<String, KrishivError>,
 ) -> Result<Option<KrishivError>, KrishivError> {
-    let twice = scans
-        .iter()
-        .enumerate()
-        .any(|(at, scan)| scans[..at].contains(scan));
+    let twice = scans.iter().enumerate().any(|(at, (scan, shift))| {
+        scans[..at]
+            .iter()
+            .any(|(other, by)| std::ptr::eq(*other, *scan) && by == shift)
+    });
     if !twice {
         return Ok(None);
     }
     let sources = scans
         .iter()
-        .map(|scan| describe(scan))
+        .map(|(scan, _)| describe(scan))
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
     Ok(Some(
@@ -343,8 +346,8 @@ fn identical_sources(
 /// The relations of a plan that read a stream.
 struct Streams<'a> {
     /// Each place that reads a source, in the plan's order: one that two branches share counts twice. A CTE's
-    /// definition counts once, however often it is used.
-    scans: Vec<&'a StreamScan>,
+    /// definition counts once, however often it is used. With each, how far the plan above shifts its column ids.
+    scans: Vec<(&'a StreamScan, u64)>,
     /// The distinct relations that read a stream, children first.
     relations: Vec<&'a LogicalPlan>,
     /// Their addresses.
@@ -360,8 +363,8 @@ impl<'a> Streams<'a> {
         };
         let mut done: HashSet<*const LogicalPlan> = HashSet::new();
         let mut ctes: Vec<&'a LogicalPlan> = Vec::new();
-        let mut stack = vec![(root, false)];
-        while let Some((p, children_done)) = stack.pop() {
+        let mut stack = vec![(root, 0_u64, false)];
+        while let Some((p, shift, children_done)) = stack.pop() {
             let key = std::ptr::from_ref(p);
             if !children_done {
                 // A shared relation is walked again only for its scans, so never below one without a stream.
@@ -369,17 +372,21 @@ impl<'a> Streams<'a> {
                 if done.contains(&key) && !more {
                     continue;
                 }
-                stack.push((p, true));
+                stack.push((p, shift, true));
                 if let PlanNode::WithCte { ctes: defs, .. } = &p.node {
                     ctes.extend(defs.iter().map(|d| &*d.plan));
                 }
+                let below = match &p.node {
+                    PlanNode::Shift { offset, .. } => shift.saturating_add(*offset),
+                    _ => shift,
+                };
                 let first = stack.len();
-                p.for_each_child(&mut |c| stack.push((&**c, false)));
+                p.for_each_child(&mut |c| stack.push((&**c, below, false)));
                 stack[first..].reverse();
                 continue;
             }
             if let PlanNode::StreamScan(scan) = &p.node {
-                found.scans.push(scan);
+                found.scans.push((scan, shift));
             }
             if !done.insert(key) {
                 continue;
@@ -467,6 +474,12 @@ impl<'a> Streams<'a> {
                 | PlanNode::Shift { .. }
                 | PlanNode::EventTimeWatermark { .. }
                 | PlanNode::Union { .. } => &[],
+                // Spark computes the one window of a row in a projection.
+                PlanNode::Generate { input, arg, .. }
+                    if matches!(time_windows(input, arg), Some(Windows::One)) =>
+                {
+                    &[]
+                }
                 PlanNode::Aggregate { aggregates, .. } if aggregates.iter().all(|e| hashes(e)) => {
                     if newest {
                         &[]

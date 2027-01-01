@@ -17,7 +17,9 @@ use krishiv_common::error::{
     StreamingQueryEvolutionErrorContinuousProcessingNotSupported,
 };
 use krishiv_plan::analyzer::SparkProfile;
-use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
+use krishiv_plan::{
+    Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, ResolvedExpr, generator_arg,
+};
 
 /// Whether Spark's sink `name` takes continuous writes (`SupportsWrite`). The memory sink, `foreachBatch` and the file
 /// formats are sinks of the old interface.
@@ -165,7 +167,7 @@ fn node(p: &LogicalPlan) -> Node {
         PlanNode::Offset { .. } => "Offset",
         PlanNode::Sort { .. } => "Sort",
         PlanNode::Window { .. } => "Window",
-        PlanNode::Generate { arg, .. } => match time_windows(arg) {
+        PlanNode::Generate { input, arg, .. } => match time_windows(input, arg) {
             None => "Generate",
             // Spark computes the one window of a row in a projection, and several with an `Expand`.
             Some(Windows::One) => return Node::Allowed,
@@ -184,14 +186,22 @@ fn node(p: &LogicalPlan) -> Node {
 }
 
 /// How many windows `window()` gives a row.
-enum Windows {
+pub(super) enum Windows {
     One,
     Several,
 }
 
-/// The windows that `arg` generates, if it is the analyzer's form of `window()`.
-fn time_windows(arg: &Expr) -> Option<Windows> {
-    let mut stack = vec![arg];
+/// The windows that a generator over `input` makes of `arg`, if it is the analyzer's form of `window()`. A resolved
+/// generator reads a column, which the projection below it computes.
+pub(super) fn time_windows(input: &LogicalPlan, arg: &Expr) -> Option<Windows> {
+    let column = generator_arg(arg);
+    let computed = match &input.node {
+        PlanNode::Project { exprs, .. } => exprs.iter().find(|e| {
+            matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) if Some(output.id) == column)
+        }),
+        _ => None,
+    };
+    let mut stack = vec![computed.map_or(arg, |e| &**e)];
     while let Some(e) = stack.pop() {
         if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node
             && f.id.name() == "__time_windows"
