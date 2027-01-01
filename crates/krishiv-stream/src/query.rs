@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt as _;
+use futures::future::{self, Either};
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivStreamSinkChanged, KrishivUnsupportedFeature,
 };
@@ -24,6 +26,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
+use crate::coordinator::io::{CoordinatorEvent, CoordinatorIo as _};
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
@@ -43,6 +46,8 @@ use crate::recovery::{
 };
 use crate::released::ReleasedThrough;
 use crate::sink::{PreparedTxn, StagedCleanup, StreamSink};
+use crate::sink_run::{Settle, SinkFolder, SinkRun, refuse_deferred_rows};
+use crate::sink_staged::{StagedFiles, named_by};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 use crate::txn_mark::ProgressMark;
@@ -196,6 +201,8 @@ pub async fn run_query<C: StartChecks + Sync>(
             Some(replay)
         }
     };
+    // Before the start takes a generation: a refused one leaves the checkpoint as it was.
+    refuse_deferred_rows(&run.root, run.sink.as_ref(), &run.sink_id).await?;
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, checks).await?;
     let generation = Generation {
@@ -349,6 +356,17 @@ async fn run_generation(
         // `start` counts no staged group here, and the marker may know more than the manifest.
         refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
     }
+    let kept = Kept::read(log, &run.sink_id, &settings).await?;
+    let folder = SinkFolder::new(Arc::new(run.root.clone()), run.sink_id.clone());
+    run.sink
+        .open(SinkRun {
+            query_id,
+            sink_id: run.sink_id.clone(),
+            generation: started.generation,
+            folder: folder.clone(),
+            known: kept.sink_known,
+        })
+        .await?;
     // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
     // their epochs are replayed.
     let writers = log.start_writers().await?;
@@ -369,6 +387,21 @@ async fn run_generation(
         .await?;
     if let Some(warning) = left_staged_warning(&BTreeMap::from([(run.sink_id.clone(), left)])) {
         env.warn(&warning);
+    }
+
+    let mut staged_files = None;
+    if staged {
+        let sink = run.sink_id.clone();
+        let files = StagedFiles::new(folder, sink, started.generation, kept.staged);
+        if kept.unreadable {
+            env.warn(
+                "a kept checkpoint cannot be read, so files that earlier runs staged for the sink \
+                 stay in the checkpoint folder",
+            );
+        } else {
+            files.start().await;
+        }
+        staged_files = Some(files);
     }
 
     let marks = generation.open_marks(run).await?;
@@ -419,6 +452,7 @@ async fn run_generation(
         },
         start,
         marks,
+        staged_files,
     }
     .start()?;
     on_started(io.canceller());
@@ -466,10 +500,11 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_retention(kept.retention)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
-        let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
+        let limit = cadence.close_timeout;
+        let result = run_epochs(&mut epochs, &io, run, (profile, limit), &settings, env).await;
         // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
         // cannot overlap with the call (S0 §2.7).
         epochs.wait_straggler().await;
@@ -481,12 +516,13 @@ async fn run_generation(
     result
 }
 
-/// Closes the restored group, drives the epochs and ends the tasks.
+/// Closes the restored group, drives the epochs, settles the sink within `limit` after a stop, and
+/// ends the tasks.
 async fn run_epochs(
     epochs: &mut EpochBatchedLoop<'_>,
     io: &LocalIo,
     run: &QueryRun,
-    profile: Profile,
+    (profile, limit): (Profile, Duration),
     settings: &BTreeMap<String, String>,
     env: &dyn DriverEnv,
 ) -> Result<DriveEnd, KrishivError> {
@@ -506,11 +542,82 @@ async fn run_epochs(
     if !closed {
         return Ok(DriveEnd::Cancelled);
     }
+    let end = settle_sink(epochs, io, run.sink.as_ref(), end, limit, env).await?;
+    if end == DriveEnd::Cancelled {
+        return Ok(end);
+    }
     io.end_tasks();
     if !epochs.wait_for_close().await {
         env.warn("a task of the finished query did not close in time and is being stopped");
     }
     Ok(end)
+}
+
+/// Brings the rows that the sink holds back into its tables (S0 §6.3, the end of a run): all of them
+/// when the run finished its data, and after a stop what one more try within `limit` does. Gives how
+/// the run ends: a stop or a cancel can come while it waits.
+async fn settle_sink(
+    epochs: &mut EpochBatchedLoop<'_>,
+    io: &LocalIo,
+    sink: &dyn StreamSink,
+    end: DriveEnd,
+    limit: Duration,
+    env: &dyn DriverEnv,
+) -> Result<DriveEnd, KrishivError> {
+    io.stop_background().await;
+    // A stopped loop takes no more calls, so its events are read below.
+    if end != DriveEnd::Stopped {
+        let mut settled = None;
+        let work = async { settled = Some(sink.settle(Settle::Finish).await) };
+        if epochs.idle(Box::pin(work)).await?.is_none() {
+            return Ok(DriveEnd::Cancelled);
+        }
+        if let Some(waiting) = settled {
+            warn_waiting(&waiting?, env);
+            return Ok(end);
+        }
+    }
+    let settled = async { Some(sink.settle(Settle::Stop).await) };
+    let too_late = io.sleep(limit).map(|()| None);
+    let mut settled = Box::pin(future::select(Box::pin(settled), too_late));
+    loop {
+        // Events first: an error of the background work may still be unread.
+        let event = match future::select(io.next_event(), &mut settled).await {
+            Either::Left((event, _)) => event,
+            Either::Right((done, _)) => {
+                match done.factor_first().0 {
+                    Some(waiting) => warn_waiting(&waiting?, env),
+                    None => env.warn(&format!(
+                        "the sink did not finish the rows it holds back within {} s of the stop; \
+                         they stay in the checkpoint, and the next start of the query writes them",
+                        limit.as_secs()
+                    )),
+                }
+                return Ok(DriveEnd::Stopped);
+            }
+        };
+        match event {
+            CoordinatorEvent::Cancel => return Ok(DriveEnd::Cancelled),
+            CoordinatorEvent::TaskLost { error, .. } | CoordinatorEvent::SinkFailed(error) => {
+                return Err(error);
+            }
+            // No epoch is open, so an ack has nobody to wait for it.
+            CoordinatorEvent::Ack(_)
+            | CoordinatorEvent::Ended(_)
+            | CoordinatorEvent::Closed { .. }
+            | CoordinatorEvent::Stop => {}
+        }
+    }
+}
+
+fn warn_waiting(tables: &[String], env: &dyn DriverEnv) {
+    if !tables.is_empty() {
+        env.warn(&format!(
+            "rows for these tables are not written yet: {}; they stay in the checkpoint, and the \
+             next start of the query writes them",
+            tables.join(", ")
+        ));
+    }
 }
 
 /// The log line for a source the query no longer has (D9): its name and id, and the epochs that
@@ -815,33 +922,54 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint.
-async fn retention(
-    log: &CheckpointLog,
-    settings: &BTreeMap<String, String>,
-) -> Result<Retention, KrishivError> {
-    let mut view = log.view().await?;
-    log.extend(&mut view).await?;
-    while log.read_next(&mut view).await? {}
-    let found: Vec<_> = view
-        .candidates()
-        .filter_map(|candidate| {
-            let epoch = candidate.header.and_then(|h| h.epoch)?;
+/// What the manifests that earlier runs left in the checkpoint say.
+struct Kept {
+    retention: Retention,
+    /// The staged files of the run's sink that each one names.
+    staged: BTreeMap<EpochId, BTreeSet<Arc<str>>>,
+    /// Whether an earlier run may have given the sink a group: see [`SinkRun::known`].
+    sink_known: bool,
+    /// Whether one cannot be read, so that what it names is unknown.
+    unreadable: bool,
+}
+
+impl Kept {
+    async fn read(
+        log: &CheckpointLog,
+        sink_id: &SinkId,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<Self, KrishivError> {
+        let mut view = log.view().await?;
+        log.extend(&mut view).await?;
+        while log.read_next(&mut view).await? {}
+        let mut found = Vec::new();
+        let mut staged = BTreeMap::new();
+        let (mut sink_known, mut unreadable) = (false, false);
+        for candidate in view.candidates() {
+            let epoch = candidate.header.and_then(|h| h.epoch).map(EpochId);
             let state = match candidate.manifest {
-                Ok(_) => ManifestState::Usable,
-                Err(_) => ManifestState::Unreadable,
+                Ok(manifest) => {
+                    sink_known |= manifest.sinks.contains_key(sink_id);
+                    staged.insert(manifest.epoch, named_by(manifest, sink_id));
+                    ManifestState::Usable
+                }
+                Err(_) => {
+                    unreadable = true;
+                    ManifestState::Unreadable
+                }
             };
-            let slot = candidate.slot;
-            Some((
-                Checkpoint {
-                    epoch: EpochId(epoch),
-                    slot,
-                },
-                state,
-            ))
+            if let Some(epoch) = epoch {
+                let slot = candidate.slot;
+                found.push((Checkpoint { epoch, slot }, state));
+            }
+        }
+        Ok(Self {
+            retention: Retention::new(min_epochs_to_retain(settings)?, found),
+            staged,
+            sink_known: sink_known || unreadable,
+            unreadable,
         })
-        .collect();
-    Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+    }
 }
 
 /// Refuses a restart on a source that holds other data than the checkpoint's; with

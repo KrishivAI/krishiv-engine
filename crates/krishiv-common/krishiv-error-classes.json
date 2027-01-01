@@ -1580,6 +1580,12 @@
     "sqlState" : "55000",
     "audience" : "operator"
   },
+  "KRISHIV_STREAM_SINK_ROWS_DEFERRED" : {
+    "message" : [
+      "The streaming query refused to start: sink <sink> of its checkpoint still holds back rows in <files> files, and the query no longer has that sink or writes it in another way. Those rows are in no table yet. Start the query with the sink as it was and the trigger availableNow, which ends once every row is in its table; then change the sink."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_STREAM_SOURCE_CHANGED" : {
     "message" : [
       "The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed."

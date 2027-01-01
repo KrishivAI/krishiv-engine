@@ -305,6 +305,8 @@ pub struct EpochBatchedLoop<'a> {
     /// Starts resolved for the targets (S4 §3.2), kept for the record that first assigns the
     /// split, so no start is asked twice (R2).
     pending_starts: Offsets,
+    /// Whether [`CoordinatorIo::recovered`] was called.
+    told_recovered: bool,
 }
 
 impl std::fmt::Debug for EpochBatchedLoop<'_> {
@@ -356,6 +358,7 @@ impl<'a> EpochBatchedLoop<'a> {
             targets_at_us: None,
             wrapped_heads: BTreeMap::new(),
             pending_starts: Offsets::new(),
+            told_recovered: false,
         }
     }
 
@@ -804,7 +807,11 @@ impl<'a> EpochBatchedLoop<'a> {
         if self.core.tracker.tracks(epoch) {
             self.core.tracker.committed(epoch)?;
         }
-        self.core.source_committed(epoch).await
+        if self.core.source_committed(epoch).await?.is_none() {
+            return Ok(None);
+        }
+        let oldest = self.core.retention.oldest_retained().unwrap_or(epoch);
+        self.core.race(io.group_closed(epoch, oldest), false).await
     }
 
     /// Gives every split of `ends` that no live task reads to one.
@@ -829,6 +836,10 @@ impl<'a> EpochBatchedLoop<'a> {
         operators: &[OperatorNoData],
     ) -> Result<EpochOutcome, KrishivError> {
         let epoch = self.next;
+        if !self.told_recovered && !self.is_recovering() {
+            self.told_recovered = true;
+            self.core.io.recovered();
+        }
         if self.core.repeat_source_committed().await?.is_none() {
             return Ok(EpochOutcome::Cancelled);
         }
@@ -1012,6 +1023,11 @@ impl<'a> EpochBatchedLoop<'a> {
         };
         self.core.tracker.durable(epoch)?;
         self.core.prune_handovers(epoch);
+        raced!(
+            self.core,
+            io.manifest_durable(epoch),
+            Ok(EpochOutcome::Cancelled)
+        );
         // `Committed` when the group closes.
         self.open_in_group += 1;
         self.last_durable = Some(epoch);

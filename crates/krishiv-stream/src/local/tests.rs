@@ -167,6 +167,7 @@ impl Setup {
             },
             start: self.start.clone(),
             marks: None,
+            staged_files: None,
         }
         .start()
     }
@@ -650,7 +651,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         bad_records: 0,
         source_gaps: Vec::new(),
     };
-    assert!(check_ack(&ack, false, None).is_ok());
+    assert!(check_ack(&ack, false, None, None).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -661,14 +662,14 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
     });
     // A file's path is refused for every sink, an inline payload only when the manifest keeps none.
     for inline in [false, true] {
-        let error = check_ack(&ack, inline, None).unwrap_err().to_string();
+        let error = check_ack(&ack, inline, None, None).unwrap_err().to_string();
         assert!(error.contains("staged sink transaction"), "{error}");
     }
     // A batch-scoped sink committed its own before the manifest, not what another sink staged.
-    assert!(check_ack(&ack, false, Some(&sink_id())).is_ok());
+    assert!(check_ack(&ack, false, Some(&sink_id()), None).is_ok());
     ack.prepared[0].sink_id = SinkId::parse("side").unwrap();
-    check_ack(&ack, false, Some(&sink_id())).unwrap_err();
+    check_ack(&ack, false, Some(&sink_id()), None).unwrap_err();
     ack.prepared[0].payload = TxnPayload::Inline(vec![1].into());
-    assert!(check_ack(&ack, true, None).is_ok());
-    check_ack(&ack, false, None).unwrap_err();
+    assert!(check_ack(&ack, true, None, None).is_ok());
+    check_ack(&ack, false, None, None).unwrap_err();
 }
