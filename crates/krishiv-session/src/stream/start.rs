@@ -162,7 +162,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     #[cfg(feature = "jdbc")]
     if matches!(request.target, Target::Postgres) {
         let root = match &checkpoint {
-            Checkpoint::At(root) => Some(root),
+            Checkpoint::At { root, .. } => Some(root),
             Checkpoint::Temporary => None,
         };
         let (target, used) =

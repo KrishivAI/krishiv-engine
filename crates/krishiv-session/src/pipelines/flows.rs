@@ -432,7 +432,7 @@ fn flow_policy(
     if !is_managed(&env.config, storage) {
         return Ok(policy);
     }
-    let folder = owner.locate_write_path(root, &BTreeMap::new(), env)?;
+    let folder = owner.locate_write_path(root, &BTreeMap::new(), &env)?;
     Ok(Arc::new(OwnFolder::new(policy, folder.at.display)))
 }
 
