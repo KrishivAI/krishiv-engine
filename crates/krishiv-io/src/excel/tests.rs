@@ -895,26 +895,205 @@ fn option_errors() {
     }
 }
 
+// --- writing -------------------------------------------------------------------
+
+impl Env {
+    /// Writes `batch` as one workbook and stores it as `name`.
+    fn write(&self, name: &str, batch: &RecordBatch, o: &FormatOptions) -> FileRef {
+        let mut encoder = self
+            .rt
+            .block_on(ExcelFormat.writer(&self.io, batch.schema(), o))
+            .map_err(|e| e.into_error("test"))
+            .unwrap();
+        encoder.write(batch).unwrap();
+        assert!(encoder.take_bytes().is_none(), "one piece, at the end");
+        let written = encoder.finish().unwrap();
+        self.put(name, written.tail.to_vec())
+    }
+}
+
+fn batch(columns: Vec<(&str, ArrayRef)>) -> RecordBatch {
+    let fields: Vec<Field> = columns
+        .iter()
+        .map(|(name, a)| Field::new(*name, a.data_type().clone(), true))
+        .collect();
+    let arrays = columns.into_iter().map(|(_, a)| a).collect();
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).unwrap()
+}
+
 #[test]
-fn writing_is_unsupported() {
+fn every_written_type_reads_back() {
+    use arrow_array::{
+        BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array, Int8Array,
+        Int16Array, Int32Array, Int64Array, StringViewArray, TimestampMicrosecondArray,
+    };
+    let day32 = |y, m, d| i32::try_from(day(y, m, d)).unwrap();
+    let decimals = |v: Vec<Option<i128>>, p, s| -> ArrayRef {
+        Arc::new(
+            Decimal128Array::from(v)
+                .with_precision_and_scale(p, s)
+                .unwrap(),
+        )
+    };
+    let noon = micros(2024, 3, 1, 12, 30, 15);
+    let times = vec![Some(noon), Some(1), None];
+    let wrote = batch(vec![
+        (
+            "b",
+            Arc::new(BooleanArray::from(vec![true, false, true])) as ArrayRef,
+        ),
+        (
+            "i8",
+            Arc::new(Int8Array::from(vec![Some(1), Some(i8::MIN), None])),
+        ),
+        (
+            "i16",
+            Arc::new(Int16Array::from(vec![Some(2), Some(i16::MAX), None])),
+        ),
+        (
+            "i32",
+            Arc::new(Int32Array::from(vec![Some(3), Some(i32::MIN), None])),
+        ),
+        (
+            "i64",
+            Arc::new(Int64Array::from(vec![Some(4), Some(i64::MAX), None])),
+        ),
+        (
+            "f32",
+            Arc::new(Float32Array::from(vec![Some(0.1), Some(f32::NAN), None])),
+        ),
+        (
+            "f64",
+            Arc::new(Float64Array::from(vec![
+                Some(-2.5),
+                Some(f64::NEG_INFINITY),
+                None,
+            ])),
+        ),
+        ("dec", decimals(vec![Some(150), Some(-1), None], 10, 2)),
+        (
+            "wide",
+            decimals(vec![Some(7), Some(12_345_678_901_234_567_890), None], 20, 0),
+        ),
+        (
+            "s",
+            Arc::new(StringViewArray::from(vec![
+                Some("a <&> \" b\nc"),
+                Some("=1+1"),
+                Some(""),
+            ])),
+        ),
+        (
+            "d",
+            Arc::new(Date32Array::from(vec![
+                Some(day32(2024, 3, 1)),
+                Some(day32(1800, 1, 1)),
+                None,
+            ])),
+        ),
+        (
+            "ntz",
+            Arc::new(TimestampMicrosecondArray::from(times.clone())),
+        ),
+        (
+            "ts",
+            Arc::new(TimestampMicrosecondArray::from(times).with_timezone("UTC")),
+        ),
+    ]);
+    let o = options(&[("headerRows", "1"), ("timeZone", "Asia/Kolkata")]);
+    let env = Env::new();
+    let file = env.write("types.xlsx", &wrote, &o);
+    let got = env
+        .scan(&file, &ScanRequest::all(wrote.schema()), &o)
+        .unwrap();
+    let got = arrow_select::concat::concat_batches(&wrote.schema(), &got).unwrap();
+    // The empty string has no cell, so it reads back as null.
+    let mut columns = wrote.columns().to_vec();
+    columns[9] = Arc::new(StringViewArray::from(vec![
+        Some("a <&> \" b\nc"),
+        Some("=1+1"),
+        None,
+    ]));
+    for ((field, want), got) in wrote
+        .schema()
+        .fields()
+        .iter()
+        .zip(&columns)
+        .zip(got.columns())
+    {
+        assert_eq!(got.to_data(), want.to_data(), "{}", field.name());
+    }
+}
+
+#[test]
+fn a_write_names_its_sheet() {
+    let wrote = batch(vec![(
+        "n",
+        Arc::new(arrow_array::Int32Array::from(vec![1, 2])) as ArrayRef,
+    )]);
+    let env = Env::new();
+    let file = env.write(
+        "named.xlsx",
+        &wrote,
+        &options(&[("dataAddress", "people"), ("headerRows", "1")]),
+    );
+    let (schema, got) = env.read(
+        &file,
+        &options(&[("dataAddress", "people"), ("headerRows", "1")]),
+    );
+    assert_eq!(names(&schema), ["n"]);
+    assert_eq!(got, [[s("1")], [s("2")]]);
+    let (_, sheets) = env.read(&file, &options(&[("operation", "listSheets")]));
+    assert_eq!(sheets, [[s("0"), s("people")]]);
+}
+
+#[test]
+fn a_write_refuses_what_only_a_read_takes() {
     let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, true)]));
+    for (key, value) in [
+        ("dataAddress", "A1:B2"),
+        ("dataAddress", "a[b"),
+        ("sheetIndex", "0"),
+        ("headerRows", "2"),
+        ("operation", "listSheets"),
+    ] {
+        let e = ExcelFormat
+            .check_write(&schema, &options(&[(key, value)]))
+            .unwrap_err()
+            .into_error("t");
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+            "{key}={value}"
+        );
+        for (name, expected) in [("option", key), ("value", value)] {
+            assert!(
+                e.message_parameters()
+                    .iter()
+                    .any(|(n, v)| *n == name && v.contains(expected)),
+                "{key}={value}: {e}"
+            );
+        }
+    }
+    let binary = Arc::new(Schema::new(vec![Field::new("a", DataType::Binary, true)]));
     let e = ExcelFormat
-        .check_write(&schema, &options(&[]))
+        .check_write(&binary, &options(&[]))
         .unwrap_err()
         .into_error("t");
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    let env = Env::new();
-    let Err(e) = env
-        .rt
-        .block_on(ExcelFormat.writer(&env.io, schema, &options(&[])))
-    else {
-        panic!("an Excel writer")
-    };
     assert_eq!(
-        e.into_error("t").error_class().name(),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        e.error_class().name(),
+        "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE"
     );
     assert_eq!(ExcelFormat.file_suffix(&options(&[])), ".xlsx");
+}
+
+#[test]
+fn a_write_refuses_a_negative_decimal_scale() {
+    for amount in [DataType::Decimal64(10, -2), DataType::Decimal128(10, -2)] {
+        let schema = Arc::new(Schema::new(vec![Field::new("amount", amount, true)]));
+        let e = ExcelFormat.check_write(&schema, &options(&[])).unwrap_err();
+        assert!(e.to_string().contains("amount"), "{e}");
+    }
 }
 
 #[test]
@@ -926,4 +1105,59 @@ fn unsupported_column_types_are_refused() {
         .scan(&file, &ScanRequest::all(schema), &options(&[]))
         .unwrap_err();
     assert!(e.to_string().to_lowercase().contains("binary"), "{e}");
+}
+
+#[test]
+fn a_write_refuses_nulls_that_a_read_would_lose() {
+    use arrow_array::Int32Array;
+    let env = Env::new();
+    let finishes = |a: [Option<i32>; 2], b: [Option<i32>; 2], header: &str| {
+        let rows = batch(vec![
+            ("a", Arc::new(Int32Array::from(a.to_vec())) as ArrayRef),
+            ("b", Arc::new(Int32Array::from(b.to_vec()))),
+        ]);
+        let o = options(&[("headerRows", header)]);
+        let mut encoder = env
+            .rt
+            .block_on(ExcelFormat.writer(&env.io, rows.schema(), &o))
+            .map_err(|e| e.into_error("test"))
+            .unwrap();
+        encoder.write(&rows).unwrap();
+        encoder
+            .finish()
+            .map(drop)
+            .map_err(|e| e.into_error("test").error_class().name().to_owned())
+    };
+    let refused = Err("KRISHIV_UNSUPPORTED_FEATURE".to_owned());
+    // The last row is all NULL, with a header or without.
+    for header in ["0", "1"] {
+        assert_eq!(finishes([Some(1), None], [Some(2), None], header), refused);
+    }
+    // The first row, or the first column, is all NULL.
+    assert_eq!(finishes([None, Some(1)], [None, Some(2)], "0"), refused);
+    assert_eq!(finishes([None, None], [Some(1), Some(2)], "0"), refused);
+    // A header keeps both, and so does a value elsewhere in the row or column.
+    assert_eq!(finishes([None, None], [Some(1), Some(2)], "1"), Ok(()));
+    assert_eq!(finishes([None, Some(1)], [Some(2), None], "0"), Ok(()));
+    // A header cell of an empty name holds nothing, so its column needs a value.
+    let named = |names: [&str; 2], a: [Option<i32>; 2]| {
+        let rows = batch(vec![
+            (names[0], Arc::new(Int32Array::from(a.to_vec())) as ArrayRef),
+            (names[1], Arc::new(Int32Array::from(vec![1, 2]))),
+        ]);
+        let o = options(&[("headerRows", "1")]);
+        let mut encoder = env
+            .rt
+            .block_on(ExcelFormat.writer(&env.io, rows.schema(), &o))
+            .map_err(|e| e.into_error("test"))
+            .unwrap();
+        encoder.write(&rows).unwrap();
+        encoder
+            .finish()
+            .map(drop)
+            .map_err(|e| e.into_error("test").error_class().name().to_owned())
+    };
+    assert_eq!(named(["", "b"], [None, None]), refused);
+    assert_eq!(named(["b", ""], [None, None]), Ok(()));
+    assert_eq!(named(["", "b"], [None, Some(1)]), Ok(()));
 }

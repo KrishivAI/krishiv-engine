@@ -29,6 +29,7 @@ fn df_col(id: i64) -> Expr {
         name: vec!["a".to_owned()],
         plan_id: Some(PlanId(id)),
         by_identifier: false,
+        metadata: false,
     }))
 }
 
@@ -57,6 +58,21 @@ fn a_column_marked_by_identifier_has_its_own_key() {
             name: vec!["c1".to_owned(), "c2".to_owned()],
             plan_id: None,
             by_identifier,
+            metadata: false,
+        }));
+        LogicalPlan::table(["t"]).project(vec![col])
+    };
+    assert_ne!(key(project(true)), key(project(false)));
+    assert_eq!(key(project(true)), key(project(true)));
+}
+
+/// `metadata_column("c")` may be another column than `col("c")`, so the two must not share a key.
+#[test]
+fn a_metadata_column_reference_has_its_own_key() {
+    let project = |metadata: bool| {
+        let col = Expr::new(ExprNode::Column(ColumnRef {
+            metadata,
+            ..ColumnRef::new(vec!["c".to_owned()])
         }));
         LogicalPlan::table(["t"]).project(vec![col])
     };
@@ -433,8 +449,8 @@ fn keys_are_stable() {
         ))
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
-    assert_eq!(encoding.len(), 514, "{encoding:?}");
-    assert_eq!(hash.to_string(), "4b5ede423836127062957d03016eea3c");
+    assert_eq!(encoding.len(), 517, "{encoding:?}");
+    assert_eq!(hash.to_string(), "c0b8fabc41fdb005d889e1613a018435");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -447,13 +463,13 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "cc850de58536df9636693a4a79c32fd3");
+    assert_eq!(hash.to_string(), "c515a8de8f2031071628270dde242a88");
     // An aggregate, whose record carries the map-order boundary.
     let agg =
         LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
     let (hash, encoding) = key(agg);
-    assert_eq!(encoding.len(), 139, "{encoding:?}");
-    assert_eq!(hash.to_string(), "f782a5b396af5de49be59936fcf1fa4e");
+    assert_eq!(encoding.len(), 140, "{encoding:?}");
+    assert_eq!(hash.to_string(), "ccf9a2a469be9bce3b4e605620e79668");
 }
 
 /// Reads that may see different data never share a key: every form of the clause, and every value in it.

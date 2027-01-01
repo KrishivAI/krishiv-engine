@@ -17,6 +17,7 @@ use krishiv_plan::analyzer::PolicyVersion;
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
+use krishiv_session::functions::expr;
 use krishiv_session::{EngineRuntime, Session};
 use serde_json::{Value, json};
 
@@ -440,6 +441,25 @@ fn a_restricted_table_is_no_source_of_a_merge() {
         silent(&sql, &e.to_string());
         assert_eq!(rows(&s, "SELECT id, name FROM own.db.t"), all);
     }
+    // `DataFrame.mergeInto` hands the frame itself over, not its text.
+    let e = block_on(async {
+        s.sql("SELECT id + 10 AS id, name FROM lake.db.t")
+            .await?
+            .alias("s")
+            .merge_into("own.db.t", expr("own.db.t.id = s.id")?)
+            .when_not_matched(None)
+            .insert_all()
+            .merge()
+            .await
+    })
+    .expect_err("mergeInto");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{e}"
+    );
+    silent("mergeInto", &e.to_string());
+    assert_eq!(rows(&s, "SELECT id, name FROM own.db.t"), all);
     assert!(open.seen().iter().all(|r| r.method != "POST"));
     // The same statement from rows of its own goes through: the source is what was refused.
     run(&s, &merge("(SELECT 4L AS id, 'd' AS name)")).unwrap();

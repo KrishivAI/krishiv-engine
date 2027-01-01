@@ -343,12 +343,16 @@ impl Expander<'_> {
         let lowered =
             krishiv_sql::lower_with(&query, (stored.next_source)(), stored.parser.case_sensitive)
                 .map_err(|e| e.error)?;
-        krishiv_plan::analyzer::inline_view_ctes(
+        let inlined = krishiv_plan::analyzer::inline_view_ctes(
             lowered.root(),
             CtePrecedencePolicy::default(),
             stored.cte_precedence,
             self.case_sensitive,
-        )
+        )?;
+        // Calls that stand for reads, as in a permanent view's text.
+        #[cfg(feature = "delta")]
+        let inlined = crate::delta::rewrite_table_changes(&inlined, &stored.parser)?;
+        crate::read_files_call::rewrite_calls(&inlined)
     }
 }
 
