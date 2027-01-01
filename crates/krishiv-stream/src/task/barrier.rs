@@ -47,7 +47,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
+use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, InputState, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
 use krishiv_memory::{MemoryError, Reservation};
 use krishiv_state::StateSnapshot;
@@ -221,6 +221,8 @@ pub struct BarrierStep {
     positions: SourcePositions,
     ended_splits: Vec<SourceSplit>,
     source_gaps: Vec<SourceGap>,
+    watermarks: Vec<(WatermarkId, i64, InputState)>,
+    split_watermarks: Vec<(SourceSplit, i64, InputState)>,
     snapshots: Vec<StateSnapshot>,
     rows_in: u64,
     rows_out: u64,
@@ -309,6 +311,8 @@ impl BarrierStep {
             positions: Vec::new(),
             ended_splits: Vec::new(),
             source_gaps: Vec::new(),
+            watermarks: Vec::new(),
+            split_watermarks: Vec::new(),
             snapshots: Vec::new(),
             rows_in: 0,
             rows_out: 0,
@@ -574,6 +578,8 @@ impl BarrierStep {
                 self.positions = at.source_positions.to_vec();
                 self.ended_splits = at.ended_splits.to_vec();
                 self.source_gaps = at.source_gaps.to_vec();
+                self.watermarks = at.watermarks.to_vec();
+                self.split_watermarks = at.split_watermarks.to_vec();
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Barrier(b),
                     ack: Some(b),
@@ -592,6 +598,8 @@ impl BarrierStep {
                         self.positions = at.source_positions.to_vec();
                         self.ended_splits = at.ended_splits.to_vec();
                         self.source_gaps = at.source_gaps.to_vec();
+                        self.watermarks = at.watermarks.to_vec();
+                        self.split_watermarks = at.split_watermarks.to_vec();
                         Some(b)
                     }
                     None => None,
@@ -840,8 +848,8 @@ impl BarrierStep {
             task: self.task.task,
             source_positions: std::mem::take(&mut self.positions),
             event_time,
-            watermarks: Vec::new(),
-            split_watermarks: Vec::new(),
+            watermarks: std::mem::take(&mut self.watermarks),
+            split_watermarks: std::mem::take(&mut self.split_watermarks),
             state: std::mem::take(&mut self.snapshots),
             prepared,
             ended_splits: std::mem::take(&mut self.ended_splits),

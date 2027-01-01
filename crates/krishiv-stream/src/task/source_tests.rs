@@ -177,7 +177,7 @@ impl SplitReader for UnitReader {
     }
 }
 
-fn split(name: &str) -> SourceSplit {
+pub(super) fn split(name: &str) -> SourceSplit {
     SourceSplit {
         source: SOURCE,
         split: SplitId(name.into()),
@@ -195,7 +195,7 @@ fn unit(name: &str, index: u32, rows: u8, how: u8) -> (SourceSplit, ReadUnit) {
     (split, unit)
 }
 
-fn context(epoch: u64) -> Arc<EpochContext> {
+pub(super) fn context(epoch: u64) -> Arc<EpochContext> {
     Arc::new(EpochContext {
         epoch: EpochId(epoch),
         batch_timestamp_us: 0,
@@ -221,7 +221,7 @@ impl ControlInput for Messages {
     }
 }
 
-fn clock() -> Arc<dyn Clock> {
+pub(super) fn clock() -> Arc<dyn Clock> {
     Arc::new(krishiv_exec::TokioClock)
 }
 
@@ -314,12 +314,12 @@ async fn t5_epoch_batched_source_reads_every_unit_and_emits_its_barriers() {
             SourceCut {
                 positions: vec![with(u0, position(0)), with(u1, position(0))],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut {
                 positions: vec![with(u2, position(1))],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut::default(),
         ]
@@ -586,7 +586,7 @@ fn task_context(partition: u32) -> StreamTaskContext {
 }
 
 /// Runs a source task (one pass-through operator) over `input`; what it sent and acked.
-async fn run_source_task<I: FrameInput>(
+pub(super) async fn run_source_task<I: FrameInput>(
     input: I,
     partition: u32,
 ) -> (Vec<StreamFrame>, Vec<(BarrierAck, AckKind)>) {
@@ -700,7 +700,7 @@ async fn t6_an_ended_source_task_acks_its_position_at_end() {
         .into(),
         done: false,
         index: 0,
-        gaps: Vec::new(),
+        ..SourceCut::default()
     };
     let barrier = StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(1),
@@ -869,17 +869,17 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
             SourceCut {
                 positions: vec![with(a.clone()), with(b)],
                 ended_splits: vec![split("b")],
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut {
                 positions: vec![with(a.clone()), with(c.clone())],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut {
                 positions: vec![with(a), with(c)],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
         ]
     );
@@ -1055,17 +1055,17 @@ async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
             SourceCut {
                 positions: vec![with(a), with(b)],
                 ended_splits: vec![split("b")],
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut {
                 positions: vec![with(c.clone())],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
             SourceCut {
                 positions: vec![with(c)],
                 ended_splits: Vec::new(),
-                gaps: Vec::new(),
+                ..SourceCut::default()
             },
         ]
     );
