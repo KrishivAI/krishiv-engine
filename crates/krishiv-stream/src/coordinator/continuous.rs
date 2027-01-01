@@ -38,6 +38,10 @@
 //! closed at its newest durable checkpoint and committed, then the loop returns
 //! [`EpochOutcome::Stopped`].
 //!
+//! The driver may follow the epochs with [`EpochHooks`]: it is asked before each epoch and told when
+//! one starts and when it is over. A refused epoch ends the run as a `Stop` does, with the refusal as
+//! its error; the rows read since the last barrier are then left to the next start.
+//!
 //! The continuous profile has no `foreachBatch` (Spark refuses it with a continuous trigger at
 //! analysis): a query that reaches this loop with a hook is a planner bug, `INTERNAL_ERROR`.
 //!
@@ -63,7 +67,7 @@ use super::epoch::EpochPhase;
 use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
 use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
-use super::run::{CloseOutcome, EpochOutcome, LoopConfig, Resume};
+use super::run::{CloseOutcome, EpochOutcome, EpochRows, LoopConfig, Resume};
 use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
@@ -85,6 +89,27 @@ pub struct ContinuousStart {
     pub context: Arc<EpochContext>,
     /// Per task, its units in split order.
     pub units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>,
+}
+
+/// What a driver does around the epochs of a [`ContinuousLoop`]. The calls come from the loop's own
+/// thread, so those that are not a future must return at once.
+pub trait EpochHooks: Send + Sync {
+    /// Asked before the first epoch and before each barrier that starts another one; an error ends
+    /// the run, once the epochs whose barrier was sent are committed. A cancel does not wait for
+    /// the answer.
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>>;
+
+    /// `epoch` starts: its tasks read from here on, or at once for a replayed one. Rows that are in
+    /// the source now are read by this epoch at the latest.
+    fn begun(&self, epoch: EpochId);
+
+    /// `epoch` is over, with the rows its tasks read and wrote: it is committed, or what ends it
+    /// without a commit of its own (a checkpoint inside an open commit group is durable, an epoch
+    /// without a checkpoint is aligned). Told once per epoch this loop ran.
+    fn ended(&self, epoch: EpochId, rows: EpochRows);
+
+    /// The run ends with a refusal, and the epochs before it could not be finished for `failure`.
+    fn unfinished(&self, failure: &KrishivError);
 }
 
 /// What one turn of the loop's `select` yielded.
@@ -164,6 +189,13 @@ pub struct ContinuousLoop<'a> {
     /// Replayed epochs whose cut is stored: not created again at their alignment (R13: a new
     /// process's writer id would make the same cut another writer's file).
     stored_cuts: BTreeSet<EpochId>,
+    /// After [`ContinuousLoop::resume`]: the durable epoch whose commit group is still open.
+    restored_group: Option<EpochId>,
+    hooks: Option<&'a dyn EpochHooks>,
+    /// The rows of each aligned epoch the hooks were not told of yet.
+    rows: BTreeMap<EpochId, EpochRows>,
+    /// The hooks refused the next epoch: the run stops, then ends with this.
+    refused: Option<KrishivError>,
     started: bool,
     poisoned: bool,
 }
@@ -231,6 +263,10 @@ impl<'a> ContinuousLoop<'a> {
             cuts: BTreeMap::new(),
             replay_through: None,
             stored_cuts: BTreeSet::new(),
+            restored_group: None,
+            hooks: None,
+            rows: BTreeMap::new(),
+            refused: None,
             started: false,
             poisoned: false,
         }
@@ -283,6 +319,9 @@ impl<'a> ContinuousLoop<'a> {
             next = self.chain.first().copied().unwrap_or(first_new);
         }
         self.b_max = resume.b_max;
+        // After a fall-back the group stays open until the first checkpoint above `b_max`.
+        self.restored_group = (resume.durable)
+            .filter(|d| resume.b_max.is_none() && resume.committed.is_none_or(|c| c < *d));
         self.starts = resume.starts;
         let newest_cut = self.cuts.keys().next_back().copied();
         if let Some(c) = newest_cut {
@@ -346,6 +385,13 @@ impl<'a> ContinuousLoop<'a> {
         self
     }
 
+    /// The driver's hooks around each epoch; none without this call.
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: &'a dyn EpochHooks) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
     /// The run's manifest retention (R16 (b)).
     #[must_use]
     pub fn retention(&self) -> &Retention {
@@ -371,14 +417,92 @@ impl<'a> ContinuousLoop<'a> {
         self.core.wait_for_close().await
     }
 
+    /// Commits the group that the restored manifest left open (S0 §5.4 step 4), if there is one:
+    /// called after [`ContinuousLoop::resume`] and before [`ContinuousLoop::start`], so that no new
+    /// epoch runs before it. `None` on `Cancel`.
+    ///
+    /// # Errors
+    /// The sink commit's or the marker write's failure, or a call after the start.
+    pub async fn commit_restored(&mut self) -> Result<Option<()>, KrishivError> {
+        if self.started || self.poisoned {
+            return Err(internal(
+                "the restored commit group was committed after the start of the loop".to_owned(),
+            ));
+        }
+        let Some(epoch) = self.restored_group.take() else {
+            return Ok(Some(()));
+        };
+        self.poisoned = true;
+        let outcome = self.commit_group(epoch).await;
+        if let Ok(Some(())) = outcome {
+            self.poisoned = false;
+        } else {
+            let _dropped = self.core.lane.fail();
+            self.core.drain().await;
+        }
+        outcome
+    }
+
+    /// The commit of [`ContinuousLoop::commit_restored`]: the sinks, then the marker.
+    async fn commit_group(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
+        let mut commit = GroupCommit::new(self.core.io, epoch, self.core.config.commit_retry);
+        let outcome = self.core.race(Box::pin(commit.outcome())).await;
+        // A commit in flight is not cut short by an event (R12): it is waited for.
+        commit.finish().await;
+        if outcome?.is_none() {
+            return Ok(None);
+        }
+        self.push_marker(epoch)?;
+        if (self.core.wait_write(epoch, WriteKind::Commit).await?).is_none() {
+            return Ok(None);
+        }
+        self.core.source_committed(epoch).await
+    }
+
+    /// Queues `commits/<epoch>`, once every sink returned (S0 §5.3 step 4).
+    fn push_marker(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+        let bytes = encode_marker(epoch, self.core.config.writer)
+            .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
+        self.core.lane.push(Write {
+            epoch,
+            kind: WriteKind::Commit,
+            path: marker_path(epoch),
+            bytes,
+        })
+    }
+
+    /// Asks the hooks whether another epoch may run: `Ok(None)` on `Cancel`, else their answer.
+    async fn ask(&mut self) -> Result<Option<Result<(), KrishivError>>, KrishivError> {
+        let Some(hooks) = self.hooks else {
+            return Ok(Some(Ok(())));
+        };
+        let asked = Box::pin(async move { Ok(hooks.before_epoch().await) });
+        self.core.race(asked).await
+    }
+
+    /// Tells the hooks that `epoch` starts.
+    fn begun(&self, epoch: EpochId) {
+        if let Some(hooks) = self.hooks {
+            hooks.begun(epoch);
+        }
+    }
+
+    /// Tells the hooks that `epoch` is over, once.
+    fn ended(&mut self, epoch: EpochId) {
+        if let (Some(hooks), Some(rows)) = (self.hooks, self.rows.remove(&epoch)) {
+            hooks.ended(epoch, rows);
+        }
+    }
+
     /// Creates e0's record and returns what the driver launches the source tasks with; `None` on
     /// `Cancel`. `restored` holds each split's position from the restored manifest (empty for a
     /// new query); a split not in it starts at its initial offset, resolved once into the record
     /// (R2). `start_timestamp_us` is e0's `current_timestamp()`.
     ///
     /// # Errors
-    /// A `foreachBatch` hook (`INTERNAL_ERROR`), a source's or a write's failure, a lost task of
-    /// the previous generation during the close wait, or a second call.
+    /// A `foreachBatch` hook (`INTERNAL_ERROR`), the refusal of [`EpochHooks::before_epoch`], a
+    /// source's or a write's failure, a lost task of the previous generation during the close wait,
+    /// or a second call.
     pub async fn start(
         &mut self,
         restored: &Offsets,
@@ -417,6 +541,10 @@ impl<'a> ContinuousLoop<'a> {
             ));
         }
         self.start_timestamp_us = start_timestamp_us;
+        match self.ask().await? {
+            Some(allowed) => allowed?,
+            None => return Ok(None),
+        }
         // R16 (a): no epoch of this generation runs before the previous one's tasks closed.
         let Some(all) = self.core.close_wait(Generation::Previous, true).await? else {
             return Ok(None);
@@ -544,8 +672,8 @@ impl<'a> ContinuousLoop<'a> {
     ///
     /// # Errors
     /// A task's, a write's or a sink commit's failure (the write and the commit in flight
-    /// finished first), or a call before [`ContinuousLoop::start`] returned a start or after
-    /// `run` returned.
+    /// finished first), the refusal of [`EpochHooks::before_epoch`], or a call before
+    /// [`ContinuousLoop::start`] returned a start or after `run` returned.
     pub async fn run(&mut self) -> Result<EpochOutcome, KrishivError> {
         if !self.started || self.poisoned {
             return Err(internal(
@@ -560,10 +688,23 @@ impl<'a> ContinuousLoop<'a> {
         if let Some(commit) = self.committing.take() {
             commit.finish().await;
         }
-        outcome
+        match (self.refused.take(), outcome) {
+            (None, outcome) => outcome,
+            (Some(_), Ok(EpochOutcome::Cancelled)) => Ok(EpochOutcome::Cancelled),
+            (Some(refused), Ok(_)) => Err(refused),
+            (Some(refused), Err(failure)) => {
+                if let Some(hooks) = self.hooks {
+                    hooks.unfinished(&failure);
+                }
+                Err(refused)
+            }
+        }
     }
 
     async fn drive(&mut self) -> Result<EpochOutcome, KrishivError> {
+        if let Some(first) = self.core.tracker.next_to_inject() {
+            self.begun(first);
+        }
         // R10 replay: the replayed epochs' requests go out at once.
         self.request().await?;
         loop {
@@ -597,15 +738,7 @@ impl<'a> ContinuousLoop<'a> {
                 }
                 Turn::Committed(epoch, outcome) => {
                     outcome?;
-                    // S0 §5.3 step 4: `commits/<c>` once every sink returned.
-                    let bytes = encode_marker(epoch, self.core.config.writer)
-                        .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
-                    self.core.lane.push(Write {
-                        epoch,
-                        kind: WriteKind::Commit,
-                        path: marker_path(epoch),
-                        bytes,
-                    })?;
+                    self.push_marker(epoch)?;
                 }
             }
             if !self.core.cancelled {
@@ -862,6 +995,15 @@ impl<'a> ContinuousLoop<'a> {
         if !self.landed.contains(&following) {
             return Ok(false);
         }
+        match self.ask().await? {
+            Some(Ok(())) => {}
+            Some(Err(refused)) => {
+                self.refused = Some(refused);
+                self.core.stopping = true;
+                return Ok(false);
+            }
+            None => return Ok(false),
+        }
         let next = self
             .contexts
             .get(&following)
@@ -900,6 +1042,7 @@ impl<'a> ContinuousLoop<'a> {
             };
             raced!(self.core, io.send(task, request), Ok(false));
         }
+        self.begun(following);
         // An epoch whose tasks all ended is aligned at once.
         self.align_ready()?;
         Ok(true)
@@ -954,6 +1097,12 @@ impl<'a> ContinuousLoop<'a> {
             let _first = positions.entry(split).or_insert(at);
         }
         self.core.note_ended(epoch);
+        let mut rows = EpochRows::default();
+        for ack in self.core.tracker.acks(epoch) {
+            rows.rows_in += ack.rows_in;
+            rows.rows_out += ack.rows_out;
+        }
+        let _new = self.rows.insert(epoch, rows);
         let checkpoint = self.core.tracker.is_checkpoint(epoch) == Some(true);
         if checkpoint {
             self.core.source_commits.note(epoch, positions.clone());
@@ -979,6 +1128,8 @@ impl<'a> ContinuousLoop<'a> {
             self.core.close.tried = true;
             self.core
                 .push_manifest(epoch, self.watermarks.manifest_values(), ends)?;
+        } else {
+            self.ended(epoch);
         }
         self.core.prune_handovers(epoch);
         self.forget()
@@ -1000,12 +1151,14 @@ impl<'a> ContinuousLoop<'a> {
                     self.uncommitted += 1;
                     self.to_commit.push_back(epoch);
                 } else {
+                    self.ended(epoch);
                     let _cancelled = self.core.release(epoch).await?;
                 }
             }
             WriteKind::Commit => {
                 self.core.tracker.committed(epoch)?;
                 self.uncommitted = self.uncommitted.saturating_sub(1);
+                self.ended(epoch);
                 if self.core.source_committed(epoch).await?.is_none() {
                     return Ok(());
                 }

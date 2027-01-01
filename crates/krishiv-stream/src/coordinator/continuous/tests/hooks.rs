@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The driver's hooks around each epoch, and the commit of a restored open group.
+
+use super::*;
+use crate::coordinator::continuous::EpochHooks;
+use crate::coordinator::run::EpochRows;
+
+/// Logs each call. `before_epoch` allows this many epochs, then refuses or never answers.
+struct Told {
+    log: Log,
+    allow: AtomicUsize,
+    hangs: bool,
+}
+
+impl Told {
+    fn new(log: &Log, allow: usize) -> Self {
+        Self {
+            log: Arc::clone(log),
+            allow: AtomicUsize::new(allow),
+            hangs: false,
+        }
+    }
+}
+
+impl EpochHooks for Told {
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let left = self.allow.load(Ordering::SeqCst);
+            if left > 0 {
+                self.allow.store(left - 1, Ordering::SeqCst);
+                return Ok(());
+            }
+            note(&self.log, "refused".to_owned());
+            if self.hangs {
+                std::future::pending::<()>().await;
+            }
+            Err(InternalError {
+                message: "no more epochs".to_owned(),
+            }
+            .into())
+        })
+    }
+
+    fn begun(&self, epoch: EpochId) {
+        note(&self.log, format!("begun {}", epoch.0));
+    }
+
+    fn ended(&self, epoch: EpochId, rows: EpochRows) {
+        let EpochRows { rows_in, rows_out } = rows;
+        note(
+            &self.log,
+            format!("ended {} in {rows_in} out {rows_out}", epoch.0),
+        );
+    }
+
+    fn unfinished(&self, failure: &KrishivError) {
+        note(&self.log, format!("unfinished: {failure}"));
+    }
+}
+
+fn starting(log: &[String], what: &str) -> Vec<String> {
+    log.iter()
+        .filter(|l| l.starts_with(what))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_epoch_is_told_once_and_ends_at_its_marker() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let log = lines(&log);
+    assert_eq!(
+        starting(&log, "begun"),
+        ["begun 0", "begun 1", "begun 2", "begun 3"]
+    );
+    let ended: Vec<String> = (0..3).map(|e| format!("ended {e} in 0 out 0")).collect();
+    assert_eq!(starting(&log, "ended"), ended);
+    for (e, ended) in (0..3_u64).zip(&ended) {
+        let marker = index_of(&log, &format!("put {}", marker_path(EpochId(e))));
+        assert!(marker < index_of(&log, ended), "{log:?}");
+        let request = index_of(&log, &format!("request {e} Checkpoint next {} to 1", e + 1));
+        assert!(request < index_of(&log, &format!("begun {}", e + 1)));
+    }
+}
+
+/// An epoch inside an open group ends when its manifest lands, before the group commits.
+#[tokio::test(start_paused = true)]
+async fn an_epoch_of_an_open_group_ends_before_the_commit() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 1, 3);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let log = lines(&log);
+    let ended: Vec<String> = (0..3).map(|e| format!("ended {e} in 0 out 0")).collect();
+    assert_eq!(starting(&log, "ended"), ended);
+    let commit = index_of(&log, "commit start 2");
+    assert!(index_of(&log, &ended[1]) < commit);
+    assert!(index_of(&log, &ended[2]) > commit);
+}
+
+/// The rows are those of every task's ack; an epoch without a checkpoint ends as it aligns.
+#[tokio::test(start_paused = true)]
+async fn the_rows_of_an_epoch_are_summed_over_its_tasks() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    for (task, units) in &start.units {
+        let positions = units
+            .iter()
+            .map(|(split, unit)| (split.clone(), unit.clone(), off(1)))
+            .collect();
+        let acked = BarrierAck {
+            rows_in: 2 + u64::from(task.partition),
+            rows_out: 1,
+            ..ack(EpochId::FIRST, *task, positions)
+        };
+        send_after(
+            &io,
+            Duration::from_millis(1_500),
+            CoordinatorEvent::Ack(acked),
+        );
+    }
+    run_for(&mut lp, Duration::from_millis(1_800)).await;
+    assert_eq!(starting(&lines(&log), "ended"), ["ended 0 in 5 out 2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_before_the_first_epoch_refuses_the_start() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let hooks = Told::new(&log, 0);
+    let cadence = cadence(Duration::ZERO, 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let error = lp.start(&Offsets::new(), 1_000).await.unwrap_err();
+    assert!(error.to_string().contains("no more epochs"), "{error}");
+    assert_eq!(lines(&log), ["refused"], "no epoch began, no record");
+}
+
+/// The epochs whose barrier was sent are committed, then the run ends with the refusal.
+#[tokio::test(start_paused = true)]
+async fn a_later_refusal_commits_the_epochs_before_it() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(3);
+    let store = LogStore::new(Arc::clone(&log));
+    // The start and the barriers of e0 and e1.
+    let hooks = Told::new(&log, 3);
+    let cadence = cadence(Duration::ZERO, 4, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let _start = started(&mut lp, &io).await;
+    let error = lp.run().await.unwrap_err();
+    assert!(error.to_string().contains("no more epochs"), "{error}");
+    let log = lines(&log);
+    assert_eq!(starting(&log, "refused").len(), 1, "asked once: {log:?}");
+    assert_eq!(
+        starting(&log, "commit end"),
+        ["commit end 0", "commit end 1"]
+    );
+    let marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
+    assert!(index_of(&log, "refused") < marker);
+    assert!(starting(&log, "request 2").is_empty(), "{log:?}");
+    assert!(starting(&log, "unfinished").is_empty(), "{log:?}");
+    assert_eq!(starting(&log, "ended").len(), 2);
+}
+
+/// The refusal is the run's error; the commit that failed behind it is told apart.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_wins_over_a_commit_that_fails_behind_it() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    if let Ok(mut failures) = io.writer.failures.lock() {
+        *failures = (0..100)
+            .map(|_| {
+                InternalError {
+                    message: "away".to_owned(),
+                }
+                .into()
+            })
+            .collect();
+    }
+    let hooks = Told::new(&log, 2);
+    let cadence = cadence(Duration::ZERO, 4, 1);
+    let config = LoopConfig {
+        // Past the refusal at the second tick.
+        commit_retry: Duration::from_secs(5),
+        ..config()
+    };
+    let mut lp = ContinuousLoop::new(
+        &io,
+        &store,
+        config,
+        &cadence,
+        WatermarkTracker::continuous([]),
+        EpochId::FIRST,
+    )
+    .with_hooks(&hooks);
+    let _start = started(&mut lp, &io).await;
+    let error = lp.run().await.unwrap_err();
+    assert!(error.to_string().contains("no more epochs"), "{error}");
+    let log = lines(&log);
+    let unfinished = starting(&log, "unfinished");
+    assert!(
+        matches!(unfinished.as_slice(), [one] if one.contains("away")),
+        "{log:?}"
+    );
+    assert!(starting(&log, "put commits/").is_empty(), "{log:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_does_not_wait_for_the_answer() {
+    for allow in [0, 2] {
+        let log = Log::default();
+        let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+        let hooks = Told {
+            hangs: true,
+            ..Told::new(&log, allow)
+        };
+        let cadence = cadence(Duration::ZERO, 1, 1);
+        let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+        send_after(&io, Duration::from_secs(10), CoordinatorEvent::Cancel);
+        if allow == 0 {
+            let start = lp.start(&Offsets::new(), 1_000).await;
+            assert!(matches!(start, Ok(None)));
+        } else {
+            let _start = started(&mut lp, &io).await;
+            let outcome = lp.run().await.map_err(|e| e.to_string());
+            assert_eq!(outcome, Ok(EpochOutcome::Cancelled));
+        }
+        assert_eq!(starting(&lines(&log), "refused").len(), 1);
+    }
+}
+
+/// A run of 3.5 s whose group of 100 epochs stays open.
+async fn open_group(log: &Log, store: &LogStore) -> (Resume, Offsets, EpochId) {
+    let io = FakeIo::new(log);
+    let cadence = cadence(Duration::ZERO, 1, 100);
+    let mut lp = new_loop(&io, store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let (resume, restored) = read_back(store).await;
+    let durable = resume.durable.unwrap_or_else(|| panic!("no checkpoint"));
+    (resume, restored, durable)
+}
+
+/// The group that the last run left open is committed, with its marker, before an epoch starts.
+#[tokio::test(start_paused = true)]
+async fn a_restored_open_group_commits_before_the_start() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let (resume, restored, durable) = open_group(&log, &store).await;
+    assert!(starting(&lines(&log), "commit start").is_empty());
+    let before = lines(&log).len();
+    let io = FakeIo::new(&log);
+    let cadence = cadence(Duration::ZERO, 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence)
+        .resume(resume)
+        .unwrap_or_else(|e| panic!("{e}"));
+    lp.core.log_end.0 = log_end(&store);
+    assert!(matches!(lp.commit_restored().await, Ok(Some(()))));
+    let marker = format!("put {}", marker_path(durable));
+    let expected = [
+        format!("commit start {}", durable.0),
+        format!("commit end {}", durable.0),
+        marker.clone(),
+    ];
+    assert_eq!(lines(&log).split_off(before), expected);
+    // Once: the next call finds no open group.
+    assert!(matches!(lp.commit_restored().await, Ok(Some(()))));
+    let start = lp.start(&restored, 9_000).await.ok().flatten();
+    let start = start.unwrap_or_else(|| panic!("the resumed start failed"));
+    assert_eq!(Some(start.context.epoch), durable.next());
+    io.owns(&start);
+    let late = lp.commit_restored().await.unwrap_err().to_string();
+    assert!(late.contains("after the start"), "{late}");
+    run_for(&mut lp, Duration::from_millis(1_500)).await;
+    let log = lines(&log).split_off(before);
+    assert_eq!(starting(&log, &marker).len(), 1, "{log:?}");
+    assert!(starting(&log, "put commits/").len() > 1, "{log:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restored_closed_group_commits_nothing() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let (mut resume, _, durable) = open_group(&log, &store).await;
+    resume.committed = Some(durable);
+    let before = lines(&log).len();
+    let io = FakeIo::new(&log);
+    let cadence = cadence(Duration::ZERO, 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence)
+        .resume(resume)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(lp.commit_restored().await, Ok(Some(()))));
+    assert!(lines(&log).split_off(before).is_empty());
+}

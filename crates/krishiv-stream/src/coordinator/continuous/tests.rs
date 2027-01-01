@@ -1737,6 +1737,7 @@ async fn a_restart_tells_the_last_committed_checkpoint_again() {
 }
 
 mod fall_back;
+mod hooks;
 
 #[tokio::test(start_paused = true)]
 async fn another_writers_record_or_cut_ends_the_attempt() {
