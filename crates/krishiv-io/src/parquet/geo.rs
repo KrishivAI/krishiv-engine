@@ -106,7 +106,7 @@ fn holds_spatial(f: &Field) -> bool {
 }
 
 /// The top-level columns of a file that are spatial, or hold a spatial value at any depth.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Geos {
     pub(crate) roots: HashSet<String>,
 }

@@ -3,94 +3,21 @@
 //! again by [`iceberg_avro_encoder`]: the same header schema, and the same rows read back.
 
 use std::collections::HashMap;
-use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::cast::AsArray;
-use arrow_array::{
-    ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray, StructArray,
-};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, StructArray};
 use arrow_schema::{Fields, Schema};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
-use object_store::memory::InMemory;
+use object_store::ObjectStoreExt;
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt};
 
 use super::*;
-use crate::io::{ByteRange, FileRef, IoConfig, IoContext, IoScheduler, StoreId};
+use crate::iceberg_test_files::{Env, STORE, golden, uuid_fixed_as_written};
+use crate::io::{ByteRange, FileRef, StoreId};
 use crate::parquet::ParquetFormat;
 use crate::request::{FieldMapping, ScanRequest, WithoutFieldIds};
-use crate::{
-    FileFormat, FormatOptions, IcebergFiles, MetadataNeeds, ScanOptions, ScanStream, TableFileKind,
-};
-
-struct Env {
-    rt: tokio::runtime::Runtime,
-    io: IoContext,
-    store: Arc<InMemory>,
-}
-
-const STORE: &str = "memory://iceberg-avro";
-
-impl Env {
-    fn new() -> Self {
-        let store = Arc::new(InMemory::new());
-        let sched = IoScheduler::new(IoConfig::default());
-        sched.register_store(
-            StoreId::new(STORE),
-            Arc::clone(&store) as Arc<dyn ObjectStore>,
-        );
-        Self {
-            rt: tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap(),
-            io: sched.context(),
-            store,
-        }
-    }
-
-    /// The schema and the rows of the file `bytes`, read as an Iceberg table's.
-    fn read(&self, name: &str, bytes: Vec<u8>) -> (SchemaRef, RecordBatch) {
-        let format = IcebergFiles::all(TableFileKind::Avro, Arc::new(ParquetFormat));
-        let o = FormatOptions::defaults(ParquetFormat.options());
-        self.rt.block_on(async {
-            let path = Path::from(name);
-            self.store.put(&path, bytes.into()).await.unwrap();
-            let meta = self.store.head(&path).await.unwrap();
-            let file = FileRef::from_meta(StoreId::new(STORE), &meta);
-            let m = self
-                .io
-                .read_metadata(format.as_ref(), &file, MetadataNeeds::default(), &o)
-                .await
-                .unwrap();
-            let schema = m.schema();
-            let mut req = ScanRequest::all(Arc::clone(&schema));
-            req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Position);
-            let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-            let id = pool.register("scan", None);
-            let mut s = ScanStream::open(
-                &self.io,
-                format.as_ref(),
-                file.clone(),
-                ByteRange::whole(file.size),
-                &req,
-                &o,
-                Reservation::new(pool, id),
-                ScanOptions::default(),
-            )
-            .await
-            .unwrap();
-            let mut out = Vec::new();
-            while let Some(b) = s.next_batch().await.unwrap() {
-                out.push(b);
-            }
-            let rows = arrow_select::concat::concat_batches(&out[0].schema(), &out).unwrap();
-            (schema, rows)
-        })
-    }
-}
+use crate::{FileFormat, FormatOptions, IcebergFiles, MetadataNeeds, ScanOptions, TableFileKind};
 
 fn encode(
     schema: &SchemaRef,
@@ -152,51 +79,7 @@ fn header_schema(bytes: &[u8]) -> J {
     serde_json::from_slice(&header(bytes)["avro.schema"]).unwrap()
 }
 
-/// The Avro or ORC files under `folder` of the golden table `name`.
-fn golden(name: &str, folder: &str) -> Vec<Vec<u8>> {
-    fn walk(dir: &FsPath, out: &mut Vec<PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "avro" || x == "orc") {
-                out.push(p);
-            }
-        }
-    }
-    let dir = FsPath::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/iceberg-1.12.0/file-formats/wh/db")
-        .join(name)
-        .join(folder);
-    let mut files = Vec::new();
-    walk(&dir, &mut files);
-    assert!(!files.is_empty(), "{}", dir.display());
-    files.sort();
-    files.iter().map(|p| std::fs::read(p).unwrap()).collect()
-}
-
 const DEFAULT: IcebergAvroCodec = IcebergAvroCodec::Gzip(9);
-
-/// The rows of `avro_uuid_fixed` with the types a table's writer gives them: a
-/// file's own schema reads its `fixed` as binary and does not mark its `uuid`.
-fn uuid_fixed_as_written(schema: &SchemaRef, rows: &RecordBatch) -> (SchemaRef, RecordBatch) {
-    let mut fields: Vec<Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
-    let mut columns = rows.columns().to_vec();
-    let mut marked = fields[1].metadata().clone();
-    marked.insert(
-        crate::ARROW_EXTENSION_KEY.to_owned(),
-        crate::UUID_EXTENSION.to_owned(),
-    );
-    fields[1].set_metadata(marked);
-    fields[2].set_data_type(DataType::FixedSizeBinary(4));
-    let fixed =
-        FixedSizeBinaryArray::try_from_sparse_iter_with_size(columns[2].as_binary_view().iter(), 4)
-            .unwrap();
-    columns[2] = Arc::new(fixed);
-    let schema: SchemaRef = Arc::new(Schema::new(fields));
-    let rows = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
-    (schema, rows)
-}
 
 #[test]
 fn files_have_the_schema_java_writes_and_read_back() {
@@ -208,7 +91,7 @@ fn files_have_the_schema_java_writes_and_read_back() {
         "avro_blocks",
     ] {
         for java in golden(table, "data") {
-            let (schema, rows) = env.read("java.avro", java.clone());
+            let (schema, rows) = env.read(TableFileKind::Avro, "java.avro", java.clone());
             assert!(rows.num_rows() > 0, "{table}");
             let (as_written, values) = if table == "avro_uuid_fixed" {
                 uuid_fixed_as_written(&schema, &rows)
@@ -217,7 +100,7 @@ fn files_have_the_schema_java_writes_and_read_back() {
             };
             let ours = encode(&as_written, &values, DEFAULT, &[]);
             assert_eq!(header_schema(&ours), header_schema(&java), "{table}");
-            let (schema_again, rows_again) = env.read("ours.avro", ours);
+            let (schema_again, rows_again) = env.read(TableFileKind::Avro, "ours.avro", ours);
             assert_eq!(schema_again, schema, "{table}");
             assert_eq!(rows_again, rows, "{table}");
         }
@@ -232,7 +115,7 @@ fn a_position_delete_file_has_the_schema_java_writes() {
         if !h.contains_key("delete-type") {
             continue;
         }
-        let (schema, rows) = env.read("java.avro", java.clone());
+        let (schema, rows) = env.read(TableFileKind::Avro, "java.avro", java.clone());
         let ours = encode(&schema, &rows, DEFAULT, &[("delete-type", "position")]);
         assert_eq!(header(&ours)["delete-type"], h["delete-type"]);
         assert_eq!(header_schema(&ours), header_schema(&java));
@@ -328,7 +211,11 @@ fn rows_are_taken_by_position() {
 #[test]
 fn every_codec_reads_back() {
     let env = Env::new();
-    let (schema, rows) = env.read("java.avro", golden("avro_types", "data").remove(0));
+    let (schema, rows) = env.read(
+        TableFileKind::Avro,
+        "java.avro",
+        golden("avro_types", "data").remove(0),
+    );
     for (codec, name) in [
         (IcebergAvroCodec::Uncompressed, "null"),
         (IcebergAvroCodec::Snappy, "snappy"),
@@ -339,7 +226,11 @@ fn every_codec_reads_back() {
     ] {
         let bytes = encode(&schema, &rows, codec, &[]);
         assert_eq!(header(&bytes)["avro.codec"], name.as_bytes(), "{codec:?}");
-        assert_eq!(env.read("codec.avro", bytes).1, rows, "{codec:?}");
+        assert_eq!(
+            env.read(TableFileKind::Avro, "codec.avro", bytes).1,
+            rows,
+            "{codec:?}"
+        );
     }
 }
 
@@ -374,7 +265,7 @@ fn names_avro_does_not_allow() {
         (&inner["name"], &inner[FIELD_NAME]),
         (&json!("a_x20b"), &json!("a b"))
     );
-    let (_, again) = Env::new().read("names.avro", bytes);
+    let (_, again) = Env::new().read(TableFileKind::Avro, "names.avro", bytes);
     assert_eq!(again.num_rows(), 2);
     let ids: &Int64Array = again.column(0).as_any().downcast_ref().unwrap();
     assert_eq!(ids.values(), &[1, 2]);

@@ -166,6 +166,7 @@ fn written_files_are_sparks() {
         "geometry_3857",
         "unknown_parquet",
         "unknown_avro",
+        "unknown_orc",
     ] {
         let o = open(name, &exp);
         let batches: Vec<RecordBatch> = o

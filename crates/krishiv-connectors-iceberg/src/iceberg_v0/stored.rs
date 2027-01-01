@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The columns a data file holds where they are not the table's: Java leaves an `unknown` column
-//! (Arrow's `Null`) out of the Parquet files it writes, at the top level and in structs at any
-//! depth (apache-iceberg 1.12.0, `TypeToMessageType`), and readers give its rows null.
+//! (Arrow's `Null`) out of the Parquet and ORC files it writes, at the top level and in structs at
+//! any depth (apache-iceberg 1.12.0, `TypeToMessageType`, `ORCSchemaUtil`), and readers give its rows null.
 
 use std::sync::Arc;
 

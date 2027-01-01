@@ -38,6 +38,7 @@ pub mod csv;
 mod error;
 pub mod excel;
 mod format;
+mod image_source;
 pub mod io;
 pub mod json;
 mod libsvm;
@@ -94,18 +95,19 @@ pub use io::local_dirs::LocalDirsAsMissing;
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
-    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
-    MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore,
-    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile, StoreId,
-    StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
-    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
+    FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
+    IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
+    LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
+    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
+    register_with_options,
 };
 pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
-/// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
-pub use krishiv_store::check_hf_file_path;
+/// A store that publishes a write at once, from `StoreRegistry::staged_write`.
+pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.
@@ -120,6 +122,7 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
+pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
@@ -164,5 +167,7 @@ pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod bad_record_tests;
+#[cfg(test)]
+mod iceberg_test_files;
 #[cfg(test)]
 mod tests;

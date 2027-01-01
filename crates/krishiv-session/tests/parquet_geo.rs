@@ -282,36 +282,49 @@ fn binary_as_string_leaves_a_spatial_column_binary() {
 }
 
 #[test]
-fn a_spatial_column_beside_millis_timestamps_and_intervals_round_trips() {
-    // The TIMESTAMP_MILLIS rewrite touches the other columns of the file; the geometry
+fn a_spatial_column_beside_rewritten_timestamps_and_intervals_round_trips() {
+    // The TIMESTAMP_MILLIS and INT96 rewrites touch the other columns of the file; the geometry
     // column, a tz-aware timestamp and a year-month interval must all survive it.
     let s = Session::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    let df = block_on(s.sql(&format!(
-        "SELECT ST_GeomFromWKB({POINT}, 3857) g, TIMESTAMP '2024-03-05 06:07:08.123' ts, \
-         INTERVAL '1-2' YEAR TO MONTH ym"
-    )))
-    .unwrap();
-    block_on(
-        df.write()
-            .option("outputTimestampType", "TIMESTAMP_MILLIS")
-            .parquet(out.to_str().unwrap()),
-    )
-    .unwrap();
-    let path = out.display();
-    assert_eq!(
-        rows(&s, &format!("SELECT g FROM parquet.`{path}`")),
-        Ok(vec!["SRID=3857;POINT(1 2)".to_owned()])
-    );
-    let other = block_on(s.sql(&format!(
-        "SELECT CAST(ts AS STRING) a, CAST(ym AS STRING) b FROM parquet.`{path}`"
-    )))
-    .unwrap();
-    let batches = block_on(other.collect()).unwrap();
-    let col = |i: usize| batches[0].column(i).as_string_view().value(0).to_owned();
-    assert!(col(0).starts_with("2024-03-05 06:07:08.123"), "{}", col(0));
-    assert!(col(1).contains("1-2"), "{}", col(1));
+    for stored in ["TIMESTAMP_MILLIS", "INT96"] {
+        let out = dir.path().join(stored);
+        let df = block_on(s.sql(&format!(
+            "SELECT ST_GeomFromWKB({POINT}, 3857) g, TIMESTAMP '2024-03-05 06:07:08.123' ts, \
+         INTERVAL '1-2' YEAR TO MONTH ym, \
+         named_struct('h', ST_GeogFromWKB({POINT}), 't', TIMESTAMP '2024-03-05 06:07:08.123') n"
+        )))
+        .unwrap();
+        block_on(
+            df.write()
+                .option("outputTimestampType", stored)
+                .parquet(out.to_str().unwrap()),
+        )
+        .unwrap();
+        let path = out.display();
+        assert_eq!(
+            rows(&s, &format!("SELECT g FROM parquet.`{path}`")),
+            Ok(vec!["SRID=3857;POINT(1 2)".to_owned()])
+        );
+        assert_eq!(
+            rows(&s, &format!("SELECT n.h FROM parquet.`{path}`")),
+            Ok(vec!["SRID=4326;POINT(1 2)".to_owned()])
+        );
+        let text = schema_text(&first_file(&out));
+        assert_eq!(
+            text.matches("INT96").count(),
+            if stored == "INT96" { 2 } else { 0 },
+            "{text}"
+        );
+        let other = block_on(s.sql(&format!(
+            "SELECT CAST(ts AS STRING) a, CAST(ym AS STRING) b FROM parquet.`{path}`"
+        )))
+        .unwrap();
+        let batches = block_on(other.collect()).unwrap();
+        let col = |i: usize| batches[0].column(i).as_string_view().value(0).to_owned();
+        assert!(col(0).starts_with("2024-03-05 06:07:08.123"), "{}", col(0));
+        assert!(col(1).contains("1-2"), "{}", col(1));
+    }
 }
 
 #[test]
