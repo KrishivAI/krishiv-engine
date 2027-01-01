@@ -455,6 +455,33 @@ async fn finalize_directly(
     spill_first: bool,
     rows_layout: bool,
 ) -> crate::Result<Vec<String>> {
+    let spill = if spill_first { Spill::First } else { Spill::No };
+    let out = finalize_batches(sp, s, b, drivers, limit, spill, rows_layout).await?;
+    Ok(rows(&out))
+}
+
+/// Whether [`finalize_batches`] asks `spill_global` before it finalizes.
+#[derive(Clone, Copy)]
+enum Spill {
+    No,
+    First,
+    /// Only the spill runs: nothing is finalized or read.
+    Only,
+    /// The spill must succeed, and then this much of the query's limit stays
+    /// free.
+    Leaving(usize),
+}
+
+/// [`finalize_directly`], as the batches read.
+async fn finalize_batches(
+    sp: AggregateSpec,
+    s: &SchemaRef,
+    b: &[Vec<ArrayRef>],
+    drivers: usize,
+    limit: usize,
+    spill: Spill,
+    rows_layout: bool,
+) -> crate::Result<Vec<Batch>> {
     let agg = HashAggregate::new(sp).unwrap();
     let root = pool(1 << 30);
     let config = ExecConfig {
@@ -485,8 +512,20 @@ async fn finalize_directly(
         }
         agg.combine(l, &g).unwrap();
     }
-    if spill_first {
-        agg.spill_global(&g, 1, &sink_ctx).await?;
+    let other = ctx(2, "other");
+    let mut held = other.consumer().reservation();
+    match spill {
+        Spill::No => {}
+        Spill::First => agg.spill_global(&g, 1, &sink_ctx).await.map(|_| ())?,
+        Spill::Only => {
+            let spilled = agg.spill_global(&g, 1, &sink_ctx).await;
+            return spilled.map(|_| Vec::new());
+        }
+        Spill::Leaving(free) => {
+            let spilled = agg.spill_global(&g, 1, &sink_ctx).await;
+            assert!(spilled.is_ok(), "the spill was refused");
+            held.try_grow(limit - root.reserved() - free).unwrap();
+        }
     }
     agg.finalize(&g, &sink_ctx).await?;
     let src = ctx(1, "src").with_dependency(Arc::clone(&g));
@@ -497,7 +536,7 @@ async fn finalize_directly(
     while let Some(b) = agg.get_data(&mut sl, &sg).await? {
         out.push(b);
     }
-    Ok(rows(&out))
+    Ok(out)
 }
 
 fn picks_input() -> (SchemaRef, Vec<Vec<ArrayRef>>) {
@@ -554,6 +593,7 @@ mod collect;
 mod disk;
 mod distinct_count;
 mod heavy_group;
+mod large_sketch;
 mod merged_partial;
 mod misc;
 mod mode_turns;
