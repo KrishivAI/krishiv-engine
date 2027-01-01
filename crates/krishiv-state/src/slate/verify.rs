@@ -7,6 +7,8 @@
 //! - The instance's latest manifest names the snapshot's checkpoint, and the checkpoint the manifest that it keeps:
 //!   the one the snapshot names. Its bytes have the length and checksum in the snapshot. It lists the files, those of
 //!   the instances it was cloned from included.
+//! - Each of those instances still has the pin that the manifest names there. A clone makes its own pins from them, so
+//!   without one a restore cannot succeed, although every file may still be there.
 //! - `Structure` checks that each file exists and that its footer and index pass their checksums and match the
 //!   manifest. `Full` reads each file once, whole, and checks every block against that copy.
 //!
@@ -150,7 +152,7 @@ impl SlateDbBackend {
     /// The files the snapshot's checkpoint pins, each once.
     async fn snapshot_files(&self, handle: &SlateHandle) -> Result<Vec<SnapshotFile>, VerifyError> {
         let root = self.full(&Path::from(handle.path.as_str()));
-        let manifest = self.kept_manifest(&root, handle).await?;
+        let manifest = self.restorable(&root, handle).await?;
         let paths = PathResolver::new(root, &manifest);
         let mut seen: HashSet<SsTableId> = HashSet::new();
         Ok(manifest
@@ -161,6 +163,36 @@ impl SlateDbBackend {
                 sst: view.sst.clone(),
             })
             .collect())
+    }
+
+    /// As [`kept_manifest`](Self::kept_manifest), and a clone can be made from it: every ancestor of which it names a
+    /// file still has its pin. `SlateDB` makes the clone's own pin there from that one.
+    pub(super) async fn restorable(
+        &self,
+        root: &Path,
+        handle: &SlateHandle,
+    ) -> Result<VersionedManifest, VerifyError> {
+        let manifest = self.kept_manifest(root, handle).await?;
+        for ancestor in manifest.external_dbs() {
+            // SlateDB removes the pin itself once no manifest of the clone names a file there.
+            if ancestor.sst_ids.is_empty() {
+                continue;
+            }
+            let path = Path::from(ancestor.path.as_str());
+            let Some(pin) = ancestor.final_checkpoint_id else {
+                return Err(damaged(
+                    &manifest_file(root, handle.manifest),
+                    format!("it names files of {path} and no pin there"),
+                ));
+            };
+            let latest = self.read_manifest(&path, None).await?;
+            if !latest.checkpoints().iter().any(|c| c.id == pin) {
+                return Err(VerifyError::Missing {
+                    file: format!("checkpoint {pin} of {path}, the pin of {root},"),
+                });
+            }
+        }
+        Ok(manifest)
     }
 
     /// The manifest that the checkpoint of `handle` keeps, from the instance at `root`: the one that was committed,

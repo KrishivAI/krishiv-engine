@@ -8,6 +8,9 @@
 //!
 //! An instance in this set is never deleted. The collector may run in it only if [`SlateDbBackend::check_pins`]
 //! finds each pin that is expected there: the collector deletes what no pin names.
+//!
+//! An instance outside this set may go, but `delete_db` and the collector remove pins in its parents, by the ids in its
+//! newest manifest. [`Needed::foreign_pin`] tells whether that manifest is another instance's.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -47,19 +50,20 @@ impl Needed {
         let read: HashSet<SsTableId> = manifest.all_sst_views().map(|view| view.sst.id).collect();
         self.instances.entry(path.to_string()).or_default();
         for ancestor in manifest.external_dbs() {
+            // An ancestor stays in the list after a compaction has replaced its last file, and `SlateDB` removes its pin.
+            // As long as the list names a file, a clone of this manifest needs the pin, whether it reads the file or not.
+            if ancestor.sst_ids.is_empty() {
+                continue;
+            }
             let files: HashSet<_> = ancestor
                 .sst_ids
                 .iter()
                 .filter(|file| read.contains(file))
                 .copied()
                 .collect();
-            // An ancestor stays in the list after a compaction has replaced its last file.
-            if files.is_empty() {
-                continue;
-            }
             let id = ancestor.final_checkpoint_id.ok_or_else(|| {
                 format!(
-                    "the manifest of {path} reads files of {} and has no pin there",
+                    "the manifest of {path} names files of {} and has no pin there",
                     ancestor.path
                 )
             })?;
@@ -83,6 +87,17 @@ impl Needed {
     /// The pins that must be in the instance at `path`, or `None` if nothing needs that instance.
     pub(super) fn pins(&self, path: &Path) -> Option<&[Pin]> {
         self.instances.get(path.as_ref()).map(Vec::as_slice)
+    }
+
+    /// A pin that a needed instance relies on and that `manifest`, the newest one of an instance outside this set, names
+    /// as its own. Each clone makes new ids, so the manifest then belongs to another instance. Neither `delete_db` nor
+    /// the collector may run with it: both would remove that pin.
+    pub(super) fn foreign_pin(&self, manifest: &VersionedManifest) -> Option<Uuid> {
+        manifest
+            .external_dbs()
+            .iter()
+            .filter_map(|ancestor| ancestor.final_checkpoint_id)
+            .find(|id| self.instances.values().flatten().any(|pin| pin.id == *id))
     }
 }
 

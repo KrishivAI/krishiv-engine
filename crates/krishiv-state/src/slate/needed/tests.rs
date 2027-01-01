@@ -15,6 +15,7 @@ use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{StateSlot, encode_key};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
+use crate::verify::VerifyDepth;
 
 /// The slot of the state under test.
 const S: StateSlot = StateSlot(7);
@@ -29,6 +30,13 @@ struct Chain {
     handles: Vec<Box<dyn StateHandle>>,
 }
 
+fn ns() -> StateNamespace {
+    StateNamespace {
+        query: QueryId(1),
+        operator: StateOperatorId(3),
+    }
+}
+
 impl Chain {
     async fn new() -> Self {
         let store = Arc::new(InMemory::new());
@@ -37,10 +45,7 @@ impl Chain {
             Path::from("q1"),
             &SlateDbOptions::default(),
         );
-        let ns = StateNamespace {
-            query: QueryId(1),
-            operator: StateOperatorId(3),
-        };
+        let ns = ns();
         let group = KeyGroup::new(1).unwrap_or_else(|| unreachable!());
         let mut chain = Self {
             store,
@@ -101,6 +106,24 @@ impl Chain {
     async fn check(&self, needed: &Needed, n: usize) -> Result<(), String> {
         let pins = self.pins(needed, n);
         self.backend.check_pins(&self.paths[n], pins).await
+    }
+
+    /// A fourth instance, cloned from `snapshot`.
+    async fn restore(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> crate::backend::Result<Box<dyn StateHandle>> {
+        let from = Restore::for_tests(std::slice::from_ref(snapshot));
+        let slots = StateSlots::new([S], []);
+        self.backend.open(&ns(), 4, 0..16, &slots, from).await
+    }
+
+    /// Every object of the store.
+    async fn objects(&self) -> Vec<Path> {
+        let listed = self.store.list(None).map_ok(|object| object.location);
+        let mut found: Vec<Path> = listed.try_collect().await.unwrap_or_else(|e| panic!("{e}"));
+        found.sort();
+        found
     }
 
     /// The manifest files of instance `n`, oldest first.
@@ -204,4 +227,73 @@ async fn a_pin_that_keeps_a_manifest_without_the_files_is_found() {
     pins[0].files.extend(foreign);
     let found = chain.check(&needed, 0).await;
     assert!(found.is_err_and(|e| e.contains("does not name file")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_pin_in_an_ancestor_a_restore_is_refused_and_writes_nothing() {
+    for ancestor in [0, 1] {
+        let chain = Chain::new().await;
+        let needed = chain.needed_by(2).await;
+        let id = chain.pins(&needed, ancestor)[0].id;
+        let last = &chain.snapshots[2];
+        for depth in [VerifyDepth::Structure, VerifyDepth::Full] {
+            assert!(chain.backend.verify(last, depth).await.is_ok());
+        }
+        chain
+            .backend
+            .admin(chain.paths[ancestor].clone())
+            .delete_checkpoint(id)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        for depth in [VerifyDepth::Structure, VerifyDepth::Full] {
+            let found = chain.backend.verify(last, depth).await;
+            assert!(
+                matches!(&found, Err(VerifyError::Missing { file }) if file.contains(&id.to_string())),
+                "{found:?}"
+            );
+        }
+        let before = chain.objects().await;
+        let opened = chain.restore(last).await;
+        let e = opened
+            .err()
+            .unwrap_or_else(|| panic!("opened without the pin in {ancestor}"));
+        assert!(e.to_string().contains(&id.to_string()), "{e}");
+        assert_eq!(chain.objects().await, before);
+        // The instance before does not need that pin: a start can fall back to it.
+        let older = &chain.snapshots[1];
+        assert!(chain.backend.verify(older, VerifyDepth::Full).await.is_ok());
+        assert!(chain.restore(older).await.is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manifest_of_another_instance_is_told_by_its_pins() {
+    let chain = Chain::new().await;
+    // A second clone of the first instance, which nothing needs.
+    let sibling = chain
+        .restore(&chain.snapshots[0])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(sibling);
+    let (_, unneeded) = chain
+        .backend
+        .instances()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_iter()
+        .find(|(generation, _)| *generation == 4)
+        .unwrap_or_else(|| panic!("no second clone"));
+    let newest = async |path: &Path| {
+        let read = chain.backend.read_manifest(path, None).await;
+        read.unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let needed = chain.needed_by(1).await;
+    let own = newest(&chain.backend.full(&unneeded)).await;
+    assert_eq!(own.external_dbs().len(), 1);
+    assert_eq!(needed.foreign_pin(&own), None);
+    let of_the_needed_one = newest(&chain.paths[1]).await;
+    assert_eq!(
+        needed.foreign_pin(&of_the_needed_one),
+        Some(chain.pins(&needed, 0)[0].id)
+    );
 }

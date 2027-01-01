@@ -436,7 +436,7 @@ impl SlateDbBackend {
             // Before the clone, so that a restore from a changed manifest writes nothing.
             let name = what.as_str();
             let kept = cloned.iter().map(|(src, path, _)| async move {
-                self.kept_manifest(path, src)
+                self.restorable(path, src)
                     .await
                     .map_err(|e| unreadable(name, e))
             });
