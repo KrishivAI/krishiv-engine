@@ -145,6 +145,12 @@ impl Reader {
         Ok(value.map(|v| compact(v, block.bytes())))
     }
 
+    /// The bytes `at` of `file`, a piece of a large row.
+    pub(super) async fn piece(&self, file: &Arc<str>, at: Range<u64>) -> Result<Bytes, StoreError> {
+        let _permit = permit().await?;
+        reader::read(self.files(), file, at).await
+    }
+
     /// Fetches `wants`, sorted by file and place, in no order: what the cache has first, then request by request.
     pub(super) fn fetch(
         &self,
@@ -245,7 +251,7 @@ impl Reader {
         &self,
         entries: Vec<Arc<FileEntry>>,
         wanted: impl Fn((StateSlot, StateSlot), &Range<u32>) -> bool + Send + Sync,
-    ) -> Result<(Vec<Cut>, Charge), StoreError> {
+    ) -> Result<(Vec<Cut>, Charge), Stop> {
         let mut charge = self.budget.cuts();
         let mut out = Vec::new();
         let wanted = &wanted;
@@ -255,9 +261,7 @@ impl Reader {
                 .buffered(CUT_FILES)
         );
         while let Some(cuts) = files.try_next().await? {
-            charge
-                .grow(cuts.iter().map(cut_bytes).sum())
-                .map_err(Stop::from)?;
+            charge.grow(cuts.iter().map(cut_bytes).sum())?;
             out.extend(cuts);
         }
         Ok((out, charge))

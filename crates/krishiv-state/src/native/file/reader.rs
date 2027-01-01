@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use krishiv_common::checksum::crc32c_append;
 
-use super::block::{Block, MAX_COMPRESSED_BODY};
+use super::block::{Block, MAX_COMPRESSED_BODY, OneRow, TAIL_OF_ONE};
 use super::index::{CutsAt, Index};
 use super::wire::{add_crc, crc_of};
 use super::{Footer, FormatError, HEADER_BYTES, Sums, TAIL_BYTES, check_header, cuts, filter};
@@ -213,7 +213,12 @@ impl DataFile {
 
     /// Checks and decodes a piece of the cut block, the stamps as stored.
     pub(crate) fn raw_cuts(&self, stored: &Bytes) -> Result<Vec<Cut>, StoreError> {
-        cuts::decode(stored).map_err(|e| e.of(&self.name))
+        Self::cuts_in(&self.name, stored)
+    }
+
+    /// Like [`raw_cuts`](Self::raw_cuts), for a piece of the file `name` that is not open any more.
+    pub(crate) fn cuts_in(name: &Arc<str>, stored: &Bytes) -> Result<Vec<Cut>, StoreError> {
+        cuts::decode(stored).map_err(|e| e.of(name))
     }
 
     /// Like [`raw_cuts`](Self::raw_cuts), but the cuts get their epoch from `entry`, the file's own.
@@ -334,6 +339,9 @@ impl DataFile {
     }
 }
 
+/// The longest piece of a row that a merge copies.
+pub(crate) const PIECE_BYTES: u64 = 1 << 20;
+
 /// Where a row larger than a block is. It does not keep the file open.
 #[derive(Debug, Clone)]
 pub(crate) struct LargeRow {
@@ -353,6 +361,54 @@ impl LargeRow {
         } else {
             stored + decoded
         }
+    }
+
+    /// Whether it is so large that it is never compressed. A merge copies such a row in pieces.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.stored() > MAX_COMPRESSED_BODY as u64
+    }
+
+    /// The length of its block in the file.
+    pub(crate) const fn stored(&self) -> u64 {
+        self.at.end.saturating_sub(self.at.start)
+    }
+
+    /// Where its pieces are, in order: as many bytes as a merge takes at once.
+    pub(crate) fn pieces(&self) -> impl Iterator<Item = Range<u64>> + use<> {
+        let end = self.at.end;
+        let mut from = self.at.start;
+        std::iter::from_fn(move || {
+            if from >= end {
+                return None;
+            }
+            // The last piece has the end of the block whole.
+            let to = match from.saturating_add(PIECE_BYTES) {
+                to if to >= end => end,
+                to => to.min(end.saturating_sub(TAIL_OF_ONE as u64)),
+            };
+            Some(std::mem::replace(&mut from, to)..to)
+        })
+    }
+
+    /// The check of its pieces.
+    pub(crate) const fn copy(&self) -> OneRow {
+        OneRow::new(self.stored())
+    }
+
+    /// Checks `piece`, the next one of the row, which has `key`.
+    pub(crate) fn check_piece(
+        &self,
+        copy: &mut OneRow,
+        piece: &[u8],
+        key: &[u8],
+    ) -> Result<(), StoreError> {
+        copy.piece(piece, key).map_err(|e| e.of(&self.file))
+    }
+
+    /// Checks the row after its `last` piece; the length of its body.
+    pub(crate) fn check_end(&self, copy: OneRow, last: &[u8]) -> Result<u32, StoreError> {
+        copy.finish(last, self.largest)
+            .map_err(|e| e.of(&self.file))
     }
 
     /// Checks and decodes the stored bytes of the row.

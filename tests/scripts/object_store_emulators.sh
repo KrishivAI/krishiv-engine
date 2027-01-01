@@ -148,7 +148,7 @@ status=0
 SSL_CERT_FILE="$work/certs/bundle.pem" cargo nextest run -p krishiv-io --features cloud --test object_stores --locked --no-tests=pass --no-fail-fast || status=1
 SSL_CERT_FILE="$work/certs/bundle.pem" cargo nextest run -p krishiv-connectors-iceberg --features cloud --locked --no-tests=fail --no-fail-fast -E 'test(iceberg_scan_over_abfss)' || status=1
 # The streaming state store on S3 (own store's test plan, T11): restarts under kills, rescale, sweep.
-cargo nextest run -p krishiv-state --features krishiv-store/cloud --test restarts --locked --no-tests=fail --no-fail-fast -E 'test(/^s3_/)' || status=1
+cargo nextest run -p krishiv-state --features krishiv-store/cloud --test restarts --locked --no-tests=fail --no-fail-fast -E 'test(/(^|::)s3_/)' || status=1
 if [ -n "${KRISHIV_TPCH_DIR:-}" ]; then
   cargo nextest run -p krishiv-session --features cloud --test s3_tpch --locked --no-tests=pass --no-fail-fast || status=1
 fi

@@ -18,7 +18,7 @@ use super::budget::{Budget, RESERVED, Sizes};
 use super::cache::Cache;
 use super::cuts::{split, stamp};
 use super::data::Data;
-use super::file::reader::DataFile;
+use super::file::reader::{DataFile, read};
 use super::merge;
 use super::output::OutputLimits;
 use super::testing::MemFiles;
@@ -160,6 +160,7 @@ impl World {
         let sizes = Sizes {
             batch: 3_000,
             inputs: 12_000,
+            cuts: 2_000,
         };
         Self::with(RESERVED + 60_000, sizes, 2)
     }
@@ -318,6 +319,14 @@ impl World {
                 version.files.insert(0, Arc::new(entry));
             }
             version.cuts = version.cuts.iter().cloned().chain(limited(false)).collect();
+            // The last epoch that can get no more cuts.
+            version.epoch = EpochId(if ends_epoch {
+                self.epoch
+            } else {
+                self.epoch - 1
+            });
+            // Every seal asks, and the store learns which slots have windows.
+            self.data.behind(version);
         }
         if ends_epoch {
             self.epoch += 1;
@@ -335,6 +344,14 @@ impl World {
             let names = Arc::<dyn Fn() -> Arc<str> + Send + Sync>::clone(&self.names);
             let merged = block_on(self.data.merge(job.clone(), names)).unwrap();
             assert!(merged.iter().all(|f| f.level == job.level));
+            for entry in merged.iter().filter(|f| f.cuts > 0) {
+                let file = block_on(DataFile::open(&*self.files, entry)).unwrap();
+                for place in file.cuts_at(|_, _| true) {
+                    let stored = block_on(read(&*self.files, &entry.name, place)).unwrap();
+                    let cuts = file.cuts(entry, &stored).unwrap();
+                    assert!(cuts.iter().all(|cut| stamp(cut) <= entry.at));
+                }
+            }
             if merge::still_allowed(&worker.version, &job) {
                 self.merges += 1;
                 let gone: HashSet<_> = job.inputs.iter().map(|f| Arc::clone(&f.name)).collect();
@@ -390,7 +407,7 @@ impl World {
                     ..cut.clone()
                 });
                 let version = Version {
-                    epoch: EpochId(self.epoch),
+                    epoch: EpochId(self.epoch - 1),
                     files: own,
                     cuts: cuts.filter(|cut| !cut.groups.is_empty()).collect(),
                 };
@@ -501,7 +518,7 @@ proptest! {
 fn picked_merges_keep_the_files_few() {
     let mut world = World::new();
     let users = users().len();
-    let mut most = 0;
+    let (mut most, mut waits) = (0, 0);
     for i in 0..600usize {
         let rows = (0..6).map(|j| {
             let n = i * 31 + j * 17;
@@ -522,6 +539,7 @@ fn picked_merges_keep_the_files_few() {
         let worker = &mut world.workers[0];
         worker.running = world.data.pick(&worker.version, &HashSet::new());
         world.finish();
+        waits += usize::from(world.data.behind(&world.workers[0].version));
         most = most.max(world.workers[0].version.files.len());
         if i % 20 == 0 {
             world.check();
@@ -530,5 +548,7 @@ fn picked_merges_keep_the_files_few() {
     world.check();
     world.check_files();
     assert!(world.merges > 60, "{}", world.merges);
-    assert!(most < 50, "{most}");
+    // Up to 64 of windows wait, each epoch has one more file, and some have cuts.
+    assert!(most < 130, "{most}");
+    assert_eq!(waits, 0);
 }

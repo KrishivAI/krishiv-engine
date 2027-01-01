@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -10,12 +11,70 @@ use futures::future::{BoxFuture, FutureExt, ready};
 use futures::stream::{self, BoxStream, StreamExt};
 
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
+use super::output::PART_BYTES;
 
 /// A [`StateFiles`] over a map, which also records every read.
 #[derive(Debug, Default)]
 pub(crate) struct MemFiles {
     pub(crate) objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
     pub(crate) reads: Mutex<Vec<(String, Range<u64>)>>,
+    /// The uploads that were neither finished nor aborted.
+    pub(crate) uploads: Arc<AtomicUsize>,
+    /// The steps of uploads, parts and ends, that still succeed; then one fails. 0 for no failure.
+    pub(crate) fail_upload: Arc<AtomicUsize>,
+}
+
+/// One upload to [`MemFiles`].
+struct MemUpload {
+    name: String,
+    parts: Vec<Bytes>,
+    objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
+    open: Arc<AtomicUsize>,
+    fail: Arc<AtomicUsize>,
+}
+
+impl MemUpload {
+    fn step(&self) -> Result<(), StoreError> {
+        let left = self.fail.load(Ordering::Relaxed);
+        self.fail.store(left.saturating_sub(1), Ordering::Relaxed);
+        if left == 1 {
+            return Err(StoreError::Damaged {
+                file: Arc::from(&self.name[..]),
+                cause: "the upload fails".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Upload for MemUpload {
+    fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
+        let whole = |p: &Bytes| p.len() as u64 == PART_BYTES;
+        assert!(
+            self.parts.last().is_none_or(whole),
+            "only the last is shorter"
+        );
+        let part = Bytes::from(chunks.concat());
+        assert!(!part.is_empty() && part.len() as u64 <= PART_BYTES);
+        self.parts.push(part);
+        ready(self.step()).boxed()
+    }
+
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
+        let result = self.step();
+        self.open.fetch_sub(1, Ordering::Relaxed);
+        if result.is_ok() {
+            let bytes = Bytes::from(self.parts.concat());
+            let old = self.objects.lock().unwrap().insert(self.name, bytes);
+            assert!(old.is_none(), "a name was used twice");
+        }
+        ready(result).boxed()
+    }
+
+    fn abort(self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.open.fetch_sub(1, Ordering::Relaxed);
+        ready(()).boxed()
+    }
 }
 
 impl MemFiles {
@@ -29,34 +88,6 @@ impl MemFiles {
         found.ok().flatten().ok_or_else(|| StoreError::Missing {
             file: Arc::from(name),
         })
-    }
-}
-
-/// An upload into a [`MemFiles`]: the object is there only once it is finished.
-struct MemUpload {
-    name: String,
-    objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
-    bytes: Vec<u8>,
-}
-
-impl Upload for MemUpload {
-    fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.bytes.extend(chunks.concat());
-        ready(Ok(())).boxed()
-    }
-
-    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
-        let Self {
-            name,
-            objects,
-            bytes,
-        } = *self;
-        objects.lock().unwrap().insert(name, Bytes::from(bytes));
-        ready(Ok(())).boxed()
-    }
-
-    fn abort(self: Box<Self>) -> BoxFuture<'static, ()> {
-        ready(()).boxed()
     }
 }
 
@@ -81,12 +112,15 @@ impl StateFiles for MemFiles {
     }
 
     fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>> {
-        let upload = MemUpload {
+        self.uploads.fetch_add(1, Ordering::Relaxed);
+        let upload: Box<dyn Upload> = Box::new(MemUpload {
             name: name.to_owned(),
+            parts: Vec::new(),
             objects: Arc::clone(&self.objects),
-            bytes: Vec::new(),
-        };
-        ready(Ok(Box::new(upload) as Box<dyn Upload>)).boxed()
+            open: Arc::clone(&self.uploads),
+            fail: Arc::clone(&self.fail_upload),
+        });
+        ready(Ok(upload)).boxed()
     }
 
     fn read<'a>(

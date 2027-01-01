@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`DataFiles`] over the files of a checkpoint store: what the commit side uses.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt, TryFutureExt};
@@ -11,22 +11,22 @@ use futures::stream::{self, BoxStream, StreamExt};
 
 use super::budget::Budget;
 use super::files::{StateFiles, StoreError};
-use super::merge;
+use super::merge::{self, Windowed};
 use super::output::{self, OutputLimits};
 use super::read::Reader;
 use super::rows::Value;
+use super::shared::lock;
 use super::types::{DataFiles, FileEntry, Fragment, MergeJob, NextName, Stamp, Version};
 use super::verify;
 use crate::verify::VerifyDepth;
-
-/// With more runs than this in level 0, a seal waits for a merge first.
-const FULL: usize = 64;
 
 /// The data files of one store.
 #[derive(Debug, Clone)]
 pub(crate) struct Data {
     reader: Reader,
     limits: OutputLimits,
+    /// Learnt by [`pick`](DataFiles::pick) and [`behind`](DataFiles::behind), one of which every seal calls.
+    windows: Arc<Mutex<Windowed>>,
 }
 
 impl Data {
@@ -39,6 +39,7 @@ impl Data {
         Self {
             reader: Reader::new(files, budget),
             limits,
+            windows: Arc::default(),
         }
     }
 
@@ -59,8 +60,19 @@ impl DataFiles for Data {
         part: Fragment,
         names: NextName,
     ) -> BoxFuture<'a, Result<Vec<FileEntry>, StoreError>> {
-        async move { output::write(self.reader.files(), &names, at, &part, self.limits).await }
-            .boxed()
+        async move {
+            let windows = lock(&self.windows).slots();
+            output::write(
+                self.reader.files(),
+                &names,
+                at,
+                &part,
+                &windows,
+                self.limits,
+            )
+            .await
+        }
+        .boxed()
     }
 
     fn get<'a>(
@@ -94,12 +106,13 @@ impl DataFiles for Data {
     }
 
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob> {
-        merge::pick(version, busy)
+        let windows = lock(&self.windows).learn(version);
+        merge::pick(version, busy, &windows)
     }
 
     fn behind(&self, version: &Version) -> bool {
-        let new = version.files.iter().filter(|f| f.level == 0 && f.rows > 0);
-        new.map(|f| f.at).collect::<BTreeSet<_>>().len() > FULL
+        let windows = lock(&self.windows).learn(version);
+        merge::behind(version, &windows)
     }
 
     fn merge(
@@ -107,6 +120,10 @@ impl DataFiles for Data {
         job: MergeJob,
         names: NextName,
     ) -> BoxFuture<'_, Result<Vec<FileEntry>, StoreError>> {
-        async move { merge::merge(&self.reader, job, &names, self.limits).await }.boxed()
+        async move {
+            let windows = lock(&self.windows).slots();
+            merge::merge(&self.reader, job, &windows, &names, self.limits).await
+        }
+        .boxed()
     }
 }
