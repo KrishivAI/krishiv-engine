@@ -65,6 +65,7 @@ use super::mv::{
 use super::sink::{Written, io_clock, random_uuid, snapshot_id, unique_u64};
 use super::storage::Registered;
 use super::table::IcebergTable;
+use super::table_keys::refuse_encrypted;
 use super::types::{mv_schema, required_field, same_columns};
 use super::validate::{Checks, Validation};
 use super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, TaskIds};
@@ -120,6 +121,7 @@ impl IcebergTable {
         let Some(mut table) = self.mv_table(ref_name) else {
             return Ok(None);
         };
+        refuse_encrypted(self.table.metadata(), "writing a materialized view to")?;
         let clock = match &self.clock {
             Some(clock) => Arc::clone(clock),
             None => io_clock(&self.registered)?,

@@ -169,9 +169,10 @@ impl EqualityDeletes {
 ///
 /// # Errors
 /// The store's error for a delete file that is missing or unreadable;
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a delete file that is not Parquet or
+/// `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted Parquet or ORC file, or one
 /// whose equality ids are missing, empty, or not primitive columns of the
-/// read schema (`fields`); `UNABLE_TO_ACQUIRE_MEMORY` when the keys do not
+/// read schema (`fields`); `KRISHIV_ICEBERG_DECRYPTION_FAILED` for an encrypted
+/// file that is not genuine; `UNABLE_TO_ACQUIRE_MEMORY` when the keys do not
 /// fit in the query's memory (`mem`, which pays for them while they live).
 pub(super) async fn load(
     io: &IoContext,
@@ -282,8 +283,8 @@ async fn read_keys(
     let f = &d.entry.file;
     let format = read_format::format_of(f, "equality delete files")?;
     let columns = key_paths(fields, d)?;
-    let mut file = locate(&f.path)?;
-    file.size = f.size;
+    let (file, io) = read_format::sized_alone(f, locate(&f.path)?, io)?;
+    let io = &io;
     let mut req = ScanRequest::new(Arc::clone(table), columns.clone());
     // Columns by id (the caller's rule for a file without ids).
     req.mapping = mapping.clone();

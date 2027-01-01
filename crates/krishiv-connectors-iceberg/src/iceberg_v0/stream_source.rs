@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changelog::rows::open_under;
 use super::table::IcebergTable;
+use super::table_keys::refuse_encrypted;
 use crate::plan::{EntryStatus, TableSnapshot, VersionSpec};
 
 const SPLIT: &str = "0";
@@ -288,6 +289,7 @@ impl IcebergStreamSource {
         config: Config,
         runner: ScanRunner,
     ) -> Result<Self, KrishivError> {
+        refuse_encrypted(table.table.metadata(), "a streaming read of")?;
         let provider =
             super::provider::IcebergTableProvider::open(&table, &VersionSpec::Current, &config, 1)
                 .await?;

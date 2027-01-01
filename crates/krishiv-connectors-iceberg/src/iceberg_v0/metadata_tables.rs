@@ -27,7 +27,7 @@ use krishiv_io::ScalarValue;
 use krishiv_memory::MemoryPool;
 
 use super::data_file::java_human_string;
-use super::scan::{read_manifest_files, snapshot_refs};
+use super::scan::{read_snapshot_manifests, snapshot_refs};
 use super::storage::from_iceberg;
 use super::table::IcebergTable;
 use super::types::arrow_schema;
@@ -823,6 +823,7 @@ impl IcebergTable {
         .map(AsRef::as_ref)
     }
 
+    /// The manifests of `snapshot`, decrypted when its list is encrypted.
     pub(super) async fn manifest_files(
         &self,
         snapshot: &Snapshot,
@@ -833,9 +834,10 @@ impl IcebergTable {
         } else {
             2
         };
-        read_manifest_files(
+        read_snapshot_manifests(
             self.table.file_io(),
             snapshot.manifest_list(),
+            self.list_key(snapshot)?,
             version,
             self.max_metadata_bytes(),
         )

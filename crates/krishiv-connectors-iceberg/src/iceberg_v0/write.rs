@@ -107,12 +107,14 @@ use krishiv_io::{Encoder, FileFormat, FormatOptions, IoContext, PinnedStore, Sca
 use krishiv_memory::Reservation;
 
 use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tuple};
+use super::encrypted_write::EncryptedStream;
 use super::lineage;
 use super::scan::{iceberg_type, plan_transform, schema_fields, variant_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
 #[cfg(test)]
 use super::storage::StorageRegistration;
 use super::storage::{Registered, warn_left};
+use super::table_keys::FileKeys;
 use super::types::file_schema;
 use super::uuid;
 use super::write_format::WriteFormat;
@@ -180,6 +182,8 @@ struct OpenFile {
     at: LocatedPath,
     store: PinnedStore,
     encoder: Box<dyn Encoder>,
+    /// Between the encoder and the upload, in an encrypted table.
+    cipher: Option<EncryptedStream>,
     upload: Upload,
     rows: u64,
 }
@@ -206,6 +210,8 @@ pub(crate) struct DataFileWriter {
     /// The table's location, which errors name.
     pub(super) table: String,
     format: WriteFormat,
+    /// An encrypted table's: each file gets a key of its own.
+    keys: Option<FileKeys>,
     target_file_bytes: u64,
     /// The table sort order the batches come sorted by.
     sort_order_id: Option<i32>,
@@ -277,6 +283,12 @@ impl DataFileWriter {
     ) -> Result<Self, KrishivError> {
         let props = metadata.properties();
         let format = WriteFormat::of_data(props)?;
+        let keys = FileKeys::of(metadata)?;
+        if keys.is_some() && !matches!(format, WriteFormat::Avro(_)) {
+            return Err(unsupported(
+                "writing Parquet data files of an encrypted Iceberg table".to_owned(),
+            ));
+        }
         let schema = Arc::clone(metadata.current_schema());
         let arrow = file_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
@@ -301,6 +313,7 @@ impl DataFileWriter {
             spec,
             fields,
             format,
+            keys,
             max_open_files: max_open_files.max(1),
             partition_id: ids.partition_id,
             attempt_id: ids.attempt_id,
@@ -462,6 +475,7 @@ impl DataFileWriter {
             locations: self.locations.clone(),
             table: self.table.clone(),
             format: self.format.clone(),
+            keys: self.keys,
             target_file_bytes: self.target_file_bytes,
             sort_order_id: self.sort_order_id,
             max_open_files: 1,
@@ -635,6 +649,7 @@ impl DataFileWriter {
             .format
             .encoder(&self.io, &self.arrow, seed, &[], &at.display)
             .await?;
+        let cipher = self.keys.map(EncryptedStream::new).transpose()?;
         let upload = self
             .io
             .upload_pinned(&store, at.path.clone())?
@@ -646,6 +661,7 @@ impl DataFileWriter {
             at,
             store,
             encoder,
+            cipher,
             upload,
             rows: 0,
         });
@@ -662,12 +678,28 @@ impl DataFileWriter {
             at,
             store,
             encoder,
+            cipher,
             mut upload,
             rows,
             ..
         } = f;
         let done = encoder.finish().map_err(|e| e.into_error(&at.display))?;
-        upload.write(done.tail).await?;
+        let key_metadata = match cipher {
+            None => {
+                upload.write(done.tail).await?;
+                None
+            }
+            Some(mut cipher) => {
+                for stored in cipher.push(done.tail).await? {
+                    upload.write(stored).await?;
+                }
+                let (last, key) = cipher.finish().await?;
+                for stored in last {
+                    upload.write(stored).await?;
+                }
+                Some(key)
+            }
+        };
         let size = upload.finish().await?;
         let metrics = if self.format.has_metrics() {
             let mode = |id| self.metrics.mode(id);
@@ -687,6 +719,7 @@ impl DataFileWriter {
                 spec_id: self.spec.spec_id(),
                 split_offsets: None,
                 sort_order_id: self.sort_order_id,
+                key_metadata,
             },
             at,
             store,
@@ -739,6 +772,7 @@ impl DataFileWriter {
                 f.encoder
                     .buffered_bytes()
                     .saturating_add(usize::try_from(f.upload.held_bytes()).unwrap_or(usize::MAX))
+                    .saturating_add(f.cipher.as_ref().map_or(0, EncryptedStream::held))
             })
             .fold(0, usize::saturating_add)
     }
@@ -963,7 +997,14 @@ pub(super) fn conform(
 
 async fn drain(f: &mut OpenFile) -> Result<(), KrishivError> {
     while let Some(bytes) = f.encoder.take_bytes() {
-        f.upload.write(bytes).await?;
+        match &mut f.cipher {
+            None => f.upload.write(bytes).await?,
+            Some(cipher) => {
+                for stored in cipher.push(bytes).await? {
+                    f.upload.write(stored).await?;
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -163,7 +163,8 @@ impl Default for InferredSchemas {
 }
 
 /// `format`'s schema of `files` with `options`, inferred once per file
-/// versions: a later call with the same key takes the stored schema.
+/// versions: a later call with the same key takes the stored schema. The
+/// schema of files `io` decrypts is not stored.
 ///
 /// # Errors
 /// The format's inference errors (which are not stored).
@@ -173,6 +174,9 @@ pub async fn infer_schema_cached(
     files: &[FileRef],
     options: &FormatOptions,
 ) -> FormatResult<SchemaRef> {
+    if files.iter().any(|f| io.is_encrypted(f)) {
+        return format.infer_schema(io, files, options).await;
+    }
     let cache = io.scheduler().inferred_schemas();
     let key = InferKey::new(format.name(), files, options);
     if let Some(schema) = cache.get(&key) {

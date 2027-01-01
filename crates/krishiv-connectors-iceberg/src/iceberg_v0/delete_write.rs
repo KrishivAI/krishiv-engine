@@ -63,8 +63,11 @@ use krishiv_io::IoContext;
 use roaring::RoaringTreemap;
 
 use super::storage::{delete_or_warn, from_iceberg};
+use super::table_keys::{FileKeys, refuse_encrypted};
 use super::write_format::WriteFormat;
-use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, PartitionValue, encode_dv};
+use crate::plan::{
+    DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, KeyMetadata, PartitionValue, encode_dv,
+};
 
 /// Java's `StandardBlobTypes.DV_V1`.
 pub(crate) const DV_V1: &str = "deletion-vector-v1";
@@ -226,14 +229,14 @@ pub(crate) fn partition_struct(
     Ok(Struct::from_iter(literals))
 }
 
-/// The manifest entry of the DV `blob` at `puffin` (whole size `size`) for
+/// The manifest entry of the DV `blob` at `puffin` (stored as `stored`) for
 /// the data file `data` (module docs).
 ///
 /// # Errors
 /// An internal error when iceberg-rust's builder refuses the entry.
 pub(crate) fn dv_file(
     puffin: &str,
-    size: u64,
+    stored: &Stored,
     blob: BlobAt,
     data: &str,
     spec_id: i32,
@@ -245,8 +248,9 @@ pub(crate) fn dv_file(
         .file_format(DataFileFormat::Puffin)
         .partition(partition)
         .partition_spec_id(spec_id)
+        .key_metadata(stored.key.as_ref().map(|key| key.expose().to_vec()))
         .record_count(blob.cardinality)
-        .file_size_in_bytes(size)
+        .file_size_in_bytes(stored.size)
         .referenced_data_file(Some(data.to_owned()))
         .content_offset(Some(blob.offset))
         .content_size_in_bytes(Some(blob.length));
@@ -335,6 +339,7 @@ async fn write_deletes_as(
     partition: Struct,
     deletes: &[(&str, &RoaringTreemap)],
 ) -> Result<DataFile, KrishivError> {
+    refuse_encrypted(t.metadata, "position delete files in")?;
     if deletes.is_empty() || deletes.iter().any(|(_, p)| p.is_empty()) {
         return Err(internal(format!(
             "an empty position delete file {location}"
@@ -384,7 +389,7 @@ async fn write_deletes_as(
     }
     let done = encoder.finish().map_err(|e| e.into_error(location))?;
     bytes.extend_from_slice(&done.tail);
-    let size = put(t.file_io, t.io.scheduler().runtime(), location, bytes).await?;
+    let stored = put(t.file_io, t.io.scheduler().runtime(), location, None, bytes).await?;
     let bounds = |p: Option<u64>| -> Result<HashMap<i32, Datum>, KrishivError> {
         let ([(data, _)], Some(p), true) = (deletes, p, format.has_metrics()) else {
             return Ok(HashMap::new());
@@ -402,7 +407,7 @@ async fn write_deletes_as(
         .partition(partition)
         .partition_spec_id(spec_id)
         .record_count(records)
-        .file_size_in_bytes(size)
+        .file_size_in_bytes(stored.size)
         .lower_bounds(bounds(first.and_then(RoaringTreemap::min))?)
         .upper_bounds(bounds(first.and_then(RoaringTreemap::max))?);
     b.build()
@@ -414,7 +419,17 @@ fn long_position(p: u64, data: &str) -> Result<i64, KrishivError> {
     i64::try_from(p).map_err(|_| internal(format!("position {p} of {data} is not a long")))
 }
 
-/// Writes `bytes` at `location` through the table's file access, on `io_rt`
+/// A file as [`put`] stored it.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    /// Its stored length.
+    pub(crate) size: u64,
+    /// What it is read with, when it is encrypted.
+    pub(crate) key: Option<KeyMetadata>,
+}
+
+/// Writes `bytes` at `location`, encrypted with `keys` (an encrypted table's),
+/// through the table's file access, on `io_rt`
 /// (the table's I/O runtime: it outlives a query's compute runtime, which may
 /// be shutting down when a cancelled driver drops the write; the current
 /// runtime when there is none, as `sink.rs`'s `Written` and `write.rs`'s
@@ -426,25 +441,34 @@ pub(crate) async fn put(
     io: &FileIO,
     io_rt: Option<&tokio::runtime::Handle>,
     location: &str,
+    keys: Option<FileKeys>,
     bytes: Vec<u8>,
-) -> Result<u64, KrishivError> {
-    let size = bytes.len() as u64;
+) -> Result<Stored, KrishivError> {
     let write = {
         let (io, location) = (io.clone(), location.to_owned());
         async move {
+            let bytes = Bytes::from(bytes);
+            if let Some(keys) = keys {
+                let (size, key) = keys.write(&io, &location, bytes).await?;
+                return Ok(Stored {
+                    size,
+                    key: Some(key),
+                });
+            }
+            let size = bytes.len() as u64;
             io.new_output(&location)
                 .map_err(from_iceberg)?
-                .write(Bytes::from(bytes))
+                .write(bytes)
                 .await
-                .map_err(from_iceberg)
+                .map_err(from_iceberg)?;
+            Ok(Stored { size, key: None })
         }
     };
     let Some(rt) = io_rt
         .cloned()
         .or_else(|| tokio::runtime::Handle::try_current().ok())
     else {
-        write.await?;
-        return Ok(size);
+        return write.await;
     };
     // The store may finish a request whose future was dropped (a local
     // store's blocking rename, an HTTP request already sent), after the
@@ -461,14 +485,13 @@ pub(crate) async fn put(
         None => return Err(internal(format!("no write of {location}"))),
     };
     pending.task = None;
-    joined.map_err(|e| internal(format!("the write of {location}: {e}")))??;
-    Ok(size)
+    joined.map_err(|e| internal(format!("the write of {location}: {e}")))?
 }
 
 /// A [`put`] in flight: dropped before it is done, it deletes the file once
 /// the write ends.
 struct Pending {
-    task: Option<tokio::task::JoinHandle<Result<(), KrishivError>>>,
+    task: Option<tokio::task::JoinHandle<Result<Stored, KrishivError>>>,
     io: FileIO,
     location: String,
     rt: tokio::runtime::Handle,

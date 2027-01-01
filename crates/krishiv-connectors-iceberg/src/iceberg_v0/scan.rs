@@ -19,17 +19,18 @@ use iceberg::spec::{
 use krishiv_common::error::{ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError};
 use krishiv_io::{ColumnPath, PushdownExpr};
 
+use super::encrypted_file::{decryption_failed, read_encrypted};
 use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
-use super::manifest_read::read_manifest;
+use super::manifest_read::read_listed_manifest;
 use super::storage::from_iceberg;
 use super::types::spark_schema;
 use crate::plan::bounds::min_be_bytes;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::entry::{
-    ContentFile, ContentKind, EntryStatus, FileFormatKind, FileScanTask, ManifestContent,
-    ManifestFileEntry, ManifestFilter, ParsedEntry, PartitionFieldSummary, PartitionValue,
-    ScanPlan, inherit,
+    ContentFile, ContentKind, EntryStatus, FileFormatKind, FileScanTask, KeyMetadata,
+    ManifestContent, ManifestFileEntry, ManifestFilter, ParsedEntry, PartitionFieldSummary,
+    PartitionValue, ScanPlan, inherit,
 };
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::{PruneOptions, Pruner};
@@ -293,6 +294,8 @@ pub(crate) fn table_snapshot(
         sequence_number: snapshot.as_ref().map(|s| s.sequence_number),
         timestamp_ms: snapshot.as_ref().map(|s| s.timestamp_ms),
         manifest_list: snapshot.map(|s| s.manifest_list),
+        // `IcebergTable::snapshot` adds it.
+        manifest_list_key: None,
         schema_id,
         schema: spark_schema(schema)?,
         fields: schema_fields(schema),
@@ -348,6 +351,27 @@ pub(crate) async fn read_capped(
     declared: Option<u64>,
     max: u64,
 ) -> Result<bytes::Bytes, KrishivError> {
+    read_whole(io, what, location, declared, max)
+        .await?
+        .map_err(|size| {
+            internal(format!(
+                "the Iceberg {what} {location} is not {size} bytes long, as its metadata says"
+            ))
+        })
+}
+
+/// [`read_capped`], answering `Err` with the length read for a file that is
+/// longer than that.
+///
+/// # Errors
+/// As [`read_capped`], but for a longer file.
+pub(crate) async fn read_whole(
+    io: &FileIO,
+    what: &str,
+    location: &str,
+    declared: Option<u64>,
+    max: u64,
+) -> Result<Result<bytes::Bytes, u64>, KrishivError> {
     let input = io.new_input(location).map_err(from_iceberg)?;
     let size = match declared {
         Some(n) => n,
@@ -367,11 +391,9 @@ pub(crate) async fn read_capped(
         Err(e) => return Err(e),
     };
     if bytes.len() as u64 != size || longer {
-        return Err(internal(format!(
-            "the Iceberg {what} {location} is not {size} bytes long, as its metadata says"
-        )));
+        return Ok(Err(size));
     }
-    Ok(bytes)
+    Ok(Ok(bytes))
 }
 
 /// The `format-version` an Avro object container file's header names
@@ -427,8 +449,50 @@ pub(crate) async fn read_manifest_list(
     version: u8,
     max_bytes: u64,
 ) -> Result<Vec<ManifestFileEntry>, KrishivError> {
-    Ok(read_manifest_files(io, location, version, max_bytes)
-        .await?
+    let files = read_manifest_files(io, location, version, max_bytes).await?;
+    Ok(list_entries(files))
+}
+
+/// The manifests of a snapshot's list at `location`: [`read_manifest_files`], or
+/// with `key` those of an encrypted list. Each of its manifests has to be
+/// encrypted too: a plain one was put there by somebody without the table's
+/// keys.
+///
+/// # Errors
+/// As [`read_manifest_files`] and [`read_encrypted`];
+/// `KRISHIV_ICEBERG_DECRYPTION_FAILED` for a manifest without key metadata in
+/// an encrypted list.
+pub(crate) async fn read_snapshot_manifests(
+    io: &FileIO,
+    location: &str,
+    key: Option<&KeyMetadata>,
+    version: u8,
+    max_bytes: u64,
+) -> Result<Vec<ManifestFile>, KrishivError> {
+    let Some(key) = key else {
+        return read_manifest_files(io, location, version, max_bytes).await;
+    };
+    let bytes = read_encrypted(io, "manifest list", location, key.expose(), max_bytes).await?;
+    let manifests = parse_manifest_list(&bytes, version)?;
+    check_all_encrypted(&manifests)?;
+    Ok(manifests)
+}
+
+/// Refuses a plain manifest among those an encrypted list names.
+pub(crate) fn check_all_encrypted(manifests: &[ManifestFile]) -> Result<(), KrishivError> {
+    match manifests.iter().find(|m| m.key_metadata.is_none()) {
+        Some(m) => Err(decryption_failed(
+            "manifest",
+            &m.manifest_path,
+            "it is not encrypted, but the manifest list naming it is",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The entries of a manifest list as Krishiv's.
+pub(crate) fn list_entries(files: Vec<ManifestFile>) -> Vec<ManifestFileEntry> {
+    files
         .into_iter()
         .map(|m| ManifestFileEntry {
             content: match m.content {
@@ -445,7 +509,7 @@ pub(crate) async fn read_manifest_list(
                     })
                     .collect()
             }),
-            encrypted: m.key_metadata.is_some(),
+            key_metadata: m.key_metadata.as_deref().map(KeyMetadata::from),
             path: m.manifest_path,
             length: m.manifest_length,
             spec_id: m.partition_spec_id,
@@ -457,7 +521,7 @@ pub(crate) async fn read_manifest_list(
             deleted_files: m.deleted_files_count,
             first_row_id: m.first_row_id,
         })
-        .collect())
+        .collect()
 }
 
 /// The manifests of the manifest list at `location`, as iceberg-rust parses
@@ -474,9 +538,13 @@ pub(crate) async fn read_manifest_files(
     max_bytes: u64,
 ) -> Result<Vec<ManifestFile>, KrishivError> {
     let bytes = read_capped(io, "manifest list", location, None, max_bytes).await?;
-    let version = avro_format_version(&bytes).unwrap_or(version);
+    parse_manifest_list(&bytes, version)
+}
+
+fn parse_manifest_list(bytes: &[u8], version: u8) -> Result<Vec<ManifestFile>, KrishivError> {
+    let version = avro_format_version(bytes).unwrap_or(version);
     let list =
-        ManifestList::parse_with_version(&bytes, format_version(version)?).map_err(from_iceberg)?;
+        ManifestList::parse_with_version(bytes, format_version(version)?).map_err(from_iceberg)?;
     Ok(list.consume_entries().into_iter().collect())
 }
 
@@ -568,20 +636,49 @@ pub(crate) fn content_file(f: &iceberg::spec::DataFile, spec_id: i32) -> Content
         referenced_data_file: f.referenced_data_file(),
         content_offset: f.content_offset(),
         content_size_in_bytes: f.content_size_in_bytes(),
+        key_metadata: f.key_metadata().map(KeyMetadata::from),
+    }
+}
+
+/// Refuses a manifest that is encrypted and names a plain file, which somebody
+/// without the table's keys put there, and one that is plain and names an
+/// encrypted file, whose key everybody can read in it.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_DECRYPTION_FAILED` naming the first such file.
+pub(crate) fn check_files_match<'a>(
+    manifest_encrypted: bool,
+    files: impl IntoIterator<Item = &'a ContentFile>,
+) -> Result<(), KrishivError> {
+    let reason = if manifest_encrypted {
+        "it is not encrypted, but the manifest naming it is"
+    } else {
+        "it is encrypted, but the manifest naming it is not"
+    };
+    let other = files
+        .into_iter()
+        .find(|f| f.key_metadata.is_some() != manifest_encrypted);
+    match other {
+        Some(f) => Err(decryption_failed("content file", &f.path, reason)),
+        None => Ok(()),
     }
 }
 
 /// The live entries of one manifest, read, parsed and inherited, or from the
 /// manifest cache of `env`. An encrypted manifest is neither looked up nor kept
 /// there: every user of the storage registration shares that cache.
+///
+/// `list_encrypted` says whether the manifest list was: only then is an
+/// encrypted manifest decrypted ([`read_listed_manifest`]).
 async fn manifest_entries(
     io: &FileIO,
     manifest: &ManifestFileEntry,
+    list_encrypted: bool,
     env: PlanEnv<'_>,
 ) -> Result<Arc<[CachedEntry]>, KrishivError> {
     let cache = env
         .cache
-        .filter(|(_, limit)| *limit > 0 && !manifest.encrypted);
+        .filter(|(_, limit)| *limit > 0 && manifest.key_metadata.is_none());
     let key = cache.map(|_| ManifestKey::of(manifest));
     if let (Some((c, _)), Some(k)) = (cache, &key)
         && let Some(hit) = c.get(k)
@@ -594,17 +691,19 @@ async fn manifest_entries(
         )?;
         return Ok(hit.entries);
     }
-    let bytes = read_manifest(
-        io,
-        manifest,
-        "encrypted Iceberg manifests",
-        env.max_metadata_bytes,
-    )
-    .await?;
+    let max = env.max_metadata_bytes;
+    let file_key = manifest.key_metadata.as_ref().map(KeyMetadata::expose);
+    let file_key = file_key.filter(|_| list_encrypted);
+    let bytes = read_listed_manifest(io, manifest, file_key, max).await?;
     let entries: Arc<[CachedEntry]> = inherit(manifest, parse_manifest(&bytes, manifest.spec_id)?)?
         .into_iter()
         .map(CachedEntry::from)
         .collect();
+    let files = entries.iter().map(|e| match e {
+        CachedEntry::Data(d) => &d.file,
+        CachedEntry::Delete(d) => &d.entry.file,
+    });
+    check_files_match(manifest.key_metadata.is_some(), files)?;
     if let (Some((c, limit)), Some(k)) = (cache, key) {
         let cached = Cached {
             entries: Arc::clone(&entries),
@@ -683,7 +782,9 @@ pub(crate) async fn plan_files(
     } else {
         snapshot.format_version
     };
-    let manifests = read_manifest_list(io, list, fallback, env.max_metadata_bytes).await?;
+    let max = env.max_metadata_bytes;
+    let list_key = snapshot.manifest_list_key.as_ref();
+    let manifests = list_entries(read_snapshot_manifests(io, list, list_key, fallback, max).await?);
     let manifests_total = manifests.len();
     let kept: Vec<_> = manifests
         .into_iter()
@@ -700,7 +801,10 @@ pub(crate) async fn plan_files(
     // order), so only the files kept are listed, not every entry read.
     // The futures are made up front (not lazily by a closure the stream holds), so the plan's
     // future is `Send` for any lifetime and a caller may box it (`mv_delta.rs`).
-    let reads: Vec<_> = kept.iter().map(|m| manifest_entries(io, m, env)).collect();
+    let reads: Vec<_> = kept
+        .iter()
+        .map(|m| manifest_entries(io, m, list_key.is_some(), env))
+        .collect();
     let mut per_manifest =
         std::pin::pin!(futures::stream::iter(reads).buffered(MANIFEST_CONCURRENCY));
     while let Some(entries) = per_manifest.try_next().await? {

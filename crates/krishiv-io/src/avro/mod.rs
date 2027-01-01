@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use apache_avro::Schema as AvroSchema;
 use arrow_schema::SchemaRef;
+use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_common::error::CodecNotAvailableWithAvailableCodecsSuggestion;
 
@@ -43,7 +44,7 @@ use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
     UnitPlan,
 };
-use crate::io::{ByteRange, FileRef, IoContext};
+use crate::io::{ByteRange, FileRef, Held, IoContext};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
 use crate::stats::{FileStatistics, Precision};
@@ -223,28 +224,70 @@ fn reader_of(json: &str) -> FormatResult<(AvroSchema, SchemaRef)> {
     Ok((parsed, Arc::new(arrow_schema::Schema::new(fields))))
 }
 
-/// The bytes `start..end` of `file` (`end` is clamped to its size).
-///
-/// # Errors
-/// What the scheduler reports (storage failures, never corruption);
-/// `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` for a short read.
-async fn fetch(io: &IoContext, file: &FileRef, start: u64, end: u64) -> FormatResult<Vec<u8>> {
-    let end = end.min(file.size);
-    if start >= end {
-        return Ok(Vec::new());
+/// Reads the small ranges of a file's block index. Of an encrypted file it
+/// keeps the last blocks it read (1 MiB each for Iceberg), which hold many
+/// Avro blocks: they would be fetched and decrypted for each one.
+struct IndexReader<'a> {
+    io: &'a IoContext,
+    file: &'a FileRef,
+    kept: Option<(Range<u64>, Held<Vec<Bytes>>)>,
+}
+
+impl<'a> IndexReader<'a> {
+    fn new(io: &'a IoContext, file: &'a FileRef) -> Self {
+        Self {
+            io,
+            file,
+            kept: None,
+        }
     }
-    let chunks = io
-        .get_ranges(file, std::slice::from_ref(&(start..end)))
-        .await
-        .map_err(FormatError::Other)?;
-    let mut out = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
-    for bytes in chunks {
-        out.extend_from_slice(&bytes);
+
+    /// The bytes `start..end` of the file (`end` is clamped to its size).
+    ///
+    /// # Errors
+    /// What the scheduler reports (storage failures, never corruption);
+    /// `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` for a short read.
+    async fn fetch(&mut self, start: u64, end: u64) -> FormatResult<Vec<u8>> {
+        let end = end.min(self.file.size);
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        let whole = self.io.blocks_around(self.file, start..end);
+        if whole == (start..end) {
+            let chunks = self
+                .io
+                .get_ranges(self.file, std::slice::from_ref(&whole))
+                .await
+                .map_err(FormatError::Other)?;
+            return part(&chunks, &whole, start, end);
+        }
+        if let Some((held, chunks)) = &self.kept
+            && held.start <= start
+            && end <= held.end
+        {
+            return part(chunks, held, start, end);
+        }
+        // Freed before the next blocks are reserved.
+        self.kept = None;
+        let chunks = self
+            .io
+            .get_ranges_held(self.file, std::slice::from_ref(&whole))
+            .await
+            .map_err(FormatError::Other)?;
+        let out = part(&chunks, &whole, start, end);
+        self.kept = Some((whole, chunks));
+        out
     }
-    if (out.len() as u64) != end - start {
-        return Err(corrupt_footer("a short read of the block index"));
-    }
-    Ok(out)
+}
+
+/// The bytes `start..end` of the file from `chunks`, its bytes `held`.
+fn part(chunks: &[Bytes], held: &Range<u64>, start: u64, end: u64) -> FormatResult<Vec<u8>> {
+    let at = |offset: u64| usize::try_from(offset - held.start).ok();
+    at(start)
+        .zip(at(end))
+        .and_then(|(from, to)| chunks.first()?.get(from..to))
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| corrupt_footer("a short read of the block index"))
 }
 
 /// The metadata of `file`: its header, then every block header.
@@ -261,11 +304,12 @@ pub(crate) async fn read_meta(
     if file.size == 0 {
         return Err(corrupt_footer("an empty file"));
     }
+    let mut index = IndexReader::new(io, file);
     // The header: fetch from the start until it parses.
     let mut buf: Vec<u8> = Vec::new();
     let (meta, header_len) = loop {
         let from = buf.len() as u64;
-        buf.extend_from_slice(&fetch(io, file, from, from + HEADER_CHUNK).await?);
+        buf.extend_from_slice(&index.fetch(from, from + HEADER_CHUNK).await?);
         match parse_header(&buf) {
             Parsed::Need => {
                 if (buf.len() as u64) >= file.size {
@@ -360,7 +404,7 @@ pub(crate) async fn read_meta(
         Some(rest) if rest.len() as u64 >= (BLOCK_HEAD as u64).min(file.size - pos) => {
             rest[..rest.len().min(BLOCK_HEAD)].to_vec()
         }
-        _ => fetch(io, file, pos, pos + BLOCK_HEAD as u64).await?,
+        _ => index.fetch(pos, pos + BLOCK_HEAD as u64).await?,
     };
     drop(buf);
     while pos < file.size {
@@ -389,7 +433,7 @@ pub(crate) async fn read_meta(
         if end > file.size {
             return Err(corrupt_footer("a truncated block"));
         }
-        let tail = fetch(io, file, end - 16, end + BLOCK_HEAD as u64).await?;
+        let tail = index.fetch(end - 16, end + BLOCK_HEAD as u64).await?;
         if tail.get(..16) != Some(sync.as_slice()) {
             return Err(corrupt_footer("a block with a bad sync marker"));
         }

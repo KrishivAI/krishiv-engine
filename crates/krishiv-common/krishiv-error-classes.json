@@ -361,6 +361,12 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_ICEBERG_DECRYPTION_FAILED" : {
+    "message" : [
+      "The encrypted Iceberg <kind> <path> could not be decrypted: <reason>."
+    ],
+    "sqlState" : "KD001"
+  },
   "KRISHIV_ICEBERG_EXPIRE_FAILED" : {
     "message" : [
       "The expiry of snapshots <snapshotIds> from the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. No file was deleted."

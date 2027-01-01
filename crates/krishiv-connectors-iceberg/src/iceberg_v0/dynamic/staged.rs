@@ -185,6 +185,8 @@ impl StagedFile {
             spec_id,
             split_offsets: self.split_offsets.clone(),
             sort_order_id: self.sort_order,
+            // A streaming sink refuses an encrypted table.
+            key_metadata: None,
         })
     }
 }

@@ -38,6 +38,7 @@ use crate::iceberg_v0::provider::IcebergTableProvider;
 use crate::iceberg_v0::rewrite_batch::delete_key;
 use crate::iceberg_v0::sink::{Overwrite, WriteTarget, Written, random_uuid};
 use crate::iceberg_v0::table::IcebergTable;
+use crate::iceberg_v0::table_keys::FileKeys;
 use crate::iceberg_v0::validate::{Checks, Validation};
 use crate::plan::DeleteKind;
 use crate::plan::entry::{DeleteFileEntry, FileScanTask, ScanPlan};
@@ -433,11 +434,12 @@ impl Runner<'_> {
         // Recorded before the upload starts, so a partial file is deleted too.
         out.written.data.push(location.clone());
         let runtime = io.scheduler().runtime();
-        let size = put(&self.target.file_io, runtime, &location, bytes).await?;
+        let keys = FileKeys::of(base)?;
+        let stored = put(&self.target.file_io, runtime, &location, keys, bytes).await?;
         for (&t, blob) in positions.keys().zip(blobs) {
             let f = &self.task(t)?.file.file;
             let partition = partition_struct(base, f.spec_id, &f.partition)?;
-            let file = dv_file(&location, size, blob, &f.path, f.spec_id, partition)?;
+            let file = dv_file(&location, &stored, blob, &f.path, f.spec_id, partition)?;
             out.entries.push((f.spec_id, file));
             out.tasks.insert(t);
         }

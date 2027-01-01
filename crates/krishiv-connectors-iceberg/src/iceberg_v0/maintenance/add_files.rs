@@ -47,6 +47,7 @@ use super::super::manifest_read::read_manifest;
 use super::super::scan::{parse_manifest, read_manifest_files, schema_fields};
 use super::super::sink::{Written, random_uuid, snapshot_id};
 use super::super::storage::Registered;
+use super::super::table_keys::refuse_encrypted;
 use super::super::types::{parse_name_mapping, spark_type};
 use super::super::validate::Validation;
 use super::super::write::value_at;
@@ -271,6 +272,8 @@ pub(super) async fn import_table(
     request: &Request,
     source: &SourceTable,
 ) -> Result<Added, KrishivError> {
+    // `snapshot` comes here with a table it staged, which no other check has seen.
+    refuse_encrypted(meta, "adding files to")?;
     let name = target.table.name();
     let spec = compatible_spec(meta, &source.partition_columns, &name)?;
     check_filter(spec, &request.filter, &name)?;
@@ -741,6 +744,7 @@ async fn data_files(
                 spec_id: spec.spec_id(),
                 split_offsets: None,
                 sort_order_id: None,
+                key_metadata: None,
             };
             Ok::<_, KrishivError>((spec.spec_id(), data_file_as(&written, schema, file_format)?))
         });

@@ -593,6 +593,7 @@ fn grouped_file(
             spec_id: spec.spec_id(),
             split_offsets: None,
             sort_order_id: None,
+            key_metadata: None,
         },
         m.current_schema(),
     )

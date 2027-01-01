@@ -69,6 +69,7 @@ pub(in crate::iceberg_v0) fn convert(
         max_open_files: DEFAULT_MAX_OPEN_FILES,
         statistics: false,
         max_intervening: DEFAULT_MAX_INTERVENING,
+        keys: None,
     };
     env.rt.block_on(convert_equality_deletes(
         &target,

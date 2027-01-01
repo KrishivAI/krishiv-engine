@@ -66,8 +66,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 
 use super::filter::widen_partition;
 use super::manifest_avro;
-use super::manifest_read::read_manifest;
+use super::manifest_read::{check_entries_encrypted, read_table_manifest};
 use super::storage::from_iceberg;
+use super::table_keys::FileKeys;
 
 /// Java's `TableProperties.MANIFEST_TARGET_SIZE_BYTES`.
 pub(crate) const MANIFEST_TARGET_SIZE_BYTES: &str = "commit.manifest.target-size-bytes";
@@ -306,10 +307,10 @@ async fn write_merged(
 
 /// A writer of a manifest of `content` at `path` for the partition spec
 /// `spec_id` of `metadata`, under the snapshot id `snapshot_id`, in the
-/// table's format version.
+/// table's format version; encrypted with a key of its own when the table is.
 ///
 /// # Errors
-/// An internal error for a spec the table lacks or a delete manifest of a
+/// As [`FileKeys::of`]; an internal error for a spec the table lacks or a delete manifest of a
 /// format version 1 table; iceberg-rust's output errors.
 pub(crate) fn manifest_writer(
     io: &FileIO,
@@ -325,12 +326,18 @@ pub(crate) fn manifest_writer(
         ))
     })?;
     let output = io.new_output(path).map_err(from_iceberg)?;
-    let builder = ManifestWriterBuilder::new(
-        output,
-        Some(snapshot_id),
-        Arc::clone(metadata.current_schema()),
-        spec.as_ref().clone(),
-    );
+    let schema = Arc::clone(metadata.current_schema());
+    let spec = spec.as_ref().clone();
+    let builder = match FileKeys::of(metadata)? {
+        None => ManifestWriterBuilder::new(output, Some(snapshot_id), schema, spec),
+        Some(keys) => ManifestWriterBuilder::new_from_encrypted(
+            keys.output(output)?,
+            Some(snapshot_id),
+            schema,
+            spec,
+        )
+        .map_err(from_iceberg)?,
+    };
     Ok(match (metadata.format_version(), content) {
         (FormatVersion::V1, ManifestContentType::Data) => builder.build_v1(),
         (FormatVersion::V2, ManifestContentType::Data) => builder.build_v2_data(),
@@ -432,8 +439,8 @@ impl CopiedEntry {
 /// ([`CopiedEntry`]), in manifest order, `DELETED` ones included.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted manifest; `KRISHIV_CATALOG_LIMIT_EXCEEDED`
-/// for one over the parse limit; an internal error for a row id overflow; iceberg-rust's read
+/// As [`read_table_manifest`] and [`check_entries_encrypted`]; `KRISHIV_CATALOG_LIMIT_EXCEEDED`
+/// for a manifest over the parse limit; an internal error for a row id overflow; iceberg-rust's read
 /// and parse failures.
 pub(crate) async fn read_copies(
     io: &FileIO,
@@ -442,8 +449,9 @@ pub(crate) async fn read_copies(
     version: FormatVersion,
     max_metadata_bytes: u64,
 ) -> Result<Vec<CopiedEntry>, KrishivError> {
-    let bytes = read_manifest(
+    let bytes = read_table_manifest(
         io,
+        metadata,
         m,
         "merging encrypted Iceberg manifests",
         max_metadata_bytes,
@@ -452,6 +460,7 @@ pub(crate) async fn read_copies(
     let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
+    check_entries_encrypted(metadata, entries.iter().map(|e| e.data_file()))?;
     let lineage = version == FormatVersion::V3 && m.content == ManifestContentType::Data;
     // `plan::entry::inherit`'s row-id rule: assigned in order to the live
     // entries without one, from the manifest's `first_row_id`; without one, each entry

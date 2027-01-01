@@ -7,6 +7,7 @@ use krishiv_exec::mv_table::{ICEBERG_EPOCH, ICEBERG_QUERY_ID, ICEBERG_SINK_ID, S
 
 use super::maintenance::expire::{Defaults, ExpireArgs, Plan, expire, plan};
 use super::maintenance_tests::{args, chain, clock, edit, five_snapshots, make_current};
+use super::manifest_read::MetadataReader;
 use super::mv::newest_own;
 use super::provider_tests::env;
 
@@ -163,9 +164,8 @@ fn a_restarted_sink_finds_its_mark_after_an_expiry() {
     env.rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &automatic(),
             None,
         ))

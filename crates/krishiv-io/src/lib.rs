@@ -95,13 +95,13 @@ pub use io::local_dirs::LocalDirsAsMissing;
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
-    IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
-    LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
-    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretRefresh, SecretResolver,
-    SmallFile, StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
-    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
-    register_with_options,
+    FileDecryptor, FileDecryptors, FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey,
+    InferredSchemas, IoConfig, IoContext, IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts,
+    LATENCY_BUCKETS, LatencyHistogram, LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme,
+    OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget,
+    SampleKey, SecretRefresh, SecretResolver, SmallFile, StoreId, StorePlace, StorePolicy,
+    StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached, is_server_scoped_option,
+    parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.

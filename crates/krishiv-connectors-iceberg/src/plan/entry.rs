@@ -15,6 +15,31 @@ use std::sync::Arc;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_io::PushdownExpr;
 
+/// The key metadata of an encrypted file, as Iceberg stores it: it holds the
+/// file's key in plain, so `Debug` shows nothing of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyMetadata(Arc<[u8]>);
+
+impl KeyMetadata {
+    /// The stored bytes. They never go into an error, a log or a plan.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<&[u8]> for KeyMetadata {
+    fn from(bytes: &[u8]) -> Self {
+        Self(bytes.into())
+    }
+}
+
+impl std::fmt::Debug for KeyMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyMetadata(..)")
+    }
+}
+
 /// What a manifest holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ManifestContent {
@@ -64,8 +89,8 @@ pub struct ManifestFileEntry {
     pub first_row_id: Option<u64>,
     /// Partition summaries, one per field of the spec.
     pub partitions: Option<Vec<PartitionFieldSummary>>,
-    /// Whether the manifest is encrypted (it carries key metadata).
-    pub encrypted: bool,
+    /// The manifest's key metadata (`None`: it is not encrypted).
+    pub key_metadata: Option<KeyMetadata>,
 }
 
 impl ManifestFileEntry {
@@ -182,6 +207,8 @@ pub struct ContentFile {
     pub content_offset: Option<i64>,
     /// A deletion vector's blob length.
     pub content_size_in_bytes: Option<i64>,
+    /// The file's key metadata (`None`: it is not encrypted).
+    pub key_metadata: Option<KeyMetadata>,
 }
 
 /// A live data file of a snapshot, with its sequence numbers and snapshot id

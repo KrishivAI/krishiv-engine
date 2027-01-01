@@ -77,7 +77,7 @@ fn list_entry(path: &str, seq: i64, first_row_id: Option<u64>) -> ManifestFileEn
         deleted_files: None,
         first_row_id,
         partitions: None,
-        encrypted: false,
+        key_metadata: None,
     }
 }
 

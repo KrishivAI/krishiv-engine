@@ -47,6 +47,7 @@ use krishiv_io::ScalarValue;
 
 use super::scan::iceberg_type;
 use super::storage::from_iceberg;
+use crate::plan::KeyMetadata;
 use crate::plan::bounds::encode;
 use crate::plan::file_metrics::FileMetrics;
 
@@ -315,6 +316,8 @@ pub(crate) struct WrittenDataFile {
     /// The sort order its rows really follow; `None` claims none (written as
     /// order 0, unsorted, design note §6.1).
     pub(crate) sort_order_id: Option<i32>,
+    /// What it is read with, when it is encrypted.
+    pub(crate) key_metadata: Option<KeyMetadata>,
 }
 
 /// The iceberg `DataFile` of `file`, its bounds typed by the columns of `schema`.
@@ -385,7 +388,8 @@ pub(crate) fn data_file_as(
         .lower_bounds(bounds(&file.metrics.lower_bounds)?)
         .upper_bounds(bounds(&file.metrics.upper_bounds)?)
         .split_offsets(file.split_offsets.clone())
-        .sort_order_id(file.sort_order_id.unwrap_or(0));
+        .sort_order_id(file.sort_order_id.unwrap_or(0))
+        .key_metadata(file.key_metadata.as_ref().map(|key| key.expose().to_vec()));
     b.build()
         .map_err(|e| internal(format!("data file {}: {e}", file.location)))
 }

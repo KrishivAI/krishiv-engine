@@ -34,6 +34,7 @@ use crate::iceberg_v0::lazy::Locate;
 use crate::iceberg_v0::rewrite_batch::{delete_key, same_table};
 use crate::iceberg_v0::scan::{PlanEnv, plan, schema_fields, table_snapshot};
 use crate::iceberg_v0::sink::{Overwrite, WriteTarget, Written, commit_overwrite, random_uuid};
+use crate::iceberg_v0::table_keys::FileKeys;
 use crate::iceberg_v0::validate::{Checks, Validation};
 use crate::plan::DeleteKind;
 use crate::plan::entry::{
@@ -492,7 +493,8 @@ impl Runner<'_> {
         // Recorded before the upload starts, so a partial file is deleted too.
         out.written.data.push(location.clone());
         let runtime = io.scheduler().runtime();
-        let size = put(&self.target.file_io, runtime, &location, bytes).await?;
+        let keys = FileKeys::of(base)?;
+        let stored = put(&self.target.file_io, runtime, &location, keys, bytes).await?;
         for ((path, _), blob) in list.iter().zip(blobs) {
             let f = data
                 .get(path)
@@ -500,7 +502,7 @@ impl Runner<'_> {
             let partition = partition_struct(base, f.spec_id, &f.partition)?;
             out.counts.added_bytes = out.counts.added_bytes.saturating_add(blob.length);
             out.counts.added_files = out.counts.added_files.saturating_add(1);
-            let file = dv_file(&location, size, blob, path, f.spec_id, partition)?;
+            let file = dv_file(&location, &stored, blob, path, f.spec_id, partition)?;
             out.entries.push((f.spec_id, file));
             out.dvs_for.insert((*path).to_owned());
         }

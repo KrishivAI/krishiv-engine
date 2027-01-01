@@ -21,6 +21,7 @@ use krishiv_memory::Reservation;
 
 use super::super::data_file::WrittenDataFile;
 use super::super::storage::Registered;
+use super::super::table_keys::refuse_encrypted;
 use super::super::write::{DataFileWriter, FileGuard, TaskIds, conform};
 use super::writer::{KeyFiles, OpenFile};
 
@@ -63,6 +64,7 @@ impl TableFiles {
         if self.has_section(section) {
             return Ok(());
         }
+        refuse_encrypted(metadata, "a streaming write to")?;
         let mut template = DataFileWriter::with_registered(metadata, registered, ids, 1, mem)?;
         if let Some(bytes) = target {
             template = template.with_target_file_bytes(bytes)?;

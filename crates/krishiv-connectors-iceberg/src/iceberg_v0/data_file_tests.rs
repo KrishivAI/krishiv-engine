@@ -295,6 +295,7 @@ async fn data_file_round_trips_through_a_manifest() {
         spec_id: 0,
         split_offsets: Some(vec![4]),
         sort_order_id: None,
+        key_metadata: None,
     };
     let df = data_file(&written, &schema).unwrap();
 
@@ -354,6 +355,7 @@ fn a_bound_of_a_column_outside_the_schema_is_an_internal_error() {
         spec_id: 0,
         split_offsets: None,
         sort_order_id: Some(1),
+        key_metadata: None,
     };
     written.metrics.lower_bounds.insert(99, vec![0; 8]);
     let e = data_file(&written, &schema).unwrap_err();

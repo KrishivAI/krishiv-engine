@@ -53,9 +53,9 @@ use krishiv_exec::{
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
-    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IcebergFiles,
-    IoContext, NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest,
-    TakeStream, WithoutFieldIds,
+    ColumnPath, FieldMapping, FileConstants, FileDecryptors, FileFormat, FileRef, FormatOptions,
+    IcebergFiles, IoContext, NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions,
+    TakeRequest, TakeStream, WithoutFieldIds,
 };
 use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
@@ -167,6 +167,7 @@ fn write_target(
         max_open_files: count(&ICEBERG_WRITE_MAX_OPEN_FILES).unwrap_or(DEFAULT_MAX_OPEN_FILES),
         max_intervening: count(&ICEBERG_COMMIT_MAX_INTERVENING)
             .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
+        keys: table.keys.clone(),
     }
 }
 
@@ -346,7 +347,7 @@ impl IcebergTableProvider {
             index,
             arrow,
             name_mapping,
-            table.registered.io.clone(),
+            &table.registered.io,
             locate,
             config,
             worker_slots,
@@ -679,6 +680,15 @@ impl IcebergTableProvider {
         let mut snapshot = table.snapshot(&VersionSpec::Current)?;
         let (mut plan, _) = table.plan_files(&snapshot).await?;
         edit(&mut snapshot, &mut plan);
+        Self::open_planned(table, snapshot, plan)
+    }
+
+    /// The provider of `plan`, however it was made.
+    pub(super) fn open_planned(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        plan: ScanPlan,
+    ) -> Result<Self, KrishivError> {
         let metrics = table.writer_metrics(&snapshot);
         let index = DeleteIndex::new(&plan.delete_files, &snapshot.partition_specs)?
             .with_fields(&snapshot.fields, &metrics);
@@ -979,7 +989,7 @@ impl IcebergScan {
         index: DeleteIndex,
         table: SchemaRef,
         name_mapping: Option<NameMapping>,
-        io: IoContext,
+        io: &IoContext,
         locate: Locate,
         config: &Config,
         worker_slots: u64,
@@ -991,10 +1001,10 @@ impl IcebergScan {
         let mut files = Vec::with_capacity(entries.len());
         let mut ordinals = HashMap::with_capacity(entries.len());
         let mut kinds = Vec::with_capacity(entries.len());
+        let mut decryptors = FileDecryptors::default();
         for (i, e) in entries.iter().enumerate() {
             let kind = read_format::kind_of(&e.file, "data files")?;
-            let mut f = locate(&e.file.path)?;
-            f.size = e.file.size;
+            let f = read_format::sized(&e.file, locate(&e.file.path)?, &mut decryptors)?;
             kinds.push((f.store.clone(), f.path.clone(), kind));
             ordinals.insert(file_key(&f), i);
             files.push(f);
@@ -1034,7 +1044,7 @@ impl IcebergScan {
             constants: Arc::new(constants),
             ordinal,
             lineage: false,
-            io,
+            io: io.with_decryptors(decryptors),
             format: IcebergFiles::each(kinds, Arc::new(ParquetFormat)),
             format_options: read_format::read_options(),
             scan_options: ScanOptions::from_config(config),

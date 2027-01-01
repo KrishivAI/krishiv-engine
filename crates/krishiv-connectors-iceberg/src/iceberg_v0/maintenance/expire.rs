@@ -14,9 +14,9 @@ use krishiv_common::error::{
 };
 
 use super::super::commit::{CommitClock, CommitOutcome, CommitTable, refused_error};
-use super::super::manifest_read::read_manifest;
+use super::super::manifest_read::{MetadataReader, read_table_manifest};
 use super::super::mv::mark_of;
-use super::super::scan::{parse_manifest, read_capped, read_manifest_files, snapshot_refs};
+use super::super::scan::{parse_manifest, read_capped, snapshot_refs};
 use crate::plan::entry::{ContentKind, EntryStatus};
 
 const DAY_MS: i64 = 86_400_000;
@@ -353,23 +353,21 @@ fn referenced(
 /// # Errors
 /// A manifest list that cannot be read: the expire fails before any request.
 pub(crate) async fn with_obsolete_specs(
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     meta: &TableMetadata,
     args: &ExpireArgs,
     mut plan: Plan,
-    max_bytes: u64,
 ) -> Result<Plan, KrishivError> {
     if !args.clean_expired_metadata {
         return Ok(plan);
     }
     let removed: HashSet<i64> = plan.snapshots.iter().copied().collect();
     let mut reached: HashSet<i32> = HashSet::from([meta.default_partition_spec_id()]);
-    let version = format_version(meta);
     for s in meta.snapshots() {
         if removed.contains(&s.snapshot_id()) {
             continue;
         }
-        for m in read_manifest_files(io, s.manifest_list(), version, max_bytes).await? {
+        for m in files.manifests(meta, s).await? {
             reached.insert(m.partition_spec_id);
         }
     }
@@ -380,14 +378,6 @@ pub(crate) async fn with_obsolete_specs(
         .collect();
     plan.specs.sort_unstable();
     Ok(plan)
-}
-
-fn format_version(meta: &TableMetadata) -> u8 {
-    match meta.format_version() {
-        iceberg::spec::FormatVersion::V1 => 1,
-        iceberg::spec::FormatVersion::V2 => 2,
-        iceberg::spec::FormatVersion::V3 => 3,
-    }
 }
 
 /// The retention settings an expire reads once, from the table as loaded at its start
@@ -518,8 +508,8 @@ pub(crate) enum Kind {
     Statistics,
 }
 
-/// The decoded manifests of one walk, by manifest path.
-pub(crate) type ManifestCache = HashMap<String, std::sync::Arc<[(String, Kind)]>>;
+/// The decoded manifests of one walk, by manifest path and whether the list naming it gives a key.
+pub(crate) type ManifestCache = HashMap<(String, bool), std::sync::Arc<[(String, Kind)]>>;
 
 /// Bytes held per path in a set beyond its text: the `String` header, the `Kind`, the table slot.
 const PATH_OVERHEAD: usize = 64;
@@ -572,11 +562,14 @@ impl Charge {
 
 /// Every file a snapshot reaches, by path: its manifest list, its manifests, the live entries
 /// of those (`ADDED`/`EXISTING`), and the statistics files naming it.
+///
+/// # Errors
+/// As [`MetadataReader::manifests`] and [`read_table_manifest`]; a manifest that does not parse; the
+/// memory error past the pool.
 pub(crate) async fn reachable(
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     meta: &TableMetadata,
     snapshot_id: i64,
-    max_bytes: u64,
     manifests: &mut ManifestCache,
     out: &mut HashMap<String, Kind>,
     charge: &mut Charge,
@@ -586,21 +579,23 @@ pub(crate) async fn reachable(
     };
     let list = snapshot.manifest_list().to_owned();
     charge.paths(std::iter::once(list.as_str())).await?;
-    out.insert(list.clone(), Kind::ManifestList);
-    let version = format_version(meta);
-    for m in read_manifest_files(io, &list, version, max_bytes).await? {
+    out.insert(list, Kind::ManifestList);
+    for m in files.manifests(meta, snapshot).await? {
         charge
             .paths(std::iter::once(m.manifest_path.as_str()))
             .await?;
         out.insert(m.manifest_path.clone(), Kind::Manifest);
-        let entries = if let Some(hit) = manifests.get(&m.manifest_path) {
+        // The key is part of it: another snapshot may list the same path as plain.
+        let cached = (m.manifest_path.clone(), m.key_metadata.is_some());
+        let entries = if let Some(hit) = manifests.get(&cached) {
             std::sync::Arc::clone(hit)
         } else {
-            let bytes = read_manifest(
-                io,
+            let bytes = read_table_manifest(
+                files.io,
+                meta,
                 &m,
                 "finding the files of an Iceberg snapshot with encrypted manifests",
-                max_bytes,
+                files.max_bytes,
             )
             .await?;
             let parsed = parse_manifest(&bytes, m.partition_spec_id)?;
@@ -623,7 +618,7 @@ pub(crate) async fn reachable(
                 .paths(entries.iter().map(|(p, _)| p.as_str()))
                 .await?;
             let entries: std::sync::Arc<[(String, Kind)]> = entries.into();
-            manifests.insert(m.manifest_path.clone(), std::sync::Arc::clone(&entries));
+            manifests.insert(cached, std::sync::Arc::clone(&entries));
             entries
         };
         charge
@@ -673,10 +668,9 @@ pub(crate) async fn reachable(
 /// A manifest list or manifest that cannot be read, or a charge the pool refuses: nothing is
 /// deleted then.
 pub(crate) async fn cleanup(
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     bases: &[&TableMetadata],
     after: &TableMetadata,
-    max_bytes: u64,
     concurrency: usize,
     memory: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
 ) -> Result<Deleted, KrishivError> {
@@ -693,16 +687,7 @@ pub(crate) async fn cleanup(
             .filter(|id| !kept.contains(id) && seen.insert(*id))
             .collect();
         for id in removed {
-            reachable(
-                io,
-                base,
-                id,
-                max_bytes,
-                &mut cache,
-                &mut candidates,
-                &mut charge,
-            )
-            .await?;
+            reachable(files, base, id, &mut cache, &mut candidates, &mut charge).await?;
         }
     }
     // Nothing to delete (a spec- or schema-only commit): the kept snapshots are not read, so an
@@ -712,16 +697,7 @@ pub(crate) async fn cleanup(
     }
     let mut valid: HashMap<String, Kind> = HashMap::new();
     for id in &kept {
-        reachable(
-            io,
-            after,
-            *id,
-            max_bytes,
-            &mut cache,
-            &mut valid,
-            &mut charge,
-        )
-        .await?;
+        reachable(files, after, *id, &mut cache, &mut valid, &mut charge).await?;
     }
     let mut counts = Deleted::default();
     let mut doomed: Vec<(String, Kind)> = candidates
@@ -730,7 +706,7 @@ pub(crate) async fn cleanup(
         .collect();
     doomed.sort();
     let done: Vec<(Kind, bool)> = futures::stream::iter(doomed)
-        .map(|(path, kind)| async move { (kind, delete_with_retries(io, &path).await) })
+        .map(|(path, kind)| async move { (kind, delete_with_retries(files.io, &path).await) })
         .buffer_unordered(concurrency.max(1))
         .collect()
         .await;
@@ -808,17 +784,23 @@ fn landed(base: &TableMetadata, now: &TableMetadata, plan: &Plan) -> bool {
 /// landed; otherwise, or when that load fails, the error is
 /// `KRISHIV_ICEBERG_EXPIRE_STATE_UNKNOWN` and nothing is deleted or recomputed (design §6.1).
 ///
+/// The metadata of an encrypted table keeps the keys of the removed snapshots' lists, as Java's.
+///
 /// # Errors
 /// The argument and gc checks; `KRISHIV_ICEBERG_EXPIRE_FAILED` when no request applied in the
 /// budget; `KRISHIV_ICEBERG_EXPIRE_STATE_UNKNOWN`; a failed load or read.
 pub(crate) async fn expire(
     table: &dyn CommitTable,
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     clock: &dyn CommitClock,
-    max_metadata_bytes: u64,
     args: &ExpireArgs,
     memory: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
 ) -> Result<Expired, KrishivError> {
+    let MetadataReader {
+        io,
+        max_bytes: max_metadata_bytes,
+        ..
+    } = files;
     let start = checked_load(table, io, max_metadata_bytes).await?;
     check(&start, args)?;
     // Every later load must be this table: one renamed away and replaced at the name is another.
@@ -854,23 +836,18 @@ pub(crate) async fn expire(
         // A reload after a conflict may have turned GC off.
         check(&meta, args)?;
         planned = plan(&meta, &defaults, args)?;
-        planned = with_obsolete_specs(io, &meta, args, planned, max_metadata_bytes).await?;
+        planned = with_obsolete_specs(files, &meta, args, planned).await?;
         if planned.is_empty() {
             // After a conflict an earlier attempt may have landed unnoticed: its removals are in
             // `meta`, a checked reload of this table, so their files are cleaned as Java's action
             // diffs the start against the refreshed table. On the first attempt `meta` is the
             // start and nothing is read.
-            let deleted = cleanup(
-                io,
-                &[&start],
-                &meta,
-                max_metadata_bytes,
-                concurrency,
-                memory,
-            )
-            .await?;
+            let deleted = cleanup(files, &[&start], &meta, concurrency, memory).await?;
             return Ok(Expired { deleted });
         }
+        // The cleanup after the commit needs the keys of an encrypted table's lists. A key service
+        // that refuses fails the call here, while every snapshot is still there.
+        files.check_keys(&meta).await?;
         let (requirements, updates) = request(&meta, &planned)?;
         attempts += 1;
         match table.commit(requirements, updates).await {
@@ -890,15 +867,7 @@ pub(crate) async fn expire(
                             "expire_snapshots committed; its file cleanup was skipped"
                         );
                     })?;
-                let deleted = cleanup(
-                    io,
-                    &[&start, &meta],
-                    &after,
-                    max_metadata_bytes,
-                    concurrency,
-                    memory,
-                )
-                .await?;
+                let deleted = cleanup(files, &[&start, &meta], &after, concurrency, memory).await?;
                 return Ok(Expired { deleted });
             }
             CommitOutcome::Conflict { class, .. } => {
@@ -931,15 +900,7 @@ pub(crate) async fn expire(
                 if !landed(&meta, &now, &planned) {
                     return Err(unknown(reason));
                 }
-                let deleted = cleanup(
-                    io,
-                    &[&start, &meta],
-                    &now,
-                    max_metadata_bytes,
-                    concurrency,
-                    memory,
-                )
-                .await?;
+                let deleted = cleanup(files, &[&start, &meta], &now, concurrency, memory).await?;
                 return Ok(Expired { deleted });
             }
             CommitOutcome::Refused { class, status } => {

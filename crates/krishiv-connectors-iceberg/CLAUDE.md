@@ -32,13 +32,16 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
 - `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
-- `metadata_files.rs` the metadata tables read from manifests: the `files` family, `entries`, `partitions`, `all_*`
+- `metadata_files.rs` the metadata tables read from manifests: the `files` family, `entries`, `partitions`, `all_*`; `key_metadata` is always NULL
 - `metadata_position_deletes.rs` the `position_deletes` metadata table
 - `stats.rs` row count, null counts and min/max from bounds
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
 - `manifest_avro.rs` `parse_avro`, the one manifest parser
-- `manifest_read.rs` `read_manifest`, the one read of a manifest's bytes; refuses an encrypted one
+- `encrypted_file.rs` `read_encrypted`, the decrypted bytes of an AGS1 file (manifest list, manifest, deletion vector), and `EncryptedBlocks`, an Avro data or delete file read by range; encrypted tables are still refused until the table's keys are read
+- `manifest_read.rs` the one read of a manifest's bytes: `read_manifest` refuses an encrypted one, `read_listed_manifest` (plans, metadata tables) decrypts one that an encrypted list names
+- `table_keys.rs` the keys a write to an encrypted table uses: `FileKeys` (a new key per file), `TableKeys` (manifest list keys, wrapped in the commit that adds the snapshot), `check_writable`, `refuse_encrypted`; tests `table_keys_tests.rs`, `table_keys_refusal_tests.rs`
+- `encrypted_write.rs` `EncryptedStream`, an AGS1 data file encrypted between encoder and upload
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
@@ -63,7 +66,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `deletes.rs` reads each position delete file once per scan and each DV by range, into one `RowSelection` per data file
 - `eq_deletes.rs` reads each equality delete file once per scan into a key set in Arrow's row format
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers
-- `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`
+- `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`, `encrypted_plan_tests.rs`, `encrypted_scan_tests.rs`
 - `conformance_tests.rs` apache/iceberg-verification's reference tables, vendored in `tests/fixtures/iceberg-verification/`: every snapshot's rows equal `expected/scan.json`; gap: a `time` column is refused as Spark does, the rest of that table is read with the column removed
 - `plan/transform_conformance_tests.rs` its partition-transform cases; gaps: `time`, nanosecond timestamps, `unknown`
 - `snapshot.rs` `VersionSpec`, resolution with Iceberg's error texts, `TableSnapshot`
@@ -194,6 +197,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)
+- An encrypted deletion vector reads and decrypts its whole Puffin file, once per vector (`deletes.rs`)
+- Writes to encrypted tables: Avro files and deletion vectors only, through a table opened with its key service; everything else is refused before it writes (`table_keys.rs`)
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0014, 0028 (iceberg `skip-tree`, `anyhow` wrapper), 0029 (the bridge crate)

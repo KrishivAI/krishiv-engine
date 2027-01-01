@@ -13,7 +13,7 @@ use super::super::maintenance::expire::{Charge, ManifestCache, reachable};
 use super::super::scan::read_manifest_files;
 use super::super::storage::StorageRegistration;
 use super::super::tests::local;
-use super::read_manifest;
+use super::{MetadataReader, read_manifest};
 
 /// A table whose one snapshot lists one manifest with key metadata. The
 /// manifest itself does not exist: a refusal has to come before any read.
@@ -87,7 +87,7 @@ impl EncryptedTable {
     }
 }
 
-fn manifest(path: &str, length: i64) -> ManifestFile {
+pub(crate) fn manifest(path: &str, length: i64) -> ManifestFile {
     ManifestFile {
         manifest_path: path.to_owned(),
         manifest_length: length,
@@ -158,19 +158,25 @@ async fn a_plain_manifest_is_read_at_its_listed_length() {
 #[tokio::test]
 async fn an_encrypted_manifest_stops_the_walk_of_a_snapshots_files() {
     let t = EncryptedTable::new().await;
-    let e = reachable(
-        &t.io,
-        &t.metadata,
-        1,
-        u64::MAX,
-        &mut ManifestCache::new(),
-        &mut HashMap::new(),
-        &mut Charge::new(None, "test"),
-    )
-    .await
-    .unwrap_err();
-    assert_refused(
-        &e,
-        "finding the files of an Iceberg snapshot with encrypted manifests",
-    );
+    // Also when the walk of another snapshot, which lists the manifest as
+    // plain, has kept its entries.
+    let mut kept = ManifestCache::new();
+    let path = t.manifests[0].manifest_path.clone();
+    kept.insert((path, false), Vec::new().into());
+    for mut cache in [ManifestCache::new(), kept] {
+        let e = reachable(
+            MetadataReader::plain(&t.io, u64::MAX),
+            &t.metadata,
+            1,
+            &mut cache,
+            &mut HashMap::new(),
+            &mut Charge::new(None, "test"),
+        )
+        .await
+        .unwrap_err();
+        assert_refused(
+            &e,
+            "finding the files of an Iceberg snapshot with encrypted manifests",
+        );
+    }
 }

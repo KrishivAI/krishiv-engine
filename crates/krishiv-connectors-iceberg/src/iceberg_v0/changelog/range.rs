@@ -18,6 +18,7 @@ use krishiv_kernels::text::java_parse_long;
 use super::{FileChange, SnapshotChanges, diff, files_at};
 use crate::iceberg_v0::scan::{MANIFEST_CONCURRENCY, read_manifest_list};
 use crate::iceberg_v0::table::IcebergTable;
+use crate::iceberg_v0::table_keys::refuse_encrypted;
 use crate::iceberg_v0::validate::read_changes;
 use crate::plan::TaskDeletes;
 use crate::plan::entry::{EntryStatus, LiveEntry, ManifestContent, ManifestFileEntry};
@@ -232,6 +233,7 @@ pub(in crate::iceberg_v0) async fn range_changes(
     options: &ChangelogOptions,
 ) -> Result<Vec<SnapshotChanges>, KrishivError> {
     let metadata = table.table.metadata();
+    refuse_encrypted(metadata, "the change feed of")?;
     let history = History::of(metadata);
     let Some(range) = history.resolve(options)? else {
         return Ok(Vec::new());
@@ -278,7 +280,7 @@ pub(in crate::iceberg_v0) async fn range_changes(
     let (io, max_bytes) = (table.table.file_io(), table.max_metadata_bytes);
     let reads: Vec<_> = own
         .iter()
-        .map(|m| read_changes(io, m, false, max_bytes))
+        .map(|m| read_changes(io, m, false, false, max_bytes))
         .collect();
     let mut changes: HashMap<i64, Vec<FileChange>> = HashMap::new();
     let mut entries = std::pin::pin!(buffered(reads));

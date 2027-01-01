@@ -118,9 +118,10 @@ use super::append::{
     held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
-use super::scan::{read_manifest_files, snapshot_refs};
+use super::scan::{read_snapshot_manifests, snapshot_refs};
 use super::statistics_file::skipped;
 use super::storage::delete_or_warn;
+use super::table_keys::{TableKeys, list_key};
 use super::validate::{Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
@@ -540,7 +541,7 @@ impl Loop<'_> {
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
-            self.validate(&current).await?;
+            self.validate(&current, new.keys.as_deref()).await?;
         }
         // A merge-on-read statement ran for as long as its rows took: its base may be old, and an
         // attempt built on it could carry delete files the table's present version refuses. The
@@ -552,7 +553,7 @@ impl Loop<'_> {
                 return Ok(m);
             }
             self.check_rebase(&m)?;
-            self.validate(&m).await?;
+            self.validate(&m, new.keys.as_deref()).await?;
             current = m;
         }
         'attempts: loop {
@@ -684,7 +685,7 @@ impl Loop<'_> {
                         self.check_writer(&m)?;
                         self.check_rebase(&m)?;
                         self.check_ingest_mark(new, &m)?;
-                        self.validate(&m).await?;
+                        self.validate(&m, new.keys.as_deref()).await?;
                         current = m;
                         continue 'attempts;
                     }
@@ -694,7 +695,7 @@ impl Loop<'_> {
                     Probe::Moved(m) => {
                         self.check_rebase(&m)?;
                         self.check_ingest_mark(new, &m)?;
-                        self.validate(&m).await?;
+                        self.validate(&m, new.keys.as_deref()).await?;
                         current = m;
                         continue 'attempts;
                     }
@@ -860,7 +861,7 @@ impl Loop<'_> {
     }
 
     /// §7.3 steps 2 and 3 against the refreshed table `m` (`validate.rs`).
-    async fn validate(&self, m: &TableMetadata) -> Result<(), End> {
+    async fn validate(&self, m: &TableMetadata, keys: Option<&TableKeys>) -> Result<(), End> {
         // The write was checked against a snapshot of its ref: a ref dropped since must not be made
         // again from the table's other lineage by the next attempt.
         if !self.makes_branch && self.s0.is_some() && self.head(m) == Some(None) {
@@ -879,6 +880,7 @@ impl Loop<'_> {
         match validate(
             self.cx.io,
             m,
+            keys,
             write_head(m, self.ids.branch, self.makes_branch),
             self.s0,
             self.validation,
@@ -1098,9 +1100,13 @@ impl Loop<'_> {
         {
             delete_or_warn(self.cx.io, path).await;
         }
-        let Ok(listed) = read_manifest_files(
+        let Ok(key) = list_key(new.keys.as_deref(), m, found).await else {
+            return;
+        };
+        let Ok(listed) = read_snapshot_manifests(
             self.cx.io,
             keep,
+            key.as_ref(),
             m.format_version() as u8,
             self.cx.max_metadata_bytes,
         )
