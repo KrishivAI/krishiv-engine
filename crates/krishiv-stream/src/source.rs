@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::InternalError;
+use krishiv_common::error::{InternalError, KrishivStreamSourceDataLoss};
 use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceIdentity, SourceOffset, SplitId};
@@ -52,6 +52,15 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source can be read by a continuous run, whose read units have no end. Asked at the
+    /// start of such a run, before anything is written. Default: yes.
+    ///
+    /// # Errors
+    /// What stands in the way, for example an option that bounds an epoch.
+    fn check_continuous(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The gaps the source found since the last call, while it listed its splits or cut an epoch
     /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
     fn take_gaps(&self) -> Vec<SourceGap> {
@@ -60,6 +69,30 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
+
+    /// The query has read these splits up to the given positions, and
+    /// [`splits`](Self::splits) no longer lists them although they had not ended: `Ok` when the
+    /// query may go on without them. Asked by the continuous profile at a restart; an epoch-batched
+    /// query finds them when it cuts an epoch. Default: an error, unless the source
+    /// [`may_lose`](Self::may_lose) rows.
+    ///
+    /// # Errors
+    /// The source's data-loss error.
+    fn splits_lost(&self, splits: &BTreeMap<SplitId, SourceOffset>) -> Result<()> {
+        if self.may_lose() {
+            return Ok(());
+        }
+        let Some(split) = splits.keys().next() else {
+            return Ok(());
+        };
+        Err(KrishivStreamSourceDataLoss {
+            format: format!("source {}", self.id().0),
+            split: split.as_str().to_owned(),
+            wanted: "the position of the checkpoint".to_owned(),
+            available: "nothing: the source no longer has the split".to_owned(),
+        }
+        .into())
+    }
 
     /// The start of a split nobody has read yet: `startingOffsets` for splits known at query
     /// start, earliest for a split found later.

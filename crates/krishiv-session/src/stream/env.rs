@@ -142,6 +142,10 @@ impl DriverEnv for Env {
         self.launch.idle();
     }
 
+    fn caught_up(&self, later: u64) {
+        self.launch.caught_up(later);
+    }
+
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(self.rights.check())
     }

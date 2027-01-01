@@ -289,6 +289,7 @@ impl LocalQuery {
                     writer: self.sink.writer(&ctx)?,
                     assigned,
                     prepared: Arc::clone(&prepared),
+                    continuous,
                 }),
                 LocalOutput::Exchange(plan) => {
                     in_flight = Some(ctx.exec.consumer().reservation());
@@ -472,6 +473,8 @@ struct SinkOutput {
     writer: Box<dyn StreamSinkWriter>,
     assigned: Arc<AtomicBool>,
     prepared: Arc<Mutex<Vec<PreparedTxn>>>,
+    /// Whether the writer hears of an epoch's start ([`StreamSinkWriter::begin`]).
+    continuous: bool,
 }
 
 impl FrameOutput for SinkOutput {
@@ -487,6 +490,10 @@ impl FrameOutput for SinkOutput {
                     };
                     lock(&self.prepared).push(txn);
                     Ok(())
+                }
+                StreamFrame::EpochStart(ctx) if self.continuous => {
+                    let assigned = self.assigned.load(Ordering::Acquire);
+                    self.writer.begin(ctx.epoch, assigned)
                 }
                 StreamFrame::Watermark(_) | StreamFrame::EpochStart(_) | StreamFrame::End => Ok(()),
             }
@@ -776,6 +783,17 @@ impl CoordinatorIo for LocalIo {
                 .into_iter()
                 .map(|split| SourceSplit { source, split })
                 .collect())
+        })
+    }
+
+    fn splits_lost<'a>(
+        &'a self,
+        source: SourceId,
+        splits: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let reads = self.sources.get(source)?;
+            reads.splits_lost(&LocalSources::by_split(source, splits)?)
         })
     }
 

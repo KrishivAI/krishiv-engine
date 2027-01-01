@@ -233,7 +233,7 @@ fn the_positions_of_a_replay_combine_to_the_first_batch_not_read() {
     source.add(batch(&[3])).unwrap();
     let end = cut(&source, &from);
     let third = units(&source, &to, &end).remove(0);
-    let hole = [(first.clone(), middle.clone()), (third, to.clone())];
+    let hole = [(first.clone(), middle.clone()), (third, to)];
     assert!(source.combine_positions(split(&source), &hole).is_err());
     let other = SplitId::new("other");
     assert!(source.combine_positions(other, &[(first, middle)]).is_err());

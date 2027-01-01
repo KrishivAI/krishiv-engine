@@ -58,7 +58,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
-  `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
+  `Delivery` (S0 §6.2); `StreamSinkWriter::begin` tells a writer of a continuous run that its epoch started, before any row
+  (default: nothing; `foreach` opens there); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
   root, below the floor) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
@@ -175,7 +176,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   fake broker, a faulty store and a clock that skips waits. `options.rs` `InboxLimits::from_options` (`inboxMax*`) and
   `refuse_start_options`; `StreamSource::refuses_bounded_triggers` is `true` here (no `AvailableNow` or `Once`). A missing or damaged segment is
   `KRISHIV_STREAM_INBOX_DATA_LOSS`, never a skip.
-- `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
+- `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped; in the continuous profile `StreamSinkWriter::begin` makes `foreach` call the user per row as rows come, and a writer left open is closed with an error on drop; the console still prints an epoch at its commit).
   `mv.rs` (+ `mv/tests.rs`): `MvStreamSink`, a refresh's writes to a materialized view's table: rows are staged in the
   checkpoint root and committed as one overwrite or merge per commit group. `mv/staged.rs`: the staged files, their
   names and the transaction payload. `mv/consolidate.rs`: the net rows of a change before it is merged.
@@ -230,7 +231,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count; a continuous run keeps the same trackers, fed by its source tasks. Refuses `Trigger.Continuous` and fall-back.
 - `query/continuous.rs` (+ `query/tests/continuous.rs`, S4 §4): a real-time trigger or `krishiv.mode=continuous` through `run_query`: the restored group is
   closed, the loop plans the units, the tasks start, and `ContinuousLoop` runs until the query is stopped or fails; every checkpoint epoch
-  reports its progress (`EpochHooks`), with the epochs before it that had no checkpoint counted in (a real-time trigger has none). One watermark directly on a column of the source is made by the source tasks (`LoweredQuery::source_watermark`, `WatermarkAssigner`) and goes on from the manifest's split watermarks. `check_run` refuses any other watermark (also one above a projection or filter: F24 reads the source's own batches), batch-scoped sinks and `Trigger.Continuous` before anything is written.
+  reports its progress (`EpochHooks`), with the epochs before it that had no checkpoint counted in (a real-time trigger has none); an epoch without rows, once the rows before it are committed, ends a `processAllAvailable` (`DriverEnv::caught_up`). One watermark directly on a column of the source is made by the source tasks (`LoweredQuery::source_watermark`, `WatermarkAssigner`) and goes on from the manifest's split watermarks. `check_run` refuses any other watermark (also one above a projection or filter: F24 reads the source's own batches), batch-scoped sinks and `Trigger.Continuous` before anything is written.
 - `query/switch.rs` (+ `query/tests/switch.rs`, S4 §5): a restart under another profile. A batched epoch has its ends in the record, a continuous one in a cut file; `switch` gives the stored epochs, in memory, the form the new run's loop reads, so a replayed epoch keeps its id, context and ends. Positions are cumulative, because `ContinuousLoop` drops a split that a cut leaves out. A continuous epoch replayed by another profile always gets a checkpoint: a bounded trigger may end after it. `split_watermarks`: a split without a value in the manifest starts at the query's watermark.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
@@ -256,6 +257,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).
   `continuous.rs` tells its caller of each epoch through `EpochHooks` (`continuous/tests/hooks.rs`) and closes a restored group first
   (`commit_restored`);
+  at a restart it tells the source of the splits that are gone (`StreamSource::splits_lost`: an error, or the run goes on without
+  them), and a replayed epoch takes the positions and ended splits that no task reports from its cut (`continuous/tests/resume.rs`);
   `continuous.rs` holds a due barrier back while the checkpoints in flight are at their maximum and counts each held
   tick (`ContinuousLoop::held_ticks`; no product reader yet),
   After a fall-back the loops (`run.rs`, `continuous.rs`, `Resume`) replay the skipped epochs from their records as

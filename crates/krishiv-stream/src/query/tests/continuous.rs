@@ -4,14 +4,14 @@
 //! run refuses.
 
 use krishiv_exec::physical::PhysNode;
-use krishiv_types::stream::{SourceSplit, WatermarkId};
+use krishiv_types::stream::{ProfileKind, SourceSplit, WatermarkId};
 
 use super::stateful::{Process, newest_manifest, with_sum};
 use super::watermark::{SECOND_US, timed};
 use super::*;
 use crate::local::tests::until;
 use crate::lower::tests::watermark;
-use crate::record::{EpochCut, cut_path};
+use crate::record::{EpochCut, cut_path, encode_record, record_path};
 use crate::trigger::RunTrigger;
 
 /// Keeps each epoch's id and rows read, and every warning.
@@ -76,7 +76,8 @@ impl ForeachWriter for Keep {
 
     fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
         let value = values(&[batch.slice(row, 1)])[0];
-        self.seen.lock().unwrap().push((self.epoch, value));
+        let mut seen = self.seen.lock().map_err(|e| e.to_string())?;
+        seen.push((self.epoch, value));
         Ok(())
     }
 
@@ -205,7 +206,9 @@ async fn a_real_time_run_reports_every_epoch_and_a_restart_goes_on() {
     let done = || second.rows_read() == 1;
     let end = run_until(run, &second, "the fourth row", done, LocalCancel::stop).await;
     assert_eq!(end.unwrap(), DriveEnd::Stopped);
-    assert_eq!(second.epochs()[0].0, durable.0 + 1);
+    // The epoch after the checkpoint had a record and no cut when the run stopped: it is not run
+    // again, and its number is not used again.
+    assert_eq!(second.epochs()[0].0, durable.0 + 2);
     let mut values: Vec<i64> = seen.lock().unwrap().iter().map(|(_, v)| *v).collect();
     values.sort_unstable();
     assert_eq!(values, [1, 2, 3, 4], "no row is lost or given twice");
@@ -399,4 +402,28 @@ async fn a_restarted_real_time_run_goes_on_from_its_state() {
         assert_eq!(ended.unwrap(), DriveEnd::Stopped);
         assert_eq!(newest_manifest(&query).await.state.len(), 1);
     }
+}
+
+/// A record of a real-time trigger above the checkpoint, without a cut: it is not run again, and its
+/// number is not used again.
+#[tokio::test]
+async fn a_record_without_a_cut_above_the_checkpoint_does_not_hold_up_a_batched_run() {
+    let query = Query::new();
+    let seen = Seen::default();
+    query.source.add(rows(&[1])).unwrap();
+    query.available_now(keep(&seen)).await.unwrap();
+    let durable = last_manifest(&query, 0).await;
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    let record = log.record(durable).await.unwrap().unwrap().unwrap();
+    let mut stray = record.record.clone();
+    stray.context.epoch = EpochId(durable.0 + 2);
+    stray.profile = ProfileKind::Continuous;
+    let bytes = encode_record(&stray, &record.header, WriterId::random()).unwrap();
+    let path = record_path(stray.context.epoch);
+    query.root.create(&path, bytes).await.unwrap();
+    query.source.add(rows(&[2])).unwrap();
+    query.available_now(keep(&seen)).await.unwrap();
+    assert!(last_manifest(&query, 1).await > stray.context.epoch);
+    let values: Vec<i64> = seen.lock().unwrap().iter().map(|(_, v)| *v).collect();
+    assert_eq!(values, [1, 2]);
 }

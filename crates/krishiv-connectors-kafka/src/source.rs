@@ -308,6 +308,26 @@ impl KafkaSource {
         Ok(())
     }
 
+    /// Partitions the query reads are gone: Spark's error for it, or a warning.
+    fn partitions_lost(&self, deleted: &[Tp]) -> Result<()> {
+        let partitions = scala_set(deleted);
+        let group = self.options.group_id.is_some();
+        self.data_loss(&format!("{partitions} are gone"), || {
+            if group {
+                KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent {
+                    partitions: partitions.clone(),
+                    group_id_config: GROUP_ID_CONFIG.to_owned(),
+                }
+                .into()
+            } else {
+                KafkaDataLossPartitionsDeleted {
+                    partitions: partitions.clone(),
+                }
+                .into()
+            }
+        })
+    }
+
     /// Spark's check of specific starting offsets or timestamps against the partitions read
     /// (`KafkaOffsetReaderAdmin.fetchSpecificOffsets` and `fetchSpecificTimestampBasedOffsets`).
     async fn check_specific(
@@ -537,22 +557,7 @@ impl KafkaSource {
             .cloned()
             .collect();
         if !deleted.is_empty() {
-            let partitions = scala_set(&deleted);
-            let group = self.options.group_id.is_some();
-            self.data_loss(&format!("{partitions} are gone"), || {
-                if group {
-                    KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent {
-                        partitions: partitions.clone(),
-                        group_id_config: GROUP_ID_CONFIG.to_owned(),
-                    }
-                    .into()
-                } else {
-                    KafkaDataLossPartitionsDeleted {
-                        partitions: partitions.clone(),
-                    }
-                    .into()
-                }
-            })?;
+            self.partitions_lost(&deleted)?;
             // Not failing: a deleted partition is dropped from the next offsets.
             from.retain(|tp, _| current.contains(tp));
         }
@@ -828,6 +833,19 @@ impl StreamSource for KafkaSource {
         !self.options.fail_on_data_loss
     }
 
+    fn check_continuous(&self) -> Result<()> {
+        let Some((option, value)) = &self.options.not_real_time else {
+            return Ok(());
+        };
+        // Spark's text, which writes three of the names in lower case.
+        let named = match *option {
+            "maxOffsetsPerTrigger" | "minOffsetsPerTrigger" => (*option).to_owned(),
+            other => other.to_ascii_lowercase(),
+        };
+        let reason = format!("{named} is not compatible with real time mode");
+        Err(invalid(option, value, &reason))
+    }
+
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
         async move {
             let partitions = self.partitions().await?;
@@ -837,6 +855,16 @@ impl StreamSource for KafkaSource {
                 .collect())
         }
         .boxed()
+    }
+
+    fn splits_lost(&self, splits: &BTreeMap<SplitId, SourceOffset>) -> Result<()> {
+        let gone = (splits.keys())
+            .map(parse_split)
+            .collect::<Result<Vec<Tp>>>()?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.partitions_lost(&gone)
     }
 
     fn initial_offset(
@@ -908,7 +936,7 @@ impl StreamSource for KafkaSource {
         split: SplitId,
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
-        combined(&split, units).map(encode_offset)
+        combined(&split, units, self.options.fail_on_data_loss).map(encode_offset)
     }
 
     fn committed<'a>(
@@ -1183,7 +1211,14 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
 /// Where a split that was read in `units` goes on: the units follow each other, so everything before
 /// the first one not read to its end was read. A later unit read past its start would leave a hole
 /// that one offset cannot name, which is an error.
-fn combined(split: &SplitId, units: &[(ReadUnit, SourceOffset)]) -> Result<i64> {
+///
+/// Without `fail_on_data_loss` a unit without an end may stand before its start: its reader reads a
+/// truncated log, or a topic created again, from the earliest offset.
+fn combined(
+    split: &SplitId,
+    units: &[(ReadUnit, SourceOffset)],
+    fail_on_data_loss: bool,
+) -> Result<i64> {
     let wrong = |what: &str| internal(&format!("Kafka split {}: {what}", split.as_str()));
     let mut read = Vec::with_capacity(units.len());
     for (unit, position) in units {
@@ -1192,7 +1227,8 @@ fn combined(split: &SplitId, units: &[(ReadUnit, SourceOffset)]) -> Result<i64> 
         }
         let (from, to) = decode_unit(unit)?;
         let at = decode_offset(position)?;
-        if at < from || at > to {
+        let started_again = !fail_on_data_loss && to == i64::MAX && at >= 0;
+        if (at < from && !started_again) || at > to {
             return Err(wrong("a position lies outside its read unit"));
         }
         read.push((from, to, at));
@@ -1209,7 +1245,9 @@ fn combined(split: &SplitId, units: &[(ReadUnit, SourceOffset)]) -> Result<i64> 
         if next == end {
             next = at;
         } else if at != from {
-            return Err(wrong("a read unit was read before the one it follows ended"));
+            return Err(wrong(
+                "a read unit was read before the one it follows ended",
+            ));
         }
         end = to;
     }

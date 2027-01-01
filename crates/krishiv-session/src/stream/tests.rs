@@ -507,6 +507,35 @@ fn process_all_available_waits_for_an_idle_tick_that_began_after_it() {
     block_on(wait).unwrap();
 }
 
+/// The epochs of a real-time query overlap: a later one has begun when one without rows is over.
+#[test]
+fn process_all_available_ends_when_a_check_that_began_after_it_has_caught_up() {
+    let s = session(&[]);
+    let (send, recv) = mpsc::channel::<Launch>();
+    let q = block_on(launch(
+        &s.state,
+        query(&unique(), None),
+        move |l: Launch| {
+            send.send(l.clone()).unwrap();
+            until_stopped(&l)
+        },
+    ))
+    .unwrap();
+    let l = recv.recv().unwrap();
+    l.tick();
+    let mut wait = Box::pin(q.process_all_available());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    l.tick();
+    l.tick();
+    // The check that began before the call, two checks ago.
+    l.caught_up(2);
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    l.caught_up(1);
+    block_on(wait).unwrap();
+    block_on(q.stop()).unwrap();
+}
+
 #[test]
 fn any_termination_is_remembered_until_it_is_reset() {
     let s = session(&[]);

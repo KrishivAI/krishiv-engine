@@ -214,6 +214,15 @@ impl Launch {
         self.0.signals.send_modify(|s| s.idle_tick = tick);
     }
 
+    /// The check that began `later` checks before the last one is processed in full: what the
+    /// sources held when it began is committed. The query goes on reading, so its status stays.
+    pub(super) fn caught_up(&self, later: u64) {
+        let tick = (self.0.ticks.load(Ordering::Acquire)).saturating_sub(later);
+        self.0
+            .signals
+            .send_modify(|s| s.idle_tick = s.idle_tick.max(tick));
+    }
+
     /// Epoch `batch_id` is committed, or, with no duration, nothing arrived for it.
     pub(super) fn progress(
         &self,

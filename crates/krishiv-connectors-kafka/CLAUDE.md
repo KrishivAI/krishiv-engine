@@ -15,7 +15,7 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
 - `src/lib.rs` crate root and re-exports.
 - `src/options.rs` Spark's Kafka source options: `subscribe`, `subscribePattern`, `assign`, `startingOffsets`,
   `startingTimestamp`, `startingOffsetsByTimestamp` (and `...Strategy`), `minOffsetsPerTrigger`, `maxTriggerDelay`,
-  `maxOffsetsPerTrigger`, `minPartitions`, `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`,
+  `maxOffsetsPerTrigger`, `minPartitions` (these four and `endingTimestamp` are refused under `Trigger.RealTime`, `check_continuous`), `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`,
   `fetchOffset.numRetries`, `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`,
   `partition.metadata.cache.ttl.ms` (Spark 4.3's, accepted for every Spark version), `kafka.*` client keys, validated
   with Spark's error classes. Patterns are Java regexes on `krishiv-functions`' `Find`. Tests in `src/options/tests.rs`.
@@ -23,7 +23,7 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
   The cuts of one partition all go to the task that owns it (S2 R3), so they add no parallelism; Spark spreads them.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
-  resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
+  resolution, read-unit planning, data-loss checks (`failOnDataLoss`; `splits_lost` for partitions gone at a continuous restart), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
   group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
 - `src/factory.rs` (feature `session`) `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.

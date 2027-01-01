@@ -25,6 +25,15 @@ use serde_json::Value;
 /// Spark's default `maxTriggerDelay`: 15 minutes.
 const DEFAULT_MAX_TRIGGER_DELAY_MS: i64 = 900_000;
 
+/// The options Spark refuses in real-time mode, in its order (`KafkaMicroBatchStream.planInputPartitions(start)`).
+const NOT_REAL_TIME: [&str; 5] = [
+    "maxOffsetsPerTrigger",
+    "minOffsetsPerTrigger",
+    "minPartitions",
+    "endingTimestamp",
+    "maxTriggerDelay",
+];
+
 /// The data source name in error messages.
 pub(crate) const FORMAT: &str = "kafka";
 
@@ -115,6 +124,8 @@ pub(crate) struct KafkaOptions {
     /// `minPartitions`: an epoch is read in about this many units, when it has fewer ranges. The
     /// units of one partition stay in the task that owns it (R3); Spark spreads them.
     pub(crate) min_partitions: Option<i32>,
+    /// The first option given that a real-time trigger refuses, with its value.
+    pub(crate) not_real_time: Option<(&'static str, String)>,
     /// `partition.metadata.cache.ttl.ms` (Spark 4.3): how long a listing of the partitions is used
     /// again; `None` lists them every time.
     pub(crate) partition_cache_ttl: Option<Duration>,
@@ -247,6 +258,9 @@ impl KafkaOptions {
             max_trigger_delay,
             max_offsets_per_trigger: max_trigger,
             min_partitions: general.min_partitions,
+            not_real_time: NOT_REAL_TIME
+                .iter()
+                .find_map(|name| get(name).map(|v| (*name, v.to_owned()))),
             partition_cache_ttl: general.partition_cache_ttl,
             max_records_per_partition: general.max_records,
             include_headers,
