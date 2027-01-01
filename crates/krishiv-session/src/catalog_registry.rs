@@ -360,6 +360,11 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         let _ = inputs;
         Box::pin(async { Ok(None) })
     }
+
+    /// The properties the catalog loaded with the table. Empty for a table whose properties are not known.
+    fn properties(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog

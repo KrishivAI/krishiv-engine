@@ -505,6 +505,24 @@ impl Session {
             .ok_or_else(|| no_writes(&loaded))
     }
 
+    /// The columns and the properties of the declared table `parts`, as its catalog has them now.
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_target`]; `KRISHIV_UNSUPPORTED_FEATURE` for a table the engine cannot open.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn declared_properties(
+        &self,
+        parts: &[String],
+    ) -> Result<(TableMeta, std::collections::BTreeMap<String, String>), KrishivError> {
+        let env = self.query_env();
+        let loaded = self.load_declared_target(parts, &env).await?;
+        let found = env
+            .catalog
+            .declared_properties(&loaded.meta.ident.parts(), loaded.meta.version);
+        let properties = found.ok_or_else(|| no_writes(&loaded))?;
+        Ok((loaded.meta, properties))
+    }
+
     /// Asks for the right to append to the declared table `parts`, as an `INSERT INTO` it does, and
     /// returns what was asked, for a streaming query to ask again while it runs.
     ///

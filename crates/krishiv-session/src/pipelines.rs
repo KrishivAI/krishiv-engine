@@ -35,6 +35,8 @@ pub use writer::RunWriter;
 
 mod analysis;
 mod assemble;
+#[cfg(feature = "streaming")]
+pub(crate) mod auto_cdc;
 pub(crate) mod catalog_file;
 mod conf;
 mod deploy;

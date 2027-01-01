@@ -168,6 +168,17 @@ impl QueryCatalog {
         let opened = table.open_stream_target(scan_inputs(query, name)?);
         run_on(&self.scans.runtime, opened).await
     }
+
+    /// The properties of the declared table this query loaded as `name`; `None` for a table no scan opens.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn declared_properties(
+        &self,
+        name: &[String],
+        version: Option<TableVersion>,
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let table = self.declared_loads().loaded(&Self::declared_key(name, version))?;
+        Some(table.properties())
+    }
 }
 
 /// What the declared table `name` is opened with: `query`'s inputs, confined in server mode.

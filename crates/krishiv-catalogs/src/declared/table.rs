@@ -1076,6 +1076,10 @@ async fn vended_paths(
 }
 
 impl DeclaredTable for RestTable {
+    fn properties(&self) -> std::collections::BTreeMap<String, String> {
+        self.loaded.metadata.properties()
+    }
+
     fn open(
         self: Arc<Self>,
         inputs: ScanInputs,
