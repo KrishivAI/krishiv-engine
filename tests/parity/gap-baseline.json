@@ -35,8 +35,7 @@
  "python.methods": [
   "DataFrame.asTable",
   "DataFrame.dropDuplicatesWithinWatermark",
-  "DataFrame.withWatermark",
-  "DataFrameWriter.orc"
+  "DataFrame.withWatermark"
  ],
  "rust.functions": [
   "arrow_udtf",

@@ -261,7 +261,7 @@ fn an_avro_equality_delete_file_applies_to_older_files() {
     assert_eq!(read_back(&env, &catalog), sink_expected([0, 1, 3, 4, 5, 6]));
 }
 
-/// An ORC equality delete file. Nothing here writes one yet, so it is a data file Spark wrote, of the ids 5, 10,
+/// An ORC equality delete file. Nothing here writes one, so it is a data file Spark wrote, of the ids 5, 10,
 /// 15 and 20: a delete file is a file of rows, whose key columns are found by field id.
 #[test]
 fn an_orc_equality_delete_file_applies_to_older_files() {

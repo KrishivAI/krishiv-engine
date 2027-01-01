@@ -93,6 +93,7 @@ spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes@~par
 
 A write to a directory of a dataset (`df.write...` to an `hf://` path) is **one commit** on the branch:
 
+<!-- no-run: needs a Hugging Face token and a dataset you may write to -->
 ```python
 df.write.mode("append").option("fs.hf.token", token).parquet("hf://datasets/<org>/<name>/data")
 ```
