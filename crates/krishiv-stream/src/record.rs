@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::config::{SparkDefault, spark_default};
 use krishiv_types::stream::{
-    DurableRef, EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId,
-    SourceOffset, SourceSplit, SplitId, StaticVersion, WatermarkView,
+    DurableRef, EpochContext, EpochId, EpochRecord, MarkTarget, ProfileKind, RecordId,
+    RecordReplay, ReplayFacts, SinkFacts, SinkId, SourceEntry, SourceId, SourceOffset, SourceSplit,
+    SplitId, StaticVersion, TaskId, WatermarkView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +22,8 @@ use crate::checkpoint_file::{self, CheckpointFileError, Decoded, RawFile, Writer
 use crate::source_ids::check_sources;
 
 /// The record format version this build writes; it reads this one and the one before (ADR 0026).
-pub const RECORD_FORMAT_VERSION: u16 = 1;
+/// Version 2 added `replay` (the record's id, what its replay depends on and each split's task).
+pub const RECORD_FORMAT_VERSION: u16 = 2;
 /// The oldest record format version this build reads.
 pub const RECORD_MIN_FORMAT_VERSION: u16 = 1;
 /// The cut file format version this build writes and reads.
@@ -327,6 +329,122 @@ mod wire {
         checkpoint: bool,
         conf: Vec<ConfJson>,
         profile: ProfileJson,
+        /// Absent in version 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<ReplayJson>,
+    }
+
+    /// The record's [`RecordReplay`], flat.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct ReplayJson {
+        id: String,
+        fingerprint: String,
+        stages: Vec<u32>,
+        sinks: Vec<SinkFactsJson>,
+        owners: Vec<OwnerJson>,
+    }
+
+    /// The source task that reads one split.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OwnerJson {
+        source: u32,
+        split: String,
+        fragment: u32,
+        partition: u32,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SinkFactsJson {
+        sink: String,
+        parallelism: u32,
+        marks: Option<MarkTargetJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MarkTargetJson {
+        cluster: String,
+        topic: String,
+    }
+
+    impl ReplayJson {
+        fn from_replay(r: &RecordReplay) -> Self {
+            Self {
+                id: r.id.to_string(),
+                fingerprint: r.facts.fingerprint.to_string(),
+                stages: r.facts.stages.clone(),
+                sinks: r
+                    .facts
+                    .sinks
+                    .iter()
+                    .map(|(sink, f)| SinkFactsJson {
+                        sink: sink.as_str().to_owned(),
+                        parallelism: f.parallelism,
+                        marks: f.marks.as_ref().map(|m| MarkTargetJson {
+                            cluster: m.cluster.to_string(),
+                            topic: m.topic.to_string(),
+                        }),
+                    })
+                    .collect(),
+                owners: r
+                    .owners
+                    .iter()
+                    .map(|(s, t)| OwnerJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        fragment: t.fragment,
+                        partition: t.partition,
+                    })
+                    .collect(),
+            }
+        }
+
+        fn into_replay(self) -> Parse<RecordReplay> {
+            Ok(RecordReplay {
+                id: RecordId::parse(&self.id)
+                    .ok_or_else(|| format!("replay: {:?} is not a record id", self.id))?,
+                facts: ReplayFacts {
+                    fingerprint: self.fingerprint.into(),
+                    stages: self.stages,
+                    sinks: unique(
+                        "sinks",
+                        self.sinks.into_iter().map(|s| {
+                            let sink = SinkId::parse(&s.sink)
+                                .ok_or_else(|| format!("sinks: {:?} is not a sink id", s.sink))?;
+                            let marks = s.marks.map(|m| MarkTarget {
+                                cluster: m.cluster.into(),
+                                topic: m.topic.into(),
+                            });
+                            Ok((
+                                sink,
+                                SinkFacts {
+                                    parallelism: s.parallelism,
+                                    marks,
+                                },
+                            ))
+                        }),
+                    )?,
+                },
+                owners: unique(
+                    "owners",
+                    self.owners.into_iter().map(|o| {
+                        Ok((
+                            SourceSplit {
+                                source: SourceId(o.source),
+                                split: SplitId::new(&o.split),
+                            },
+                            TaskId {
+                                fragment: o.fragment,
+                                partition: o.partition,
+                            },
+                        ))
+                    }),
+                )?,
+            })
+        }
     }
 
     /// The record's [`ProfileKind`] (S4 §1).
@@ -481,6 +599,7 @@ mod wire {
                     .collect(),
                 checkpoint: r.checkpoint,
                 profile: r.profile.into(),
+                replay: r.replay.as_ref().map(ReplayJson::from_replay),
                 conf: r
                     .conf
                     .iter()
@@ -533,6 +652,7 @@ mod wire {
                 )?,
                 checkpoint: self.checkpoint,
                 profile: self.profile.into(),
+                replay: self.replay.map(ReplayJson::into_replay).transpose()?,
                 conf: unique("conf", self.conf.into_iter().map(|c| Ok((c.key, c.value))))?,
             })
         }

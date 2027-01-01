@@ -85,6 +85,8 @@ mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
 mod jdbc_read;
+#[cfg(all(feature = "jdbc", feature = "streaming"))]
+mod jdbc_stream;
 #[cfg(feature = "jdbc")]
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
@@ -131,6 +133,7 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod ingest_streams;
 mod progress;
 mod python_sources;
 mod python_udfs;
@@ -157,7 +160,11 @@ mod store_catalog;
 #[cfg(feature = "streaming")]
 pub mod stream;
 #[cfg(feature = "streaming")]
+pub mod stream_sinks;
+#[cfg(feature = "streaming")]
 pub mod stream_sources;
+#[cfg(feature = "streaming")]
+mod stream_target;
 #[cfg(feature = "streaming")]
 mod streaming;
 mod streams;
@@ -257,6 +264,8 @@ pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
 pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
+pub use table_commands::push_group::PushClock;
+pub use table_commands::push_ingest::{PushIngest, PushStart, PushTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

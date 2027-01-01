@@ -44,7 +44,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
-| Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
+| Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch`; `toTable` into [an Iceberg table](#write-an-iceberg-table); in a build with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
@@ -93,6 +93,21 @@ The query goes on after the last batch it committed. It keeps its `id` and gets 
 but not committed comes again with the same number and the same rows. `spark.sql.streaming.checkpointLocation` names a
 parent folder for all queries instead; give each query a `queryName`, because a query without one gets a new folder at
 every start. The [Rust guide](streaming-queries-rust.md#go-on-after-a-restart) has the other rules.
+
+## Write an Iceberg table
+
+`toTable` appends to an existing table of a declared Iceberg catalog, each row once:
+
+<!-- no-run: needs a declared Iceberg catalog with the table -->
+```python
+query = (
+    events.select("id", "name")
+    .writeStream.option("checkpointLocation", "checkpoints/events")
+    .toTable("lake.db.events")
+)
+```
+
+The [Rust guide](streaming-queries-rust.md#write-an-iceberg-table) has the rules for columns and types, and the options.
 
 ## Watch and stop a query
 

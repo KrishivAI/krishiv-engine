@@ -62,6 +62,14 @@ fn mv_config() -> Value {
     })
 }
 
+/// The properties of a stream's table: [`mv_config`] without the retention of `txn`s, under which
+/// a restore is refused.
+fn stream_config() -> Value {
+    let mut config = mv_config();
+    let _ = (config.as_object_mut().unwrap()).remove("delta.setTransactionRetentionDuration");
+    config
+}
+
 fn protocol(features: &[&str]) -> Value {
     json!({"protocol": {
         "minReaderVersion": 3,
@@ -122,6 +130,15 @@ impl Env {
 
     /// A table at version 0 as the MV's first refresh creates it, no file yet.
     fn bare() -> Self {
+        Self::bare_with(&mv_config())
+    }
+
+    /// A stream's table at version 0, no file yet.
+    fn stream() -> Self {
+        Self::bare_with(&stream_config())
+    }
+
+    fn bare_with(config: &Value) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
         std::fs::create_dir_all(dir.join("_delta_log")).unwrap();
@@ -129,7 +146,7 @@ impl Env {
         env.commit(&[
             info("CREATE TABLE", &json!({})),
             protocol(&["deletionVectors"]),
-            metadata(TABLE_ID, &base_fields(), &[], &mv_config()),
+            metadata(TABLE_ID, &base_fields(), &[], config),
         ]);
         env
     }
@@ -633,5 +650,8 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
 
 mod delta_apply;
 mod overwrite;
+mod restore;
+mod restore_interop;
 mod sink;
 mod source;
+mod takeover;

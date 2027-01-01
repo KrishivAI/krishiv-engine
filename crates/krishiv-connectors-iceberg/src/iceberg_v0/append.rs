@@ -50,7 +50,11 @@ use iceberg::spec::{
     SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestLimit, KrishivTimeTravelNotFound,
+    KrishivUnsupportedFeature,
+};
+use krishiv_exec::planner::IngestMarks;
 
 use super::data_file::check_partition;
 use super::filter::{
@@ -209,8 +213,19 @@ pub(crate) struct NewManifests {
     /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
     /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
     /// change landing at any point before the request is applied is reverted too. Empty:
-    /// properties are kept.
+    /// properties are kept. A stream sink's writer fence is one of them, on an append too.
     pub(crate) properties: Vec<(String, String)>,
+    /// The snapshot whose files the branch goes back to (`mv_restore.rs`): every attempt's
+    /// snapshot has it as parent and lists its manifests, whatever the branch's head is.
+    pub(crate) restores: Option<i64>,
+    /// Whether [`Self::data_files`] and [`Self::delete_files`] belong to a caller that may commit
+    /// them again (a streaming epoch's, listed by its checkpoint; the snapshot of a replayed epoch
+    /// names the very same files): no outcome of this write then deletes them. Its manifests,
+    /// manifest lists and statistics files are cleaned up as ever.
+    pub(crate) keep_data_files: bool,
+    /// The push-ingest marks this append moves ([`Self::set_ingest_marks`]); the commit loop
+    /// compares it with every attempt's base.
+    pub(crate) ingest_marks: IngestMarks,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -243,8 +258,83 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            restores: None,
+            keep_data_files: false,
+            ingest_marks: IngestMarks::default(),
             attempts: 0,
         }
+    }
+
+    /// Writes `marks` with the rows: every attempt sets each stream's table property to its offset
+    /// in the same request that adds the snapshot.
+    pub(crate) fn set_ingest_marks(&mut self, marks: IngestMarks) {
+        self.properties.extend(
+            marks
+                .iter()
+                .map(|mark| (ingest_property(mark.stream()), mark.offset().to_string())),
+        );
+        self.ingest_marks = marks;
+    }
+}
+
+/// The table property that holds the committed offset of the push-ingest stream `stream`
+/// (design `0.4-push-ingest` §4).
+pub(crate) fn ingest_property(stream: &str) -> String {
+    format!("{INGEST_PREFIX}{stream}")
+}
+
+const INGEST_PREFIX: &str = "krishiv.ingest.";
+
+/// The push-ingest streams one table holds an offset of, at most: every reader of the table loads
+/// its properties.
+pub(super) const MAX_INGEST_STREAMS: usize = 1_000;
+
+/// Refuses `new` more push-ingest streams on a table that would then hold more than
+/// [`MAX_INGEST_STREAMS`].
+///
+/// # Errors
+/// `KRISHIV_INGEST_LIMIT`.
+pub(super) fn check_ingest_streams(
+    metadata: &TableMetadata,
+    new: usize,
+) -> Result<(), KrishivError> {
+    if new == 0 {
+        return Ok(());
+    }
+    let held = metadata
+        .properties()
+        .keys()
+        .filter(|key| key.starts_with(INGEST_PREFIX))
+        .count();
+    if held + new <= MAX_INGEST_STREAMS {
+        return Ok(());
+    }
+    Err(KrishivIngestLimit {
+        limit: MAX_INGEST_STREAMS.to_string(),
+        limit_name: "streams per Iceberg table".to_owned(),
+    }
+    .into())
+}
+
+/// The offset `metadata` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a property that is no offset: read as "none", it would let a stream start
+/// over and write its rows twice.
+pub(crate) fn held_ingest_mark(
+    metadata: &TableMetadata,
+    stream: &str,
+) -> Result<Option<i64>, KrishivError> {
+    let property = ingest_property(stream);
+    let Some(value) = metadata.properties().get(&property) else {
+        return Ok(None);
+    };
+    match value.parse::<i64>() {
+        Ok(offset) if offset >= 0 => Ok(Some(offset)),
+        _ => Err(InternalError {
+            message: format!("The table property {property} does not hold an ingest offset."),
+        }
+        .into()),
     }
 }
 
@@ -428,6 +518,9 @@ pub(crate) async fn write_manifests_at(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        restores: None,
+        keep_data_files: false,
+        ingest_marks: IngestMarks::default(),
         attempts: 0,
     })
 }
@@ -555,6 +648,15 @@ pub(crate) async fn prepare(
         })?),
         None => metadata.current_snapshot(),
     };
+    // A restore goes on from the snapshot it puts back, not from the branch's head.
+    let parent = match new.restores {
+        Some(id) => Some(metadata.snapshot_by_id(id).ok_or_else(|| {
+            KrishivError::from(KrishivTimeTravelNotFound {
+                message: format!("Cannot restore to unknown snapshot id: {id}"),
+            })
+        })?),
+        None => parent,
+    };
     // The totals continue the branch's own previous snapshot only.
     let previous = base_ref
         .is_some()
@@ -581,7 +683,7 @@ pub(crate) async fn prepare(
     let first_row_id = metadata.next_row_id();
     // Merging runs on the first attempt only (`merge.rs`); its properties are
     // read then and never again.
-    let merge = if new.attempts == 0 && new.replaces.is_none() {
+    let merge = if new.attempts == 0 && new.replaces.is_none() && new.restores.is_none() {
         Some(MergeConfig::from_properties(metadata.properties())?)
     } else {
         None
@@ -822,6 +924,16 @@ pub(crate) async fn prepare(
                 .unwrap_or_else(|| metadata.last_column_id()),
         });
     }
+    if new.restores.is_some() {
+        // The restored schema was checked against this base's partitioning and write order
+        // (`Validation::admit_layout`).
+        requirements.push(TableRequirement::DefaultSpecIdMatch {
+            default_spec_id: metadata.default_partition_spec_id(),
+        });
+        requirements.push(TableRequirement::DefaultSortOrderIdMatch {
+            default_sort_order_id: metadata.default_sort_order_id(),
+        });
+    }
     Ok(Attempt {
         requirements,
         updates,
@@ -893,6 +1005,10 @@ async fn attempt_statistics_file(
 fn operation(new: &NewManifests) -> Operation {
     if new.replaces.is_some() {
         return Operation::Replace;
+    }
+    if new.restores.is_some() {
+        // Files leave the branch, and none is added.
+        return Operation::Overwrite;
     }
     if new.row_delta {
         // `BaseRowDelta.operation` (`BaseRowDelta.java:50-60`): removed

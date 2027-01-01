@@ -26,10 +26,13 @@ use delta_kernel::{Engine, FilteredEngineData, KernelError, KernelResult, Snapsh
 use krishiv_common::error::{DeltaCannotModifyAppendOnly, KrishivError};
 use serde_json::Value;
 
-use crate::commit::actions::{self, Injected, OnIct};
+use crate::commit::actions::{self, Injected, OnIct, Restore};
 use crate::commit::committer::{cube_columns, flag, parse};
+use crate::commit::fence::FenceTxn;
 use crate::commit::run::Prepared;
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id, with_record_counts};
+use crate::commit::{
+    StagedRemoves, WRITE_ID_TAG, idempotency_app_id, ingest_app_id, with_record_counts,
+};
 use crate::engine::KrishivEngineData;
 use crate::engine::eval::create_many;
 use crate::engine::eval::expr::extract_column;
@@ -142,7 +145,8 @@ fn check(snapshot: &Snapshot, p: &Prepared, injected: &Injected) -> KernelResult
     let removes_rows = !staged.removes.is_empty() || !staged.dv_descriptors.is_empty();
     let properties = snapshot.table_properties();
     if removes_rows
-        && !staged.adds.is_empty()
+        && (!staged.adds.is_empty()
+            || (staged.actions.restore.as_ref()).is_some_and(Restore::has_files))
         && injected.cdc.is_empty()
         && staged.operation.data_change()
         && properties.enable_change_data_feed == Some(true)
@@ -182,6 +186,9 @@ fn all_actions(
     }
     for adds in &staged.adds {
         out.push(add(adds, data_change, &injected.cubes)?);
+    }
+    for adds in staged.actions.restore.iter().flat_map(|r| &r.adds) {
+        out.push(add_again(&selected(adds)?, data_change)?);
     }
     out.extend(txns(p, stamp)?);
     for r in &staged.removes {
@@ -383,15 +390,51 @@ fn add(
     f.action("add")
 }
 
-/// The `txn` actions: the idempotency key's, the streaming sink's, then the sink's writer's.
+/// The `add` actions of the scan rows `rows`, files an earlier version of the table held, as they
+/// were there.
+fn add_again(rows: &RecordBatch, data_change: bool) -> KernelResult<RecordBatch> {
+    let mut f = Fields::default();
+    let constant = |name| column(rows, &["fileConstantValues", name]);
+    for (name, values) in [
+        ("path", column(rows, &["path"])?),
+        ("partitionValues", constant("partitionValues")?),
+        ("size", column(rows, &["size"])?),
+        ("modificationTime", column(rows, &["modificationTime"])?),
+    ] {
+        if values.null_count() > 0 {
+            return Err(internal(format!("a restored file without `{name}`")));
+        }
+        f.push(name, values);
+    }
+    f.push("dataChange", all(data_change, rows.num_rows()));
+    f.push("stats", stats(rows)?);
+    f.push("tags", constant("tags")?);
+    f.push("deletionVector", column(rows, &["deletionVector"])?);
+    for name in ["baseRowId", "defaultRowCommitVersion", "clusteringProvider"] {
+        f.push(name, constant(name)?);
+    }
+    f.action("add")
+}
+
+/// The `txn` actions, in the kernel path's order: the idempotency key's, the push-ingest marks',
+/// the streaming sink's, its writer's, then its fence's.
 fn txns(p: &Prepared, stamp: &Stamp) -> KernelResult<Option<RecordBatch>> {
     let key = p.staged.idempotency_key.as_deref();
     let ids: Vec<(String, i64)> = key
         .map(|k| (idempotency_app_id(k), 1))
         .into_iter()
+        .chain(
+            p.staged
+                .ingest_marks
+                .iter()
+                .map(|m| (ingest_app_id(m.stream()), m.offset())),
+        )
         .chain(p.staged.sink.iter().flat_map(|s| {
             let writer = s.writer.as_ref().map(|w| (w.app_id(), w.stamp()));
-            std::iter::once((s.app_id.clone(), s.version)).chain(writer)
+            let fence = s.fence.iter().flat_map(FenceTxn::txns).cloned();
+            std::iter::once((s.app_id.clone(), s.version))
+                .chain(writer)
+                .chain(fence)
         }))
         .collect();
     if ids.is_empty() {

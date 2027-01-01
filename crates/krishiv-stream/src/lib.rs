@@ -41,6 +41,7 @@ pub mod log_entry;
 pub mod log_view;
 pub mod lower;
 pub mod manifest;
+pub mod marked;
 pub mod marker;
 pub mod match_join;
 pub mod metadata;
@@ -66,6 +67,7 @@ pub mod task;
 pub mod topn;
 pub mod trigger;
 pub mod ttl;
+pub mod txn_mark;
 pub mod watermark;
 pub mod window;
 

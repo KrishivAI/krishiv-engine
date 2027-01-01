@@ -38,7 +38,9 @@ use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
+};
 use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
@@ -648,6 +650,28 @@ impl IcebergTableProvider {
     }
 }
 
+impl IcebergTableProvider {
+    /// The sink that appends a streaming query's rows to this table.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a table opened read-only.
+    pub fn stream_sink(
+        &self,
+        options: super::stream_sink::StreamSinkOptions,
+    ) -> std::result::Result<
+        super::stream_sink::IcebergStreamSink,
+        krishiv_common::error::KrishivError,
+    > {
+        let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "a streaming write into an Iceberg table opened read-only".to_owned(),
+            }
+            .into());
+        };
+        source.table.stream_sink(options)
+    }
+}
+
 impl TableProvider for IcebergTableProvider {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
@@ -722,7 +746,20 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
+        caps.ingest_marks = writes;
         caps
+    }
+
+    /// The stream's mark in the metadata a write starts from.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        let held = match &self.write {
+            Some(target) => super::append::held_ingest_mark(&target.base, stream),
+            None => Err(KrishivIngestUnsupportedTable {
+                table_name: "the Iceberg table, opened without a way to commit".to_owned(),
+            }
+            .into()),
+        };
+        Box::pin(std::future::ready(held))
     }
 
     /// A copy-on-write row-level table (`row_level.rs`) when the provider

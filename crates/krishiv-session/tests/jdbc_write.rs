@@ -200,6 +200,32 @@ fn a_caller_without_either_right_reaches_no_server() {
     }
 }
 
+/// A restart writes the rows that wait in the checkpoint into the table its caller names.
+#[cfg(feature = "streaming")]
+#[test]
+fn a_streaming_write_needs_to_read_its_checkpoint_folder() {
+    let server = Untouched::new();
+    let folder = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(Without(Privilege::Select)))
+        .build()
+        .unwrap();
+    let df = s.read_stream().format("rate-micro-batch");
+    let df = df.option("rowsPerBatch", "5").load().unwrap();
+    let writer = df
+        .write_stream()
+        .format("postgresql")
+        .option("url", &server.url())
+        .option("dbtable", "t")
+        .option("checkpointLocation", folder.path().to_str().unwrap());
+    let error = block_on(writer.start()).err().unwrap();
+    assert_eq!(class(&error), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{error}");
+    let left = std::fs::read_dir(folder.path()).unwrap().count();
+    assert_eq!(left, 0, "a refused start writes nothing");
+    server.check(&error);
+}
+
 #[test]
 fn a_private_address_is_not_dialled_when_the_runtime_denies_them() {
     let server = Untouched::new();

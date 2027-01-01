@@ -127,6 +127,8 @@ pub enum Outcome {
 pub struct MarkRow<'a> {
     /// The mark table, quoted.
     pub table: &'a str,
+    /// The object id it had when the sink checked it.
+    pub oid: u32,
     /// What the row belongs to.
     pub owner: &'a Owner,
     /// Whether this run follows the stored one.
@@ -173,7 +175,7 @@ impl MarkRow<'_> {
         let insert = format!(
             "INSERT INTO {table} (scope, sink_id, format, query_id, target_oid, target_name, writer, token, epoch) \
              VALUES ($1, $2, $3::smallint, $4::uuid, $5::oid, $6, $7, $8::bigint, NULL) \
-             ON CONFLICT (scope, sink_id) DO NOTHING"
+             ON CONFLICT (scope, sink_id) DO NOTHING RETURNING scope"
         );
         let values = [
             Some(owner.scope.as_str()),
@@ -186,12 +188,14 @@ impl MarkRow<'_> {
             token.as_deref(),
         ];
         session.ask(&insert, &values).await.map_err(before)?;
+        // The insert holds its lock on the table, so the name means this table until the end.
         let select = format!(
-            "SELECT format::text, query_id::text, target_oid::text, epoch::text, writer, token::text \
+            "SELECT format::text, query_id::text, target_oid::text, epoch::text, writer, token::text, \
+             $3::text::pg_catalog.regclass::oid::text \
              FROM {table} WHERE scope = $1 AND sink_id = $2 FOR UPDATE"
         );
         let mut rows = session
-            .ask(&select, &values[..2])
+            .ask(&select, &[values[0], values[1], Some(table)])
             .await
             .map_err(before)?
             .into_iter();
@@ -200,9 +204,17 @@ impl MarkRow<'_> {
                 "it does not hold one row for the sink".into(),
             ));
         };
-        let [format, query_id, target_oid, epoch, writer, token] = row.as_slice() else {
+        let [format, query_id, target_oid, epoch, writer, token, oid] = row.as_slice() else {
             return Err(Failure::Table("a mark row has other columns".into()));
         };
+        let oid: u32 = number(oid.as_ref(), "oid")?;
+        if oid != self.oid {
+            // Its rows are gone, and with them what the staged rows of this run are judged by.
+            return Err(Failure::Table(format!(
+                "{table} was dropped and created again: its object id is {oid} and was {}",
+                self.oid
+            )));
+        }
         let optional = |value: &Option<String>, column| {
             value
                 .as_ref()
@@ -246,16 +258,24 @@ impl MarkRow<'_> {
     /// Makes this run the owner of the row, and gives the epoch it finds: after this no earlier run
     /// can commit, so the epoch is final.
     ///
+    /// `prove`: the newest epoch with rows that wait and do not say which mark they were staged for.
+    /// Only a row that holds the epoch shows that they are stored.
+    ///
     /// # Errors
-    /// When the row belongs to a run this one did not take over from, or the server fails.
+    /// When the row belongs to a run this one did not take over from, it does not hold `prove`,
+    /// or the server fails.
     pub async fn claim(
         &self,
         mut session: Session,
         limits: &Limits,
+        prove: Option<i64>,
     ) -> Result<(Session, Option<i64>), Failure> {
         session.begin(limits).await.map_err(before)?;
         let mark = self.lock(&mut *session).await?;
         admit(&mark, self.owner, self.lineage)?;
+        if prove.is_some() && epoch_of(&mark, self.owner) < prove {
+            return Err(Refusal::Unproven.into());
+        }
         let owner = self.owner;
         let token = owner.token.map(|token| token.to_string());
         // The row of a query that this one replaces becomes this query's in the same step. With the

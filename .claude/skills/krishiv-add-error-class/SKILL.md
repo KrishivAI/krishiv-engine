@@ -32,8 +32,8 @@ The Kafka connector's classes (`KAFKA_DATA_LOSS.*`, ...) live in their own Spark
 The subset Krishiv raises is vendored in `crates/krishiv-common/vendored/kafka-error-conditions.json`, copied verbatim
 from apache/spark tag `v4.2.1`, `connector/kafka-0-10-sql/src/main/resources/error/kafka-error-conditions.json`
 (`gh api -H 'Accept: application/vnd.github.raw' 'repos/apache/spark/contents/connector/kafka-0-10-sql/src/main/resources/error/kafka-error-conditions.json?ref=v4.2.1'`);
-check that `v4.3.0` has the same entry, since one text serves both releases. `build.rs` requires the `KAFKA_` prefix and a
-SQLSTATE there (a class without one in Spark's file cannot be vendored yet); `kafka_classes_equal_the_vendored_subset`
+check that `v4.3.0` has the same entry, since one text serves both releases. `build.rs` requires the `KAFKA_` prefix there. A
+class without a SQLSTATE in Spark's file is vendored without one: never invent it. `kafka_classes_equal_the_vendored_subset`
 checks every leaf.
 
 ## A Krishiv-only class

@@ -491,6 +491,7 @@ fn cleanup(keep: &[PreparedTxn]) -> StagedCleanup<'_> {
     static WRITERS: BTreeSet<WriterId> = BTreeSet::new();
     StagedCleanup {
         generation: 0,
+        writer: WriterId([1; 16]),
         committed_through: None,
         floor: None,
         keep,

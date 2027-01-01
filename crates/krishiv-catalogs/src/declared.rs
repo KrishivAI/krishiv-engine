@@ -460,6 +460,8 @@ mod metastore;
 mod metric_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "streaming")]
+mod stream_target;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -528,8 +530,12 @@ mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
+mod signed_write_tests;
+#[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod stream_write_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

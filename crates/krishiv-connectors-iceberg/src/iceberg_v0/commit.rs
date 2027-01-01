@@ -108,13 +108,14 @@ use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    ErrorClass, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
     KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
     KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
 
 use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, prepare,
+    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, check_ingest_streams,
+    held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
@@ -134,6 +135,9 @@ pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
 /// The check of a write that is only right for the snapshot it was derived from
 /// ([`Validation::pinned_head`]).
 pub(crate) const CHECK_HEAD_MOVED: &str = "current snapshot";
+
+/// The check that fires when a stream's commit mark is not the one its commit was decided from.
+pub(crate) const CHECK_MARK_MOVED: &str = "stream commit mark";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -529,6 +533,7 @@ impl Loop<'_> {
             delete_all(self.cx.io, new, &[]).await;
             return Ok(current);
         }
+        self.check_ingest_mark(new, &current)?;
         self.check_writer(&current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
@@ -584,10 +589,11 @@ impl Loop<'_> {
                 }
                 Err(FilterError::Error(e)) => return Err(End::Error(e)),
             };
-            // An MV commit keeps every field optional: a `SET NOT NULL` that lands between the
-            // check and the catalog applying this request leaves the ref where it is, so the
-            // request itself asserts the schema the rows were checked against.
-            if self.validation.no_required_fields
+            // A schema change (a `SET NOT NULL`, say) that lands between the check and the catalog
+            // applying this request leaves the ref where it is, so the request itself asserts the
+            // schema: of an MV commit, which keeps every field optional, and of files that were
+            // checked against one schema.
+            if (self.validation.no_required_fields || self.validation.staged_schema_id.is_some())
                 && !attempt
                     .requirements
                     .iter()
@@ -676,6 +682,7 @@ impl Loop<'_> {
                         self.resolve(&m);
                         self.check_writer(&m)?;
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -685,6 +692,7 @@ impl Loop<'_> {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -895,15 +903,32 @@ impl Loop<'_> {
         }
     }
 
-    /// The sink's newest commit in `m` must be of this write's lineage
+    /// Passes when the write has no push-ingest marks or `m` holds the offset each expects. This
+    /// write's own late commit was looked for before; the attempt's branch-ref requirement
+    /// excludes a move between this base and the catalog applying the request, since every ingest
+    /// commit adds a snapshot.
+    fn check_ingest_mark(&self, new: &NewManifests, m: &TableMetadata) -> Result<(), End> {
+        let mut added = 0;
+        for mark in &new.ingest_marks {
+            let held = held_ingest_mark(m, mark.stream()).map_err(End::Error)?;
+            mark.check(held, &self.table.name()).map_err(End::Error)?;
+            added += usize::from(held.is_none());
+        }
+        check_ingest_streams(m, added).map_err(End::Error)
+    }
+
+    /// `m` must not hold a higher writer token than this write's ([`Validation::admit_fence`]),
+    /// and the sink's newest commit in it must be of this write's lineage
     /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
     /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
     fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(());
         }
+        let table = self.table.name();
         self.validation
-            .admit_writer(m, self.ids.branch, &self.table.name())
+            .admit_fence(m, &table)
+            .and_then(|()| self.validation.admit_writer(m, self.ids.branch, &table))
             .map_err(End::Error)
     }
 
@@ -934,6 +959,11 @@ impl Loop<'_> {
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
     fn check_rebase(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() == self.s0_uuid {
+            self.validation
+                .admit_layout(m, &self.table.name())
+                .map_err(End::Error)?;
+        }
         let to = m.format_version();
         let from = self.s0_version;
         let problem = if m.uuid().to_string() != self.s0_uuid {
@@ -976,6 +1006,14 @@ impl Loop<'_> {
                     "the table's schema changed after the write started: the rows were staged \
                      under schema {staged}, the table's is {}.",
                     m.current_schema_id()
+                ),
+            ))
+        } else if self.validation.decision_changed(m, self.ids.branch) {
+            Some((
+                CHECK_MARK_MOVED,
+                format!(
+                    "the stream's commit mark on {} changed after the commit was decided from it.",
+                    self.ids.branch
                 ),
             ))
         } else if let Some(built) = self
@@ -1045,7 +1083,8 @@ impl Loop<'_> {
     /// every answer known (the same key committed by a concurrent run, found
     /// after a conflict) deletes everything this write produced, data and
     /// delete files included: none of its requests is in the table, nor can
-    /// one land.
+    /// one land. Data and delete files the caller keeps
+    /// (`NewManifests::keep_data_files`) stay in every case.
     async fn clean_committed(&self, m: &TableMetadata, new: &NewManifests) {
         let Ok(Some(found)) = self.found(m) else {
             return;
@@ -1145,7 +1184,11 @@ impl Loop<'_> {
             KEPT.to_owned()
         } else {
             delete_all(self.cx.io, new, &self.lists).await;
-            REMOVED.to_owned()
+            if new.keep_data_files {
+                KEPT_FOR_CALLER.to_owned()
+            } else {
+                REMOVED.to_owned()
+            }
         };
         match end {
             End::Exhausted => KrishivIcebergCommitFailed {
@@ -1170,7 +1213,7 @@ impl Loop<'_> {
             }
             .into(),
             End::HistoryGap(reason) => self.state_unknown(reason),
-            End::Error(e) => e,
+            End::Error(e) => with_files(e, files),
             End::Refused { class, status, .. } => refused_error(self.table.name(), class, status),
         }
     }
@@ -1187,9 +1230,35 @@ impl Loop<'_> {
     }
 }
 
+/// `e` with the `<files>` text of what really happened: a catalog client builds its commit
+/// failure before the clean-up, always with [`REMOVED`]. Any other error is returned as it is.
+fn with_files(e: KrishivError, files: String) -> KrishivError {
+    if e.error_class() != ErrorClass::KrishivIcebergCommitFailed || files == REMOVED {
+        return e;
+    }
+    let of = |name: &str| {
+        let found = e.message_parameters().iter().find(|(k, _)| *k == name);
+        found.map(|(_, v)| v.clone()).unwrap_or_default()
+    };
+    KrishivIcebergCommitFailed {
+        table: of("table"),
+        snapshot_id: of("snapshotId"),
+        write_id: of("writeId"),
+        attempts: of("attempts"),
+        reason: of("reason"),
+        files,
+    }
+    .into()
+}
+
 /// The `<files>` text of a failed write whose files were deleted.
 pub(crate) const REMOVED: &str = "the written files were removed where possible, and the write \
      can run again";
+
+/// The `<files>` text of a failed write whose data files belong to its caller
+/// (`NewManifests::keep_data_files`).
+const KEPT_FOR_CALLER: &str = "the data files were kept for the checkpoint that lists them, and \
+     the write can run again";
 
 /// The `<files>` text of a failed write that once had an unknown answer.
 const KEPT: &str = "the written files were kept, since an earlier request of this \
@@ -1226,14 +1295,14 @@ fn attempt_base(attempt: &Attempt) -> Option<i64> {
     })
 }
 
-/// §7.4 failed with every outcome known: everything the write produced.
+/// §7.4 failed with every outcome known: everything the write produced,
+/// except the data and delete files its caller keeps (`NewManifests::keep_data_files`).
 /// Failures to delete are logged and leave orphans, never a wrong table.
 async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
     let manifests = new.manifests.iter().map(|m| &m.manifest_path);
-    for path in new
-        .data_files
-        .iter()
-        .chain(&new.delete_files)
+    let files = new.data_files.iter().chain(&new.delete_files);
+    for path in files
+        .filter(|_| !new.keep_data_files)
         .chain(manifests)
         .chain(&new.merged)
         .chain(&new.statistics_files)

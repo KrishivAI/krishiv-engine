@@ -588,6 +588,22 @@ SQLSTATE `42501`.
 This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
+## KRISHIV_INGEST_CONNECTION_LOST
+
+SQLSTATE `08006`.
+
+~~~text
+The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_FENCED
+
+SQLSTATE `55000`.
+
+~~~text
+Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+~~~
+
 ## KRISHIV_INGEST_HISTORY_GAP
 
 SQLSTATE `55000`.
@@ -596,12 +612,84 @@ SQLSTATE `55000`.
 The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
 ~~~
 
+## KRISHIV_INGEST_IDLE
+
+SQLSTATE `HY008`.
+
+~~~text
+No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
+~~~
+
+## KRISHIV_INGEST_INVALID_MESSAGE
+
+SQLSTATE `22023`.
+
+~~~text
+The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again.
+~~~
+
+## KRISHIV_INGEST_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there.
+~~~
+
+## KRISHIV_INGEST_MARK_EXPIRES
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new.
+~~~
+
+## KRISHIV_INGEST_MARK_LOST
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new.
+~~~
+
+## KRISHIV_INGEST_OFFSET
+
+SQLSTATE `22023`.
+
+~~~text
+A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_STREAM_ID
+
+SQLSTATE `22023`.
+
+~~~text
+An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, "_" or "-".
+~~~
+
+## KRISHIV_INGEST_TABLE_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
 ## KRISHIV_INGEST_TARGET_NOT_EMPTY
 
 SQLSTATE `55000`.
 
 ~~~text
 The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
+## KRISHIV_INGEST_UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have.
 ~~~
 
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
@@ -785,7 +873,15 @@ SQLSTATE `22000`.
 SQLSTATE `08000`.
 
 ~~~text
-The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read (or, for a sink, write) the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KAFKA_TRANSACTION_TIMEOUT
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka transaction of epoch <epoch> of sink task <task> was open for <elapsed>, longer than its timeout of <timeout>, and the broker refused it, most likely because it had ended the transaction at that timeout. No row of it is visible to a consumer that reads committed records. Set the sink option `kafka.transaction.timeout.ms` above the time between two checkpoints (the broker allows at most <maximum>, its `transaction.max.timeout.ms`), or run the query once with the sink option `krishiv.delivery` set to `at_least_once`.
 ~~~
 
 ## KRISHIV_KINESIS_CLIENT_ERROR
@@ -1532,6 +1628,38 @@ SQLSTATE `55000`. Only operators see its details: a server sends a client the me
 Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
+## KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: it has the writer token <token>, and the table has already seen <maxToken>. A newer deployment of the query writes to the table. Stop this run.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.REPLACED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: a newer start of the query (generation <maxGeneration>) has written to the table, and this run is generation <generation>. Stop this run; the newer one continues.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table has the writer token <maxToken>, and this run has none. Set "krishiv.stream.writerToken" to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.UNREADABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table's record of the newest writer, <stored>, is not one this version can read. Run the version that wrote it, or a newer one.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1898,6 +2026,14 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_CHANGED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming query refused to start: checkpoint epoch <epoch> holds rows for <staged>, and whether they are committed there is not known. The query now writes to <now>, where they could be lost or stored twice. Start the query once with its old sink, which commits them, and change the sink after that; or use a new checkpoint location.
 ~~~
 
 ## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE

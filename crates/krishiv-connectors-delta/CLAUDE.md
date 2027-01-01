@@ -24,7 +24,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
-- `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
+- `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit; `fence.rs` the writer token
+- Push-ingest marks: `StagedCommit::ingest_mark`, a `txn` action (`src/commit/run.rs`)
 - `src/commit/own/` commits without a kernel transaction: writer 3-6 tables, and all with `krishiv.experimental.delta.ownCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
 - `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort; `checkpoint.rs` `.crc` and checkpoints after a commit; `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics
@@ -37,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/clustering.rs` liquid clustering: the table feature, the `delta.clustering` domain, the checks of a `CLUSTER BY` list
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
+- `src/mv/restore.rs` a stream sink's table put back to an earlier version, one commit with the mark and the writer token
 - `src/mv/source.rs` `DeltaMvTable::source_changes`: what a view must do about a source table's new commits
 - Metadata-only DDL: `src/alter/` (`cluster.rs`: `CLUSTER BY`) and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`

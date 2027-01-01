@@ -40,6 +40,7 @@ use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
 mod delta_apply;
+mod restore;
 #[cfg(test)]
 pub(crate) mod test_hooks {
     //! A hook run just before an MV overwrite commits, for the tests of the windows around it.
@@ -76,6 +77,7 @@ pub(crate) mod test_hooks {
 mod sink;
 pub mod source;
 pub use self::sink::MvWriter;
+pub(crate) use self::sink::RETENTION;
 
 /// Protocol features a commit may add to an MV table without a full refresh: they put no
 /// requirement on a file already written (commit protocol §7.2's list, plus the features the

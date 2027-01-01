@@ -103,7 +103,7 @@ fn starting(
             read_limit: None,
         },
         limit: ReadLimit::SourceDefault,
-        sink: Box::new(move |_| {
+        sink: Box::new(move |_, _| {
             Ok(Arc::new(ForeachBatchSink::new(
                 SinkId::default_single(),
                 Arc::new(move |batch, rows: &[RecordBatch]| {
@@ -122,6 +122,7 @@ fn starting(
         guarantee: DeliveryGuarantee::AtLeastOnce,
         trigger,
         plan: "the plan".to_owned(),
+        plan_identity: Vec::new(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
         reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
@@ -390,4 +391,25 @@ fn a_query_that_loses_its_rights_ends_with_the_refusal_and_keeps_its_epochs() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0], (0, vec![1]));
     assert!(seen.len() <= 2, "{seen:?}");
+}
+
+#[test]
+fn a_writer_scope_no_sink_can_record_is_refused_before_the_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let location = tempfile::tempdir().unwrap();
+    let long = "a".repeat(129);
+    for scope in ["", "my pipeline", "a/b", long.as_str()] {
+        let s = session(&dir, &[("krishiv.stream.writerScope", scope)]);
+        let new = starting(
+            source(&[1]),
+            StreamTrigger::AvailableNow,
+            at(&location),
+            &Seen::default(),
+            None,
+        );
+        let e = block_on(start(&s.state, new)).err().unwrap();
+        assert_eq!(e.error_class(), ErrorClass::InvalidConfValueRequirement);
+        assert!(e.message().contains("krishiv.stream.writerScope"), "{e}");
+        assert_eq!(std::fs::read_dir(&location).unwrap().count(), 0);
+    }
 }

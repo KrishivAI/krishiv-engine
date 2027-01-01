@@ -53,13 +53,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
 - `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
+- `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the spill hook of its ended drivers' rows
 - `broadcast.rs` `BroadcastTables`, a worker resource
 - `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 
 ## Key files
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
-- `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
+- `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark; `src/mv_table/fence.rs` `SinkFence`, the writer token of a sink commit
 - `src/mv_table/lost_mark.rs` what a sink does with a group commit when its mark is lost
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
@@ -100,6 +101,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
+- `src/planner/ingest_mark.rs` `IngestMark` and `IngestMarks`, the push-ingest offsets a write moves with its rows
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
 - `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote

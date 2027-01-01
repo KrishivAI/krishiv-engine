@@ -58,6 +58,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+#[cfg(feature = "streaming")]
+pub use crate::stream_target::{StreamSink, StreamTarget, StreamWrite};
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -343,6 +345,20 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// The table as the target of a streaming query, opened for writing as
+    /// [`open_for_write`](Self::open_for_write) does; `None` for a table no streaming query can write.
+    ///
+    /// # Errors
+    /// As [`open_for_write`](Self::open_for_write).
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        let _ = inputs;
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -1730,6 +1746,21 @@ impl crate::Session {
             .inbound
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Inbound { method, credential });
+    }
+
+    /// A handle of this session for one request: whatever it runs reaches the `delegated` catalogs
+    /// with that request's authentication and user token (see [`Self::set_inbound_credential`],
+    /// which records the session's latest instead). Two requests of one session at the same time
+    /// each use their own. The session's state is shared, as with every clone.
+    #[must_use]
+    pub fn with_inbound_credential(
+        &self,
+        method: Method,
+        credential: Option<InboundCredential>,
+    ) -> Self {
+        let mut handle = self.clone();
+        handle.request_inbound = Some(Inbound { method, credential });
+        handle
     }
 
     /// The namespaces directly under `parent` of the declared catalog `catalog` (any letter case)

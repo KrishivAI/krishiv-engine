@@ -122,7 +122,7 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
 /// session's resolver): type and nested nullability changes, then removed, then added columns.
 /// Divergence: the rows go to the table by position, so a reorder of the same columns, which
 /// Spark accepts, is refused here with a further line naming both orders.
-fn refuse_changed_columns(
+pub(super) fn refuse_changed_columns(
     quoted: &str,
     matched: &[TableColumn],
     current: &[TableColumn],
@@ -503,6 +503,67 @@ impl Session {
         provider
             .mv_sink("main", Arc::clone(&self.state.memory))?
             .ok_or_else(|| no_writes(&loaded))
+    }
+
+    /// Asks for the right to append to the declared table `parts`, as an `INSERT INTO` it does, and
+    /// returns what was asked, for a streaming query to ask again while it runs.
+    ///
+    /// # Errors
+    /// `42501` without `MODIFY`; the refusal of a read-only session.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn authorize_stream_insert(
+        &self,
+        parts: &[String],
+        env: &QueryEnv,
+    ) -> Result<Vec<krishiv_plan::analyzer::SecurableUse>, KrishivError> {
+        let text = format!(
+            "INSERT INTO {} SELECT 1",
+            krishiv_common::names::quote_parts(parts)
+        );
+        let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
+        let class = krishiv_sql::classify(&statement);
+        self.authorize_statement(&statement, class, env).await?;
+        let mut uses = Vec::new();
+        for target in krishiv_sql::statement_targets(&statement) {
+            for securable in self.securables_of(target.object, env)? {
+                uses.push(krishiv_plan::analyzer::SecurableUse {
+                    securable,
+                    privilege: target.privilege,
+                    columns: std::collections::BTreeSet::new(),
+                });
+            }
+        }
+        Ok(uses)
+    }
+
+    /// The declared table `parts` opened as the target of a streaming query that appends to it.
+    /// The caller has authorized the write.
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_target`]; the table's open errors;
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that takes no append;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for one no streaming query can write.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn declared_stream_target(
+        &self,
+        parts: &[String],
+        env: &QueryEnv,
+    ) -> Result<(DeclaredTarget, Arc<dyn crate::stream_target::StreamTarget>), KrishivError> {
+        let loaded = self.load_declared_target(parts, env).await?;
+        let name = loaded.meta.ident.parts();
+        let version = loaded.meta.version;
+        env.catalog.open_write_target(&name, version).await?;
+        let provider = env
+            .catalog
+            .declared_provider(&name, version)
+            .ok_or_else(|| no_writes(&loaded))?;
+        check_mode(&loaded, provider.as_ref(), &WriteMode::Append)?;
+        let target = env
+            .catalog
+            .open_stream_target(&name, version)
+            .await?
+            .ok_or_else(|| no_writes(&loaded))?;
+        Ok((loaded, target))
     }
 
     /// Opens `target` as a write target before the statement reads anything, so a caller the
