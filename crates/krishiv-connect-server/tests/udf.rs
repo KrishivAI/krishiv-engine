@@ -174,6 +174,10 @@ async fn start_policy(
             .map(OsString::from)
             .to_vec(),
     };
+    // A test that changes the policy counts what its worker ran: no pause may replace the worker.
+    if policy.is_some() {
+        config.idle_timeout = std::time::Duration::from_secs(3600);
+    }
     let pool = Pool::new(config).expect("pool");
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory = role_sessions(

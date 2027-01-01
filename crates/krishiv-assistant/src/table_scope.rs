@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::error::{ErrorClass, KrishivAssistantTableNotAllowed, KrishivError};
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_plan::analyzer::{
-    BuiltinTableFunctions, Privilege, Securable, TableFunctionLookup, TableFunctionRegistry,
+    BuiltinTableFunctions, Securable, TableFunctionLookup, TableFunctionRegistry,
 };
 use krishiv_plan::{
     Builtin, Expr, ExprNode, FunctionCall, LogicalPlan, PlanNode, ReadSource, SourceId,
@@ -139,8 +139,6 @@ impl TableScope {
         for used in session.analyze(sql).await?.info.securables {
             match used.securable {
                 Securable::Table(_) | Securable::View(_) | Securable::Column { .. } => {}
-                // An allowed table over a Python data source: the session's policy let its code run.
-                Securable::System(name) if name == "udf" && used.privilege == Privilege::Usage => {}
                 Securable::Function(name) => {
                     return Err(not_allowed(&format!("function {}", quoted_name(&name))));
                 }

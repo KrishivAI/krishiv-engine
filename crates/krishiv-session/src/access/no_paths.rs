@@ -122,9 +122,7 @@ impl ReadOnlyPolicy {
 
     /// Whether `securable` and `privilege` are refused by this policy's own rule.
     pub(super) fn refuses(&self, securable: &Securable, privilege: Privilege) -> bool {
-        let client_code = matches!(securable, Securable::System(n) if n == crate::auth::SYSTEM_UDF);
-        let sources = self.keeps_sources && client_code && privilege == Privilege::Usage;
-        (self.reads_only && !READ_ONLY_PRIVILEGES.contains(&privilege) && !sources)
+        (self.reads_only && !READ_ONLY_PRIVILEGES.contains(&privilege))
             || (!self.reads_only && WATCHES_OTHERS.contains(&privilege))
             || (self.data_only && privilege == Privilege::Manage)
             || (self.refuse_paths
@@ -133,7 +131,8 @@ impl ReadOnlyPolicy {
                 // statement writes: it would skip what the table read applies.
                 && (READ_ONLY_PRIVILEGES.contains(&privilege)
                     || !self.managed.as_ref().is_some_and(|m| m.covers(securable))))
-            || (self.refuse_client_code && client_code)
+            || (self.refuse_client_code
+                && matches!(securable, Securable::System(n) if n == crate::auth::SYSTEM_UDF))
             || (self.refuse_history && super::read_only::is_query_history(securable))
     }
 }

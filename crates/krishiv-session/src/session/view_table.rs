@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What an analyzed query records about the views it read: where each landed in the plan, the read report, and
-//! the securables of the views themselves. Also the right to run a user's data source, asked at each read.
+//! the securables of the views themselves. Also the right to run a client's data source, asked at each read.
 
 use krishiv_plan::analyzer::views::{MetricSource, ViewExpansion, locate_views, view_reads};
 use krishiv_plan::analyzer::{Privilege, Securable, SecurableUse, TableIdent, authorize};
@@ -33,18 +33,18 @@ pub(super) fn record_views(
 }
 
 impl Session {
-    /// `Usage` on `System("udf")` when the query `analyzed` reads a table over a user's data source: that
+    /// `Usage` on `System("udf")` when the query `analyzed` reads a table over a client's data source: that
     /// source's code runs from physical planning on, also through a view made while the right still held.
-    /// The use joins the securables, so a running stream asks it again between its epochs. Not in a read-only
-    /// copy ([`Self::clone_read_only`]): it runs no stream, and a privilege that is no read in the list would
-    /// have the read-only check of its statements ([`crate::Analysis::check_read_only`]) refuse the table.
-    pub(super) async fn authorize_user_sources(
+    /// The use joins the securables, so a running stream asks it again between its epochs and
+    /// [`crate::Analysis::check_read_only`] refuses the query. A source of the embedder needs no right
+    /// ([`SourceCode`](crate::catalog::SourceCode)).
+    pub(super) async fn authorize_client_sources(
         &self,
         env: &QueryEnv,
         analyzed: &mut AnalyzedPlan,
     ) -> Result<(), KrishivError> {
         // A session of built-ins only refuses the source as such (`analyze_in_keyed`).
-        if env.refused.is_some() || !env.catalog.loaded_user_code() {
+        if env.refused.is_some() || !env.catalog.loaded_client_code() {
             return Ok(());
         }
         let securable = Securable::System(crate::auth::SYSTEM_UDF.to_owned());
@@ -56,9 +56,6 @@ impl Session {
         )
         .await;
         crate::access::audit_read(self, env, r)?;
-        if self.state.mode.reads_only() && self.state.hides_history {
-            return Ok(());
-        }
         let used = SecurableUse {
             securable,
             privilege: Privilege::Usage,

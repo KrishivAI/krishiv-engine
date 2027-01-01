@@ -47,9 +47,6 @@ pub struct ReadOnlyPolicy {
     /// A session of [`Session::clone_read_only`](crate::Session::clone_read_only) also refuses every
     /// question about the query history ([`is_query_history`]).
     pub(super) refuse_history: bool,
-    /// The same session keeps the embedder's sources: `Usage` on `System("udf")` is `inner`'s to decide. The
-    /// copy has no user function and takes no registration, so only a read of such a source asks it.
-    pub(super) keeps_sources: bool,
     /// Its own read-only refusals: never told to `inner`, labelled `roles` (G6 review of 7f535d472).
     pub(super) own: OwnRefusals,
 }
@@ -72,7 +69,6 @@ impl ReadOnlyPolicy {
             data_only: false,
             managed: None,
             refuse_history: false,
-            keeps_sources: false,
             own: OwnRefusals::default(),
         }
     }
@@ -90,13 +86,11 @@ impl ReadOnlyPolicy {
     }
 
     /// The policy of a read-only copy ([`crate::Session::clone_read_only`]): [`Self::for_session`] that
-    /// also refuses the query history, whose statement texts are the user's and not the copy's to read, and
-    /// leaves the right to run a source's code to `inner`: the copy has the tables over the user's sources.
+    /// also refuses the query history, whose statement texts are the user's and not the copy's to read.
     #[must_use]
     pub(crate) fn for_copy(inner: Arc<dyn AccessPolicy>) -> Self {
         Self {
             refuse_history: true,
-            keeps_sources: true,
             ..Self::for_session(inner)
         }
     }

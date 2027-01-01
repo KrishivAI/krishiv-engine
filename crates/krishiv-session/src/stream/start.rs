@@ -172,7 +172,7 @@ fn memory_view(
         Arc::clone(schema),
         crate::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
         None,
-        false,
+        crate::catalog::SourceCode::Engine,
     )?;
     Ok((name, table))
 }
