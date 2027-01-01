@@ -392,7 +392,11 @@ fn attribute(
         name,
         plan_id,
         by_identifier,
+        metadata,
     } = column;
+    if *metadata {
+        return Err(unsupported("metadataColumn() in a loader query"));
+    }
     if *by_identifier {
         return Err(unsupported("IDENTIFIER() in a loader query"));
     }
