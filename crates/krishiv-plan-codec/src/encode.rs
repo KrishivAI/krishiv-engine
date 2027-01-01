@@ -19,8 +19,8 @@ use krishiv_exec::window::RankLike;
 use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ResolvedExpr,
-    ResolvedFunction, Scan,
+    AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
