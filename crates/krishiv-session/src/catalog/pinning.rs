@@ -29,11 +29,11 @@ fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
         TempTable::Provider {
             columns,
             table,
-            user_code,
+            code,
         } => Arc::new(TempTable::Provider {
             columns: columns.clone(),
             table: Arc::clone(table),
-            user_code: *user_code,
+            code: *code,
         }),
         _ => Arc::clone(table),
     }
