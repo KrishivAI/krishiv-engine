@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Ported from Apache Spark v4.2.0, python/pyspark/sql/streaming/stateful_processor_util.py (Apache License 2.0; see NOTICE).
+# Changed in its imports and in how it reaches the state.
 #
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
