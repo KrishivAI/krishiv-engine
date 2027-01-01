@@ -14,6 +14,7 @@ use krishiv_connect::translate::{DataSourceRead, PythonDataSource};
 use krishiv_session::{PythonSourceIdentity, SourceGuard, SourceLoad, SourcePlanner, SourceRead};
 use krishiv_sql::ParserOptions;
 use krishiv_types::StructType;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::manager::SessionEntry;
@@ -125,49 +126,138 @@ pub struct SourceSpec {
 }
 
 /// The secrets a source was given in its options, hidden in every error its code raises: a Python exception
-/// may quote one without the label a redactor would know it by, and the error reaches the query history,
-/// which other principals may read.
+/// may quote one without the label a redactor would know it by. The forms known here are masked for the
+/// client; code can write a secret in others, so the error is also marked as its client's only
+/// ([`KrishivError::for_its_client_only`]) and the query history, which other principals may read, does not
+/// keep its text.
 #[derive(Clone, Default)]
-pub struct SourceSecrets(Arc<[SecretString]>);
+pub struct SourceSecrets {
+    /// The source's name as the client asked for it.
+    source: Arc<str>,
+    texts: Arc<[SecretString]>,
+}
 
 impl std::fmt::Debug for SourceSecrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("SourceSecrets").field(&self.0.len()).finish()
+        f.debug_tuple("SourceSecrets")
+            .field(&self.texts.len())
+            .finish()
     }
 }
 
 impl SourceSecrets {
-    /// The secret texts of `options`, each also as Python's `repr` writes it.
-    fn of<'a>(options: impl Iterator<Item = &'a OptionValue>) -> Self {
+    /// The secret texts of `options`, given to the source `source`, each also as Python's `repr` and `ascii`
+    /// and as JSON write it.
+    fn of<'a>(source: &str, options: impl Iterator<Item = (&'a String, &'a OptionValue)>) -> Self {
         let mut texts = Vec::new();
-        for secret in options.flat_map(OptionValue::secret_texts) {
-            let text = secret.expose_secret();
-            let repr = text
-                .replace('\\', "\\\\")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-                .replace('\t', "\\t");
-            // `repr` escapes a single quote only in a text that has both kinds.
-            let quoted = repr.replace('\'', "\\'");
-            for form in [repr, quoted] {
-                if form != text {
-                    texts.push(SecretString::new(form));
-                }
+        for (name, value) in options {
+            let mut secrets = value.secret_texts();
+            if let Ok(text) = option_text(value)
+                && let Ok(json @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(&text)
+            {
+                nested_secrets(name, &json, &mut secrets);
             }
-            texts.push(secret);
+            for secret in secrets {
+                let text = secret.expose_secret();
+                for form in shown_forms(text) {
+                    if form != text {
+                        texts.push(SecretString::new(form));
+                    }
+                }
+                texts.push(secret);
+            }
         }
-        Self(texts.into())
+        Self {
+            source: source.into(),
+            texts: texts.into(),
+        }
     }
 
-    /// `error` without the secrets.
+    /// `error` without the secrets, for the client only.
     #[must_use]
     pub fn hide(&self, error: KrishivError) -> KrishivError {
-        if self.0.is_empty() {
+        if self.texts.is_empty() {
             return error;
         }
-        let values: Vec<&str> = self.0.iter().map(SecretString::expose_secret).collect();
-        error.with_values_redacted(&values)
+        let values: Vec<&str> = self.texts.iter().map(SecretString::expose_secret).collect();
+        error
+            .with_values_redacted(&values)
+            .for_its_client_only(&self.source)
     }
+}
+
+/// Adds the secrets among the strings of `json`, the value of the option `name`: the paths of a load with
+/// several are one JSON array (`paths`), and client code reads the strings, not the array's text.
+fn nested_secrets(name: &str, json: &Value, secrets: &mut Vec<SecretString>) {
+    match json {
+        Value::String(text) => {
+            secrets.extend(OptionValue::from_user(name, text.as_str()).secret_texts());
+        }
+        Value::Array(items) => {
+            for item in items {
+                nested_secrets(name, item, secrets);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                nested_secrets(key, field, secrets);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// `text` as Python's `repr` and `ascii` and as JSON write it, without the quotes around it.
+fn shown_forms(text: &str) -> [String; 6] {
+    let repr = python_repr(text, false);
+    let ascii = python_repr(text, true);
+    // Python escapes a single quote only in a text that has both kinds.
+    let [repr_quoted, ascii_quoted] = [&repr, &ascii].map(|form| form.replace('\'', "\\'"));
+    // `json.dumps` writes ASCII only unless it is told otherwise, in UTF-16 units.
+    let json = Value::from(text).to_string();
+    let json = json
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(&json)
+        .to_owned();
+    let mut json_ascii = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            json_ascii.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json_ascii.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    [repr, repr_quoted, ascii, ascii_quoted, json, json_ascii]
+}
+
+/// `text` as Python's `repr` escapes it, except for its quotes; with `ascii`, every character that is not
+/// ASCII too.
+fn python_repr(text: &str, ascii: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let code = u32::from(c);
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if !(c.is_control() || is_unprintable(c) || (ascii && !c.is_ascii())) => out.push(c),
+            _ if code <= 0xff => out.push_str(&format!("\\x{code:02x}")),
+            _ if code <= 0xffff => out.push_str(&format!("\\u{code:04x}")),
+            _ => out.push_str(&format!("\\U{code:08x}")),
+        }
+    }
+    out
+}
+
+/// Whether `c` is of the categories `str.isprintable` refuses (other and separator, but the space). Rust's
+/// debug form escapes the same ones, and a combining mark only at the start of a text.
+fn is_unprintable(c: char) -> bool {
+    let shown: String = ['a', c].iter().collect();
+    shown.escape_debug().skip(1).take(3).eq("\\u{".chars())
 }
 
 impl std::fmt::Debug for SourceSpec {
@@ -225,7 +315,7 @@ pub(crate) async fn load(
         .as_ref()
         .map(|schema| crate::analyze::types::to_ddl(schema, session.spark_profile().name_rule()));
     let mut spec = spec(entry, options.clone(), read.schema.clone());
-    spec.secrets = SourceSecrets::of(read.options.iter().map(|(_, value)| value));
+    spec.secrets = SourceSecrets::of(&read.name, read.options.iter());
     let (registered, loaded) = entry
         .python()
         .load_source(session, &read.name, spec)
@@ -439,13 +529,31 @@ pub(crate) mod pool {
         secrets: SourceSecrets,
     }
 
+    /// A read nobody else can stop: its guard is dropped after the batches, since dropping it ends them.
+    struct WholeRead {
+        batches: PartitionBatches,
+        _stop: Option<ReadStop>,
+    }
+
+    impl Iterator for WholeRead {
+        type Item = <PartitionBatches as Iterator>::Item;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.batches.next()
+        }
+    }
+
     impl PlannedPartitions for PoolPlanned {
         fn count(&self) -> usize {
             self.read.count()
         }
 
         fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
-            Ok(self.open_stoppable(partition)?.0)
+            let (batches, stop) = self.open_stoppable(partition)?;
+            Ok(Box::new(WholeRead {
+                batches,
+                _stop: stop,
+            }))
         }
 
         fn open_stoppable(
@@ -470,6 +578,9 @@ pub(crate) mod pool {
             }))
         }
     }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(test)]
@@ -532,25 +643,76 @@ mod tests {
             "{shown}"
         );
     }
-    #[test]
-    fn a_secret_is_hidden_in_each_form_python_shows_it_in() {
-        let options = [
-            OptionValue::from_user("password", "a\\b'\"\nc"),
-            OptionValue::from_user("url", "https://user:p%40w@db/x"),
-            OptionValue::from_user("mode", "fast"),
-        ];
-        let secrets = SourceSecrets::of(options.iter());
-        for shown in ["a\\b'\"\nc", r#"a\\b\'"\nc"#, "p%40w", "p@w"] {
-            let error: KrishivError = KrishivUnsupportedFeature {
+
+    fn hidden(options: &[(&str, &str)], shown: &str) -> KrishivError {
+        let options: Vec<(String, OptionValue)> = options
+            .iter()
+            .map(|(key, text)| ((*key).to_owned(), OptionValue::from_user(key, *text)))
+            .collect();
+        let secrets = SourceSecrets::of("mine", options.iter().map(|(name, value)| (name, value)));
+        assert!(!format!("{secrets:?}").contains("p@w"));
+        secrets.hide(
+            KrishivUnsupportedFeature {
                 feature: format!("<{shown}> fast"),
             }
-            .into();
-            let text = secrets.hide(error).to_string();
+            .into(),
+        )
+    }
+
+    /// The shown forms are what Python 3.13 prints for `repr`, `ascii` and `json.dumps` of the secret.
+    #[test]
+    fn a_secret_is_hidden_in_each_form_python_shows_it_in() {
+        let odd = "p\u{b}\u{a0}\u{2028}é\u{e000}\u{1f600}\u{e0001}\u{7f}w";
+        let options = [
+            ("password", "a\\b'\"\nc"),
+            ("url", "https://user:p%40w@db/x"),
+            ("token", odd),
+            ("mode", "fast"),
+        ];
+        for shown in [
+            "a\\b'\"\nc",
+            r#"a\\b\'"\nc"#,
+            r#"a\\b'\"\nc"#,
+            "p%40w",
+            "p@w",
+            odd,
+            "p\\x0b\\xa0\\u2028é\\ue000\u{1f600}\\U000e0001\\x7fw",
+            r"p\x0b\xa0\u2028\xe9\ue000\U0001f600\U000e0001\x7fw",
+            "p\\u000b\\u00a0\\u2028\\u00e9\\ue000\\ud83d\\ude00\\udb40\\udc01\u{7f}w",
+        ] {
+            let text = hidden(&options, shown).to_string();
             assert!(
                 text.contains("<*********(redacted)> fast"),
                 "{shown}: {text}"
             );
         }
-        assert!(!format!("{secrets:?}").contains("p@w"));
+    }
+
+    #[test]
+    fn a_secret_inside_json_or_in_a_secret_url_is_hidden() {
+        let paths = r#"["https://u:one%40x@h/a","/plain","https://u:t\"wo@h/b"]"#;
+        let keyed = r#"{"host":"db","inner":{"password":"three"}}"#;
+        let options = [
+            ("paths", paths),
+            ("conf", keyed),
+            ("credentials", "https://u:fo%40ur@h/c"),
+        ];
+        for shown in ["one%40x", "one@x", "three", "fo%40ur", "fo@ur"] {
+            let text = hidden(&options, shown).to_string();
+            assert!(text.contains("<*********(redacted)>"), "{shown}: {text}");
+        }
+        let kept = hidden(&options, "/plain db").to_string();
+        assert!(kept.contains("</plain db>"), "{kept}");
+    }
+
+    #[test]
+    fn an_error_of_a_source_with_secrets_is_its_clients_only() {
+        let others = hidden(&[("password", "pw")], "boom").text_for_others();
+        let others = others.expect("marked");
+        assert!(
+            others.contains("`mine`") && !others.contains("boom"),
+            "{others}"
+        );
+        assert_eq!(hidden(&[("mode", "pw")], "boom").text_for_others(), None);
     }
 }

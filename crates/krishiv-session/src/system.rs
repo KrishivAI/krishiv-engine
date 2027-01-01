@@ -1411,14 +1411,20 @@ impl QueryLog {
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters
-    /// redacted, no cause), cut and masked by the text policy (a cancellation has none).
+    /// redacted, no cause), cut and masked by the text policy (a cancellation has none). Of an error only
+    /// its client may read, [`KrishivError::text_for_others`].
     pub(crate) fn note_error(&self, id: &str, error: &KrishivError) {
         if outcome_state(error.error_class().name()) == "cancelled" {
             return;
         }
         let client = error.for_client();
-        let message = client.error().to_string();
-        let parameters = client.error().message_parameters();
+        let (message, parameters) = match error.text_for_others() {
+            Some(text) => (text, &[][..]),
+            None => (
+                client.error().to_string(),
+                client.error().message_parameters(),
+            ),
+        };
         self.history.update(&self.session_id, id, |row| {
             row.error_message = Some(row.policy.apply_message_with(&message, parameters));
         });

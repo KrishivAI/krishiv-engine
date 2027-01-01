@@ -194,17 +194,15 @@ impl SourceTable {
     }
 
     /// This table with its source run by `host`; `None` when the source does not take it. Partitions
-    /// already listed are kept, unless a scan is listing them now.
+    /// already listed are kept, unless a scan is listing them now. The source's code runs without the lock:
+    /// it may scan this table.
     fn for_host(&self, host: &dyn Any) -> Option<Self> {
         let SourceRead::Partitions(source) = &self.source else {
             return None;
         };
         let source = source.for_host(host)?;
-        let planned = self
-            .planned
-            .try_lock()
-            .ok()
-            .and_then(|slot| slot.as_ref()?.for_host(host));
+        let listed = self.planned.try_lock().ok().and_then(|slot| slot.clone());
+        let planned = listed.and_then(|planned| planned.for_host(host));
         Some(Self {
             source: SourceRead::Partitions(source),
             planner: self

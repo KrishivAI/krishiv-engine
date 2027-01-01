@@ -1082,3 +1082,25 @@ fn a_missing_table_names_no_search_path_before_spark_4_2() {
         other.to_string()
     );
 }
+
+#[test]
+fn a_text_for_the_client_only_is_replaced_for_others() {
+    let error: KrishivError = InvalidConfValueTimeZone {
+        conf_name: "k".to_owned(),
+        conf_value: "boom".to_owned(),
+    }
+    .into();
+    assert_eq!(error.text_for_others(), None);
+    let marked = error.clone().for_its_client_only("mine");
+    assert!(marked.to_string().contains("boom"));
+    assert_eq!(marked.to_string(), error.to_string());
+    let text = "[INVALID_CONF_VALUE.TIME_ZONE] data source `mine`: the message is shown to the client only";
+    for e in [
+        &marked,
+        &marked.redacted(),
+        marked.for_client().error(),
+        &error.with_cause(marked.clone()),
+    ] {
+        assert_eq!(e.text_for_others().as_deref(), Some(text));
+    }
+}

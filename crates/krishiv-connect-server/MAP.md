@@ -169,8 +169,10 @@ Paths are relative to this crate.
   A clone's views run on the clone's workers with its files (`SessionPython::adopt_sources`, in `manager/clone.rs`
   once the files are copied); a global temporary view keeps those of the session that made it.
   A password, token or credential URL the client wrote in an option reaches the class (`option_text`); a secret
-  reference is refused. `SourceSecrets` masks those values (as written, percent-decoded, as `repr` shows them) in every error
-  of the class: load, plan, open and each batch. `tests/udf/data_source.rs` (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
+  reference is refused. `SourceSecrets` masks those values (as written, percent-decoded, as `repr`, `ascii` and JSON
+  show them; also those inside a JSON value such as `paths`) in every error of the class: load, plan, open and each batch.
+  Code can write a secret in a form nobody masks, so such an error is also its client's only
+  (`KrishivError::for_its_client_only`): `system.queries.error_message` gets its class, the source's name and a note. `tests/udf/data_source.rs` (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a
   request with a valid `traceparent` carries `x-krishiv-trace-id` next to `grpc-status`, and `traceId` in a

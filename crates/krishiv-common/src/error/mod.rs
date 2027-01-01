@@ -122,6 +122,9 @@ struct Extra {
     /// A Spark internal error Krishiv reproduces on purpose (see
     /// [`KrishivError::reproducing_spark_internal`]).
     spark_internal: bool,
+    /// The data source whose code raised it, when only the client that ran it may read its text
+    /// (see [`KrishivError::for_its_client_only`]).
+    client_only: Option<String>,
 }
 
 /// A span of a statement's SQL text, as byte offsets (`start..end`, `end`
@@ -344,6 +347,29 @@ impl KrishivError {
     /// ([`Self::reproducing_spark_internal`]), not a Krishiv bug.
     pub fn is_spark_internal_reproduced(&self) -> bool {
         self.extra.as_ref().is_some_and(|e| e.spark_internal)
+    }
+
+    /// This error marked as raised by the code of the data source `source`, which was given secrets and may
+    /// quote one in a form no masking knows: the client that ran it reads the text, and what is kept for
+    /// other principals holds [`Self::text_for_others`] instead.
+    #[must_use]
+    pub fn for_its_client_only(mut self, source: &str) -> Self {
+        self.extra.get_or_insert_with(Box::default).client_only = Some(source.to_owned());
+        self
+    }
+
+    /// What may be kept of this error where other principals read it (the query history), when it or one
+    /// of its causes was marked by [`Self::for_its_client_only`]: its class, the source and that only the
+    /// client sees the message. `None` for any other error, whose own text may be kept.
+    #[must_use]
+    pub fn text_for_others(&self) -> Option<String> {
+        let source = std::iter::once(self)
+            .chain(self.causes())
+            .find_map(|e| e.extra.as_ref()?.client_only.as_deref())?;
+        Some(format!(
+            "[{}] data source `{source}`: the message is shown to the client only",
+            self.class.name()
+        ))
     }
 
     /// The form of this error that may leave the engine to a user of a

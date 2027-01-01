@@ -275,8 +275,8 @@ async fn credentials_written_in_options_reach_the_source() {
     }
 }
 
-/// A source whose code quotes a credential in what it raises: the client and the query history, which other
-/// principals read, see it masked. At every step that runs the class's code.
+/// A source whose code quotes a credential in what it raises: the client sees it masked, and the query
+/// history, which other principals read, does not keep the message. At every step that runs the class's code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_credential_in_what_a_source_raises_is_masked() {
     let Some(py) = python() else { return };
@@ -314,8 +314,43 @@ async fn a_credential_in_what_a_source_raises_is_masked() {
         .await
         .expect("history");
     let shown = json_rows(&rows).1.concat();
-    assert!(shown.contains("boom"), "{shown}");
+    // `leak_schema` fails at the load, before there is a query.
+    for name in ["leak_reader", "leak_read"] {
+        let note = format!("data source `{name}`: the message is shown to the client only");
+        assert!(shown.contains(&note), "{name}: {shown}");
+    }
+    assert_eq!(shown.matches("client only").count(), 2, "{shown}");
+    assert!(!shown.contains("boom"), "{shown}");
     clean(&shown, "the history");
+}
+
+/// Credentials in the forms Python code meets them: a character `repr` escapes, each of several paths, and a
+/// URL that is itself the value of a secret option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_is_masked_in_the_forms_python_gives_it() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let options = [
+        ("password", "qz\u{b}\u{a0}yx"),
+        ("credentials", "https://user:hx%40yy@db/x"),
+    ];
+    let paths = ["https://u:kk%40one@h/a", "https://u:kktwo@h/b"];
+    let raise = "raise ValueError('boom', self.options['password'], \
+                 self.options['credentials'].split(':')[2][:7], 'hx@yy', \
+                 [p.split(':')[2].split('@')[0] for p in json.loads(self.options['paths'])], 'kk@one')";
+    register_ok(&run, &py, "leak_forms", &source("v1", DECLARED, raise)).await;
+    let status = execute(
+        &run.channel,
+        read("leak_forms", None, &options, &paths),
+        ADMIN,
+    )
+    .await
+    .expect_err("raises");
+    assert!(status.message().contains("boom"), "{}", status.message());
+    let shown = format!("{status:?}");
+    for secret in ["qz", "yx", "hx%40yy", "hx@yy", "kk"] {
+        assert!(!shown.contains(secret), "{secret}: {shown}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

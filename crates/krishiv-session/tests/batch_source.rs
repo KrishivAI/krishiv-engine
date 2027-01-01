@@ -572,6 +572,86 @@ mod partitioned {
         assert!(err.to_string().contains("partition 1 broke"), "{err}");
     }
 
+    /// A source whose listed partitions read its own table when another host takes them.
+    #[derive(Clone)]
+    struct ReadsItself {
+        numbers: Arc<Numbers>,
+        session: Arc<std::sync::OnceLock<Session>>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl PartitionedSource for ReadsItself {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Ok(Arc::new(ListedReadsItself(
+                self.clone(),
+                self.numbers.plan()?,
+            )))
+        }
+
+        fn for_host(&self, _: &dyn std::any::Any) -> Option<Arc<dyn PartitionedSource>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+
+    struct ListedReadsItself(ReadsItself, Arc<dyn PlannedPartitions>);
+
+    impl PlannedPartitions for ListedReadsItself {
+        fn count(&self) -> usize {
+            self.1.count()
+        }
+
+        fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+            self.1.open(partition)
+        }
+
+        fn for_host(&self, _: &dyn std::any::Any) -> Option<Arc<dyn PlannedPartitions>> {
+            let rows = values(self.0.session.get()?, "SELECT k FROM numbers").ok()?;
+            self.0.reads.fetch_add(rows.len(), Ordering::SeqCst);
+            Some(Arc::new(Self(self.0.clone(), Arc::clone(&self.1))))
+        }
+    }
+
+    /// Handing a table to another host runs the source's code with none of the table's locks held.
+    #[test]
+    fn a_source_may_read_its_table_while_it_is_rebound() {
+        let session = Session::new().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let source = ReadsItself {
+            numbers: Arc::new(Numbers {
+                schema: Arc::clone(&schema),
+                partitions: 2,
+                fails: None,
+                plans: Arc::default(),
+            }),
+            session: Arc::default(),
+            reads: Arc::default(),
+        };
+        let reads = Arc::clone(&source.reads);
+        let own = Arc::clone(&source.session);
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(source)),
+                None,
+            )
+            .unwrap();
+        assert!(own.set(session.clone()).is_ok());
+        assert_eq!(values(&session, "SELECT k FROM numbers").unwrap().len(), 4);
+        let (done, is_done) = mpsc::channel();
+        let rebound = session.clone();
+        std::thread::spawn(move || {
+            rebound.rebind_sources(&());
+            done.send(()).ok();
+        });
+        is_done
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the source waits for its own table");
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        assert_eq!(values(&session, "SELECT k FROM numbers").unwrap().len(), 4);
+    }
+
     type Steps = Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
 
     fn note_thread(steps: &Steps) {
