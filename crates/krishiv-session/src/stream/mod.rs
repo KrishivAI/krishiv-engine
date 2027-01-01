@@ -7,6 +7,7 @@
 //! no session: a session that is dropped stops its queries, and dropping a handle stops nothing.
 
 mod env;
+pub(crate) mod legacy_continuous;
 mod manager;
 pub(crate) mod real_time;
 mod registry;
@@ -33,7 +34,7 @@ use tokio::sync::watch;
 
 pub use manager::StreamingQueryManager;
 pub(crate) use registry::{SessionStreams, close_timeout};
-pub(crate) use start::{Request, Target, plain, start};
+pub(crate) use start::{Request, Target, plain, start, start_failed};
 
 use crate::conf::ConfStore;
 use crate::runtime::EngineRuntime;

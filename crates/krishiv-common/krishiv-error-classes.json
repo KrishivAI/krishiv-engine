@@ -1598,6 +1598,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_TRIGGER_UNSUPPORTED" : {
+    "message" : [
+      "<reason>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_WAIT_ON_OWN_THREAD" : {
     "message" : [
       "Cannot wait for a query state from the same thread that is running the query"

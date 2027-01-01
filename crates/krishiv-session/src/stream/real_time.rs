@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What Spark refuses under `Trigger.RealTime` (`STREAMING_REAL_TIME_MODE`), in Spark's order and with its errors.
 //!
-//! `start()` raises the refusals of [`check_sink`], [`check_mode`] and [`check_async`]. Spark finds those of
+//! `start()` raises the refusals of [`check_sink`], [`check_conf`], [`check_mode`], [`check_async`] and
+//! [`check_async_use`]. Spark finds those of
 //! [`refusal`] on the query's own thread, so there `start()` returns a query that ends with the error.
 //!
 //! The rules and class names are those of Spark 4.1, 4.2 and 4.3 (`RealTimeModeAllowlist`, `MicroBatchExecution`,
@@ -13,11 +14,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    KrishivError, StreamingRealTimeModeAsyncProgressTrackingNotSupported,
+    KrishivError, KrishivStreamTriggerUnsupported,
+    StreamingQueryEvolutionErrorAsyncProgressTrackingNotSupported,
+    StreamingRealTimeModeAsyncProgressTrackingCheckpointingIntervalNonZero,
+    StreamingRealTimeModeAsyncProgressTrackingNotSupported,
     StreamingRealTimeModeIdenticalSourcesInUnionNotSupported,
     StreamingRealTimeModeInputStreamNotSupported,
     StreamingRealTimeModeOperatorOrSinkNotInAllowlist, StreamingRealTimeModeOutputModeNotSupported,
-    StreamingRealTimeModeSinkNotSupported,
+    StreamingRealTimeModeSinkNotSupported, StreamingRealTimeModeSqlConfigurationNotSupported,
     StreamingRealTimeModeStatefulOperatorsBeforeUnionNotSupported,
 };
 use krishiv_common::secret::OptionValue;
@@ -34,6 +38,18 @@ use crate::conf::SparkConfValue;
 /// Turns the allowlist's errors into warnings when false.
 const ALLOWLIST_CHECK: &str = "spark.sql.streaming.realTimeMode.allowlistCheck";
 const ASYNC_PROGRESS: &str = "asyncProgressTrackingEnabled";
+const ASYNC_INTERVAL: &str = "asyncProgressTrackingCheckpointIntervalMs";
+const ASYNC_ANY_SINK: &str = "_asyncProgressTrackingOverrideSinkSupportCheck";
+const ASYNC_BY_DEFAULT: &str =
+    "spark.sql.streaming.realTimeMode.asyncProgressTrackingByDefault.enabled";
+
+const ALLOW_CHECKPOINT_V1: &str =
+    "spark.sql.streaming.realTimeMode.dangerouslyAllowCheckpointV1.enabled";
+const CHECKPOINT_FORMAT: &str = "spark.sql.streaming.stateStore.checkpointFormatVersion";
+const PROVIDER_CLASS: &str = "spark.sql.streaming.stateStore.providerClass";
+const ROCKSDB_PROVIDER: &str =
+    "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider";
+const SORT_BEFORE_REPARTITION: &str = "spark.sql.execution.sortBeforeRepartition";
 
 /// How many reads of sources are listed: branches that share relations can double them at every level of a plan.
 const MAX_SCANS: usize = 1000;
@@ -65,10 +81,19 @@ fn sink_class(name: &str) -> Option<&'static str> {
 
 /// Whether the allowlist refuses. The key is unknown to the profiles before 4.1, which then refuse too.
 fn allowlist_refuses(session: &Session) -> bool {
-    match session.conf().get_as_spark(ALLOWLIST_CHECK) {
-        SparkConfValue::Value(v) => v.trim().eq_ignore_ascii_case("true"),
+    is_on(session, ALLOWLIST_CHECK)
+}
+
+/// A setting whose default is true, also in the profiles that do not know it.
+fn is_on(session: &Session, key: &str) -> bool {
+    match session.conf().get_as_spark(key) {
+        SparkConfValue::Value(v) => is_true(&v),
         _ => true,
     }
+}
+
+fn is_true(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("true")
 }
 
 /// The allowlist's refusal of `names`, sorted by the caller.
@@ -100,6 +125,42 @@ pub(crate) fn check_sink(session: &Session, name: &str) -> Result<(), KrishivErr
     Ok(())
 }
 
+/// The settings that real-time mode cannot run with, which Spark refuses from 4.3 on. `settings` holds what the
+/// session set itself: Spark gives the others a value that fits. They choose Spark's state store, and this engine has
+/// its own, so here they only decide whether the query starts.
+pub(crate) fn check_conf(
+    profile: SparkProfile,
+    settings: &BTreeMap<String, String>,
+) -> Result<(), KrishivError> {
+    if !matches!(profile, SparkProfile::V4_3) {
+        return Ok(());
+    }
+    let set = |key: &str| settings.get(key).map(|v| v.trim());
+    let mut wrong = Vec::new();
+    let format = set(CHECKPOINT_FORMAT).and_then(|v| v.parse::<i32>().ok());
+    if format.is_some_and(|v| v < 2) && !set(ALLOW_CHECKPOINT_V1).is_some_and(is_true) {
+        wrong.push((CHECKPOINT_FORMAT, "2 or above"));
+    }
+    if set(PROVIDER_CLASS).is_some_and(|v| v != ROCKSDB_PROVIDER) {
+        wrong.push((PROVIDER_CLASS, ROCKSDB_PROVIDER));
+    }
+    if set(SORT_BEFORE_REPARTITION).is_some_and(is_true) {
+        wrong.push((SORT_BEFORE_REPARTITION, "false"));
+    }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let reasons: Vec<String> = wrong
+        .iter()
+        .enumerate()
+        .map(|(at, (key, wanted))| format!("{}. {key} must be {wanted}", at + 1))
+        .collect();
+    Err(StreamingRealTimeModeSqlConfigurationNotSupported {
+        invalid_reasons: reasons.join("; "),
+    }
+    .into())
+}
+
 /// The output mode, and from 4.3 on the place of the stateful operators; part of Spark's `unsupportedOperationCheck`.
 pub(crate) fn check_mode(
     profile: SparkProfile,
@@ -118,21 +179,62 @@ pub(crate) fn check_mode(
     Ok(())
 }
 
-/// Asynchronous progress tracking, which real-time mode takes from 4.3 on.
+/// Asynchronous progress tracking, which real-time mode takes from 4.3 on ([`check_async_use`]).
 pub(crate) fn check_async(
     profile: SparkProfile,
     options: &BTreeMap<String, OptionValue>,
 ) -> Result<(), KrishivError> {
-    let asked = options.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case(ASYNC_PROGRESS)
-            && value
-                .as_plain()
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-    });
+    let asked = option(options, ASYNC_PROGRESS).is_some_and(is_true);
     if asked && !matches!(profile, SparkProfile::V4_3) {
         return Err(StreamingRealTimeModeAsyncProgressTrackingNotSupported {}.into());
     }
     Ok(())
+}
+
+/// What Spark 4.3 refuses of a query that tracks its progress asynchronously. A real-time query without state does so
+/// unless it is told not to. The last of Spark's checks in `start()`.
+pub(crate) fn check_async_use(
+    session: &Session,
+    root: &LogicalPlan,
+    sink: &str,
+    sink_evolution: bool,
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<(), KrishivError> {
+    if !matches!(session.state.conf.profile(), SparkProfile::V4_3) {
+        return Ok(());
+    }
+    let used = match option(options, ASYNC_PROGRESS) {
+        Some(asked) => is_true(asked),
+        None => is_on(session, ASYNC_BY_DEFAULT) && !Streams::of(root).stateful(),
+    };
+    if !used {
+        return Ok(());
+    }
+    if sink_evolution {
+        return Err(StreamingQueryEvolutionErrorAsyncProgressTrackingNotSupported {}.into());
+    }
+    // The allowlist lets this sink through only when it warns. Files and tables are refused by the writer.
+    if sink == "foreachBatch" && !option(options, ASYNC_ANY_SINK).is_some_and(is_true) {
+        return Err(KrishivStreamTriggerUnsupported {
+            reason: "Sink ForeachBatchSink does not support async progress tracking".to_owned(),
+        }
+        .into());
+    }
+    match option(options, ASYNC_INTERVAL).map(str::parse::<i64>) {
+        None | Some(Ok(0)) => Ok(()),
+        // Spark fails on text that is no number too, with a Java exception.
+        Some(_) => {
+            Err(StreamingRealTimeModeAsyncProgressTrackingCheckpointingIntervalNonZero {}.into())
+        }
+    }
+}
+
+/// The text of the option `key` in any case.
+fn option<'a>(options: &'a BTreeMap<String, OptionValue>, key: &str) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, v)| v.as_plain())
 }
 
 /// The error the started query ends with: a source without a real-time mode, one source read twice, a sink of the old
@@ -308,6 +410,18 @@ impl<'a> Streams<'a> {
 
     fn has(&self, p: &LogicalPlan) -> bool {
         self.known.contains(&std::ptr::from_ref(p))
+    }
+
+    /// Whether an operator of the plan keeps state across batches.
+    fn stateful(&self) -> bool {
+        self.relations.iter().any(|p| match &p.node {
+            PlanNode::Aggregate { .. }
+            | PlanNode::Distinct { .. }
+            | PlanNode::StreamDeduplicate { .. }
+            | PlanNode::Limit { .. } => true,
+            PlanNode::Join { left, right, .. } => self.has(left) && self.has(right),
+            _ => false,
+        })
     }
 
     /// Whether an aggregate or `dropDuplicates` over a stream lies below a union.

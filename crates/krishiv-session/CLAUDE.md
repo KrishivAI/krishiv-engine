@@ -44,6 +44,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
 - `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with a temporary checkpoint or the user's folder
 - `src/stream/env.rs` the driver's `DriverEnv` over a query's handle
+- `src/stream/legacy_continuous.rs` what Spark refuses under `Trigger.Continuous`, the same way
 - `src/stream/real_time.rs` what Spark refuses under `Trigger.RealTime`, at the start and on the query's thread
 - `src/stream/rights.rs` `Rights`, a running query's rights checked again between epochs
 - `src/work_clock.rs` `WorkClock`: the runtime's work and since when it has none (`idle_since_ms`)

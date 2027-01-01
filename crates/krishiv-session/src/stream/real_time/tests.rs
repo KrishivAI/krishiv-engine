@@ -290,3 +290,116 @@ fn the_rules_that_only_sparks_source_shows() {
         assert_eq!(got, want, "{version}");
     }
 }
+
+/// Not in the goldens: read in Spark's source (`StreamingQueryManager`, 4.3).
+#[test]
+fn settings_that_real_time_mode_cannot_run_with_are_refused_from_4_3_on() {
+    let refused = |profile, set: &[(&str, &str)]| {
+        let set = set
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        check_conf(profile, &set).err()
+    };
+    let wrong = [
+        (CHECKPOINT_FORMAT, "1"),
+        (PROVIDER_CLASS, "a.b.C"),
+        (SORT_BEFORE_REPARTITION, "true"),
+    ];
+    assert!(refused(SparkProfile::V4_2, &wrong).is_none());
+    let error = refused(SparkProfile::V4_3, &wrong).unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "STREAMING_REAL_TIME_MODE.SQL_CONFIGURATION_NOT_SUPPORTED"
+    );
+    let text = error.to_string();
+    let reasons = format!(
+        "1. {CHECKPOINT_FORMAT} must be 2 or above; 2. {PROVIDER_CLASS} must be {ROCKSDB_PROVIDER}; \
+         3. {SORT_BEFORE_REPARTITION} must be false"
+    );
+    assert!(text.contains(&reasons), "{text}");
+    let fits = [
+        (CHECKPOINT_FORMAT, "2"),
+        (PROVIDER_CLASS, ROCKSDB_PROVIDER),
+        (SORT_BEFORE_REPARTITION, "false"),
+    ];
+    assert!(refused(SparkProfile::V4_3, &fits).is_none());
+    assert!(refused(SparkProfile::V4_3, &[]).is_none());
+    let allowed = [(CHECKPOINT_FORMAT, "1"), (ALLOW_CHECKPOINT_V1, "true")];
+    assert!(refused(SparkProfile::V4_3, &allowed).is_none());
+
+    // The writer asks it, before it looks at the output mode.
+    let session = session(SparkProfile::V4_3);
+    session.conf().set(SORT_BEFORE_REPARTITION, "true").unwrap();
+    let writer = stream(&session).write_stream().format("console");
+    let error = block_on(writer.trigger(real_time()).start()).err().unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "STREAMING_REAL_TIME_MODE.SQL_CONFIGURATION_NOT_SUPPORTED"
+    );
+}
+
+/// Not in the goldens: read in Spark's source (`StreamingQueryManager`, `AsyncProgressTrackingMicroBatchExecution`).
+#[test]
+fn asynchronous_progress_has_its_own_refusals_from_4_3_on() {
+    const INTERVAL: &str =
+        "STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_CHECKPOINTING_INTERVAL_NON_ZERO";
+    const EVOLUTION: &str = "STREAMING_QUERY_EVOLUTION_ERROR.ASYNC_PROGRESS_TRACKING_NOT_SUPPORTED";
+    let check = |session: &Session, df: &DataFrame, sink: &str, evolution, set: &[(&str, &str)]| {
+        let analysis = block_on(df.analysis()).unwrap();
+        let options = set
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), OptionValue::Plain((*v).to_owned())))
+            .collect();
+        let root = analysis.analyzed.plan.root();
+        check_async_use(session, root, sink, evolution, &options)
+            .err()
+            .map(|e| (e.error_class().name().to_owned(), e.to_string()))
+    };
+    let class = |found: Option<(String, String)>| found.map(|(name, _)| name);
+    let interval = [(ASYNC_INTERVAL, "1000")];
+
+    let session = session(SparkProfile::V4_3);
+    let df = stream(&session);
+    let counts = grouped(&df, &["k"]);
+    assert_eq!(check(&session, &df, "console", false, &[]), None);
+    let zero = [(ASYNC_INTERVAL, "0")];
+    assert_eq!(check(&session, &df, "console", false, &zero), None);
+    for bad in ["1000", "soon"] {
+        let got = check(&session, &df, "console", false, &[(ASYNC_INTERVAL, bad)]);
+        assert_eq!(class(got).as_deref(), Some(INTERVAL), "{bad}");
+    }
+    // Sink evolution is looked at before the interval.
+    let got = check(&session, &df, "console", true, &interval);
+    assert_eq!(class(got).as_deref(), Some(EVOLUTION));
+
+    let (name, text) = check(&session, &df, "foreachBatch", false, &[]).unwrap();
+    assert_eq!(name, "KRISHIV_STREAM_TRIGGER_UNSUPPORTED");
+    assert!(
+        text.contains("Sink ForeachBatchSink does not support async progress tracking"),
+        "{text}"
+    );
+    let any_sink = [(ASYNC_ANY_SINK, "true")];
+    assert_eq!(check(&session, &df, "foreachBatch", false, &any_sink), None);
+
+    // A query with state uses it only when asked to, and one without state does not when told not to.
+    assert_eq!(check(&session, &counts, "console", true, &interval), None);
+    let asked = [(ASYNC_PROGRESS, "true"), (ASYNC_INTERVAL, "1000")];
+    let got = check(&session, &counts, "console", false, &asked);
+    assert_eq!(class(got).as_deref(), Some(INTERVAL));
+    let off = [(ASYNC_PROGRESS, "false"), (ASYNC_INTERVAL, "1000")];
+    assert_eq!(check(&session, &df, "console", true, &off), None);
+    session.conf().set(ASYNC_BY_DEFAULT, "false").unwrap();
+    assert_eq!(check(&session, &df, "console", true, &interval), None);
+
+    let older = self::session(SparkProfile::V4_2);
+    let df = stream(&older);
+    assert_eq!(check(&older, &df, "foreachBatch", true, &interval), None);
+
+    // The writer asks it in `start()`.
+    session.conf().set(ASYNC_BY_DEFAULT, "true").unwrap();
+    let writer = stream(&session).write_stream().format("console");
+    let writer = writer.output_mode("update").option(ASYNC_INTERVAL, "1000");
+    let error = block_on(writer.trigger(real_time()).start()).err().unwrap();
+    assert_eq!(error.error_class().name(), INTERVAL);
+}

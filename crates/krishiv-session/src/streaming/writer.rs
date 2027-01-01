@@ -15,7 +15,7 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
-use crate::stream::{Request, StreamingQuery, Target, real_time};
+use crate::stream::{Request, StreamingQuery, Target, legacy_continuous, real_time, start_failed};
 use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
@@ -352,12 +352,14 @@ impl DataStreamWriter {
             }
             .into());
         }
-        // Spark looks at the sink and the interval before it looks for a checkpoint location.
+        let profile = session.state.conf.profile();
+        // Spark looks at the sink, the interval and the settings before it looks for a checkpoint location.
         let real_time = matches!(self.trigger, Trigger::RealTime { .. });
         if real_time {
             real_time::check_sink(&session, &sink)?;
             let settings = session.state.conf.explicit_entries().into_iter().collect();
             self.trigger.check_at_start(&settings)?;
+            real_time::check_conf(profile, &settings)?;
         }
         // These sinks take a temporary checkpoint folder.
         let temporary = match &self.function {
@@ -384,13 +386,22 @@ impl DataStreamWriter {
                 .get("spark.sql.streaming.stateStore.encodingFormat")
                 .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
         };
-        let profile = session.state.conf.profile();
         if real_time && rules.unsupported_operations {
             real_time::check_mode(profile, root, mode)?;
         }
         check_streaming(root, mode, rules)?;
+        let sink_evolution = flag(&session, super::SINK_EVOLUTION);
         if real_time {
             real_time::check_async(profile, &self.options)?;
+            real_time::check_async_use(&session, root, &sink, sink_evolution, &self.options)?;
+        }
+        if matches!(self.trigger, Trigger::Continuous { .. })
+            && legacy_continuous::takes_continuous_writes(&sink)
+        {
+            if rules.unsupported_operations {
+                legacy_continuous::check_plan(root)?;
+            }
+            legacy_continuous::check_evolution(profile, sink_evolution)?;
         }
         for setting in [super::SOURCE_EVOLUTION, super::SINK_EVOLUTION] {
             if flag(&session, setting) {
@@ -398,6 +409,19 @@ impl DataStreamWriter {
                     "running a streaming query with `{setting}`"
                 )));
             }
+        }
+        // Spark starts a continuous query into files, which then ends. A session with limits writes no checkpoint for it.
+        if let Trigger::Continuous { interval_ms } = self.trigger
+            && self.function.is_none()
+            && is_file_format(&sink)
+            && !session.state.mode.restricted()
+        {
+            let checkpoint = checkpoint(&session, &self.options, self.query_name.as_deref())?;
+            let error = legacy_continuous::unknown_trigger(interval_ms);
+            let (df, name) = (self.df, self.query_name);
+            return session
+                .on_executor(async move { start_failed(&df, name, checkpoint, error).await })
+                .await;
         }
         let target = match (self.function, sink.as_str()) {
             (Some(Target::Table(name)), _) => {
