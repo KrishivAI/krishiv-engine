@@ -47,7 +47,8 @@ use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::work::RunWork;
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, durable, lifecycle, marker,
+    refresh,
 };
 use crate::Session;
 use crate::store::InMemoryCatalogStore;
@@ -367,6 +368,8 @@ struct Waiter {
     run: String,
     /// Whether this caller starts the run, and then drives it.
     driving: bool,
+    /// Whether the run goes on in a task of its own: only the end of the server drops that.
+    detached: bool,
 }
 
 impl Drop for Waiter {
@@ -385,7 +388,7 @@ impl Drop for Waiter {
             return;
         };
         let (pipeline, run, driving) = (self.pipeline.clone(), self.run.clone(), self.driving);
-        let end = ended(RunStatus::Cancelled);
+        let (end, detached) = (ended(RunStatus::Cancelled), self.detached);
         self.locks.hand_over(
             &store,
             &self.pipeline,
@@ -394,12 +397,24 @@ impl Drop for Waiter {
                 // Another caller may have joined since.
                 let waited = locks.waiters().contains_key(&run);
                 if !waited || (driving && catalog.is_running(&pipeline, &run)) {
-                    locks.work.finish(catalog, &pipeline, &run, end.clone());
+                    let mut end = end.clone();
+                    if detached && let Some(error) = cut_off(catalog, &pipeline, &run) {
+                        end.status = RunStatus::Failed;
+                        end.error = Some(error);
+                    }
+                    locks.work.finish(catalog, &pipeline, &run, end);
                 }
             },
             |_, _| {},
         );
     }
+}
+
+/// The error of a continuous run that only the end of its server ends: the next server starts it again.
+fn cut_off(catalog: &PipelineCatalog, pipeline: &str, run_id: &str) -> Option<RunError> {
+    let run = catalog.run(pipeline, run_id)?;
+    let lost = run.continuous && run.is_open() && catalog.still_wanted(run);
+    lost.then(|| Some(durable::abandoned(catalog.pipeline(pipeline)?, run)))?
 }
 
 fn ended(status: RunStatus) -> RunEnd {
@@ -512,6 +527,7 @@ async fn execute(
     };
     let keep = history_retention(session, &deployment);
     let (joined, shown) = (Arc::clone(locks), Arc::downgrade(store));
+    let detached = queued_id.is_some();
     // The hold is made with the change: when the change is not written, or this caller is gone by then, it is dropped.
     let queued = store
         .commit_pipelines(move |catalog| {
@@ -528,6 +544,7 @@ async fn execute(
                 pipeline,
                 run,
                 driving: false,
+                detached,
             })
         })
         .await?

@@ -54,6 +54,7 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+mod resume;
 pub(crate) mod run;
 pub(crate) mod run_record;
 mod storage;
@@ -676,8 +677,10 @@ impl Pipelines<'_> {
     /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
     /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
     /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh computes a
-    /// materialized view again in full and replaces its Iceberg table in a declared catalog; any other
-    /// member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// materialized view again in full and replaces its Iceberg table in a declared catalog. The flows of a
+    /// streaming table or a sink read what their sources have and go on from their checkpoints; in a
+    /// [continuous](RunRequest::continuous) run they go on until the run ends. What cannot run fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
         request: RunRequest,
@@ -700,6 +703,20 @@ impl Pipelines<'_> {
     pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
         self.session.runtime().catalog_store.check_pipelines()?;
         run::start(self.session, request).await
+    }
+
+    /// Starts the continuous runs again that the end of a server cut off, and returns the ids of the new runs.
+    ///
+    /// A server calls this once it serves. It looks at the newest run of each active pipeline that the caller owns or
+    /// manages. A run somebody stopped stays stopped, and a run with a [`RunWriter`] is left to the orchestrator that
+    /// started it. Calling it again starts nothing twice. The new runs go on as with [`Self::start`]; one that cannot
+    /// be queued is logged.
+    ///
+    /// # Errors
+    /// A read-only session, and a pipeline catalog that cannot be reached.
+    pub async fn resume_continuous(&self) -> Result<Vec<String>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
+        resume::resume_continuous(self.session).await
     }
 
     /// [`run`](Self::run), returning a run that failed with what failed it instead of the error

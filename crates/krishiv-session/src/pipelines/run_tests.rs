@@ -2,6 +2,7 @@
 //! Runs and lifecycle changes end to end, over deployed pipelines and a refresher that only records its jobs.
 
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,14 +11,17 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::Privilege;
 use tokio::sync::Semaphore;
 
+#[path = "run_continuous_tests.rs"]
+mod continuous;
 #[path = "run_durable_tests.rs"]
 mod durable;
 
-use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
+use super::{Events, RefreshJob, RefreshKind, Refresher, Streams, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::record::Member;
 use crate::pipelines::refresh;
+use crate::pipelines::run_record::RunRecord;
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -33,6 +37,42 @@ struct Recorder {
     gate: Option<Gate>,
     /// Computes every member in full, as the engine's refresher does.
     full_only: bool,
+    /// Members whose flows end with an error once they run.
+    breaks: Mutex<Vec<&'static str>>,
+    /// How many members' flows were started and how many were stopped.
+    started: AtomicUsize,
+    stopped: Arc<AtomicUsize>,
+}
+
+/// The flows of one member, which run as long as the run may go on.
+struct FakeStreams {
+    breaks: bool,
+    stopped: Arc<AtomicUsize>,
+}
+
+impl Streams for FakeStreams {
+    fn keep<'a>(
+        &'a mut self,
+        session: &'a Session,
+        run: &'a RunRecord,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            if self.breaks {
+                return Err(crate::pipelines::unsupported("this flow"));
+            }
+            let store = &session.state.runtime.catalog_store;
+            while store.pipelines(|catalog| catalog.run_may_continue(run)) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        })
+    }
 }
 
 struct Gate {
@@ -107,6 +147,21 @@ impl Refresher for Recorder {
                 return Err(crate::pipelines::unsupported("this refresh"));
             }
             Ok(format!("refresh-{name}"))
+        })
+    }
+
+    fn start_streams<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<Box<dyn Streams>, KrishivError>> {
+        Box::pin(async move {
+            let name = job.member.ident.last().unwrap().clone();
+            self.refresh(job).await?;
+            self.started.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FakeStreams {
+                breaks: self.breaks.lock().unwrap().contains(&name.as_str()),
+                stopped: Arc::clone(&self.stopped),
+            }) as Box<dyn Streams>)
         })
     }
 }

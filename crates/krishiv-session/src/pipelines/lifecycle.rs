@@ -225,7 +225,7 @@ pub(super) fn caller(session: &Session) -> Result<OwnerIdentity, KrishivError> {
         .ok_or_else(|| super::unsupported("managing a pipeline inside a view of another user"))
 }
 
-async fn manages(session: &Session) -> bool {
+pub(super) async fn manages(session: &Session) -> bool {
     holds(
         session,
         &Securable::System("cluster".to_owned()),
