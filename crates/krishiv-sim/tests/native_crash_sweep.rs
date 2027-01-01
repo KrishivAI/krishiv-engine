@@ -362,7 +362,7 @@ fn run(
     };
     run_until(store, kill, async |store| {
         let store = Arc::new(ThrottledStore::new(store, latency));
-        let backend = backend(store, generation, options.clone());
+        let backend = backend(store, generation, *options);
         run_epochs(&backend, generation, epochs, published).await
     })
 }
