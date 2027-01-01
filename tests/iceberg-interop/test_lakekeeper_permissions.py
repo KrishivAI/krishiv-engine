@@ -79,7 +79,7 @@ def _until(what: str, ready, seconds: int = 120) -> None:
     pytest.fail(f"{what} did not start")
 
 
-def _realm(passwords: dict[str, str], admin_secret: str) -> dict:
+def _realm(passwords: dict[str, str], admin_secret: str, server_secret: str) -> dict:
     def audience(client: str) -> dict:
         return {
             "name": f"aud-{client}", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
@@ -95,9 +95,13 @@ def _realm(passwords: dict[str, str], admin_secret: str) -> dict:
         "groups": [{"name": "engine-admins"}],
         "clients": [
             {"clientId": "lakekeeper", "standardFlowEnabled": False},
-            {"clientId": "krishiv", "standardFlowEnabled": False},
+            {"clientId": "krishiv", "secret": server_secret, "standardFlowEnabled": False,
+             "attributes": {"standard.token.exchange.enabled": "true"}, "protocolMappers": [audience("lakekeeper")]},
             {"clientId": "app", "publicClient": True, "directAccessGrantsEnabled": True,
              "protocolMappers": [audience("krishiv"), audience("lakekeeper"), groups]},
+            # Its tokens are for Krishiv only: the catalog takes them after an exchange and not before.
+            {"clientId": "krishiv-only", "publicClient": True, "directAccessGrantsEnabled": True,
+             "protocolMappers": [audience("krishiv"), groups]},
             {"clientId": "catalog-admin", "secret": admin_secret, "serviceAccountsEnabled": True,
              "standardFlowEnabled": False, "protocolMappers": [audience("lakekeeper")]},
         ],
@@ -183,14 +187,14 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
     tag = f"krishiv-lk-interop-perm-{os.getpid()}"
     names = {part: f"{tag}-{part}" for part in ("kc", "fga", "pg", "minio", "srv")}
     passwords = {user: secrets.token_hex(8) for user in ("peter", "anna")}
-    admin_secret = secrets.token_hex(16)
+    admin_secret, server_secret = secrets.token_hex(16), secrets.token_hex(16)
     work = tmp_path_factory.mktemp("permissions")
     server = None
     sessions = []
     try:
         realm = work / "realm"
         realm.mkdir()
-        (realm / "krishiv.json").write_text(json.dumps(_realm(passwords, admin_secret)))
+        (realm / "krishiv.json").write_text(json.dumps(_realm(passwords, admin_secret, server_secret)))
         for path in (work, realm):
             path.chmod(0o755)  # Keycloak runs as its own user
         kc_port = _free_port()
@@ -215,8 +219,8 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
             url = f"{issuer}/protocol/openid-connect/token"
             return _http("POST", url, {"client_id": client, **form}, form=True)["access_token"]
 
-        def token(user: str) -> str:
-            return grant("app", grant_type="password", username=user, password=passwords[user])
+        def token(user: str, client: str = "app") -> str:
+            return grant(client, grant_type="password", username=user, password=passwords[user])
 
         base = _start_lakekeeper(names["srv"], _published(names["pg"], 5432), _published(names["fga"], 8081), issuer)
         admin = grant("catalog-admin", grant_type="client_credentials", client_secret=admin_secret)
@@ -242,13 +246,22 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
             "krishiv.catalog.lake.delegation": "forward",
             "krishiv.catalog.lake.audience": "lakekeeper",
         }
+        # The same warehouse, asked with a token that Krishiv gets from Keycloak in exchange for the user's.
+        conf |= {k.replace(".lake.", ".exchanged."): v for k, v in conf.items() if ".lake." in k} | {
+            "krishiv.catalog.exchanged.delegation": "exchange",
+            "krishiv.catalog.exchanged.actorToken": "none",
+            "krishiv.catalog.exchanged.tokenEndpoint": f"{issuer}/protocol/openid-connect/token",
+            "krishiv.catalog.exchanged.clientId": "krishiv",
+            "krishiv.catalog.exchanged.clientSecret": "env:KRISHIV_TEST_CLIENT_SECRET",
+        }
         port = _free_port()
         log = work / "server.log"
         command = [str(Path(str(SERVER)).resolve()), "server", "--port", str(_free_port()), "--connect-port", str(port)]
         with log.open("wb") as out:
             server = subprocess.Popen(
                 [*command, *(part for k, v in conf.items() for part in ("--conf", f"{k}={v}"))],
-                cwd=work, stdout=out, stderr=subprocess.STDOUT,
+                cwd=work, env={**os.environ, "KRISHIV_TEST_CLIENT_SECRET": server_secret},
+                stdout=out, stderr=subprocess.STDOUT,
             )  # fmt: skip
 
         def listening() -> None:
@@ -258,11 +271,11 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
 
         _until("krishiv server", listening, 60)
 
-        def connect(user: str):
+        def connect(user: str, client: str = "app"):
             from pyspark.sql.connect.session import SparkSession
 
             session = SparkSession.builder.remote(
-                f"sc://127.0.0.1:{port}/;authorization=Bearer%20{token(user)}"
+                f"sc://127.0.0.1:{port}/;authorization=Bearer%20{token(user, client)}"
             ).create()
             sessions.append(session)
             return session
@@ -355,8 +368,7 @@ def test_flight_sql_answers_no_other_user(stack, peter):
     query = f"SELECT * FROM {TABLE} ORDER BY id"
     with stack.flight("peter") as his, stack.flight("anna") as hers, his.cursor() as reads, hers.cursor() as asks:
         assert _rows(peter, query) == ROWS
-        # The first class: no user token reached the catalog. The second: the catalog refused her.
-        refused = r"KRISHIV_CATALOG_DELEGATION_UNAVAILABLE|TABLE_OR_VIEW_NOT_FOUND"
+        refused = "TABLE_OR_VIEW_NOT_FOUND"
         with pytest.raises(hers.Error, match=refused) as caught:
             asks.execute(query)
         assert "row-" not in str(caught.value)
@@ -368,15 +380,19 @@ def test_flight_sql_answers_no_other_user(stack, peter):
             asks.execute(f"SELECT * FROM parquet.`{stack.data_file}`")
 
 
-def test_flight_sql_reaches_no_delegated_catalog_yet(stack):
-    """Flight SQL does not hand the user's token to a delegated catalog yet, so it refuses both users, each with the
-    error that says so. When it does, this fails: peter then gets the rows, and anna `TABLE_OR_VIEW_NOT_FOUND`.
-    No other test reads `tpch.region`, so no cached answer serves peter."""
+def test_the_catalog_decides_over_flight_sql(stack):
+    """Flight SQL hands each user's token to the catalog: peter gets the rows, anna is refused before and after him.
+    No other test reads `tpch.region`, so the catalog answers here and not a table cached for Spark Connect."""
     query = "SELECT * FROM lake.tpch.region ORDER BY id"
     for user in ("anna", "peter", "anna"):
         with stack.flight(user) as connection, connection.cursor() as cursor:
-            with pytest.raises(connection.Error, match="KRISHIV_CATALOG_DELEGATION_UNAVAILABLE"):
+            if user == "peter":
                 cursor.execute(query)
+                assert [tuple(r) for r in cursor.fetchall()] == ROWS
+            else:
+                with pytest.raises(connection.Error, match="TABLE_OR_VIEW_NOT_FOUND") as caught:
+                    cursor.execute(query)
+                assert "row-" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -444,6 +460,17 @@ def test_a_view_does_not_lend_its_owners_right(peter, anna):
     peter.sql(f"CREATE OR REPLACE VIEW peters_view AS SELECT * FROM {TABLE}").collect()
     assert _rows(peter, "SELECT * FROM peters_view") == ROWS
     assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql("SELECT * FROM peters_view").collect())
+
+
+def test_the_catalog_decides_after_a_token_exchange(stack):
+    """These users' tokens are not for the catalog, so only the exchange with Keycloak gets peter his rows."""
+    anna, peter = (stack.connect(user, "krishiv-only") for user in ("anna", "peter"))
+    query = "SELECT * FROM exchanged.tpch.nation"
+    assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql(query).collect())
+    assert _rows(peter, query) == ROWS
+    assert "[TABLE_OR_VIEW_NOT_FOUND]" in _refusal(lambda: anna.sql(query).collect())
+    assert _rows(anna, "SELECT * FROM exchanged.annas.own") == ROWS
+    assert "[KRISHIV_CATALOG_DELEGATION_UNAVAILABLE]" in _refusal(lambda: peter.sql(f"SELECT * FROM {TABLE}").collect())
 
 
 def test_a_right_taken_away_ends_within_a_minute(stack, peter):
