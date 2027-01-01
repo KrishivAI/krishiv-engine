@@ -357,7 +357,8 @@ async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
         ]
     );
     assert_eq!(list["truncated"], false);
-    assert!(list["mvs"][1].get("owner_only").is_none());
+    // `c.s.daily`, the fourth name, is the row with a field that is not a column of the page.
+    assert!(list["mvs"][3].get("owner_only").is_none());
 
     let view = get(addr, "/api/internal/mvs/c.s.daily").await;
     assert_eq!(view["row_count"], 3);
@@ -381,6 +382,11 @@ async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
     for path in [
         "/api/internal/mvs/c.s.nope",
         "/api/internal/mvs/c.s.nope/refreshes",
+        // An unmatched or misplaced backtick is no other view's name.
+        "/api/internal/mvs/c.s.plain%60",
+        "/api/internal/mvs/c.s.%60plain/refreshes",
+        "/api/internal/mvs/c.s.pl%60ain",
+        "/api/internal/mvs/c.s.%60pl%60ain",
     ] {
         let (status, _, body) = request(addr, "GET", path, true).await;
         assert_eq!(status, 404, "{path}: {body}");

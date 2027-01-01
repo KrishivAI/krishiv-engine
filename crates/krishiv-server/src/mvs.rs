@@ -74,23 +74,35 @@ pub(crate) async fn mvs(State(s): State<UiState>) -> Response {
     )
 }
 
-/// The parts of a dataset name, a part quoted with backticks or not (a backtick inside a quoted part is doubled).
-fn parts(name: &str) -> Vec<String> {
-    let mut parts = vec![String::new()];
-    let mut quoted = false;
+/// The parts of a dataset name, a part quoted with backticks or not (a backtick inside a quoted part is
+/// doubled). `None` for a name with an unmatched or misplaced backtick, which names nothing.
+fn parts(name: &str) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
     let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '`' if quoted && chars.peek() == Some(&'`') => {
-                chars.next();
-                parts.last_mut().into_iter().for_each(|p| p.push('`'));
+    loop {
+        let mut part = String::new();
+        if chars.next_if_eq(&'`').is_some() {
+            loop {
+                match chars.next()? {
+                    '`' if chars.next_if_eq(&'`').is_none() => break,
+                    c => part.push(c),
+                }
             }
-            '`' => quoted = !quoted,
-            '.' if !quoted => parts.push(String::new()),
-            _ => parts.last_mut().into_iter().for_each(|p| p.push(c)),
+        } else {
+            while let Some(c) = chars.next_if(|c| *c != '.') {
+                if c == '`' {
+                    return None;
+                }
+                part.push(c);
+            }
+        }
+        parts.push(part);
+        match chars.next() {
+            None => return Some(parts),
+            Some('.') => {}
+            Some(_) => return None,
         }
     }
-    parts
 }
 
 /// Every view, and the place of the one `name` names among them; else the 404 answer. The table quotes each
@@ -98,7 +110,10 @@ fn parts(name: &str) -> Vec<String> {
 async fn views_with(s: &UiState, name: &str) -> Result<(Vec<Row>, usize), Box<Response>> {
     let rows = table(s, SystemTable::MaterializedViews).await?;
     let wanted = parts(name);
-    if let Some(at) = rows.iter().position(|r| parts(text(r, "name")) == wanted) {
+    let found = rows
+        .iter()
+        .position(|r| wanted.is_some() && parts(text(r, "name")) == wanted);
+    if let Some(at) = found {
         return Ok((rows, at));
     }
     Err(Box::new(error(
