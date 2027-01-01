@@ -8,8 +8,9 @@
 #
 # Containers and network are named krishiv-test-ucs3-<pid>*; only those are ever stopped. The server binds 127.0.0.1 on
 # a free port and knows the store by its name on the Docker network, which this machine can't resolve, as with a compose
-# file; the tests reach the store at its address on that network (Linux only). UNITY_CATALOG_IMAGE (default v0.8.0, the first release that vends keys for
-# S3-compatible storage) and MINIO_IMAGE override the images. Authorization is off, as in unity_catalog_fixture.sh.
+# file; the tests reach the store at its address on that network (Linux only). UNITY_CATALOG_IMAGE (default v0.8.0, the
+# first release that vends keys for S3-compatible storage) and MINIO_IMAGE override the images. Authorization is off, as
+# in unity_catalog_fixture.sh.
 set -euo pipefail
 
 UNITY_CATALOG_IMAGE="${UNITY_CATALOG_IMAGE:-unitycatalog/unitycatalog@sha256:204992385962d650fc452e109a545cb16a83968dde5085b4b717661040957831}"
