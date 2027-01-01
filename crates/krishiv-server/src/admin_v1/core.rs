@@ -20,7 +20,8 @@ use super::{
     ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
     ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
     ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
-    SetLogLevelRequest, StopPipelineRequest, ValidateResourceGroupConfigRequest,
+    SetLogLevelRequest, StopPipelineRequest, TransferPipelineRequest,
+    ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -42,6 +43,7 @@ const MUTATING: &[&str] = &[
     "StopPipeline",
     "PausePipeline",
     "ResumePipeline",
+    "TransferPipeline",
 ];
 
 pub(super) struct Core {
@@ -320,6 +322,10 @@ impl Core {
                 let r = ResumePipelineRequest::decode(request).map_err(bad)?;
                 Ok(api.resume_pipeline(call, r).await?.encode_to_vec())
             }
+            "TransferPipeline" => {
+                let r = TransferPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.transfer_pipeline(call, r).await?.encode_to_vec())
+            }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }
     }
@@ -386,6 +392,11 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
         }
         "ResumePipeline" => {
             ResumePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "TransferPipeline" => {
+            TransferPipelineRequest::decode(request)
                 .map_err(bad)?
                 .request_id
         }
@@ -475,6 +486,11 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "ResumePipeline" => {
             let mut m = ResumePipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "TransferPipeline" => {
+            let mut m = TransferPipelineRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

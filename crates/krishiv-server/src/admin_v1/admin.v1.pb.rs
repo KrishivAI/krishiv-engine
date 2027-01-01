@@ -1036,6 +1036,25 @@ pub struct ObjectName {
     #[prost(string, repeated, tag = "1")]
     pub parts: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TransferPipelineRequest {
+    #[prost(string, tag = "1")]
+    pub pipeline_id: ::prost::alloc::string::String,
+    /// `user` or `service`. Required.
+    #[prost(string, tag = "2")]
+    pub owner_kind: ::prost::alloc::string::String,
+    /// The new owner's name, as the server knows its principals. Required. Whether such a principal
+    /// exists is not checked.
+    #[prost(string, tag = "3")]
+    pub owner_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TransferPipelineResponse {
+    #[prost(message, optional, tag = "1")]
+    pub pipeline: ::core::option::Option<Pipeline>,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -1346,6 +1365,16 @@ pub mod admin_service_server {
             request: tonic::Request<super::ResumePipelineRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ResumePipelineResponse>,
+            tonic::Status,
+        >;
+        /// Gives a pipeline to another owner. It stops, its runs end, and no run starts until the new owner
+        /// resumes or runs it. Needs `Manage` on the cluster; owning the pipeline is not enough. The owner it
+        /// already has changes nothing.
+        async fn transfer_pipeline(
+            &self,
+            request: tonic::Request<super::TransferPipelineRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::TransferPipelineResponse>,
             tonic::Status,
         >;
     }
@@ -3015,6 +3044,52 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ResumePipelineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/TransferPipeline" => {
+                    #[allow(non_camel_case_types)]
+                    struct TransferPipelineSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::TransferPipelineRequest>
+                    for TransferPipelineSvc<T> {
+                        type Response = super::TransferPipelineResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::TransferPipelineRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::transfer_pipeline(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = TransferPipelineSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
