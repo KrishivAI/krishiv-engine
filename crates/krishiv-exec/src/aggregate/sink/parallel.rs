@@ -21,7 +21,8 @@
 //!
 //! **Memory.** A task frees each input partition as soon as it is merged,
 //! so the phase holds about the unmerged inputs plus the merged tables,
-//! never both in full.
+//! never both in full. The states of sketches are serialized to be merged,
+//! so each chunk of them is reserved before it is built.
 //!
 //! **Pressure.** With a spill directory the merge publishes what it holds
 //! as spillable. When a task cannot get memory and none is running, or a
@@ -130,15 +131,27 @@ impl Task {
                 continue;
             }
             let end = row + input.state_rows(p, row..(row + CHUNK).min(len));
+            // The states a sketch builds are reserved before they are built,
+            // and held beside the table until they are merged. A refused
+            // chunk is built again once the task has its memory.
+            let building = input.chunk_bound(p, row..end);
+            if building > 0
+                && let Err(missing) =
+                    reserve_to(reservation, table.memory_size().saturating_add(building))
+            {
+                return Ok(Some(missing));
+            }
             let chunk = input.merge_chunk(p, row..end)?;
-            let want = table.projected_merge(&chunk);
+            let want = table.projected_merge(&chunk).saturating_add(building);
             if let Err(missing) = reserve_to(reservation, want) {
                 return Ok(Some(missing));
             }
             let buckets = table.buckets();
             table.apply_merge(input, &chunk)?;
-            if table.buckets() != buckets {
-                // The peak of a growth was reserved: the old index is gone.
+            drop(chunk);
+            if building > 0 || table.buckets() != buckets {
+                // The built states are gone; so is the old index of a growth,
+                // whose peak was reserved.
                 shrink_to(reservation, table.memory_size());
             }
             *at = (t, p, end);

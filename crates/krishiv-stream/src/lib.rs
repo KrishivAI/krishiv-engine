@@ -28,6 +28,7 @@ pub mod distinct;
 pub mod future_rows;
 pub mod generation;
 pub mod guarantee;
+pub mod inbox;
 pub mod ivm;
 mod ivm_state;
 pub mod join;
