@@ -30,7 +30,8 @@ Paths are relative to this crate.
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
   two controls (a sink that appends, a sink that skips recovered epochs) must fail; a checkpoint damaged after
-  the kill makes the next start fall back past it, also with a second kill during the fall-back. `STREAM_KILL_SEED` /
+  the kill makes the next start fall back past it, also with a second kill during the fall-back. Also killed at the first
+  state write, while it restores its state, during a compaction, and nine times in a row. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)
 - `tests/wide_state_sim.rs` (0.4 S8) wide keys (`krishiv_state::wide`) over SlateDb on a throttled object store: the host is killed around every barrier step and at every simulated millisecond of a commit, restarts from a retained epoch, and equals a plain model after each restore; every case also runs with the overlay's spill runs, whose files a killed host does not leave
 - `tests/stream_join_oracle.rs` (0.4 S13) batch == stream for the join of two streams: random schedules (skewed and NULL keys, a side without a watermark,
