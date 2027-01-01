@@ -329,7 +329,7 @@ impl Session {
             TempTable::Provider {
                 columns,
                 table,
-                user_code: false,
+                code: crate::catalog::SourceCode::Engine,
             },
             case_sensitive,
         );
