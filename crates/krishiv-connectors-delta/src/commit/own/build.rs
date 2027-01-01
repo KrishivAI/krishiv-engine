@@ -29,7 +29,9 @@ use serde_json::Value;
 use crate::commit::actions::{self, Injected, OnIct};
 use crate::commit::committer::{cube_columns, flag, parse};
 use crate::commit::run::Prepared;
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id, with_record_counts};
+use crate::commit::{
+    StagedRemoves, WRITE_ID_TAG, idempotency_app_id, ingest_app_id, with_record_counts,
+};
 use crate::engine::KrishivEngineData;
 use crate::engine::eval::create_many;
 use crate::engine::eval::expr::extract_column;
@@ -383,12 +385,18 @@ fn add(
     f.action("add")
 }
 
-/// The `txn` actions: the idempotency key's, the streaming sink's, then the sink's writer's.
+/// The `txn` actions: the idempotency key's, the push-ingest marks', the streaming sink's, then the sink's writer's.
 fn txns(p: &Prepared, stamp: &Stamp) -> KernelResult<Option<RecordBatch>> {
     let key = p.staged.idempotency_key.as_deref();
     let ids: Vec<(String, i64)> = key
         .map(|k| (idempotency_app_id(k), 1))
         .into_iter()
+        .chain(
+            p.staged
+                .ingest_marks
+                .iter()
+                .map(|m| (ingest_app_id(m.stream()), m.offset())),
+        )
         .chain(p.staged.sink.iter().flat_map(|s| {
             let writer = s.writer.as_ref().map(|w| (w.app_id(), w.stamp()));
             std::iter::once((s.app_id.clone(), s.version)).chain(writer)
