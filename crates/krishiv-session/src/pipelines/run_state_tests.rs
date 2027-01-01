@@ -75,8 +75,9 @@ fn an_open_run_is_enforced_once_every_flow_of_its_version_started() {
         }],
         ..started_for("req-1")
     };
-    let enforced =
-        |run: &StoredRun, deployment| RunState::of(run, deployment, AtWork::Yes).enforced;
+    let enforced = |run: &StoredRun, deployment: Option<&PipelineDeployment>| {
+        RunState::of(run, deployment, AtWork::Yes).enforced
+    };
     assert!(enforced(&run, Some(&deployment)));
     assert!(!enforced(&run, None), "its flows are not known");
 
