@@ -151,6 +151,16 @@ impl std::error::Error for UiError {}
 pub trait UiSource: Send + Sync + 'static {
     /// Every row of `table`, a snapshot.
     fn rows(&self, table: SystemTable) -> UiFuture<'_, Vec<Row>>;
+    /// The rows of `table` that `caller` may see. The default is [`Self::rows`]: a source that identifies its
+    /// callers, and has a table whose rows belong to principals, answers by the caller's own rights.
+    fn rows_for<'a>(
+        &'a self,
+        table: SystemTable,
+        caller: Option<&'a Caller>,
+    ) -> UiFuture<'a, Vec<Row>> {
+        let _ = caller;
+        self.rows(table)
+    }
     /// Cancels the query as an operator's kill (the `admin` reason: the query fails with
     /// `KRISHIV_QUERY_KILLED`); `false` when it is not running.
     fn cancel<'a>(&'a self, query_id: &'a str) -> UiFuture<'a, bool>;
@@ -912,6 +922,18 @@ fn live_queries(rows: &[Row]) -> Vec<Value> {
 pub(crate) async fn table(s: &UiState, t: SystemTable) -> Result<Vec<Row>, Box<Response>> {
     s.source
         .rows(t)
+        .await
+        .map_err(|e| Box::new(source_error(&e)))
+}
+
+/// [`table`] with the rows `caller` may see ([`UiSource::rows_for`]).
+pub(crate) async fn table_for(
+    s: &UiState,
+    t: SystemTable,
+    caller: Option<&Caller>,
+) -> Result<Vec<Row>, Box<Response>> {
+    s.source
+        .rows_for(t, caller)
         .await
         .map_err(|e| Box::new(source_error(&e)))
 }

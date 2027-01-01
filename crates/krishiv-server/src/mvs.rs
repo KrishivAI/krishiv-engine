@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The console's materialized view pages (P4-T051b): `GET /api/internal/mvs`, `/mvs/{name}` and
-//! `/mvs/{name}/refreshes`, read from `system.materialized_views` and `system.mv_refreshes`. Which views a caller
-//! sees is decided by those tables; a view outside them is unknown here too.
+//! `/mvs/{name}/refreshes`, read from `system.materialized_views` and `system.mv_refreshes` as the caller: those
+//! tables decide which views a principal sees, and a view outside them is unknown here too.
 
+use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
 
-use crate::internal::{Row, SystemTable, UiState, error, int, json_response, pick, table, text};
+use crate::guard::Caller;
+use crate::internal::{
+    Row, SystemTable, UiState, error, int, json_response, pick, table_for, text,
+};
 
 /// Views one answer lists: the failed ones first, so what is cut is never a failure.
 const MAX_VIEWS: usize = 1000;
@@ -51,8 +55,9 @@ const REFRESH_COLUMNS: &[&str] = &[
 
 /// `GET /api/internal/mvs`: the views, failed ones first and then by name; `truncated` says that more than
 /// [`MAX_VIEWS`] exist.
-pub(crate) async fn mvs(State(s): State<UiState>) -> Response {
-    let mut rows = match table(&s, SystemTable::MaterializedViews).await {
+pub(crate) async fn mvs(State(s): State<UiState>, caller: Option<Extension<Caller>>) -> Response {
+    let caller = caller.as_ref().map(|c| &c.0);
+    let mut rows = match table_for(&s, SystemTable::MaterializedViews, caller).await {
         Ok(r) => r,
         Err(e) => return *e,
     };
@@ -105,10 +110,14 @@ fn parts(name: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Every view, and the place of the one `name` names among them; else the 404 answer. The table quotes each
+/// Every view `caller` sees, and the place of the one `name` names among them; else the 404 answer. The table quotes each
 /// part of a name and a link need not, so the parts are compared.
-async fn views_with(s: &UiState, name: &str) -> Result<(Vec<Row>, usize), Box<Response>> {
-    let rows = table(s, SystemTable::MaterializedViews).await?;
+async fn views_with(
+    s: &UiState,
+    name: &str,
+    caller: Option<&Caller>,
+) -> Result<(Vec<Row>, usize), Box<Response>> {
+    let rows = table_for(s, SystemTable::MaterializedViews, caller).await?;
     let wanted = parts(name);
     let found = rows
         .iter()
@@ -123,7 +132,8 @@ async fn views_with(s: &UiState, name: &str) -> Result<(Vec<Row>, usize), Box<Re
     )))
 }
 
-/// Whether the `sources` of a row of `system.materialized_views` name `view`.
+/// Whether the `sources` of a row of `system.materialized_views` name `view`: the table names a source that is
+/// itself a view the caller sees as its `name` column does.
 fn reads(row: &Row, view: &str) -> bool {
     row.get("sources")
         .and_then(Value::as_array)
@@ -131,8 +141,13 @@ fn reads(row: &Row, view: &str) -> bool {
 }
 
 /// `GET /api/internal/mvs/{name}`: one view, with `downstream`, the views that read it.
-pub(crate) async fn mv_detail(State(s): State<UiState>, Path(name): Path<String>) -> Response {
-    let (rows, at) = match views_with(&s, &name).await {
+pub(crate) async fn mv_detail(
+    State(s): State<UiState>,
+    caller: Option<Extension<Caller>>,
+    Path(name): Path<String>,
+) -> Response {
+    let caller = caller.as_ref().map(|c| &c.0);
+    let (rows, at) = match views_with(&s, &name, caller).await {
         Ok(r) => r,
         Err(e) => return *e,
     };
@@ -156,12 +171,17 @@ pub(crate) async fn mv_detail(State(s): State<UiState>, Path(name): Path<String>
 }
 
 /// `GET /api/internal/mvs/{name}/refreshes`: the view's last [`MAX_REFRESHES`] refreshes, newest first.
-pub(crate) async fn mv_refreshes(State(s): State<UiState>, Path(name): Path<String>) -> Response {
-    let listed = match views_with(&s, &name).await {
+pub(crate) async fn mv_refreshes(
+    State(s): State<UiState>,
+    caller: Option<Extension<Caller>>,
+    Path(name): Path<String>,
+) -> Response {
+    let caller = caller.as_ref().map(|c| &c.0);
+    let listed = match views_with(&s, &name, caller).await {
         Ok((rows, at)) => rows.get(at).map(|r| text(r, "name").to_owned()),
         Err(e) => return *e,
     };
-    let mut rows = match table(&s, SystemTable::MvRefreshes).await {
+    let mut rows = match table_for(&s, SystemTable::MvRefreshes, caller).await {
         Ok(r) => r,
         Err(e) => return *e,
     };

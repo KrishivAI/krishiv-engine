@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use krishiv_server::guard::Caller;
 use krishiv_server::internal::{Row, SystemTable, UiError, UiFuture, UiSource, router_with_ui};
 use krishiv_server::udf_workers::{UdfWorkerOwner, UdfWorkers};
 use serde_json::{Value, json};
@@ -40,9 +41,21 @@ struct Fake {
     late: std::sync::atomic::AtomicBool,
     /// How many times the live-query table was read.
     reads: std::sync::atomic::AtomicUsize,
+    /// The reads made for a caller: the table and the caller's principal.
+    asked: Mutex<Vec<(SystemTable, Option<String>)>>,
 }
 
 impl UiSource for Fake {
+    fn rows_for<'a>(
+        &'a self,
+        table: SystemTable,
+        caller: Option<&'a Caller>,
+    ) -> UiFuture<'a, Vec<Row>> {
+        let who = caller.map(|c| c.principal.clone());
+        self.asked.lock().unwrap().push((table, who));
+        self.rows(table)
+    }
+
     fn rows(&self, table: SystemTable) -> UiFuture<'_, Vec<Row>> {
         let (fail, dup) = (self.fail, self.dup);
         Box::pin(async move {
@@ -167,7 +180,7 @@ impl UiSource for Fake {
                      "column_queries": 20, "partitions": 3, "pruned_fraction": 0.6667}
                 ])),
                 SystemTable::MaterializedViews => rows(json!([
-                    {"name": "c.s.daily", "state": "fresh", "sources": ["c.s.orders"], "row_count": 3,
+                    {"name": "c.s.daily", "state": "fresh", "sources": ["file:/// file:///lake/orders"], "row_count": 3,
                      "owner_only": "not a column of the page"},
                     {"name": "c.s.top", "state": "stale", "sources": ["c.s.daily"]},
                     {"name": "c.s.zz", "state": "failed", "sources": ["c.s.daily"], "error_class": "X"},
@@ -294,6 +307,7 @@ async fn start_with(fail: bool, dup: bool) -> (std::net::SocketAddr, Arc<Fake>) 
         dup,
         late: std::sync::atomic::AtomicBool::new(false),
         reads: std::sync::atomic::AtomicUsize::new(0),
+        asked: Mutex::new(Vec::new()),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -391,6 +405,28 @@ async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
         let (status, _, body) = request(addr, "GET", path, true).await;
         assert_eq!(status, 404, "{path}: {body}");
         assert_eq!(body["error"], "no_such_view");
+    }
+}
+
+#[tokio::test]
+async fn materialized_views_are_read_for_the_caller() {
+    use SystemTable::{MaterializedViews, MvRefreshes};
+    let (addr, fake) = start(false).await;
+    for (path, tables) in [
+        ("/api/internal/mvs", &[MaterializedViews][..]),
+        ("/api/internal/mvs/c.s.daily", &[MaterializedViews][..]),
+        (
+            "/api/internal/mvs/c.s.daily/refreshes",
+            &[MaterializedViews, MvRefreshes][..],
+        ),
+    ] {
+        get(addr, path).await;
+        let asked = std::mem::take(&mut *fake.asked.lock().unwrap());
+        let expected: Vec<_> = tables
+            .iter()
+            .map(|t| (*t, Some("local".to_owned())))
+            .collect();
+        assert_eq!(asked, expected, "{path}");
     }
 }
 

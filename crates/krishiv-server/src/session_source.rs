@@ -709,6 +709,26 @@ fn only_temporary(listing: &[Row], t: &str) -> bool {
 const QUERIES_WITH_CLIENT: &str = "SELECT q.*, s.client_type FROM system.queries q \
      LEFT JOIN system.sessions s ON q.session_id = s.session_id";
 
+/// The statement that reads `table` in the caller's session, for a table whose rows are their owners'.
+///
+/// A page repeats it every few seconds and it is recorded under the caller, so its comment marks it as the
+/// console's own: the query lists leave it out ([`is_caller_read`]).
+fn caller_read(table: SystemTable) -> Option<&'static str> {
+    match table {
+        SystemTable::MaterializedViews => Some(READ_VIEWS),
+        SystemTable::MvRefreshes => Some(READ_REFRESHES),
+        _ => None,
+    }
+}
+
+const READ_VIEWS: &str = "SELECT * FROM system.materialized_views /* console page */";
+const READ_REFRESHES: &str = "SELECT * FROM system.mv_refreshes /* console page */";
+
+/// Whether `sql` is, to the letter, a statement of [`caller_read`]. Whoever else writes it hides only that read.
+fn is_caller_read(sql: &str) -> bool {
+    [READ_VIEWS, READ_REFRESHES].contains(&sql)
+}
+
 impl UiSource for SessionSource {
     fn udf_workers(&self) -> UiFuture<'_, Option<crate::udf_workers::UdfWorkers>> {
         let pool = self.udf_workers.as_ref().and_then(|read| read());
@@ -731,7 +751,11 @@ impl UiSource for SessionSource {
                 // The runtime mints a session's id, so `system.sessions` holds one row per id and the join
                 // answers each query once. Two sessions may run a query under one operation id (the client
                 // chooses it, per session): both are listed.
-                rows.retain(|r| r.get("principal").and_then(Value::as_str) != Some(UI_PRINCIPAL));
+                rows.retain(|r| {
+                    let is = |column: &str| r.get(column).and_then(Value::as_str);
+                    is("principal") != Some(UI_PRINCIPAL)
+                        && !is("query_text").is_some_and(is_caller_read)
+                });
             }
             // The console's own session is not a client's, nor is one the server only builds sessions from. The
             // session the editor runs in is listed (what it runs shows on it) and marked: `close_session` refuses
@@ -775,6 +799,31 @@ impl UiSource for SessionSource {
                 live
             };
             Ok(self.with_stored(table, rows, &live))
+        })
+    }
+
+    fn rows_for<'a>(
+        &'a self,
+        table: SystemTable,
+        caller: Option<&'a Caller>,
+    ) -> UiFuture<'a, Vec<Row>> {
+        // The views are their owners', and the console's own session would be shown all of them.
+        let Some(sql) = caller_read(table) else {
+            return self.rows(table);
+        };
+        Box::pin(async move {
+            let session = match identified(caller)? {
+                Some(c) => self.session_of(c).await?.1,
+                // As in the editor: on a compute the platform runs, nothing is read unchecked.
+                None if self.admission.is_some() => {
+                    return Err(UiError::new(
+                        "only an authenticated caller's rows are shown on this compute",
+                    ));
+                }
+                None => self.session.clone(),
+            };
+            let batches = collect(&session, sql).await.map_err(ui_error)?;
+            Ok(batches_to_rows(&batches))
         })
     }
 
@@ -886,26 +935,8 @@ impl UiSource for SessionSource {
         trace: &'a InboundTrace,
     ) -> UiFuture<'a, String> {
         Box::pin(async move {
-            // The statement runs as the caller, under the caller's policy. Only the local administrator (a server
-            // with no authentication, whoever holds its start-up token) runs in the ordinary session; a caller no
-            // guard identified holds no rights and is refused.
-            let caller = match caller {
-                Some(c) if authenticated(c).is_some() => Some(c),
-                Some(c)
-                    if c.identity.as_deref().is_some_and(
-                        <dyn std::any::Any + Send + Sync>::is::<crate::guard::LocalAdmin>,
-                    ) =>
-                {
-                    None
-                }
-                Some(_) => {
-                    return Err(UiError::new(
-                        "the caller's identity is not one this source knows",
-                    ));
-                }
-                None => None,
-            };
-            let (owner, session, principal) = match caller {
+            // The statement runs as the caller, under the caller's policy.
+            let (owner, session, principal) = match identified(caller)? {
                 Some(c) => {
                     let (key, session) = self.session_of(c).await?;
                     (
@@ -1066,6 +1097,28 @@ impl SessionSource {
     }
 }
 
+/// The caller whose session a statement runs in; `None` for the ordinary session, which only the local
+/// administrator uses (a server with no authentication, whoever holds its start-up token).
+///
+/// # Errors
+/// A caller no guard identified holds no rights and is refused.
+fn identified(caller: Option<&Caller>) -> Result<Option<&Caller>, UiError> {
+    let Some(c) = caller else { return Ok(None) };
+    if authenticated(c).is_some() {
+        return Ok(Some(c));
+    }
+    let local = c
+        .identity
+        .as_deref()
+        .is_some_and(<dyn std::any::Any + Send + Sync>::is::<crate::guard::LocalAdmin>);
+    if local {
+        return Ok(None);
+    }
+    Err(UiError::new(
+        "the caller's identity is not one this source knows",
+    ))
+}
+
 /// The session guard's record of `caller`; `None` for a caller a guard let through without identifying a principal
 /// (the start-up token's local administrator, an anonymous one): such a caller runs in the ordinary session.
 fn authenticated(caller: &Caller) -> Option<&Authenticated> {
@@ -1206,9 +1259,9 @@ fn newest_per_query<'a>(
     newest
 }
 
-/// Whether `profile` is of a query a console's own session ran.
+/// Whether `profile` is of a query a console ran for a page, in its own session or the caller's.
 fn of_console(profile: &krishiv_session::StoredProfile) -> bool {
-    profile.principal == UI_PRINCIPAL
+    profile.principal == UI_PRINCIPAL || profile.sql.as_deref().is_some_and(is_caller_read)
 }
 
 impl UiSource for ProfilesSource {

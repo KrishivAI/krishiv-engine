@@ -20,7 +20,8 @@ The console of a server has read-only pages for the work that keeps running:
 | One pipeline | `/pipelines/<name>` | its members and runs; opened from a stream or a view |
 
 They are pages of `krishiv server` only. With authentication configured you need the operator or the administrator
-role: the pages show the work of every principal, so a viewer is refused. Nothing on them starts, stops or refreshes anything.
+role; a viewer is refused. The streams are those of every principal. The materialized views are the ones you own, or
+all of them if you hold `MANAGE` on the cluster. Nothing on the pages starts, stops or refreshes anything.
 [Deploy](deploy.md#the-web-console) says how to open the console.
 
 ## Streams
@@ -86,7 +87,7 @@ owner, the deployed version, the members and the last 100 runs.
 | You see | Reason |
 |---|---|
 | "No streaming query has been started." | No stream has run since the server started |
-| "No materialized view has been created." | There is none in the catalogs of the server |
+| "No materialized view has been created." | There is none in the catalogs of the server, or none that you may see |
 | Permission denied | Your token has the viewer role |
 | "This link is not valid" (embedded view) | The link was changed, or it is for another stream or server |
 | "This link has expired" (embedded view) | Ask for a new link with the stream's id; the values shown are the last ones |

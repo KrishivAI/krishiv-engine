@@ -106,7 +106,9 @@ none. Both tables are empty in a build without the `delta` feature.
 `fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
-`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now. A source that is the table of
+another view the caller sees is given by that view's `name`; any other source is the store and the root of its
+table.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,

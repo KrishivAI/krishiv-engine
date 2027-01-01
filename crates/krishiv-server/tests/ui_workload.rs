@@ -298,3 +298,70 @@ async fn the_resource_groups_are_listed_with_their_limits_and_none_without_a_gro
     assert_eq!(groups[1]["max_queued"], 2);
     assert_eq!(groups[1]["state"], "active");
 }
+
+/// The views are read in the caller's own session, so `system.materialized_views` decides by the caller's rights;
+/// the page's repeated read is not listed among the caller's queries.
+#[tokio::test]
+async fn materialized_views_are_read_as_the_caller_and_the_read_is_not_listed() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let base = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    let factory = move |who: &Authenticated| {
+        Session::builder()
+            .runtime(Arc::clone(base.runtime()))
+            .principal(who.principal.clone())
+            .build()
+    };
+    let source = SessionSource::new(Arc::clone(&rt))
+        .unwrap()
+        .with_caller_sessions(Arc::new(factory));
+    let who = Authenticated::new(
+        Principal::new("ann", PrincipalKind::User),
+        Some(Role::Operator),
+        Method::Token,
+    );
+    let ann = Caller {
+        principal: "ann".to_owned(),
+        role: Some("operator".to_owned()),
+        method: "token".to_owned(),
+        identity: Some(Arc::new(who)),
+    };
+    let tables = [SystemTable::MaterializedViews, SystemTable::MvRefreshes];
+    for table in tables {
+        assert!(source.rows_for(table, Some(&ann)).await.unwrap().is_empty());
+    }
+    // A statement of the caller's own over the same table is listed.
+    let own = "SELECT name FROM system.materialized_views";
+    let id = source.sql_start(own, Some(&ann)).await.unwrap();
+    assert_eq!(ended(&source, &id, Some(&ann)).await["state"], "finished");
+
+    let reader = session_as(&rt, "reader");
+    let sql = "SELECT count(*) AS n FROM system.queries \
+               WHERE principal = 'ann' AND query_text LIKE 'SELECT * FROM system.m%'";
+    let batches = reader.sql(sql).await.unwrap().collect().await.unwrap();
+    let recorded = krishiv_server::session_source::batches_to_rows(&batches);
+    assert_eq!(recorded[0]["n"], 2, "both reads ran as ann: {recorded:?}");
+    let listed = source.rows(SystemTable::Queries).await.unwrap();
+    let of_ann: Vec<&Value> = listed
+        .iter()
+        .filter(|r| r["principal"] == "ann")
+        .map(|r| &r["query_text"])
+        .collect();
+    assert_eq!(of_ann, [own], "{listed:?}");
+
+    // A caller the source cannot identify holds no rights: refused, never answered as the console.
+    let mut unknown = Caller::anonymous();
+    for identity in [
+        None,
+        Some(Arc::new(7_u8) as Arc<dyn std::any::Any + Send + Sync>),
+    ] {
+        unknown.identity = identity;
+        for table in tables {
+            assert!(source.rows_for(table, Some(&unknown)).await.is_err());
+        }
+    }
+    // No session can be made for an identified caller without a policy for it.
+    let without = SessionSource::new(Arc::clone(&rt)).unwrap();
+    assert!(without.rows_for(tables[0], Some(&ann)).await.is_err());
+    let local = Caller::local_admin();
+    assert!(without.rows_for(tables[0], Some(&local)).await.is_ok());
+}
