@@ -16,6 +16,13 @@ pub(crate) mod data_file;
 mod defaults;
 pub(crate) mod delete_write;
 pub(crate) mod deletes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "I3: no query sends rows by table or commits in several tasks yet"
+    )
+)]
 pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;

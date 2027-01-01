@@ -201,7 +201,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
   (`BatchSinkHook::call`), so its ack may hold a staged one and the
   manifest names none of them.
-- `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
+- `query.rs` (+ `query/tests.rs`, DS-2b; `query/sink_run_tests.rs`, a sink that holds rows back): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are

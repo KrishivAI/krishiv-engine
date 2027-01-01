@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
-use krishiv_memory::SpillScope;
 
 use super::{PendingFold, QueryEnv, QueryFold, QueryStart, Session, env};
 
@@ -95,19 +94,5 @@ impl Session {
         self.attach(&started.query, &row, &env.config, limits.max_execution_time)?;
         self.watch_scan_bytes(&started.query, &env.config, limits.max_scan_bytes, &row);
         Ok(started)
-    }
-
-    /// A spill scope for a command's own sorts (the query's directory, removed with it).
-    ///
-    /// # Errors
-    /// The spill directory cannot be set up; the error names the setting.
-    pub(crate) fn command_spill(&self, env: &QueryEnv) -> Result<SpillScope, KrishivError> {
-        use krishiv_exec::physical::SpillScopes as _;
-        super::spill::QuerySpill {
-            state: Arc::clone(&self.state),
-            failure: Arc::clone(&env.spill_failure),
-        }
-        .scope()
-        .map_err(|e| Self::name_spill_failure(e, &env.spill_failure))
     }
 }

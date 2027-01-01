@@ -160,6 +160,7 @@ impl Coordinator {
         let writers = cleanup.writers.clone();
         let StagedCleanup {
             generation,
+            writer,
             committed_through,
             floor,
             ..
@@ -167,6 +168,7 @@ impl Coordinator {
         self.on_io(async move {
             let cleanup = StagedCleanup {
                 generation,
+                writer,
                 committed_through,
                 floor,
                 keep: &keep,

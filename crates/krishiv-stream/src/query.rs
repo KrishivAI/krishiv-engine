@@ -53,6 +53,8 @@ use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 use crate::txn_mark::ProgressMark;
 
 #[cfg(test)]
+mod sink_run_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 /// The start checks of a query without state: a checkpoint that holds the state of an operator is

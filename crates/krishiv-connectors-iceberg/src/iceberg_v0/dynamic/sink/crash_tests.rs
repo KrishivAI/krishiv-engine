@@ -343,6 +343,7 @@ impl Process<'_> {
         let writers: BTreeSet<WriterId> = (1..=self.generation).map(writer).collect();
         let cleanup = StagedCleanup {
             generation: self.generation,
+            writer: writer(self.generation),
             committed_through: None,
             floor: None,
             keep,

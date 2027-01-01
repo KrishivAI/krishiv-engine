@@ -15,8 +15,9 @@ use krishiv_exec::mv_table::OnLostMark;
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_memory::SpillScope;
-use krishiv_plan::TableIdent;
-use krishiv_plan::analyzer::{AccessPolicy, Principal, Privilege, Securable, authorize};
+use krishiv_plan::analyzer::{
+    AccessPolicy, Principal, Privilege, Securable, TableIdent, authorize,
+};
 pub use krishiv_stream::StreamSink;
 use krishiv_types::TypeGrammar;
 use krishiv_types::stream::{QueryId, SinkId};

@@ -102,13 +102,6 @@ pub(crate) struct Parsed {
 }
 
 impl DynamicOptions {
-    /// Whether the user asks for the dynamic sink.
-    pub(crate) fn wanted(options: &BTreeMap<String, OptionValue>) -> bool {
-        options
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("dynamicTableColumn"))
-    }
-
     /// Reads and checks the options. `strict` is `krishiv.io.strictOptions`.
     pub(crate) fn parse(
         options: &BTreeMap<String, OptionValue>,

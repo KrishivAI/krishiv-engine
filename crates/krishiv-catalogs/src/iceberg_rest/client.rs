@@ -56,11 +56,8 @@ use crate::location::{LocationPolicy, check_location, check_scheme};
 mod ddl;
 #[cfg(feature = "session")]
 #[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "I3: the session starts the dynamic sink with it next"
-    )
+    not(any(test, feature = "streaming")),
+    expect(dead_code, reason = "only the dynamic streaming sink calls it")
 )]
 #[path = "client_sink.rs"]
 mod sink;

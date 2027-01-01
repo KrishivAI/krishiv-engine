@@ -178,6 +178,7 @@ impl Setup {
     fn recover(&self, keep: &[PreparedTxn], writers: &BTreeSet<WriterId>) -> LeftStaged {
         let cleanup = StagedCleanup {
             generation: 2,
+            writer: WRITER,
             committed_through: Some(EpochId(3)),
             floor: None,
             keep,
