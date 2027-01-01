@@ -430,12 +430,13 @@ async fn late_rows_are_split_off_only_once_there_is_memory_for_it() {
     let limit = 1 << 20;
     let mut run = Run::with(spec, Some(limit), 0..KEY_GROUPS).await;
     run.begin_at(5 * SECOND, 5 * SECOND).await;
-    // Another holder leaves less than the split needs.
-    run.task()
-        .scratch
-        .memory
-        .try_grow(limit - bytes / 2)
-        .expect("most of the pool");
+    // Another holder leaves less than the split needs: a step below `bytes` was refused.
+    let mut step = limit;
+    while step >= bytes / 2 {
+        if run.task().scratch.memory.try_grow(step).is_err() {
+            step /= 2;
+        }
+    }
     let step = (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("an answer");
     assert_eq!(step, PrefetchStep::More);
     let task = run.task();
