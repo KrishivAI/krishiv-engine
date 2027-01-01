@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use futures::future::try_join_all;
 use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 
 use super::files::{Doomed, StateFiles, StoreError};
@@ -46,12 +45,12 @@ pub(crate) async fn sweep(
         }
     }
     loads.retain(&names);
-    // One that cannot be read ends the sweep before anything is deleted.
-    let loaded = try_join_all(manifests.iter().map(|at| loads.get(at))).await?;
-    for manifest in &loaded {
+    // One after the other, because each can have 16 MiB. One that cannot be read, or that the pool has no memory for, ends
+    // the sweep before anything is deleted.
+    for at in &manifests {
+        let manifest = loads.look(at).await?;
         names.extend(manifest.version.files.iter().map(|f| Arc::clone(&f.name)));
     }
-    drop(loaded);
 
     let old = |name: &str| {
         ["m", "f"].iter().any(|kind| {

@@ -35,14 +35,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use arrow_schema::{FieldRef, SchemaRef};
 use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
-    Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
+    Config, ConfigEntry, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
+};
 use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
+    TableIdentity, TablePartitioning, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -51,27 +53,32 @@ use krishiv_exec::{
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
-    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IoContext,
-    NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
-    WithoutFieldIds,
+    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IcebergFiles,
+    IoContext, NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest,
+    TakeStream, WithoutFieldIds,
 };
 use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
+use super::append::{MAIN_BRANCH, tag_target};
+use super::commit::CommitTable;
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
 use super::lazy::{
     self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
 };
 use super::lineage::{self, LineageSource, LineageSplit};
+use super::read_format;
+use super::scan::snapshot_refs;
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
 use super::types::scan_schema;
 use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
+use crate::plan::snapshot::time_travel_error;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan,
-    TableSnapshot, Transform, VersionSpec, WriterMetrics, decode,
+    DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
+    Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
@@ -103,6 +110,64 @@ fn unsupported(feature: String) -> KrishivError {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// The branch a write goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteBranch {
+    /// A branch the statement names (`t.branch_b`): it must exist.
+    Existing(String),
+    /// A branch a write option or `spark.wap.branch` names: the write makes it
+    /// from the table's current snapshot when the table does not have it.
+    OrNew(String),
+}
+
+impl WriteBranch {
+    /// The branch's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Existing(name) | Self::OrNew(name) => name,
+        }
+    }
+}
+
+/// Where a write to `branch` of `table` goes, with the limits of `config`.
+fn write_target(
+    table: &IcebergTable,
+    committer: &Arc<dyn CommitTable>,
+    branch: String,
+    config: &Config,
+) -> WriteTarget {
+    let count = |entry: &ConfigEntry| {
+        config
+            .get(entry)
+            .and_then(ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let statistics = config
+        .get(&ICEBERG_WRITE_STATISTICS_ENABLED)
+        .and_then(ConfigValue::as_bool)
+        .or_else(|| {
+            ICEBERG_WRITE_STATISTICS_ENABLED
+                .default
+                .as_ref()
+                .and_then(ConfigValue::as_bool)
+        })
+        .unwrap_or(false);
+    let base = table.table.metadata();
+    WriteTarget {
+        committer: Arc::clone(committer),
+        branch,
+        statistics: statistics_enabled(statistics, base.properties()),
+        base: base.clone(),
+        registered: table.registered.clone(),
+        file_io: table.table.file_io().clone(),
+        max_metadata_bytes: table.max_metadata_bytes,
+        max_open_files: count(&ICEBERG_WRITE_MAX_OPEN_FILES).unwrap_or(DEFAULT_MAX_OPEN_FILES),
+        max_intervening: count(&ICEBERG_COMMIT_MAX_INTERVENING)
+            .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
+    }
 }
 
 /// An Iceberg table pinned at one snapshot, read by the executor (see the
@@ -173,53 +238,73 @@ impl IcebergTableProvider {
         let snapshot = table.snapshot(version)?;
         // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
         let reference = match version {
-            VersionSpec::Ref(name) => Some(name.clone()),
+            VersionSpec::Ref(name) | VersionSpec::Branch(name) => Some(name.clone()),
             VersionSpec::Current => snapshot
                 .snapshot_id
                 .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
-            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
+            VersionSpec::Id(_)
+            | VersionSpec::IdWithSchema { .. }
+            | VersionSpec::TimestampMicros(_) => None,
         };
         let (plan, index) = table.plan_files(&snapshot).await?;
         let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
         provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
-            let max_open_files = config
-                .get(&ICEBERG_WRITE_MAX_OPEN_FILES)
-                .and_then(ConfigValue::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(DEFAULT_MAX_OPEN_FILES);
-            let statistics = config
-                .get(&ICEBERG_WRITE_STATISTICS_ENABLED)
-                .and_then(ConfigValue::as_bool)
-                .or_else(|| {
-                    ICEBERG_WRITE_STATISTICS_ENABLED
-                        .default
-                        .as_ref()
-                        .and_then(ConfigValue::as_bool)
-                })
-                .unwrap_or(false);
             let base = table.table.metadata();
             provider.source = Some(Arc::new(SnapshotSource {
                 table: table.at_metadata(base.clone())?,
                 config: config.clone(),
                 worker_slots,
             }));
-            provider.write = Some(Arc::new(WriteTarget {
-                committer: Arc::clone(committer),
-                statistics: statistics_enabled(statistics, base.properties()),
-                base: base.clone(),
-                registered: table.registered.clone(),
-                file_io: table.table.file_io().clone(),
-                max_metadata_bytes: table.max_metadata_bytes,
-                max_open_files,
-                max_intervening: config
-                    .get(&ICEBERG_COMMIT_MAX_INTERVENING)
-                    .and_then(ConfigValue::as_int)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
-            }));
+            provider.write = Some(Arc::new(write_target(
+                table,
+                committer,
+                MAIN_BRANCH.to_owned(),
+                config,
+            )));
         }
+        Ok(provider)
+    }
+
+    /// The provider of a write to `branch` of `table`: it reads the state the
+    /// write starts from (the branch's snapshot with the table's current
+    /// schema) and appends to the branch. For a branch the write may make, that
+    /// state is the table's current one, as Iceberg starts such a branch from
+    /// the current snapshot. The branch itself is made by the commit. `main` is
+    /// the table as [`IcebergTableProvider::open`] reads it at
+    /// [`VersionSpec::Current`].
+    ///
+    /// # Errors
+    /// `KRISHIV_TIME_TRAVEL_NOT_FOUND` for a branch that must exist and does
+    /// not; `KRISHIV_UNSUPPORTED_FEATURE` for a tag; otherwise those of
+    /// [`IcebergTableProvider::open`].
+    pub async fn open_branch(
+        table: &IcebergTable,
+        branch: &WriteBranch,
+        config: &Config,
+        worker_slots: u64,
+    ) -> Result<Self, KrishivError> {
+        let name = branch.name();
+        let version = if name == MAIN_BRANCH {
+            VersionSpec::Current
+        } else {
+            match (snapshot_refs(table.table.metadata())?.get(name), branch) {
+                (Some(r), _) if r.is_branch() => VersionSpec::Branch(name.to_owned()),
+                (Some(_), _) => return Err(tag_target(name)),
+                (None, WriteBranch::OrNew(_)) => VersionSpec::Current,
+                (None, WriteBranch::Existing(_)) => {
+                    return Err(time_travel_error(format!(
+                        "Cannot use branch (does not exist): {name}"
+                    )));
+                }
+            }
+        };
+        let mut provider = Self::open(table, &version, config, worker_slots).await?;
+        provider.write = table
+            .committer
+            .as_ref()
+            .map(|c| Arc::new(write_target(table, c, name.to_owned(), config)));
         Ok(provider)
     }
 
@@ -684,8 +769,8 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
-    /// Every data file is Parquet, whose row groups declare their rows. With
-    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// Every format counts its rows without a column (row groups, stripes and
+    /// Avro blocks declare them). With a delete file the scan keeps a column, as it does when a file needs the
     /// mixed-spec check.
     fn reads_rows_without_columns(&self) -> bool {
         let s = &self.scan;
@@ -721,7 +806,37 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
+        caps.ingest_marks = writes;
         caps
+    }
+
+    /// The table's current default partition spec, for a table that can be
+    /// written. Transforms (`bucket(4, id)`) and `void` name no column a
+    /// `PARTITION` clause may set.
+    fn partitioning(&self) -> Option<TablePartitioning> {
+        let base = &self.write.as_ref()?.base;
+        let schema = base.current_schema();
+        let fields = base.default_partition_spec().fields();
+        Some(TablePartitioning {
+            identity: fields
+                .iter()
+                .filter(|f| f.transform == iceberg::spec::Transform::Identity)
+                .filter_map(|f| schema.name_by_field_id(f.source_id))
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+
+    /// The stream's mark in the metadata a write starts from.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        let held = match &self.write {
+            Some(target) => super::append::held_ingest_mark(&target.base, stream),
+            None => Err(KrishivIngestUnsupportedTable {
+                table_name: "the Iceberg table, opened without a way to commit".to_owned(),
+            }
+            .into()),
+        };
+        Box::pin(std::future::ready(held))
     }
 
     /// A copy-on-write row-level table (`row_level.rs`) when the provider
@@ -875,15 +990,12 @@ impl IcebergScan {
         let entries: Vec<Arc<DataFileEntry>> = plan.tasks.into_iter().map(|t| t.file).collect();
         let mut files = Vec::with_capacity(entries.len());
         let mut ordinals = HashMap::with_capacity(entries.len());
+        let mut kinds = Vec::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
-            if e.file.format != FileFormatKind::Parquet {
-                return Err(unsupported(format!(
-                    "reading Iceberg {:?} data files ({})",
-                    e.file.format, e.file.path
-                )));
-            }
+            let kind = read_format::kind_of(&e.file, "data files")?;
             let mut f = locate(&e.file.path)?;
             f.size = e.file.size;
+            kinds.push((f.store.clone(), f.path.clone(), kind));
             ordinals.insert(file_key(&f), i);
             files.push(f);
         }
@@ -923,7 +1035,8 @@ impl IcebergScan {
             ordinal,
             lineage: false,
             io,
-            format_options: FormatOptions::defaults(ParquetFormat.options()),
+            format: IcebergFiles::each(kinds, Arc::new(ParquetFormat)),
+            format_options: read_format::read_options(),
             scan_options: ScanOptions::from_config(config),
             splits: SplitConfig::from_config(config, worker_slots),
         };
@@ -936,6 +1049,7 @@ impl IcebergScan {
             files: files.len(),
             mixed,
             mapping: mapping.clone(),
+            format: Arc::clone(&parts.format),
             format_options: parts.format_options.clone(),
         };
         Ok(Self {
@@ -1038,6 +1152,8 @@ struct ScanParts {
     /// sequence number (after the ordinal in `constants`).
     lineage: bool,
     io: IoContext,
+    /// Parquet, or what reads each file as its manifest entry says.
+    format: Arc<dyn FileFormat>,
     format_options: FormatOptions,
     scan_options: ScanOptions,
     splits: SplitConfig,
@@ -1051,7 +1167,7 @@ impl ScanParts {
             read = lineage::with_inputs(&read);
         }
         let scan = FileScan::new(
-            Arc::new(ParquetFormat) as Arc<dyn FileFormat>,
+            Arc::clone(&self.format),
             self.io.clone(),
             read,
             files,
@@ -1339,7 +1455,7 @@ impl ScanPushdown for IcebergScan {
                 rows,
             );
             let stream = krishiv_io::take(
-                &ParquetFormat,
+                self.parts.format.as_ref(),
                 &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,

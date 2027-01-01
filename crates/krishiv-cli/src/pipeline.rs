@@ -123,7 +123,6 @@ pub(crate) fn run(args: &PipelineArgs) -> i32 {
     }
 }
 
-#[expect(clippy::print_stderr, reason = "CLI binary")]
 fn start(args: &RunArgs) -> Result<i32, String> {
     let file = match &args.spec {
         Some(file) => file.clone(),
@@ -136,6 +135,26 @@ fn start(args: &RunArgs) -> Result<i32, String> {
     }
 
     let session = build_session(&args.common.conf, &[])?;
+    let (plan, run) = update(&session, spec, args)?;
+    if args.common.json {
+        let run = run
+            .as_ref()
+            .map(|r| json!({"run_id": r.run_id, "status": r.status.as_str()}));
+        print_json(&json!({"plan": plan.to_json(), "run": run}))?;
+    } else {
+        print_text(&plan_text(&plan, run.as_ref()))?;
+    }
+    let failed = run.is_some_and(|r| r.status != RunStatus::Succeeded);
+    Ok(i32::from(failed))
+}
+
+/// Deploys the definitions of `spec` in `session`, then refreshes what `args` selects.
+#[expect(clippy::print_stderr, reason = "CLI binary")]
+fn update(
+    session: &Session,
+    spec: PipelineSpec,
+    args: &RunArgs,
+) -> Result<(DeployPlan, Option<PipelineRun>), String> {
     let parser = session.parser_options();
     let mut graph = spec.graph(NameScope {
         catalog: session.catalog().current_catalog(),
@@ -164,17 +183,7 @@ fn start(args: &RunArgs) -> Result<i32, String> {
         eprintln!("krishiv pipeline: {IN_MEMORY}");
     }
     let mut progress = |event: RunEvent| eprintln!("{}", event.message);
-    let (plan, run) = block_on(start.run(&session, &mut progress)).map_err(|e| e.to_string())?;
-    if args.common.json {
-        let run = run
-            .as_ref()
-            .map(|r| json!({"run_id": r.run_id, "status": r.status.as_str()}));
-        print_json(&json!({"plan": plan.to_json(), "run": run}))?;
-    } else {
-        print_text(&plan_text(&plan, run.as_ref()))?;
-    }
-    let failed = run.is_some_and(|r| r.status != RunStatus::Succeeded);
-    Ok(i32::from(failed))
+    block_on(start.run(session, &mut progress)).map_err(|e| e.to_string())
 }
 
 /// Asks before a full refresh. Without a terminal there is nobody to ask, so `--yes` is required.
@@ -208,11 +217,21 @@ fn is_yes(answer: &str) -> bool {
 #[expect(clippy::print_stderr, reason = "CLI binary")]
 fn list(args: &CommonArgs) -> Result<i32, String> {
     let session = build_session(&args.conf, &[])?;
-    let found = block_on(session.pipelines().list()).map_err(|e| e.to_string())?;
-    if args.json {
-        print_json(&found.iter().map(PipelineStatus::to_json).collect())?;
-    } else if found.is_empty() {
+    let text = list_text(&session, args.json)?;
+    if text.is_empty() {
         eprintln!("No pipelines ({IN_MEMORY}).");
+    }
+    print_text(&text)?;
+    Ok(0)
+}
+
+/// What `list` prints: nothing when there is no pipeline and `json` is off.
+fn list_text(session: &Session, json: bool) -> Result<String, String> {
+    let found = block_on(session.pipelines().list()).map_err(|e| e.to_string())?;
+    if json {
+        json_text(&found.iter().map(PipelineStatus::to_json).collect())
+    } else if found.is_empty() {
+        Ok(String::new())
     } else {
         let mut rows = vec![row(["ID", "NAME", "STATE", "VERSION", "LAST RUN"])];
         rows.extend(found.iter().map(|p| {
@@ -225,17 +244,21 @@ fn list(args: &CommonArgs) -> Result<i32, String> {
                 last,
             ])
         }));
-        print_text(&aligned(&rows))?;
+        Ok(aligned(&rows))
     }
-    Ok(0)
 }
 
 fn runs(args: &RunsArgs) -> Result<i32, String> {
     let session = build_session(&args.one.common.conf, &[])?;
-    let key = key_of(&session, &args.one.pipeline)?;
+    print_text(&runs_text(&session, args)?)?;
+    Ok(0)
+}
+
+fn runs_text(session: &Session, args: &RunsArgs) -> Result<String, String> {
+    let key = key_of(session, &args.one.pipeline)?;
     let found = block_on(session.pipelines().runs(&key, args.limit)).map_err(|e| e.to_string())?;
     if args.one.common.json {
-        print_json(&found.iter().map(RunRecord::to_json).collect())?;
+        json_text(&found.iter().map(RunRecord::to_json).collect())
     } else {
         let mut rows = vec![row(["RUN", "STATUS", "TRIGGER", "STARTED", "ERROR"])];
         rows.extend(found.iter().map(|r| {
@@ -247,9 +270,8 @@ fn runs(args: &RunsArgs) -> Result<i32, String> {
                 r.error_class.as_deref().unwrap_or("-"),
             ])
         }));
-        print_text(&aligned(&rows))?;
+        Ok(aligned(&rows))
     }
-    Ok(0)
 }
 
 #[derive(Clone, Copy)]
@@ -262,7 +284,12 @@ enum Verb {
 
 fn one(args: &OneArgs, verb: Verb) -> Result<i32, String> {
     let session = build_session(&args.common.conf, &[])?;
-    let key = key_of(&session, &args.pipeline)?;
+    print_text(&one_text(&session, args, verb)?)?;
+    Ok(0)
+}
+
+fn one_text(session: &Session, args: &OneArgs, verb: Verb) -> Result<String, String> {
+    let key = key_of(session, &args.pipeline)?;
     let pipelines = session.pipelines();
     let status = block_on(async {
         match verb {
@@ -274,11 +301,10 @@ fn one(args: &OneArgs, verb: Verb) -> Result<i32, String> {
     })
     .map_err(|e| e.to_string())?;
     if args.common.json {
-        print_json(&status.to_json())?;
+        json_text(&status.to_json())
     } else {
-        print_text(&status_text(&status))?;
+        Ok(status_text(&status))
     }
-    Ok(0)
 }
 
 /// The key of the pipeline a user named. Two pipelines may share a name, so a name counts only when
@@ -431,9 +457,13 @@ fn utc(millis: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-fn print_json(value: &Value) -> Result<(), String> {
+fn json_text(value: &Value) -> Result<String, String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    print_text(&format!("{text}\n"))
+    Ok(format!("{text}\n"))
+}
+
+fn print_json(value: &Value) -> Result<(), String> {
+    print_text(&json_text(value)?)
 }
 
 /// Writes to stdout; a reader that closed the pipe (`| head`) is not an error.
@@ -480,6 +510,96 @@ mod tests {
     fn only_yes_confirms() {
         assert!(is_yes("y\n") && is_yes(" YES "));
         assert!(!is_yes("") && !is_yes("\n") && !is_yes("no") && !is_yes("yeah"));
+    }
+
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        pipeline: PipelineArgs,
+    }
+
+    fn command(args: &[&str]) -> PipelineCommand {
+        let args = std::iter::once(&"krishiv").chain(args);
+        <Cli as clap::Parser>::parse_from(args).pipeline.command
+    }
+
+    /// The local catalog lives as long as the process, so only here does one session see a
+    /// pipeline that was deployed before.
+    #[test]
+    fn every_verb_answers_for_a_deployed_pipeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("spark-pipeline.yml");
+        std::fs::create_dir(dir.path().join("transformations")).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "name: lines\nstorage: file://{}\nlibraries:\n  - glob:\n      include: transformations/**\n",
+                dir.path().join("storage").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("transformations/lines.sql"),
+            "CREATE MATERIALIZED VIEW numbers AS SELECT id FROM range(3);\n\
+             CREATE MATERIALIZED VIEW total AS SELECT sum(id) AS n FROM numbers;\n",
+        )
+        .unwrap();
+        let session = build_session(&[], &[]).unwrap();
+        assert_eq!(list_text(&session, false).unwrap(), "");
+
+        let PipelineCommand::Run(args) = command(&["run", "--refresh", "numbers"]) else {
+            panic!("not `run`");
+        };
+        let spec = PipelineSpec::load(&file).unwrap();
+        let (plan, run) = update(&session, spec, &args).unwrap();
+        let run = run.unwrap();
+        // Whether a refresh works in the local catalog is not this test's question.
+        let ended = run.status.as_str();
+        let text = plan_text(&plan, Some(&run));
+        assert!(text.contains("downstream of the selection"), "{text}");
+        assert!(
+            text.ends_with(&format!("Run {} {ended}.\n", run.run_id)),
+            "{text}"
+        );
+
+        let listed = list_text(&session, false).unwrap();
+        assert!(listed.starts_with("ID"), "{listed}");
+        assert!(
+            listed.contains("lines") && listed.contains(ended),
+            "{listed}"
+        );
+        assert!(list_text(&session, true).unwrap().contains("\"lines\""));
+
+        let PipelineCommand::Runs(args) = command(&["runs", "lines"]) else {
+            panic!("not `runs`");
+        };
+        let history = runs_text(&session, &args).unwrap();
+        assert!(history.contains(&run.run_id), "{history}");
+        let PipelineCommand::Runs(args) = command(&["runs", "lines", "--json"]) else {
+            panic!("not `runs`");
+        };
+        assert!(runs_text(&session, &args).unwrap().contains(&run.run_id));
+
+        let PipelineCommand::Show(args) = command(&["show", "lines"]) else {
+            panic!("not `show`");
+        };
+        for (verb, state) in [
+            (Verb::Show, "active"),
+            (Verb::Pause, "paused"),
+            (Verb::Resume, "active"),
+            (Verb::Stop, "stopped"),
+        ] {
+            let status = one_text(&session, &args, verb).unwrap();
+            let line = status.lines().find(|l| l.starts_with("State")).unwrap();
+            assert!(line.ends_with(state), "{status}");
+            assert!(status.contains(&run.run_id), "{status}");
+            assert!(status.contains("Ended"), "{status}");
+        }
+        let PipelineCommand::Show(args) = command(&["show", "lines", "--json"]) else {
+            panic!("not `show`");
+        };
+        let status = one_text(&session, &args, Verb::Show).unwrap();
+        assert!(status.contains("\"lines\""), "{status}");
     }
 
     #[test]

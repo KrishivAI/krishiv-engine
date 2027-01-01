@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::facts::EpochFacts;
@@ -18,6 +19,7 @@ use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::manifest::Manifest;
 use crate::propagate::StatefulOpId;
+use crate::sink::PreparedTxn;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -277,11 +279,16 @@ pub trait CoordinatorIo: Send + Sync {
 /// The `foreachBatch` call between "all acks of e" and `Aligned` (R14): one call at a time, in
 /// epoch order. T024 supplies it; tests use a fake.
 pub trait BatchSinkHook: Send + Sync {
-    /// Runs the user function for epoch `epoch`.
+    /// Runs the user function for epoch `epoch`. `txns` is what its tasks prepared, of every sink:
+    /// no later commit gets them.
     ///
     /// # Errors
     /// The user function's error.
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>>;
+    fn call(
+        &self,
+        epoch: EpochId,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>>;
 
     /// Cancels the actions of the call for `epoch` after a task failure was recorded before
     /// the call returned (S0 §2.7); its outcome is dropped.
@@ -307,6 +314,21 @@ pub trait CheckpointWriter: Send + Sync {
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError>;
+
+    /// Makes the state of checkpoint `epoch` durable and returns the snapshots its manifest names, in
+    /// the order of `snapshots`: [`StateBackend::seal`](krishiv_state::StateBackend::seal) of the
+    /// query's state backend. The write lane calls it once for each checkpoint, in epoch order, just
+    /// before the checkpoint's entry is made, while later epochs may already run. A query without
+    /// state gives back `snapshots`. There is no default: a writer that forgot the call would store
+    /// checkpoints that no start can restore.
+    ///
+    /// # Errors
+    /// The backend's error: the checkpoint is not made and the run ends.
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

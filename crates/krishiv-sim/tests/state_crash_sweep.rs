@@ -143,6 +143,7 @@ fn backend(store: Arc<dyn ObjectStore>, generation: u32) -> SlateDbBackend {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        ..SlateDbOptions::default()
     };
     let high = u128::from(mix(seed() ^ u64::from(generation))) << 64;
     let next = AtomicU64::new(0);

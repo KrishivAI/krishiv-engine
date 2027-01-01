@@ -20,11 +20,13 @@ workspace = true
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
 # Our own shared store (docs/own-store.md), under construction. It must build without `slatedb`.
-native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid"]
-slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
-# `StateStore::for_tests` (a backend over any object store: in-memory, fault-injecting) and
-# `SlateDbBackend::with_simulation` (its clock and seed). Never on in a product build.
-test-store = ["slatedb", "dep:chrono", "dep:slatedb-common", "tokio/time"]
+native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid", "tokio/time"]
+slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:uuid"]
+# Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
+# `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.
+test-store = []
+# `SlateDbBackend::with_simulation`: SlateDB's clock and seed (krishiv-sim).
+test-slatedb = ["slatedb", "test-store", "dep:chrono", "dep:slatedb-common", "tokio/time"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -48,7 +50,9 @@ serde = { workspace = true, features = ["derive"] }
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
 slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
 slatedb-common = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
+tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]
@@ -58,29 +62,31 @@ criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
 # This crate's own tests and bench need the test constructor of `StateStore`.
 krishiv-state = { path = ".", default-features = false, features = ["test-store", "native"] }
+# The anchored local store with its sync hook (`tests/restarts.rs`: failed syncs and power loss).
+krishiv-io = { path = "../krishiv-io", features = ["test-sync"] }
 # The live-heap peak of the wide-key test (`tests/wide.rs`), under the allocator the binaries ship.
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [[bench]]
 name = "state_get"
 harness = false
 # Not under CodSpeed (excluded by name in .github/scripts/codspeed-plan.py): SlateDB reads run background tasks that an
 # instruction count does not measure well. Numbers come from a quiet box, `cargo bench -p krishiv-state`.
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_idle"
 harness = false
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_join"
 harness = false
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_seal"
@@ -92,7 +98,13 @@ required-features = ["native", "test-store"]
 name = "state_soak"
 harness = false
 # The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
+
+[[bench]]
+name = "state_recovery"
+harness = false
+# Recovery at a large state: run by hand with `--out`.
+required-features = ["slatedb", "test-store"]
 
 [[test]]
 name = "soak_support"

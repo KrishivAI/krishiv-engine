@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::stream::QueryId;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -15,8 +16,11 @@ use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, slot_end, slot_start};
 use crate::native::files::StateFiles;
 use crate::native::plain::PlainFiles;
+use crate::native::shared::ENTRY_BYTES;
+use crate::native::testing::MemFiles;
+use crate::native::types::{KeyEnd, SlotBounds};
 use crate::native::{NativeBackend, NativeOptions, spill};
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
 use crate::verify::VerifyDepth;
 
@@ -383,4 +387,275 @@ proptest! {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         rt.block_on(check(steps));
     }
+}
+
+/// `count` files of an old merge that hold nothing the tests read, each valid in the key groups that `valid` gives it.
+fn old_files(shared: &Shared, count: u32, valid: impl Fn(u32) -> Valid) -> Vec<Arc<FileEntry>> {
+    let file = |n: u32| {
+        let only = key(100, SLOTS[0], &format!("{n:05}"));
+        Arc::new(FileEntry {
+            name: shared.dir.data_file(1_000_000 + u64::from(n)),
+            size: 16 << 20,
+            footer_crc: 0,
+            at: Stamp {
+                epoch: EpochId(0),
+                part: 0,
+            },
+            level: 2,
+            first: only.clone(),
+            last: KeyEnd {
+                bytes: only,
+                open: false,
+            },
+            rows: 1,
+            cuts: 0,
+            // Without bounds no row of the file would count, and the seal would leave it out.
+            slots: Arc::from([SlotBounds {
+                from: SLOTS[0],
+                to: SLOTS[0],
+                min: [0; 8],
+                max: [0xff; 8],
+            }]),
+            version: 0,
+            features: 0,
+            largest_block: 1 << 15,
+            valid: valid(n),
+            cuts_applied: None,
+            cut_bytes: 0,
+        })
+    };
+    (0..count).map(file).collect()
+}
+
+/// A seal whose manifest would be too large fails with an error that says so, writes no manifest, and ends the store.
+#[tokio::test]
+async fn a_seal_over_the_limits_of_the_manifest_is_refused() {
+    // Nearly 2,000 key groups that do not touch, without two that differ from file to file: no list is stored twice.
+    let scattered = |n: u32| {
+        // Key group 100, where the files have their row, stays in all of them.
+        let without = [100 + n % 1_900, n / 1_900 * 7 + 3];
+        let groups = (0..2_000).filter(|i| !without.contains(i));
+        let groups = groups.map(|i| 50 + 2 * i);
+        let groups = groups.map(|g| g..g + 1).collect();
+        Valid::Slots(Arc::from([(SLOTS[0], groups)]))
+    };
+    for (bytes, limit) in [(false, "4001 files"), (true, "the limit is 16777216")] {
+        let (backend, files) = setup();
+        let mut h = open(&backend, 0..4).await;
+        h.put(k(0, "a"), v("1"));
+        let one = h.commit_epoch(EpochId(1)).await.unwrap();
+        backend.seal(EpochId(1), vec![one]).await.unwrap();
+
+        let shared = backend.shared().unwrap();
+        let more = if bytes {
+            old_files(&shared, 3_000, scattered)
+        } else {
+            // With the file of epoch 1 and that of epoch 2: as many as a manifest may have.
+            old_files(&shared, 3_998, |_| Valid::All)
+        };
+        {
+            let mut inner = lock(&shared.inner);
+            let mut base = (*inner.base).clone();
+            // The seals give this back.
+            shared.budget.charge(more.len() * ENTRY_BYTES).unwrap();
+            base.files.extend(more);
+            inner.base = shared.uses.version(base);
+        }
+        let mut epoch = 2;
+        if !bytes {
+            h.put(k(0, "a"), v("2"));
+            let two = h.commit_epoch(EpochId(2)).await.unwrap();
+            backend.seal(EpochId(2), vec![two]).await.unwrap();
+            assert_eq!(lock(&shared.inner).base.files.len(), 4_000);
+            epoch = 3;
+        }
+        h.put(k(0, "b"), v("3"));
+        let given = h.commit_epoch(EpochId(epoch)).await.unwrap();
+        let why = backend.seal(EpochId(epoch), vec![given]).await.unwrap_err();
+        assert!(why.to_string().contains(limit), "{why}");
+        let listed: Vec<_> = files.list("state").try_collect().await.unwrap();
+        let manifest = shared.dir.manifest(EpochId(epoch));
+        assert!(listed.iter().all(|f| f.name != manifest));
+        h.put(k(0, "c"), v("4"));
+        assert!(h.commit_epoch(EpochId(epoch + 1)).await.is_err());
+    }
+}
+
+/// A row larger than a file, and two that fill one, go to the storage in one create request a file: a spill and a seal
+/// hold such a row already, so they never upload it in parts. Other users hold the rest of the pool.
+#[tokio::test]
+async fn large_rows_of_a_spill_and_a_seal_are_created_whole() {
+    let noise = |seed: u64, bytes: usize| -> Bytes {
+        let mut x = seed * 2 + 1;
+        let words = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        });
+        words.flatten().take(bytes).collect()
+    };
+    let rows = [(1, 50 << 20), (2, 20 << 20), (3, 20 << 20)].map(|(seed, bytes)| {
+        let name = format!("{seed}");
+        (k(0, &name), noise(seed, bytes))
+    });
+    // How many rows are spilled before the seal.
+    for spilled in [0, 2, 3] {
+        let files = Arc::new(MemFiles::default());
+        // The first step of an upload would fail.
+        files.fail_upload.store(1, Ordering::Relaxed);
+        let limit = 512 << 20;
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let shared_pool: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+        let backend = NativeBackend::new(
+            Arc::clone(&files) as _,
+            Arc::clone(&shared_pool),
+            NativeOptions::default(),
+        )
+        .unwrap();
+        let mut h = open(&backend, 0..4).await;
+        let id = pool.register("other users", None);
+        let mut others = Reservation::new(shared_pool, id);
+        others.try_grow(limit - pool.reserved()).unwrap();
+
+        for (i, (key, value)) in rows.iter().enumerate() {
+            h.put(key.clone(), value.clone());
+            if i + 1 == spilled {
+                force_spill(&backend).await;
+            }
+        }
+        let given = h.commit_epoch(EpochId(1)).await.unwrap();
+        backend.seal(EpochId(1), vec![given]).await.unwrap();
+        assert_eq!(files.fail_upload.load(Ordering::Relaxed), 1, "no upload");
+        // A reader holds the row itself and needs memory of the pool for it.
+        drop(others);
+        for (key, value) in &rows {
+            assert!(get(&*h, key, 1).await.as_ref() == Some(value), "{key:?}");
+        }
+    }
+}
+
+/// A first write of 70 files is one run: a seal that has to wait for merges moves or merges all of it, with an older and a
+/// newer run over the same keys, and never a part of it.
+#[tokio::test]
+async fn a_first_write_of_seventy_files_moves_as_one_run() {
+    let files: Arc<dyn StateFiles> = Arc::new(MemFiles::default());
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(16 << 30),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    let options = NativeOptions {
+        // All rows wait for the seal. They share their bytes, so the test itself needs little memory.
+        write_buffer_bytes: 4 << 30,
+        ..NativeOptions::default()
+    };
+    let backend = NativeBackend::new(files, pool, options).unwrap();
+    let mut h = open(&backend, 0..4).await;
+    let user = |i: u32| format!("{i:03}");
+    // Two such rows do not fit in one file.
+    let large = Bytes::from(vec![0; 15 << 20]);
+
+    let run = async {
+        for epoch in 1..=6 {
+            match epoch {
+                2 => (0..70).for_each(|i| h.put(k(0, &user(i)), large.clone())),
+                _ => (0..70)
+                    .step_by(10)
+                    .for_each(|i| h.put(k(0, &user(i)), v(&format!("epoch {epoch}")))),
+            }
+            let given = h.commit_epoch(EpochId(epoch)).await.unwrap();
+            backend.seal(EpochId(epoch), vec![given]).await.unwrap();
+            let base = Arc::clone(&lock(&backend.shared().unwrap().inner).base);
+            let of_two = base.files.iter().filter(|f| f.at.epoch == EpochId(2));
+            let levels: Vec<u8> = of_two.map(|f| f.level).collect();
+            if epoch == 2 {
+                assert_eq!(levels.len(), 70);
+            }
+            assert!(levels.iter().all(|level| *level == levels[0]), "{levels:?}");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .unwrap();
+    for i in 0..70 {
+        let want = if i % 10 == 0 {
+            v("epoch 6")
+        } else {
+            large.clone()
+        };
+        assert!(get(&*h, &k(0, &user(i)), 6).await == Some(want), "row {i}");
+    }
+}
+
+/// A spill keeps the rows of a windowed slot in a file apart from the others, and each file says which slots count. If one
+/// of its handles ends before its commit, its key groups count in neither file.
+#[tokio::test]
+async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
+    let (backend, files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    let [windows, other] = SLOTS;
+    // Windows close: each epoch deletes from the same key up to a higher one, and so the window of the epoch before. A
+    // range delete that hides nothing leaves no trace to learn from.
+    let mut sealed = Vec::new();
+    for epoch in 1..=3 {
+        for (h, group) in [(&mut a, 0), (&mut b, 5)] {
+            h.put(key(group, windows, &format!("{epoch}")), v("window"));
+            h.put(key(group, other, "x"), v(&format!("{epoch}")));
+            let to = key(group, windows, &format!("{epoch}"));
+            h.delete_range(KeyRef(&key(group, windows, "")), KeyRef(&to));
+        }
+        let given = vec![
+            a.commit_epoch(EpochId(epoch)).await.unwrap(),
+            b.commit_epoch(EpochId(epoch)).await.unwrap(),
+        ];
+        sealed = backend.seal(EpochId(epoch), given).await.unwrap();
+    }
+    let of_b = all(&*b, 4..8, 3).await;
+    assert_eq!(of_b.len(), 2, "{of_b:?}");
+
+    for (h, group) in [(&mut a, 0), (&mut b, 5)] {
+        h.put(key(group, windows, "9"), v("spilled"));
+        h.put(key(group, other, "x"), v("spilled"));
+    }
+    force_spill(&backend).await;
+    drop(b);
+    let of_a = a.commit_epoch(EpochId(4)).await.unwrap();
+    // The checkpoint still names what `b` committed last.
+    let last = backend
+        .seal(EpochId(4), vec![of_a, sealed[1].clone()])
+        .await
+        .unwrap();
+
+    let base = Arc::clone(&lock(&backend.shared().unwrap().inner).base);
+    let spilled: Vec<_> = (base.files.iter())
+        .filter(|f| f.at.epoch == EpochId(4) && f.rows > 0)
+        .collect();
+    assert_eq!(spilled.len(), 2, "one file a kind: {spilled:?}");
+    for file in &spilled {
+        let counts = |group| SLOTS.map(|slot| file.valid.contains(group, slot));
+        assert_eq!(counts(0).iter().filter(|c| **c).count(), 1, "{file:?}");
+        assert_eq!(counts(5), [false; 2], "{file:?}");
+    }
+
+    // Also in a new process, where one handle has all key groups.
+    let after = process(&files);
+    let slots = StateSlots::new(SLOTS, []);
+    let from = Restore {
+        epoch: EpochId(4),
+        snapshots: &last,
+    };
+    let h = after.open(&ns(1), 2, 0..8, &slots, Some(from)).await;
+    let h = h.unwrap();
+    assert_eq!(all(&*h, 4..8, 4).await, of_b);
+    let of_a = all(&*h, 0..4, 4).await;
+    assert_eq!(of_a.len(), 3, "{of_a:?}");
+    assert_eq!(get(&*h, &key(0, other, "x"), 4).await, Some(v("spilled")));
 }

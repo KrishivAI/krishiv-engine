@@ -967,6 +967,7 @@ impl Maintenance {
             max_open_files: DEFAULT_MAX_OPEN_FILES,
             statistics: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
+            branch: super::append::MAIN_BRANCH.to_owned(),
         };
         let done = rewrite_deletes::rewrite_position_delete_files(
             &target,
@@ -994,6 +995,7 @@ impl Maintenance {
         let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
         let target = WriteTarget {
             committer,
+            branch: super::append::MAIN_BRANCH.to_owned(),
             base: t.table.metadata().clone(),
             registered: t.registered.clone(),
             file_io,

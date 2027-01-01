@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and SlateDb): a proptest against a
+//! `krishiv_state::wide` (0.4 S8) over every backend (Memory and, with `slatedb`, SlateDb): a proptest against a
 //! plain model, through `EpochOnly` barriers, commits and restores, with limits small enough that
 //! keys move between the inline and rows forms; and the S8 §3 acceptance cases.
 
-#![cfg(feature = "slatedb")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -18,7 +17,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_state::key::{KEY_HEAD_BYTES, slot_end, slot_start};
+use krishiv_state::key::{KEY_HEAD_BYTES, MAX_KEY_BYTES, slot_end, slot_start};
 use krishiv_state::wide::encode::{
     header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64, take_escaped,
 };
@@ -27,13 +26,10 @@ use krishiv_state::wide::{
     RowValue, WideKey, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
-    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::ObjectStore;
-use object_store::memory::InMemory;
-use object_store::path::Path;
 use proptest::prelude::*;
 
 #[path = "wide/alone.rs"]
@@ -73,19 +69,59 @@ fn g0() -> KeyGroup {
 }
 
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    vec![
-        ("memory", Arc::new(MemoryBackend::new())),
-        (
-            "slatedb",
-            Arc::new(SlateDbBackend::new(
-                StateStore::for_tests(store),
-                Path::from("w"),
-                &SlateDbOptions::default(),
-            )),
-        ),
-        ("native", Arc::new(alone::Alone::default())),
-    ]
+    let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
+        vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.push(("native", Arc::new(alone::Alone::default())));
+    all.extend(durable::backends());
+    all
+}
+
+/// The SlateDB backends of a build without them.
+#[cfg(not(feature = "slatedb"))]
+mod durable {
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        Vec::new()
+    }
+
+    pub(super) fn local(_: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        panic!("KRISHIV_WIDE_KEY_MB needs the `slatedb` feature")
+    }
+}
+
+/// The SlateDB backends.
+#[cfg(feature = "slatedb")]
+mod durable {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+
+    use super::*;
+
+    pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+        let slate = |range_deletes_per_commit| {
+            let options = SlateDbOptions {
+                range_deletes_per_commit,
+                ..SlateDbOptions::default()
+            };
+            let store = StateStore::for_tests(Arc::new(InMemory::new()));
+            Arc::new(SlateDbBackend::new(store, Path::from("w"), &options))
+        };
+        vec![
+            ("slatedb", slate(SlateDbOptions::RANGE_DELETES_PER_COMMIT)),
+            ("slatedb, one range delete per commit", slate(1)),
+        ]
+    }
+
+    /// The backend of the full-size runs: local files, with a 32 MiB block cache.
+    pub(super) fn local(dir: &std::path::Path) -> Result<Arc<dyn StateBackend>> {
+        let options = SlateDbOptions {
+            block_cache_bytes: 32 << 20,
+            ..SlateDbOptions::default()
+        };
+        Ok(Arc::new(SlateDbBackend::local(dir, &options)?))
+    }
 }
 
 async fn open(
@@ -580,6 +616,32 @@ async fn barrier_reports_wide_and_hot_keys() {
     assert_eq!(r.rows, 0);
 }
 
+/// The range that deletes the longest key ends one byte past what a key may have, and the next take starts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn expiry_index_takes_the_longest_key() -> Result<()> {
+    let rest = vec![0xff; MAX_KEY_BYTES - KEY_HEAD_BYTES - 8];
+    for (name, be) in backends() {
+        let mut x = Index::new(open(&*be, "longest", None).await, 0..1);
+        x.put(g0(), 1, &rest);
+        x.put(g0(), 2, b"b");
+        x.put(g0(), 3, b"kept");
+        x.commit_epoch(EpochId(1)).await?;
+        for want in [&rest[..], b"b"] {
+            let got = x.take_expired(2, 1).await?;
+            assert_eq!(got.len(), 1, "{name}");
+            assert_eq!(&got[0].rest[..], want, "{name}");
+        }
+        assert!(x.take_expired(2, 1).await?.is_empty(), "{name}");
+        let at = x.commit_epoch(EpochId(2)).await?;
+        drop(x);
+        let mut x = Index::new(open(&*be, "longest", Some(&at)).await, 0..1);
+        let left = x.take_expired(i64::MAX, 9).await?;
+        assert_eq!(left.len(), 1, "{name}");
+        assert_eq!(&left[0].rest[..], b"kept", "{name}");
+    }
+    Ok(())
+}
+
 /// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed
 /// or put back in between, and across a commit and restore.
 #[tokio::test(flavor = "multi_thread")]
@@ -801,16 +863,7 @@ async fn one_wide_key_in_bounded_memory() {
     let epochs = mb.unwrap_or(20);
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
-        Arc::new(
-            SlateDbBackend::local(
-                dir.path(),
-                &SlateDbOptions {
-                    block_cache_bytes: 32 << 20,
-                    ..SlateDbOptions::default()
-                },
-            )
-            .unwrap_or_else(|e| panic!("{e}")),
-        )
+        durable::local(dir.path()).unwrap_or_else(|e| panic!("{e}"))
     } else {
         Arc::new(MemoryBackend::new())
     };
@@ -1065,7 +1118,7 @@ async fn eviction_is_one_range_delete() -> Result<()> {
 /// per key; after the last, nothing is left.
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_keys_expire() -> Result<()> {
-    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000]) {
+    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000, 2_000]) {
         let (handle, rows_calls) = counting(&*be, "idle").await;
         let mut s = Wide::new(handle, WideKeyLimits::default());
         let (handle, index_calls) = counting(&*be, "idle-index").await;
@@ -1144,13 +1197,13 @@ async fn idle_keys_expire() -> Result<()> {
             }
         }
         // Not even a header or an index entry is left in the backend.
-        for (name, calls_name) in [("idle", "state"), ("idle-index", "index")] {
-            let handle = if name == "idle" {
-                s.commit_epoch(EpochId(7)).await?.0
-            } else {
-                index.commit_epoch(EpochId(7)).await?
-            };
-            let h = open(&*be, name, Some(&handle)).await;
+        let state = s.commit_epoch(EpochId(7)).await?.0;
+        let entries = index.commit_epoch(EpochId(7)).await?;
+        drop((s, index));
+        for (name, calls_name, snapshot) in
+            [("idle", "state", state), ("idle-index", "index", entries)]
+        {
+            let h = open(&*be, name, Some(&snapshot)).await;
             let left = h
                 .scan_range(KeyRef(&[0, 0]), KeyRef(&[0, 1]), EpochId(u64::MAX))
                 .count()

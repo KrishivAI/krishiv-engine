@@ -24,6 +24,7 @@ use super::manifest::StoreDir;
 use super::output::OutputLimits;
 use super::release::{self, InUse};
 use super::restore::{Loads, Part, inherit};
+use super::retry::PatientReads;
 use super::seal;
 use super::shared::{Budget, Record, Restored, Shared, View, lock};
 use super::types::{DataFiles, Version};
@@ -38,7 +39,7 @@ use crate::verify::{VerifyDepth, VerifyError};
 /// The least memory for waiting writes, so that a file and a manifest always fit.
 pub const MIN_WRITE_BUFFER_BYTES: usize = 128 << 20;
 /// The part of it kept for files and manifests while they are built.
-const BUILD_BYTES: usize = 32 << 20;
+const BUILD_BYTES: usize = 48 << 20;
 
 /// Settings of a [`NativeBackend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +107,7 @@ impl NativeBackend {
         pool: Arc<dyn MemoryPool>,
         options: NativeOptions,
     ) -> Result<Self> {
+        let files: Arc<dyn StateFiles> = Arc::new(PatientReads(files));
         let cache = Arc::new(Cache::new(Arc::clone(&pool), options.cache_bytes));
         let limits = OutputLimits::default();
         let data = Arc::new(Data::new(
@@ -191,7 +193,9 @@ impl NativeBackend {
         let excess = reservation("state store write buffer excess");
         let limit = bytes - BUILD_BYTES;
         #[cfg(feature = "test-store")]
-        let limit = self.full_at.unwrap_or(limit);
+        let full_at = self.full_at.unwrap_or(limit);
+        #[cfg(not(feature = "test-store"))]
+        let full_at = limit;
         let dir = StoreDir {
             generation,
             uuid: (self.new_uuid)(),
@@ -201,7 +205,7 @@ impl NativeBackend {
             dir,
             Arc::clone(&self.files),
             Arc::<Data>::clone(&self.data),
-            Budget::new(limit, base, excess),
+            Budget::new(limit, full_at, base, excess),
             Arc::clone(&self.uses),
         ));
         self.uses.add_store(&new);
@@ -346,16 +350,11 @@ impl StateBackend for NativeBackend {
             let epoch = restored.as_ref().map(|r| r.epoch);
             let shared = self.store(ns, generation, |s| s.outdated(ns, &groups, slots, epoch))?;
             let record = shared.add(ns, groups.clone(), slots, restored)?;
-            let handle = NativeHandle { shared, record };
-            if epoch.is_some() {
-                // Reads see them only once they are committed.
-                handle.write(None, 0, |b| {
-                    for (from, to) in slots.retired_ranges(groups) {
-                        b.delete_range(&from, &to);
-                    }
-                });
-            }
-            Ok(Box::new(handle) as Box<dyn StateHandle>)
+            Ok(Box::new(NativeHandle {
+                shared,
+                record,
+                retire: epoch.is_some(),
+            }) as Box<dyn StateHandle>)
         }
         .boxed()
     }
@@ -415,6 +414,9 @@ fn read_err(e: StoreError) -> krishiv_common::error::KrishivError {
 struct NativeHandle {
     shared: Arc<Shared>,
     record: Arc<Record>,
+    /// Whether the first flush or commit still has the rows of the retired slots to delete. There is a range for each key
+    /// group and slot, so the open does not put them into the write buffer.
+    retire: bool,
 }
 
 impl Drop for NativeHandle {
@@ -447,6 +449,19 @@ impl NativeHandle {
             self.shared.budget.release(before - after);
         } else if let Err(e) = self.shared.budget.charge(after - before) {
             state.refused = Some(e);
+        }
+    }
+
+    /// Deletes the rows of the retired slots, once. No live state writes to these slots, so it does not matter that
+    /// other writes are in the buffer already.
+    fn retire(&mut self) {
+        if std::mem::take(&mut self.retire) {
+            let record = &self.record;
+            self.write(None, 0, |b| {
+                for (from, to) in record.slots.retired_ranges(record.groups.clone()) {
+                    b.delete_range(&from, &to);
+                }
+            });
         }
     }
 
@@ -623,6 +638,7 @@ impl StateHandle for NativeHandle {
 
     fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
         async {
+            self.retire();
             {
                 let mut state = lock(&self.record.state);
                 if let Some(e) = &state.refused {
@@ -636,6 +652,7 @@ impl StateHandle for NativeHandle {
     }
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
+        self.retire();
         self.shared.commit(&self.record, epoch).boxed()
     }
 

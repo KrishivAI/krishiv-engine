@@ -24,9 +24,9 @@ fn range_bytes(from: &Bytes, to: &Bytes) -> usize {
     RANGE_OVERHEAD + from.len() + to.len()
 }
 
-/// The end `to` of a range, in at most [`MAX_KEY_BYTES`]: a longer one gives way to the shortest that no key lies
-/// between, since no key is longer.
-fn short_end(to: &[u8]) -> Bytes {
+/// The bound `to` of a range, in at most [`MAX_KEY_BYTES`]: a longer one gives way to the shortest that no key lies
+/// between, since no key is longer. So it holds for the start of a range as for its end.
+fn short_bound(to: &[u8]) -> Bytes {
     let Some((head, user)) = (to.get(..MAX_KEY_BYTES))
         .filter(|_| to.len() > MAX_KEY_BYTES)
         .and_then(|cut| cut.split_at_checked(KEY_HEAD_BYTES))
@@ -78,10 +78,10 @@ impl OpenBuffer {
 
     /// Deletes `[from, to)`, which stays in one slot of one key group.
     pub(crate) fn delete_range(&mut self, from: &[u8], to: &[u8]) {
-        if from >= to {
+        let mut joined = (short_bound(from), short_bound(to));
+        if joined.0 >= joined.1 {
             return;
         }
-        let mut joined = (Bytes::copy_from_slice(from), short_end(to));
         let gone: usize = (self.rows)
             .extract_if(joined.0.clone()..joined.1.clone(), |_, _| true)
             .map(|(k, v)| row_bytes(&k, v.as_ref()))

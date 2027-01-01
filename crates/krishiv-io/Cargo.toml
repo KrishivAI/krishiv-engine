@@ -20,12 +20,14 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
+image.workspace = true
 async-trait.workspace = true
 # Measures a Brotli Parquet page before its declared size is trusted (thrift_guard).
 brotli-decompressor.workspace = true
 bytes.workspace = true
 # The Excel reader (`src/excel/`).
 calamine.workspace = true
+rust_xlsxwriter.workspace = true
 cfb.workspace = true
 zip.workspace = true
 bzip2.workspace = true
@@ -79,7 +81,6 @@ zstd.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer.workspace = true
 # The heap peaks of the Excel reader (`tests/excel_memory.rs`).
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
@@ -91,6 +92,10 @@ proptest = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 
+# Not under `--cfg loom`: it brings in hyper-util, which does not compile with it.
+[target.'cfg(not(loom))'.dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
+
 [target.'cfg(loom)'.dev-dependencies]
 loom.workspace = true
 
@@ -100,6 +105,10 @@ loom.workspace = true
 # inside the dependency and binary-size budgets. Without it, cloud URLs fail
 # with `KRISHIV_UNSUPPORTED_FEATURE`.
 cloud = ["krishiv-store/cloud"]
+# `hdfs://` in embedded sessions (ADR 0080), via `krishiv-store/hdfs`.
+hdfs = ["cloud", "krishiv-store/hdfs"]
+# `BeneathStore::with_sync_hook`: tests of other crates see each sync and make it fail. Never on in a product build.
+test-sync = []
 
 # The emulator round-trips need the cloud builders.
 [[test]]

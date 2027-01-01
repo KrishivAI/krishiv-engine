@@ -12,9 +12,10 @@
 //! `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`; elsewhere a component walk with
 //! `O_NOFOLLOW`), so no link on the way can lead out of the anchor.
 //!
-//! Only whole-object writes, multipart writes, `head`, deletes and listings
-//! exist (what a directory write uses); body reads and copies are
-//! `NotImplemented`: reads keep using the plain local store.
+//! Whole-object writes, multipart writes, reads (whole or a range), deletes
+//! and listings exist; copies are `NotImplemented`. Writes are not synced to
+//! disk unless the store is [`BeneathStore::durable`] (`beneath/sync.rs`), which also
+//! overwrites a file only if it is still the one that was read (`beneath/replace.rs`).
 //!
 //! **Residual case (not closed):** a process that can write both inside the
 //! root and in a directory `D` of the same file system can `rename(2)` a
@@ -27,6 +28,7 @@
 
 use std::fmt;
 use std::fs::File;
+use std::hash::RandomState;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,12 +146,16 @@ struct Inner {
     /// The anchor's own path as object-path segments.
     base: Vec<String>,
     walk: Walk,
+    /// What the durable writes have synced.
+    syncs: sync::Syncs,
 }
 
 /// A local store anchored at one directory. See the module docs.
 #[derive(Debug, Clone)]
 pub struct BeneathStore {
     inner: Arc<Inner>,
+    /// Whether writes are synced with their names ([`Self::durable`]).
+    durable: bool,
 }
 
 impl fmt::Display for BeneathStore {
@@ -247,7 +253,9 @@ impl BeneathStore {
                 anchor: fd,
                 base: names,
                 walk,
+                syncs: sync::Syncs::default(),
             }),
+            durable: false,
         })
     }
 
@@ -298,18 +306,7 @@ impl BeneathStore {
         }
         let mut cur = own()?;
         for name in rel {
-            if create {
-                match mkdirat(&cur, name.as_str(), Mode::from_bits_truncate(0o777)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            cur = openat(
-                &cur,
-                name.as_str(),
-                DIR_FLAGS.union(OFlags::NOFOLLOW),
-                Mode::empty(),
-            )?;
+            cur = step(&cur, name, create)?;
         }
         Ok(cur)
     }
@@ -323,6 +320,37 @@ impl BeneathStore {
         let parent = self.dir(&rel, create).map_err(|e| errno(location, e))?;
         Ok((parent, name))
     }
+
+    /// The staging file of a write to `location`, in its directory (made if missing).
+    fn staged(&self, location: &Path) -> StoreResult<Staged> {
+        let (parent, name, syncs) = if self.durable {
+            let (parent, name, plan) = self.durable_parent(location)?;
+            (parent, name, Some(plan))
+        } else {
+            let (parent, name) = self.parent_and_name(location, true)?;
+            (parent, name, None)
+        };
+        let mut staged =
+            Staged::create(parent, name, location.clone()).map_err(|e| errno(location, e))?;
+        staged.syncs = syncs;
+        Ok(staged)
+    }
+}
+
+/// The directory `name` in `parent`, made first when `create`; a link there is not followed.
+fn step(parent: &OwnedFd, name: &str, create: bool) -> Result<OwnedFd, Errno> {
+    if create {
+        match mkdirat(parent, name, Mode::from_bits_truncate(0o777)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    openat(
+        parent,
+        name,
+        DIR_FLAGS.union(OFlags::NOFOLLOW),
+        Mode::empty(),
+    )
 }
 
 fn violation(location: &Path, why: &str) -> object_store::Error {
@@ -382,15 +410,20 @@ where
     }
 }
 
-/// Creates the staging file `.<name>#<n>` next to the final name, exclusively
+/// Creates the staging file `.<name>#<number>` next to the final name, exclusively
 /// and without following a link at that name. The leading dot hides an
 /// unfinished upload from Hadoop-style readers (Spark skips names starting
 /// with `.` or `_`), so a writer killed mid-upload leaves nothing they read
 /// (R1-V-2).
+///
+/// The number is random, so it does not come back: the last step of a write names its staging file
+/// again, and if a sweep removed it meanwhile, that step fails instead of publishing the unfinished
+/// file of another write.
 fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno> {
-    let mut n: u32 = 1;
     loop {
-        let staging = format!(".{name}#{n}");
+        // A fresh `RandomState` has random keys.
+        let number = std::hash::BuildHasher::hash_one(&RandomState::new(), name);
+        let staging = format!(".{name}#{number}");
         match openat(
             parent,
             staging.as_str(),
@@ -402,7 +435,7 @@ fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno>
             Mode::from_bits_truncate(0o666),
         ) {
             Ok(fd) => return Ok((File::from(fd), staging)),
-            Err(Errno::EXIST) => n = n.checked_add(1).ok_or(Errno::EXIST)?,
+            Err(Errno::EXIST) => {}
             Err(e) => return Err(e),
         }
     }
@@ -622,21 +655,22 @@ impl ObjectStore for BeneathStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> StoreResult<PutResult> {
-        // `Create` publishes with a hard link, which fails if the name exists.
-        let create = matches!(opts.mode, PutMode::Create);
-        if !create && !matches!(opts.mode, PutMode::Overwrite) {
+        if !self.durable && matches!(opts.mode, PutMode::Update(_)) {
             return Err(object_store::Error::NotImplemented {
-                operation: "put with a mode other than overwrite or create".to_owned(),
+                operation: "a conditional overwrite without durable writes".to_owned(),
                 implementer: STORE.to_owned(),
             });
         }
         let store = self.clone();
         let location = location.clone();
         blocking(move || {
-            let (parent, name) = store.parent_and_name(&location, true)?;
-            Staged::create(parent, name, location.clone())
-                .map_err(|e| errno(&location, e))?
-                .put(&payload, create)
+            let staged = store.staged(&location)?;
+            staged.write_at(&payload, 0)?;
+            staged.publish(match &opts.mode {
+                PutMode::Create => Publish::Create,
+                PutMode::Overwrite => Publish::Replace,
+                PutMode::Update(read) => Publish::Update(read),
+            })
         })
         .await
     }
@@ -648,13 +682,7 @@ impl ObjectStore for BeneathStore {
     ) -> StoreResult<Box<dyn MultipartUpload>> {
         let store = self.clone();
         let location = location.clone();
-        blocking(move || {
-            let (parent, name) = store.parent_and_name(&location, true)?;
-            let staged =
-                Staged::create(parent, name, location.clone()).map_err(|e| errno(&location, e))?;
-            Ok(staged.into_upload())
-        })
-        .await
+        blocking(move || Ok(store.staged(&location)?.into_upload())).await
     }
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
@@ -714,21 +742,31 @@ impl ObjectStore for BeneathStore {
             }
             let meta = meta_of(location.clone(), &st);
             options.check_preconditions(&meta)?;
-            // A body is read whole (the objects read through this store are small log entries).
-            let mut body = Vec::new();
-            std::io::Read::read_to_end(&mut File::from(fd), &mut body).map_err(io_err)?;
-            let size = body.len() as u64;
-            let span = match range {
-                None => 0..size,
-                Some(r) => r.as_range(size).map_err(|e| object_store::Error::Generic {
-                    store: STORE,
-                    source: Box::new(e),
-                })?,
+            let file = File::from(fd);
+            let (body, span) = match range {
+                // To the end, also when the file grew since its size was read.
+                None => {
+                    let mut body = Vec::new();
+                    std::io::Read::read_to_end(&mut &file, &mut body).map_err(io_err)?;
+                    let size = body.len() as u64;
+                    (body, 0..size)
+                }
+                // Only the bytes asked for.
+                Some(r) => {
+                    let span = r
+                        .as_range(meta.size)
+                        .map_err(|e| object_store::Error::Generic {
+                            store: STORE,
+                            source: Box::new(e),
+                        })?;
+                    let len = usize::try_from(span.end - span.start)
+                        .map_err(|e| io_err(std::io::Error::other(e)))?;
+                    let mut body = vec![0; len];
+                    file.read_exact_at(&mut body, span.start).map_err(io_err)?;
+                    (body, span)
+                }
             };
-            let bytes = bytes::Bytes::from(body).slice(
-                usize::try_from(span.start).unwrap_or(usize::MAX)
-                    ..usize::try_from(span.end).unwrap_or(usize::MAX),
-            );
+            let bytes = bytes::Bytes::from(body);
             Ok(GetResult {
                 payload: GetResultPayload::Stream(
                     futures::stream::once(std::future::ready(Ok(bytes))).boxed(),
@@ -754,6 +792,12 @@ impl ObjectStore for BeneathStore {
                     let location = location?;
                     blocking(move || {
                         let (parent, name) = store.parent_and_name(&location, false)?;
+                        // Not between the check and the rename of a conditional overwrite.
+                        let _lock = if store.durable {
+                            replace::lock(&parent).map_err(|e| errno(&location, e))?
+                        } else {
+                            None
+                        };
                         // A link is removed itself, never its target.
                         unlinkat(&parent, name.as_str(), AtFlags::empty())
                             .map_err(|e| errno(&location, e))?;
@@ -805,6 +849,8 @@ pub(super) struct Staged {
     location: Path,
     /// Published or aborted: later calls fail.
     done: AtomicBool,
+    /// The syncs of a durable write.
+    syncs: Option<sync::SyncPlan>,
 }
 
 impl Staged {
@@ -818,13 +864,18 @@ impl Staged {
             staging,
             location,
             done: AtomicBool::new(false),
+            syncs: None,
         })
     }
 
     /// Writes `payload` whole and publishes it.
     pub(super) fn put(&self, payload: &PutPayload, create: bool) -> StoreResult<PutResult> {
         self.write_at(payload, 0)?;
-        self.publish(create)
+        self.publish(if create {
+            Publish::Create
+        } else {
+            Publish::Replace
+        })
     }
 
     /// This write as a multipart upload that replaces an existing file.
@@ -848,34 +899,76 @@ impl Staged {
             .map_err(io_err)
     }
 
-    /// Gives the file its final name within the held directory: fails if the name exists when
-    /// `create` (a hard link), else replaces it.
-    fn publish(&self, create: bool) -> StoreResult<PutResult> {
+    /// Gives the file its final name within the held directory. A durable write syncs the file
+    /// before and the directories after, the latter also when the name was taken (see
+    /// `beneath/sync.rs`).
+    fn publish(&self, how: Publish<'_>) -> StoreResult<PutResult> {
         if self.done.swap(true, Ordering::SeqCst) {
             return Err(io_err(std::io::Error::other("the upload is finished")));
         }
+        let published = self.sync_file().and_then(|()| self.give_name(how));
+        if published.is_err() || matches!(how, Publish::Create) {
+            let _ = self.unlink();
+        }
+        if let Some(syncs) = &self.syncs
+            && matches!(
+                published,
+                Ok(_) | Err(object_store::Error::AlreadyExists { .. })
+            )
+        {
+            syncs.sync_dirs()?;
+        }
+        published
+    }
+
+    fn sync_file(&self) -> StoreResult<()> {
+        match &self.syncs {
+            Some(syncs) => syncs.sync_file(&self.file),
+            None => Ok(()),
+        }
+    }
+
+    /// The link or rename to the final name; a durable write that can replace a file does it under
+    /// the directory's lock (see `beneath/replace.rs`).
+    fn give_name(&self, how: Publish<'_>) -> StoreResult<PutResult> {
         let (parent, staging, name) = (&self.parent, self.staging.as_str(), self.name.as_str());
+        let failed = |e| errno(&self.location, e);
+        let mut lock = None;
+        if self.syncs.is_some() && !matches!(how, Publish::Create) {
+            lock = replace::lock(parent).map_err(failed)?;
+            let old = replace::found(parent, name).map_err(failed)?;
+            if let Publish::Update(read) = how {
+                replace::check(&self.location, old.as_ref(), read, lock.is_some())?;
+            }
+            if let Some(old) = &old
+                && replace::make_newer(&self.file, old, &self.location)?
+            {
+                self.sync_file()?;
+            }
+        }
         let e_tag = rustix::fs::fstat(&self.file)
             .ok()
             .and_then(|st| meta_of(self.location.clone(), &st).e_tag);
-        let published = if create {
-            linkat(parent, staging, parent, name, AtFlags::empty()).map_err(|e| match e {
-                // The file system cannot make hard links: put-if-absent is unsupported here (the
-                // commit protocol then falls back or refuses by its setting).
-                Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS => {
-                    object_store::Error::NotSupported {
-                        source: Box::new(std::io::Error::from(e)),
-                    }
-                }
-                e => errno(&self.location, e),
-            })
-        } else {
-            renameat(parent, staging, parent, name).map_err(|e| errno(&self.location, e))
-        };
-        if published.is_err() || create {
-            let _ = self.unlink();
+        match how {
+            Publish::Create => linkat(parent, staging, parent, name, AtFlags::empty()),
+            Publish::Replace | Publish::Update(_) => renameat(parent, staging, parent, name),
         }
-        published.map(|()| PutResult {
+        .map_err(|e| match e {
+            // The file system cannot make hard links: put-if-absent is unsupported here (the
+            // commit protocol then falls back or refuses by its setting).
+            Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS if matches!(how, Publish::Create) => {
+                object_store::Error::NotSupported {
+                    source: Box::new(std::io::Error::from(e)),
+                }
+            }
+            Errno::NOENT => io_err(std::io::Error::other(format!(
+                "the unfinished file of the write to {} was removed",
+                self.location
+            ))),
+            e => failed(e),
+        })?;
+        drop(lock);
+        Ok(PutResult {
             e_tag,
             version: None,
             extensions: Default::default(),
@@ -922,7 +1015,7 @@ impl MultipartUpload for BeneathUpload {
 
     async fn complete(&mut self) -> StoreResult<PutResult> {
         let staged = Arc::clone(&self.staged);
-        blocking(move || staged.publish(false)).await
+        blocking(move || staged.publish(Publish::Replace)).await
     }
 
     async fn abort(&mut self) -> StoreResult<()> {
@@ -931,6 +1024,10 @@ impl MultipartUpload for BeneathUpload {
     }
 }
 
+mod replace;
+use replace::Publish;
+mod sync;
+pub use sync::SyncFailed;
 mod tree;
 pub use tree::{TreeEntry, TreeEntryKind};
 

@@ -9,7 +9,8 @@
 use std::sync::atomic::Ordering;
 
 use krishiv_common::error::{
-    KrishivError, KrishivMetricViewTooLarge, KrishivUnsupportedFeature, TableOrViewNotFound,
+    KrishivError, KrishivMetricViewTooLarge, KrishivUnsupportedFeature, SchemaNotFound,
+    TableOrViewNotFound,
 };
 use krishiv_common::names::quote_parts;
 use krishiv_plan::analyzer::{
@@ -62,6 +63,10 @@ impl CallerViews for RestCatalog {
                     kind.as_deref().and_then(existing_kind),
                 )),
                 CreateAnswer::SourceMissing => Err(source_missing(request)),
+                CreateAnswer::SchemaMissing => Err(SchemaNotFound {
+                    schema_name: quote_parts(&request.ident.namespace),
+                }
+                .into()),
                 CreateAnswer::TooLarge { limit } => Err(KrishivMetricViewTooLarge {
                     view_name: quote_parts(&request.ident.parts()),
                     column_count: request.content.fields.len().to_string(),

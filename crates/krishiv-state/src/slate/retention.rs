@@ -25,8 +25,8 @@ use object_store::ObjectStoreExt as _;
 use object_store::path::Path;
 use uuid::Uuid;
 
-use super::handle_bytes::{SLATEDB_FORMAT_VERSION, SlateHandle};
-use super::{SLATEDB_BACKEND, SlateDbBackend, load_err};
+use super::handle_bytes::{SlateHandle, reads_format};
+use super::{SLATEDB_BACKEND, STATE_DIR, SlateDbBackend, failed_err, load_err};
 use crate::backend::{Result, SweepReport};
 use crate::snapshot::StateSnapshot;
 
@@ -70,7 +70,7 @@ fn named(retained: &[StateSnapshot]) -> Result<HashSet<String>> {
         .iter()
         .filter(|s| &*s.backend == SLATEDB_BACKEND)
         .map(|s| {
-            let readable = s.checksum_ok() && s.format_version <= SLATEDB_FORMAT_VERSION;
+            let readable = s.checksum_ok() && reads_format(s.format_version);
             readable
                 .then(|| SlateHandle::decode(&s.handle))
                 .flatten()
@@ -140,7 +140,7 @@ impl SlateDbBackend {
 
     /// Every instance under the backend root with its generation; paths relative to the root.
     pub(super) async fn instances(&self) -> Result<Vec<(u32, Path)>> {
-        let mut level = vec![Path::from("state")];
+        let mut level = vec![Path::from(STATE_DIR)];
         for _ in 0..LEVELS {
             let mut next = Vec::new();
             for rel in &level {
@@ -148,7 +148,7 @@ impl SlateDbBackend {
                     .store
                     .list_with_delimiter(Some(&self.full(rel)))
                     .await
-                    .map_err(|e| load_err("sweep: list instances", &e))?;
+                    .map_err(|e| failed_err("sweep: list instances", &e))?;
                 next.extend(
                     listed
                         .common_prefixes
@@ -227,7 +227,7 @@ impl SlateDbBackend {
     /// The first parent in the instance's manifest that is not under this backend's root. Manifests hold full
     /// paths, so a copied root's clones still name the original's instances.
     async fn foreign_parent(&self, admin: &Admin) -> Result<Option<String>, ::slatedb::Error> {
-        let own = self.full(&Path::from("state"));
+        let own = self.full(&Path::from(STATE_DIR));
         Ok(admin.read_manifest(None).await?.and_then(|manifest| {
             manifest
                 .external_dbs()

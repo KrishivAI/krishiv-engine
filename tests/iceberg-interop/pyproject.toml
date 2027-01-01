@@ -33,4 +33,4 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
 python-version = "3.11"
 
 [tool.ty.analysis]
-allowed-unresolved-imports = ["krishiv.**", "pyiceberg.**", "pyarrow.**"]
+allowed-unresolved-imports = ["krishiv.**", "pyiceberg.**", "pyarrow.**", "pyspark.**", "adbc_driver_flightsql.**"]

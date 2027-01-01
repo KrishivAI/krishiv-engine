@@ -38,6 +38,7 @@ pub mod csv;
 mod error;
 pub mod excel;
 mod format;
+mod image_source;
 pub mod io;
 pub mod json;
 mod libsvm;
@@ -66,6 +67,7 @@ mod shown_path;
 pub mod spark_sink_log;
 pub mod split;
 mod stats;
+mod table_files;
 mod take;
 pub mod text;
 pub mod text_format;
@@ -74,7 +76,7 @@ mod write;
 pub mod xml;
 pub mod xml_format;
 
-pub use avro::AvroFormat;
+pub use avro::{AvroFormat, IcebergAvroCodec, iceberg_avro_encoder};
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
@@ -87,26 +89,29 @@ pub use format::{
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
-pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};
+pub use io::beneath::{AnchorError, BeneathStore, SyncFailed, TreeEntry, TreeEntryKind};
 pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
-    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
-    MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore,
-    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile, StoreId,
-    StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
-    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
+    FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
+    IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
+    LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
+    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
+    register_with_options,
 };
 pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
-/// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
-pub use krishiv_store::check_hf_file_path;
+/// A store that publishes a write at once, from `StoreRegistry::staged_write`.
+pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
+/// The count of calls to a catalog's request signer, from `krishiv-store`.
+pub use krishiv_store::signer_calls;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.
 pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
@@ -119,12 +124,14 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
+pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{
-    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
-    initial_default, scalar_column,
+    ARROW_EXTENSION_KEY, COLUMN_DOC_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION,
+    default_text, initial_default, scalar_column,
 };
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
@@ -162,5 +169,7 @@ pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod bad_record_tests;
+#[cfg(test)]
+mod iceberg_file_tests;
 #[cfg(test)]
 mod tests;

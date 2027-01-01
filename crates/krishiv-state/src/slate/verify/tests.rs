@@ -4,11 +4,13 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bytes::Bytes;
 use futures::stream::BoxStream;
+use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::{EpochId, QueryId};
 
-use super::super::{SlateDbOptions, StateStore};
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{StateSlot, encode_key};
@@ -135,22 +137,26 @@ async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The writer has a backend of its own: the check runs at the start of another process, which knows nothing of the
+/// manifests that the writer's wrote.
 async fn fixture() -> Fixture {
     let store = Arc::new(FlakyStore::default());
-    let shared: Arc<dyn ObjectStore> = Arc::<FlakyStore>::clone(&store);
-    let backend = SlateDbBackend::new(
-        StateStore::for_tests(shared),
-        Path::from("q1"),
-        &SlateDbOptions::default(),
-    );
-    let mut writer = backend
+    let over = || {
+        let shared: Arc<dyn ObjectStore> = Arc::<FlakyStore>::clone(&store);
+        SlateDbBackend::new(
+            StateStore::for_tests(shared),
+            Path::from("q1"),
+            &SlateDbOptions::default(),
+        )
+    };
+    let mut writer = over()
         .open(&ns(), 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let snapshot = commit(&mut *writer, 1).await;
     Fixture {
+        backend: over(),
         store,
-        backend,
         snapshot,
         _writer: writer,
     }
@@ -314,6 +320,63 @@ async fn the_files_of_the_instance_a_clone_came_from_are_checked() {
     assert_damaged(f.verify(VerifyDepth::Full).await, parent.as_ref());
 }
 
+/// A whole instance lies beside the state directory, and a snapshot with a right checksum names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_of_an_instance_outside_the_state_directory_is_refused() {
+    let mut f = fixture().await;
+    let mut handle = readable(&f.snapshot).unwrap_or_else(|e| panic!("{e:?}"));
+    let from = f.backend.full(&Path::from(handle.path.as_str()));
+    handle.path = "other/instance".to_owned();
+    let to = f.backend.full(&Path::from(handle.path.as_str()));
+    let objects: Vec<_> = f
+        .store
+        .list(Some(&from))
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for object in objects {
+        let name: Vec<_> = object
+            .location
+            .prefix_match(&from)
+            .unwrap_or_else(|| panic!("{} is not in {from}", object.location))
+            .collect();
+        let copy = name.into_iter().fold(to.clone(), Path::join);
+        f.overwrite(&copy, f.bytes(&object.location).await).await;
+    }
+    f.snapshot = StateSnapshot::new(
+        ns(),
+        0..16,
+        f.snapshot.epoch,
+        SLATEDB_BACKEND,
+        SLATEDB_FORMAT_VERSION,
+        &handle.encode().unwrap_or_default(),
+    );
+
+    let before = f.manifests().await;
+    for depth in DEPTHS {
+        assert_damaged(f.verify(depth).await, "q1/other/instance");
+    }
+    let opened = f
+        .backend
+        .open(
+            &ns(),
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&f.snapshot)),
+        )
+        .await;
+    let refused = opened.err().map(|e| format!("{e:?}")).unwrap_or_default();
+    assert!(
+        refused.contains("outside the state directory q1/state"),
+        "{refused}"
+    );
+    let outside = |all: Vec<Path>| -> Vec<Path> {
+        all.into_iter().filter(|p| p.prefix_matches(&to)).collect()
+    };
+    assert_eq!(outside(f.manifests().await), outside(before));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cut_and_missing_manifests_are_not_store_failures() {
     let f = fixture().await;
@@ -368,12 +431,13 @@ async fn a_snapshot_with_wrong_bytes_is_damage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_foreign_or_newer_snapshot_never_falls_back() {
+async fn a_snapshot_of_a_foreign_backend_or_version_never_falls_back() {
     let mut f = fixture().await;
     let intact = f.snapshot.clone();
     for (backend, version) in [
         ("memory", SLATEDB_FORMAT_VERSION),
         (SLATEDB_BACKEND, SLATEDB_FORMAT_VERSION + 1),
+        (SLATEDB_BACKEND, MIN_SLATEDB_FORMAT_VERSION - 1),
     ] {
         f.snapshot = StateSnapshot::new(
             ns(),
@@ -435,4 +499,80 @@ async fn each_file_of_a_snapshot_can_be_read_alone() {
     let got = f.backend.verify_file(name).await;
     assert!(matches!(got, Err(VerifyError::Missing { .. })), "{got:?}");
     assert_damaged(f.backend.verify_file("state/notes.txt").await, "notes.txt");
+}
+
+/// Asserts that a start refuses the file by its version and does not fall back.
+#[track_caller]
+fn assert_unknown_version(got: Result<(), VerifyError>, name: &str, version: u16) {
+    let Err(VerifyError::Store(e)) = got else {
+        panic!("expected an unknown version of {name}, got {got:?}");
+    };
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::CannotLoadStateStoreUnexpectedVersion
+    );
+    let all = format!("{e:?}");
+    assert!(all.contains(name), "{all} does not name {name}");
+    assert!(all.contains(&format!("version {version} ")), "{all}");
+}
+
+/// The lists of `versions` are kept by hand: what `SlateDB` writes is the last of each, and it refuses the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_version_is_not_damage() {
+    let f = fixture().await;
+    let file = f.files().await[0].path.clone();
+    let whole = f.bytes(&file).await;
+    let at = whole.len() - 2;
+    assert_eq!(whole[at..], 2_u16.to_be_bytes());
+    let mut newer = whole.clone();
+    newer[at..].copy_from_slice(&3_u16.to_be_bytes());
+    f.overwrite(&file, newer).await;
+    for depth in DEPTHS {
+        assert_unknown_version(f.verify(depth).await, file.as_ref(), 3);
+    }
+    let name = f.backend.name_of(&file);
+    assert_unknown_version(f.backend.verify_file(&name).await, file.as_ref(), 3);
+    f.overwrite(&file, whole).await;
+
+    let manifests = f.manifests().await;
+    for path in &manifests {
+        let mut bytes = f.bytes(path).await;
+        assert_eq!(bytes[..2], 2_u16.to_be_bytes(), "{path}");
+        bytes[..2].copy_from_slice(&3_u16.to_be_bytes());
+        f.overwrite(path, bytes).await;
+    }
+    for depth in DEPTHS {
+        assert_unknown_version(f.verify(depth).await, ".manifest", 3);
+    }
+    assert_eq!(f.manifests().await, manifests, "the check writes nothing");
+}
+
+/// The check of a start before it writes: an unknown version ends it, damage is left to `verify`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_format_check_refuses_unknown_versions_and_passes_damage() {
+    let f = fixture().await;
+    let check = || f.backend.check_formats(&f.snapshot);
+    assert!(check().await.is_ok());
+
+    let file = f.files().await[0].path.clone();
+    let whole = f.bytes(&file).await;
+    let mut newer = whole.clone();
+    newer[whole.len() - 2..].copy_from_slice(&3_u16.to_be_bytes());
+    f.overwrite(&file, newer).await;
+    let got = check().await.map_err(VerifyError::Store);
+    assert_unknown_version(got, file.as_ref(), 3);
+
+    for damaged in [whole[..whole.len() / 2].to_vec(), Vec::new()] {
+        f.overwrite(&file, damaged).await;
+        assert!(check().await.is_ok());
+    }
+    f.overwrite(&file, whole).await;
+
+    for path in &f.manifests().await {
+        let mut bytes = f.bytes(path).await;
+        bytes[..2].copy_from_slice(&3_u16.to_be_bytes());
+        f.overwrite(path, bytes).await;
+    }
+    let got = check().await.map_err(VerifyError::Store);
+    assert_unknown_version(got, ".manifest", 3);
 }

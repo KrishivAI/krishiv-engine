@@ -68,7 +68,6 @@
   "DataFrame.zip",
   "DataFrame.zipWithIndex",
   "DataFrameReader.changes",
-  "DataFrameWriter.orc",
   "SparkSession.addArtifact",
   "SparkSession.addArtifacts",
   "SparkSession.clearProgressHandlers",

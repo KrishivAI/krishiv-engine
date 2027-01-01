@@ -15,13 +15,24 @@ use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_store::{ObjectScheme, ParsedUrl, StoreRegistry};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
+use object_store::path::Path;
 
-use crate::backend::{Result, load_err};
+use crate::backend::{Causes, Result, load_err};
+#[cfg(feature = "slatedb")]
+use crate::confined::{Confined, SyncFile};
 
 /// An object store whose completed writes are durable.
 #[derive(Clone)]
 pub struct StateStore {
     store: Arc<dyn ObjectStore>,
+    /// A directory of this machine, where a failed create may not be repeated.
+    #[cfg(feature = "native")]
+    local: bool,
+    /// Where the backend's names start in `store`.
+    prefix: Path,
+    /// Syncs a file on local disk that another write left, before it is read.
+    #[cfg(feature = "slatedb")]
+    sync: Option<Arc<dyn SyncFile>>,
 }
 
 impl fmt::Debug for StateStore {
@@ -37,11 +48,44 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
+            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &Causes(&e)))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
+            #[cfg(feature = "native")]
+            local: true,
+            prefix: Path::default(),
+            #[cfg(feature = "slatedb")]
+            sync: None,
         })
+    }
+
+    /// The local directory `dir` of `store`, a store that was opened once at a directory above it and does not
+    /// look up that directory by name again. The backend's root is then relative to `dir`.
+    ///
+    /// The caller promises that a write to `store` is synced, file and directories, before it completes.
+    #[must_use]
+    pub fn anchored(store: Arc<dyn ObjectStore>, dir: Path) -> Self {
+        Self {
+            store,
+            #[cfg(feature = "native")]
+            local: true,
+            prefix: dir,
+            #[cfg(feature = "slatedb")]
+            sync: None,
+        }
+    }
+
+    /// The same store, which has `sync` make a file durable before its contents are used. A store on local disk
+    /// needs it: there a file can be seen before its name is safe from a power loss. `sync` takes the same names
+    /// as the store.
+    #[cfg(feature = "slatedb")]
+    #[must_use]
+    pub fn with_synced_reads(self, sync: Arc<dyn SyncFile>) -> Self {
+        Self {
+            sync: Some(sync),
+            ..self
+        }
     }
 
     /// The store of a remote URL, built by `registry`. The backend's root is `url.key`.
@@ -53,11 +97,23 @@ impl StateStore {
         match url.scheme {
             ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Azure => Ok(Self {
                 store: registry.store(url)?,
+                #[cfg(feature = "native")]
+                local: false,
+                prefix: Path::default(),
+                #[cfg(feature = "slatedb")]
+                sync: None,
             }),
             ObjectScheme::Http | ObjectScheme::HuggingFace => Err(KrishivUnsupportedFeature {
                 feature: format!(
                     "streaming state under {}: the {} scheme is read-only",
                     url.display, url.scheme_text
+                ),
+            }
+            .into()),
+            ObjectScheme::Hdfs => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "streaming state under {}: the hdfs scheme cannot hold streaming state",
+                    url.display
                 ),
             }
             .into()),
@@ -69,10 +125,35 @@ impl StateStore {
     #[cfg(any(test, feature = "test-store"))]
     #[must_use]
     pub fn for_tests(store: Arc<dyn ObjectStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            #[cfg(feature = "native")]
+            local: false,
+            prefix: Path::default(),
+            #[cfg(feature = "slatedb")]
+            sync: None,
+        }
     }
 
-    pub(crate) fn into_inner(self) -> Arc<dyn ObjectStore> {
-        self.store
+    /// Whether this is a directory of this machine.
+    #[cfg(feature = "native")]
+    pub(crate) fn is_local(&self) -> bool {
+        self.local
+    }
+
+    /// The store, and where the backend's names start in it.
+    #[cfg(feature = "native")]
+    pub(crate) fn into_parts(self) -> (Arc<dyn ObjectStore>, Path) {
+        (self.store, self.prefix)
+    }
+
+    /// The store, limited to what lies below `dir`.
+    #[cfg(feature = "slatedb")]
+    pub(crate) fn confined(self, dir: Path) -> Arc<dyn ObjectStore> {
+        let confined = Confined::new(self.store, self.prefix, dir);
+        Arc::new(match self.sync {
+            Some(sync) => confined.with_synced_reads(sync),
+            None => confined,
+        })
     }
 }

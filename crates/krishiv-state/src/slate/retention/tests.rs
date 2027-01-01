@@ -5,14 +5,17 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::PutPayload;
 use object_store::memory::InMemory;
+use object_store::{ObjectStore, PutPayload};
 
-use super::super::{SlateDbOptions, StateStore};
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{KeyRef, StateSlot, encode_key};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
+use crate::verify::{VerifyDepth, VerifyError};
 
 mod long_run;
 
@@ -124,6 +127,27 @@ async fn named_checkpoints(b: &SlateDbBackend, snapshot: &StateSnapshot) -> Vec<
     names
 }
 
+/// Releases up to `through` until only the checkpoints `left` are there: a release runs in the background, and a call
+/// that finds one running leaves its own work to the next call.
+async fn release_until(
+    b: &SlateDbBackend,
+    h: &mut Box<dyn StateHandle>,
+    last: &StateSnapshot,
+    through: u64,
+    left: &[&str],
+) {
+    let mut found = Vec::new();
+    for _ in 0..3_000 {
+        h.release(EpochId(through)).await;
+        found = named_checkpoints(b, last).await;
+        if found == left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("checkpoints {found:?}, expected {left:?}");
+}
+
 #[test]
 fn only_this_backends_directory_names_have_a_generation() {
     let id = Uuid::new_v4();
@@ -154,13 +178,12 @@ async fn release_deletes_the_handles_own_checkpoints_up_to_the_epoch() {
     for e in 1..=4 {
         commit(&mut h, e, "a").await;
     }
+    // The commit may overlap the release.
     h.release(EpochId(2)).await;
     let last = commit(&mut h, 5, "b").await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e3", "e4", "e5"]);
-    // Again, and past the newest epoch: an idle handle reports its newest snapshot again.
-    h.release(EpochId(2)).await;
-    h.release(EpochId(9)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e5"]);
+    release_until(&b, &mut h, &last, 2, &["e3", "e4", "e5"]).await;
+    // Past the newest epoch: an idle handle reports its newest snapshot again.
+    release_until(&b, &mut h, &last, 9, &["e5"]).await;
 }
 
 /// The checkpoint after the released ones names the newest snapshot at or before it.
@@ -175,10 +198,8 @@ async fn release_keeps_the_snapshot_an_idle_epoch_reported_again() {
         assert_eq!(idle.unwrap_or_else(|e| panic!("{e}")), second);
     }
     let last = commit(&mut h, 6, "c").await;
-    h.release(EpochId(4)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e2", "e6"]);
-    h.release(EpochId(5)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e6"]);
+    release_until(&b, &mut h, &last, 4, &["e2", "e6"]).await;
+    release_until(&b, &mut h, &last, 5, &["e6"]).await;
 }
 
 /// Else the state of an idle query would stay in the instance of its first generation, which no sweep removes.
@@ -242,7 +263,15 @@ async fn a_parent_goes_only_once_no_clone_reads_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copied_roots_sweep_leaves_the_originals_pins() {
-    let b = backend();
+    let raw: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let over = |root: &str| {
+        SlateDbBackend::new(
+            StateStore::for_tests(Arc::clone(&raw)),
+            Path::from(root),
+            &SlateDbOptions::default(),
+        )
+    };
+    let b = over("q1");
     let mut h1 = open(&b, 1, None).await;
     let s1 = commit(&mut h1, 1, "a").await;
     drop(h1);
@@ -250,18 +279,17 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     let s2 = commit(&mut h2, 2, "b").await;
     drop(h2);
 
-    let copy = SlateDbBackend::new(
-        StateStore::for_tests(Arc::clone(&b.store)),
-        Path::from("q2"),
-        &SlateDbOptions::default(),
-    );
-    for from in b.objects(&b.root).await.unwrap_or_else(|e| panic!("{e}")) {
+    let copy = over("q2");
+    for from in b
+        .objects(&b.full(&Path::from(STATE_DIR)))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+    {
         let rel = from
             .prefix_match(&b.root)
             .map(Path::from_iter)
             .unwrap_or_else(|| panic!("{from} is not under the root"));
-        b.store
-            .copy(&from, &copy.full(&rel))
+        raw.copy(&from, &copy.full(&rel))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
     }
@@ -271,6 +299,13 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     assert_eq!((report.deleted, report.pinned, report.failed), (0, 1, 1));
     let failure = report.first_failure.unwrap_or_default();
     assert!(failure.contains("outside the state root q2"), "{failure}");
+
+    // The copy's clone would read the original's files, so its restore is refused.
+    let refused = copy.verify(&s2, VerifyDepth::Structure).await;
+    assert!(
+        matches!(&refused, Err(VerifyError::Damaged { cause, .. }) if cause.contains("outside the state directory q2/state")),
+        "{refused:?}"
+    );
 
     // The original's parent is still pinned, and its clone still restores.
     let report = sweep(&b, 3, std::slice::from_ref(&s2)).await;
@@ -302,10 +337,21 @@ async fn an_instance_of_the_same_or_a_newer_generation_is_never_touched() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_retained_snapshot_stops_the_sweep() {
     let b = backend();
-    let mut bad = commit(&mut open(&b, 1, None).await, 1, "a").await;
-    bad.format_version = SLATEDB_FORMAT_VERSION + 1;
-    assert!(b.sweep(2, &[bad]).await.is_err());
-    assert_eq!(generations(&b).await, [1]);
+    let good = commit(&mut open(&b, 1, None).await, 1, "a").await;
+    let mut flipped = good.clone();
+    flipped.format_version = SLATEDB_FORMAT_VERSION + 1;
+    let of_version = |version| {
+        let (ns, groups) = (good.namespace.clone(), good.groups.clone());
+        StateSnapshot::new(ns, groups, good.epoch, &good.backend, version, &good.handle)
+    };
+    for bad in [
+        flipped,
+        of_version(SLATEDB_FORMAT_VERSION + 1),
+        of_version(MIN_SLATEDB_FORMAT_VERSION - 1),
+    ] {
+        assert!(b.sweep(2, &[bad]).await.is_err());
+        assert_eq!(generations(&b).await, [1]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

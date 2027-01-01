@@ -92,6 +92,12 @@ impl SpillUnread for CombinedSpill {
             let Some(c) = &g.combined else {
                 return Ok(0);
             };
+            // Until the freed credit is back in the pool, the rows count as
+            // about to be released (`ConsumerHandle::spilling`), from before
+            // they stop being offered: a round of another driver in between
+            // finds one or the other. No arbitration inside: the scratch is
+            // a sync grow.
+            let spilling = c.consumer.spilling();
             let (batches, mut reservation) = {
                 let mut collect = lock(&g.collect);
                 if collect.finalizing {
@@ -110,10 +116,6 @@ impl SpillUnread for CombinedSpill {
             let writing = Writing(Arc::clone(&g));
             let held_before = reservation.size();
             let written = {
-                // Until the freed credit is back in the pool, the rows count
-                // as about to be released (`ConsumerHandle::spilling`). No
-                // arbitration inside: the scratch is a sync grow.
-                let _spilling = c.consumer.spilling();
                 let schema = Arc::clone(&self.shared.spec.build_schema);
                 let (lent, writer) = lend(&c.consumer, scope, schema, &mut reservation);
                 let file = match writer {
@@ -166,6 +168,8 @@ impl SpillUnread for CombinedSpill {
                 }
             };
             drop(writing);
+            // After refused rows are offered again.
+            drop(spilling);
             Ok(freed)
         })
     }

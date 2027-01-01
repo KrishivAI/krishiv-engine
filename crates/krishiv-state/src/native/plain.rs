@@ -13,14 +13,19 @@ use object_store::path::Path;
 use object_store::{MultipartUpload, ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
-use crate::backend::load_err;
+use super::retry::repeated;
 use crate::store::StateStore;
+
+/// How much of an object is read at once to compare it.
+const COMPARE_BYTES: u64 = 1 << 20;
 
 /// The files below `root` in an object store.
 #[derive(Clone)]
 pub struct PlainFiles {
     store: Arc<dyn ObjectStore>,
     root: Path,
+    /// A directory of this machine: a failed create is final.
+    local: bool,
 }
 
 impl fmt::Debug for PlainFiles {
@@ -33,10 +38,14 @@ impl PlainFiles {
     /// The files of the checkpoint root `root` in `store`.
     #[must_use]
     pub fn new(store: StateStore, root: Path) -> Self {
-        Self {
-            store: store.into_inner(),
-            root,
-        }
+        let local = store.is_local();
+        let (store, prefix) = store.into_parts();
+        let root = if prefix.as_ref().is_empty() {
+            root
+        } else {
+            prefix.parts().chain(root.parts()).collect()
+        };
+        Self { store, root, local }
     }
 
     fn path(&self, name: &str) -> Path {
@@ -45,20 +54,40 @@ impl PlainFiles {
             .collect()
     }
 
+    /// One create of `payload`, without a second look at an error.
+    async fn put(&self, name: &str, payload: PutPayload) -> Result<(), StoreError> {
+        let done = (self.store)
+            .put_opts(&self.path(name), payload, PutMode::Create.into())
+            .await;
+        done.map(|_| ())
+            .map_err(|e| StoreError::from_storage(name, e))
+    }
+
+    /// Whether the object `name` consists of `payload`. Each request has its own tries: as one try, a create, a size
+    /// and a read fail far more often than one request.
+    async fn holds(&self, name: &str, payload: &PutPayload) -> Result<bool, StoreError> {
+        let size = repeated(|| self.size(name)).await?;
+        if size != payload.content_length() as u64 {
+            return Ok(false);
+        }
+        let mut wanted = payload.iter().flat_map(|chunk| chunk.iter());
+        let mut at = 0;
+        while at < size {
+            let to = size.min(at + COMPARE_BYTES);
+            let there = repeated(|| self.read(name, at..to)).await?;
+            if !there.iter().eq(wanted.by_ref().take(there.len())) {
+                return Ok(false);
+            }
+            at = to;
+        }
+        Ok(true)
+    }
+
     /// The name of `path` below the root.
     fn name(&self, path: &Path) -> Option<Arc<str>> {
         let parts: Vec<_> = path.prefix_match(&self.root)?.collect();
         let parts: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
         Some(Arc::from(parts.join("/")))
-    }
-}
-
-fn failed(name: &str, e: object_store::Error) -> StoreError {
-    let file = Arc::from(name);
-    match e {
-        object_store::Error::NotFound { .. } => StoreError::Missing { file },
-        object_store::Error::AlreadyExists { .. } => StoreError::Exists { file },
-        e => StoreError::Store(load_err(&format!("state file {name}"), &e)),
     }
 }
 
@@ -72,13 +101,18 @@ struct PlainUpload {
 impl Upload for PlainUpload {
     fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
         let part = self.parts.put_part(PutPayload::from_iter(chunks));
-        async move { part.await.map_err(|e| failed(&self.name, e)) }.boxed()
+        async move {
+            part.await
+                .map_err(|e| StoreError::from_storage(&self.name, e))
+        }
+        .boxed()
     }
 
     fn finish(mut self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
         async move {
             let done = self.parts.complete().await;
-            done.map(|_| ()).map_err(|e| failed(&self.name, e))
+            done.map(|_| ())
+                .map_err(|e| StoreError::from_storage(&self.name, e))
         }
         .boxed()
     }
@@ -99,22 +133,35 @@ impl StateFiles for PlainFiles {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         async move {
-            let payload = PutPayload::from_iter(chunks);
-            self.store
-                .put_opts(&self.path(name), payload, PutMode::Create.into())
-                .await
-                .map_err(|e| failed(name, e))?;
-            Ok(())
+            let payload = &PutPayload::from_iter(chunks);
+            if self.local {
+                return self.put(name, payload.clone()).await;
+            }
+            match repeated(|| self.put(name, payload.clone())).await {
+                // No other store uses the name, so it can be our own request, whose answer was lost.
+                Err(StoreError::Exists { .. }) if self.holds(name, payload).await? => Ok(()),
+                done => done,
+            }
         }
         .boxed()
     }
 
     fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>> {
         async move {
-            let parts = self.store.put_multipart(&self.path(name)).await;
+            let path = &self.path(name);
+            let start = || async move {
+                let parts = self.store.put_multipart(path).await;
+                parts.map_err(|e| StoreError::from_storage(name, e))
+            };
+            // A start whose answer was lost leaves an upload without parts, which nobody can see.
+            let parts = if self.local {
+                start().await
+            } else {
+                repeated(start).await
+            }?;
             let upload = PlainUpload {
                 name: Arc::from(name),
-                parts: parts.map_err(|e| failed(name, e))?,
+                parts,
             };
             Ok(Box::new(upload) as Box<dyn Upload>)
         }
@@ -139,11 +186,13 @@ impl StateFiles for PlainFiles {
             match self.store.get_range(&path, range.clone()).await {
                 Ok(bytes) if bytes.len() as u64 == want => Ok(bytes),
                 Ok(bytes) => Err(short(range.start + bytes.len() as u64)),
-                Err(e @ object_store::Error::NotFound { .. }) => Err(failed(name, e)),
+                Err(e @ object_store::Error::NotFound { .. }) => {
+                    Err(StoreError::from_storage(name, e))
+                }
                 // A range that starts behind the end is an error of its own in every store: ask for the size.
                 Err(e) => match self.store.head(&path).await {
                     Ok(meta) if meta.size < range.end => Err(short(meta.size)),
-                    _ => Err(failed(name, e)),
+                    _ => Err(StoreError::from_storage(name, e)),
                 },
             }
         }
@@ -153,7 +202,7 @@ impl StateFiles for PlainFiles {
     fn size<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<u64, StoreError>> {
         async move {
             let meta = self.store.head(&self.path(name)).await;
-            Ok(meta.map_err(|e| failed(name, e))?.size)
+            Ok(meta.map_err(|e| StoreError::from_storage(name, e))?.size)
         }
         .boxed()
     }
@@ -170,7 +219,7 @@ impl StateFiles for PlainFiles {
                         })
                     }),
                     Err(object_store::Error::NotFound { .. }) => None,
-                    Err(e) => Some(Err(failed(dir, e))),
+                    Err(e) => Some(Err(StoreError::from_storage(dir, e))),
                 })
             })
             .boxed()
@@ -180,7 +229,7 @@ impl StateFiles for PlainFiles {
         async move {
             match self.store.delete(&self.path(name)).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-                Err(e) => Err(failed(name, e)),
+                Err(e) => Err(StoreError::from_storage(name, e)),
             }
         }
         .boxed()
@@ -214,7 +263,10 @@ mod tests {
         let files = PlainFiles::new(store, Path::from("a/root"));
         let chunks = || vec![Bytes::from_static(b"01"), Bytes::from_static(b"234")];
         files.create("d/x", chunks()).await.unwrap();
-        let again = files.create("d/x", chunks()).await;
+        // The same bytes again count as an own create whose answer was lost.
+        files.create("d/x", chunks()).await.unwrap();
+        let other = vec![Bytes::from_static(b"01235")];
+        let again = files.create("d/x", other).await;
         assert!(matches!(again, Err(StoreError::Exists { file }) if &*file == "d/x"));
         assert_eq!(files.size("d/x").await.unwrap(), 5);
         assert_eq!(&files.read("d/x", 1..4).await.unwrap()[..], b"123");
@@ -233,6 +285,16 @@ mod tests {
         files.delete("d/x").await.unwrap();
         files.delete("d/x").await.unwrap();
         assert!(files.list("d").next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_local_directory_takes_no_second_create_for_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = PlainFiles::new(StateStore::local(dir.path()).unwrap(), Path::from("r"));
+        let chunks = || vec![Bytes::from_static(b"01")];
+        files.create("x", chunks()).await.unwrap();
+        let again = files.create("x", chunks()).await;
+        assert!(matches!(again, Err(StoreError::Exists { .. })), "{again:?}");
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ pub mod plain;
 pub(crate) mod read;
 mod release;
 mod restore;
+mod retry;
 mod rows;
 mod seal;
 mod shared;
@@ -37,4 +38,6 @@ pub(crate) mod verify;
 mod version;
 
 pub use handle::{NATIVE_BACKEND, NATIVE_FORMAT_VERSION};
+#[cfg(feature = "test-store")]
+pub use manifest::manifest_levels;
 pub use open::{MIN_WRITE_BUFFER_BYTES, NativeBackend, NativeOptions};

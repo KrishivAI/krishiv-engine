@@ -24,7 +24,7 @@ type Groups = BTreeMap<Mark, Vec<(Arc<Record>, Arc<Run>)>>;
 /// Makes room if the budget is half full. If it is full, waits until that is done.
 pub(crate) async fn make_room(shared: &Arc<Shared>) -> Result<()> {
     shared.check()?;
-    let limit = shared.budget.limit();
+    let limit = shared.budget.full_at();
     if shared.budget.used() < limit / 2 {
         return Ok(());
     }

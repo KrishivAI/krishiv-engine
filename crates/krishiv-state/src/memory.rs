@@ -167,12 +167,13 @@ impl StateBackend for MemoryBackend {
                 !versions.is_empty()
             });
             drop(store);
-            let mut handle = MemoryHandle {
+            let handle = MemoryHandle {
                 store: Arc::clone(&self.store),
                 id,
                 ns: ns.clone(),
                 groups,
                 slots: slots.clone(),
+                retire: !snapshots.is_empty(),
                 committed,
                 stored: None,
                 flushed: Vec::new(),
@@ -180,11 +181,6 @@ impl StateBackend for MemoryBackend {
                 buffered: 0,
                 invalid: None,
             };
-            if !snapshots.is_empty() {
-                for (from, to) in slots.retired_ranges(handle.groups.clone()) {
-                    handle.push(Op::DeleteRange(from, to));
-                }
-            }
             Ok(Box::new(handle) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
@@ -245,6 +241,8 @@ struct MemoryHandle {
     ns: StateNamespace,
     groups: Range<u32>,
     slots: StateSlots,
+    /// Whether the first commit still has the rows of the retired slots to delete.
+    retire: bool,
     /// The last epoch `commit_epoch` was called for, or the restored checkpoint's (reads see no later one).
     committed: Option<EpochId>,
     /// The last snapshot this handle stored: an epoch without changes reports it again.
@@ -272,6 +270,29 @@ fn write(table: &mut Table, key: Bytes, epoch: EpochId, value: Option<Bytes>) {
         Some((e, v)) if *e == epoch => *v = value,
         _ => versions.push((epoch, value)),
     }
+}
+
+/// Deletes what `table` holds in `[from, to)` of `groups`; returns whether there was anything.
+fn delete_range(
+    table: &mut Table,
+    groups: &Range<u32>,
+    from: &[u8],
+    to: &[u8],
+    epoch: EpochId,
+) -> bool {
+    if from >= to {
+        return false;
+    }
+    let keys: Vec<Bytes> = table
+        .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
+        .filter(|(k, v)| in_groups(k, groups) && visible(v, epoch).is_some())
+        .map(|(k, _)| k.clone())
+        .collect();
+    let any = !keys.is_empty();
+    for k in keys {
+        write(table, k, epoch, None);
+    }
+    any
 }
 
 impl MemoryHandle {
@@ -374,6 +395,11 @@ impl MemoryHandle {
         let mut store = self.live_store()?;
         let table = store.tables.entry(self.ns.clone()).or_default();
         let mut changed = false;
+        if self.retire {
+            for (from, to) in self.slots.retired_ranges(self.groups.clone()) {
+                changed |= delete_range(table, &self.groups, &from, &to, epoch);
+            }
+        }
         for op in ops {
             match op {
                 Op::Put(k, v) => {
@@ -387,22 +413,12 @@ impl MemoryHandle {
                     }
                 }
                 Op::DeleteRange(from, to) => {
-                    if from >= to {
-                        continue;
-                    }
-                    let keys: Vec<Bytes> = table
-                        .range::<[u8], _>((Bound::Included(&from[..]), Bound::Excluded(&to[..])))
-                        .filter(|(k, v)| in_groups(k, &self.groups) && visible(v, epoch).is_some())
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    changed |= !keys.is_empty();
-                    for k in keys {
-                        write(table, k, epoch, None);
-                    }
+                    changed |= delete_range(table, &self.groups, &from, &to, epoch);
                 }
             }
         }
         drop(store);
+        self.retire = false;
         self.committed = Some(epoch);
         if !changed && let Some(last) = &self.stored {
             return Ok(last.clone());
