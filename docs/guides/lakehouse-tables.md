@@ -52,6 +52,7 @@ of the old ones. A read without such an option returns the latest version. To ke
 
 A table of a declared Iceberg catalog can be read at a snapshot, a time, a branch or a tag:
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 SELECT * FROM lake.sales.orders VERSION AS OF 5937117119577207079;   -- a snapshot id
 SELECT * FROM lake.sales.orders VERSION AS OF 'audit';               -- a branch or a tag
@@ -59,6 +60,7 @@ SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
 SELECT * FROM lake.sales.orders.branch_audit;                        -- also tag_x, snapshot_id_1, at_timestamp_1000
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 spark.read.option("versionAsOf", "audit").table("lake.sales.orders")
 spark.read.option("timestampAsOf", "2026-12-01 00:00:00").table("lake.sales.orders")
@@ -110,12 +112,14 @@ schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
 ### Writing to a branch of an Iceberg table
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
 UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
 DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 df.writeTo("lake.sales.orders").option("branch", "audit").append()
 ```
@@ -190,7 +194,8 @@ A vended answer's `s3.endpoint` is not used: against an S3-compatible store that
 | `allowInsecure` | allows an `http://` uri, server mode only |
 
 With `auth = delegated` every request to the catalog carries the calling user's identity, so the catalog decides what
-that user may see. Declaring a catalog never connects: a catalog that is down does not stop the server. The names
+that user may see. For a server several people use, and for the setups in which the catalog's rights do not hold per user, see
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read). Declaring a catalog never connects: a catalog that is down does not stop the server. The names
 `delegation` and `vended` are reserved for engine settings. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and
 `maxColumns` bound one request, one piece of metadata and one schema.
 
