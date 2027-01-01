@@ -258,13 +258,13 @@ fn a_lower_token_leaves_a_query_that_is_still_starting() {
     let seen = Seen::default();
     let (newer, older) = (Server::new(2, "q2"), Server::new(1, "q1"));
     let mut new = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
-    let sink = std::mem::replace(&mut new.sink, Box::new(|_| unreachable!()));
+    let sink = std::mem::replace(&mut new.sink, Box::new(|_, _| unreachable!()));
     let (opening, inside) = mpsc::channel();
     let (go, wait) = mpsc::channel::<()>();
-    new.sink = Box::new(move |launch| {
+    new.sink = Box::new(move |launch, run| {
         opening.send(()).unwrap();
         let _gone = wait.recv();
-        sink(launch)
+        sink(launch, run)
     });
     let stale = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
     std::thread::scope(|threads| {
