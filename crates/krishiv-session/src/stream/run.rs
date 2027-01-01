@@ -31,7 +31,7 @@ use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
 use krishiv_stream::recovery::{
-    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
+    CheckpointLocation, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
     instance_budget, recorded_store,
 };
 use krishiv_stream::source_ids::PlanSources;
