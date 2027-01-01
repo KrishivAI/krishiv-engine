@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::address::{Address, SqsSettings};
 use crate::error::QueueError;
 use crate::json;
-use crate::transport::{self, AGENT, shortened, transport_error};
+use crate::transport::{self, AGENT, for_log, transport_error};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 
@@ -189,7 +189,7 @@ fn refusal(status: u16, error_type: Option<String>, json: &Value) -> QueueError 
         status,
         code,
         message: (!quotes_request)
-            .then(|| text(["message", "Message"]).map(shortened))
+            .then(|| text(["message", "Message"]).map(for_log))
             .flatten(),
     }
 }

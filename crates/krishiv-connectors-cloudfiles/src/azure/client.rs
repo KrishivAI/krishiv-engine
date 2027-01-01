@@ -13,7 +13,7 @@ use super::auth::{AzureCredentials, VERSION, authorize};
 use super::xml;
 use crate::client::CredentialsProvider;
 use crate::error::QueueError;
-use crate::transport::{self, AGENT, Answer, shortened, transport_error, with_retries};
+use crate::transport::{self, AGENT, Answer, for_log, transport_error, with_retries};
 
 #[derive(Debug)]
 pub(crate) struct Client {
@@ -56,6 +56,16 @@ impl Client {
             self.send(method, url, refused)
         })
         .await
+    }
+
+    /// Like [`Self::call`], but sends the request a single time: for what may fail without harm.
+    pub(crate) async fn call_once(
+        &self,
+        action: &str,
+        method: &Method,
+        url: &Url,
+    ) -> Result<Answer, QueueError> {
+        with_retries(action, 1, |refused| self.send(method, url, refused)).await
     }
 
     async fn send(&self, method: &Method, url: &Url, refused: bool) -> Result<Answer, QueueError> {
@@ -104,6 +114,14 @@ impl Client {
     }
 }
 
+/// A code without anything that no code has.
+fn plain(code: &str) -> String {
+    code.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(100)
+        .collect()
+}
+
 /// The error of an answer that is not a success. Its code is in a header and in the body.
 fn refusal(answer: &Answer) -> QueueError {
     // An error from something in between, such as a proxy, need not be XML.
@@ -112,19 +130,16 @@ fn refusal(answer: &Answer) -> QueueError {
         .headers
         .get("x-ms-error-code")
         .and_then(|v| v.to_str().ok())
-        .or_else(|| body.child("Code"))
-        .map(|code| {
-            code.chars()
-                .filter(char::is_ascii_alphanumeric)
-                .take(100)
-                .collect()
-        });
+        .map(plain)
+        .filter(|code| !code.is_empty())
+        .or_else(|| body.child("Code").map(plain));
     // The message of an authentication failure quotes what was signed and the signature.
-    let secret = matches!(
-        code.as_deref(),
-        Some("AuthenticationFailed" | "InvalidAuthenticationInfo")
-    );
-    let message = body.child("Message").filter(|_| !secret).map(shortened);
+    let secret = matches!(answer.status, 401 | 403)
+        || matches!(
+            code.as_deref(),
+            Some("AuthenticationFailed" | "InvalidAuthenticationInfo")
+        );
+    let message = body.child("Message").filter(|_| !secret).map(for_log);
     QueueError::Service {
         status: answer.status,
         code,
@@ -134,24 +149,42 @@ fn refusal(answer: &Answer) -> QueueError {
 
 #[cfg(test)]
 mod tests {
+    use reqwest::header::HeaderMap;
+
     use super::*;
+
+    fn refused(status: u16, header: Option<&'static str>, code: &str) -> (String, Option<String>) {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = header {
+            headers.insert("x-ms-error-code", HeaderValue::from_static(value));
+        }
+        let body = format!("<Error><Code>{code}</Code><Message>quoted</Message></Error>");
+        match refusal(&Answer::new(status, headers, body.into_bytes())) {
+            QueueError::Service { code, message, .. } => (code.unwrap_or_default(), message),
+            e => panic!("{e}"),
+        }
+    }
 
     #[test]
     fn an_authentication_failure_carries_no_message() {
-        let message = |code: &str| {
-            let answer = Answer {
-                status: 403,
-                headers: Default::default(),
-                body: format!("<Error><Code>{code}</Code><Message>sig=abc</Message></Error>")
-                    .into_bytes(),
-            };
-            match refusal(&answer) {
-                QueueError::Service { message, .. } => message,
-                _ => None,
-            }
-        };
-        assert_eq!(message("AuthenticationFailed"), None);
-        assert_eq!(message("InvalidAuthenticationInfo"), None);
-        assert!(message("QueueNotFound").is_some());
+        for (status, code) in [
+            (403, "AuthenticationFailed"),
+            (400, "AuthenticationFailed"),
+            (400, "InvalidAuthenticationInfo"),
+            (401, "Other"),
+            (403, "AuthorizationFailure"),
+        ] {
+            assert_eq!(refused(status, None, code), (code.to_owned(), None));
+        }
+        assert!(refused(404, None, "QueueNotFound").1.is_some());
+    }
+
+    #[test]
+    fn a_header_without_a_code_does_not_hide_the_one_of_the_body() {
+        for header in ["", " ", "--"] {
+            let (code, message) = refused(400, Some(header), "AuthenticationFailed");
+            assert_eq!((code.as_str(), message), ("AuthenticationFailed", None));
+        }
+        assert_eq!(refused(400, Some("InHeader"), "InBody").0, "InHeader");
     }
 }

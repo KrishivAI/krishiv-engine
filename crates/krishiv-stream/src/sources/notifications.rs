@@ -140,9 +140,11 @@ pub trait NotificationQueue: Send + Sync + fmt::Debug {
 pub struct NotificationCounts {
     /// Messages received.
     pub received: u64,
-    /// Messages of no known form. They are acknowledged, otherwise they come back for ever.
+    /// Messages of no known form. They are not acknowledged: they can belong to another reader of
+    /// the queue. Each delivery counts again, until the queue drops them.
     pub malformed: u64,
-    /// Files outside the input path, or with a key that is not plain. Acknowledged for the same reason.
+    /// Files outside the input path, or with a key that is not plain. A message that names
+    /// no other files is not acknowledged, for the same reason.
     pub refused: u64,
     /// Files below the input path that are no input: hidden, or not matched by the pattern.
     pub ignored: u64,
@@ -155,6 +157,9 @@ pub struct NotificationCounts {
     /// Messages that could not be acknowledged; they come back and are dropped then.
     pub unacknowledged: u64,
 }
+
+/// The schemes of an input path in a cloud bucket.
+const SCHEMES: [&str; 8] = ["s3", "s3a", "s3n", "gs", "abfs", "abfss", "wasb", "wasbs"];
 
 /// The longest key S3 and Google Cloud Storage have, in bytes.
 const MAX_KEY_BYTES: usize = 1024;
@@ -185,11 +190,12 @@ impl Scope {
     /// path has a pattern.
     ///
     /// # Errors
-    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a path without a bucket.
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a path that is not in a cloud bucket.
     pub(super) fn new(input_path: &str, glob_base: Option<&str>) -> Result<Self> {
         let parts = input_path.split_once("://").and_then(|(scheme, rest)| {
             let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
-            (!scheme.is_empty() && !bucket.is_empty()).then_some((scheme, bucket, key))
+            let cloud = SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s));
+            (cloud && !bucket.is_empty()).then_some((scheme, bucket, key))
         });
         let Some((scheme, bucket, key)) = parts else {
             let reason = "file notifications need an input path in a cloud bucket";
@@ -209,10 +215,10 @@ impl Scope {
 
     /// Where `file` lies. Whole segments are compared, so `data` does not hold `data-private`, and
     /// a key with an empty segment, `.` or `..` is refused, whatever a store would make of it. So is
-    /// one that has `.` or `..` only once its escapes are decoded, in case a store does that. A key
-    /// that is too long or has a control character is refused too: a store answers it with an error,
-    /// and the message would come back and fail every batch. The next listing finds such a file if it
-    /// is real.
+    /// one that has `.` or `..` only once its escapes are decoded, however often, or with `\` read
+    /// as a separator, in case a store does that. A key that is too long or has a control character
+    /// is refused too: a store answers it with an error, and the message would come back and fail
+    /// every batch. The next listing finds such a file if it is real.
     pub(super) fn place(&self, file: &NotifiedFile) -> Place {
         let (key, marker) = match file.key.strip_suffix('/') {
             Some(key) => (key, true),
@@ -220,10 +226,12 @@ impl Scope {
         };
         let segments: Vec<&str> = key.split('/').collect();
         let plain = segments.iter().all(|s| !matches!(*s, "" | "." | ".."));
-        let decoded = (key.to_ascii_lowercase().replace("%2e", ".")).replace("%2f", "/");
-        let plain = plain && decoded.split('/').all(|s| !matches!(s, "." | ".."));
         let plain =
             plain && key.len() <= MAX_KEY_BYTES && !key.bytes().any(|b| b.is_ascii_control());
+        let plain = plain
+            && fully_decoded(key)
+                .split(|b| matches!(b, b'/' | b'\\'))
+                .all(|s| !matches!(s, b"." | b".."));
         let inside = segments.len() >= self.base.len()
             && self.base.iter().zip(&segments).all(|(base, s)| base == s);
         if file.bucket != self.bucket || !plain || !inside {
@@ -234,6 +242,27 @@ impl Scope {
         }
         Place::Input(format!("{}/{key}", self.prefix))
     }
+}
+
+/// `key` with its percent escapes decoded until none is left, in one pass: a byte that completes an
+/// escape is replaced at once, and what it gives can complete another.
+fn fully_decoded(key: &str) -> Vec<u8> {
+    let digit = |b: u8| {
+        char::from(b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(key.len());
+    for mut byte in key.bytes() {
+        while let [.., b'%', high] = out[..]
+            && let (Some(high), Some(low)) = (digit(high), digit(byte))
+        {
+            out.truncate(out.len() - 2);
+            byte = high << 4 | low;
+        }
+        out.push(byte);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -273,6 +302,11 @@ mod tests {
             "data/in/%2e/x",
             "data/in/..%2Fsecret",
             "data/in/a%2f..%2F..%2fsecret",
+            "data/in/%252e%252E/secret",
+            "data/in/..%25252fsecret",
+            "data/in/%%32%65./secret",
+            r"data/in/..\..\secret",
+            "data/in/a%5C..%5csecret",
             "/data/in/x",
             "..",
             "",
@@ -281,7 +315,14 @@ mod tests {
             assert_eq!(place(&scope, "b", key), Place::Refused, "{key}");
         }
         // Spark writes a `/` in a partition value as `%2F`.
-        for key in ["data/in/p=a%2Fb/x", "data/in/a%2Eb", "data/in/..x"] {
+        for key in [
+            "data/in/p=a%2Fb/x",
+            "data/in/a%2Eb",
+            "data/in/..x",
+            "data/in/a%b",
+            "data/in/100%",
+            r"data/in/a\b",
+        ] {
             let path = format!("s3a://b/{key}");
             assert_eq!(place(&scope, "b", key), Place::Input(path));
         }
@@ -325,7 +366,14 @@ mod tests {
             Place::Input("s3://b/in/1/x".to_owned())
         );
         assert_eq!(place(&glob, "b", "out/1/x"), Place::Refused);
-        for path in ["/data/in", "data", "file:///data", "://b/in"] {
+        for path in [
+            "/data/in",
+            "data",
+            "file:///data",
+            "file://localhost/data",
+            "https://b/in",
+            "://b/in",
+        ] {
             let e = Scope::new(path, None).unwrap_err();
             assert!(e.to_string().contains("useNotifications"), "{e}");
         }

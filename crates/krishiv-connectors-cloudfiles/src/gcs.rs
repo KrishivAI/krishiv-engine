@@ -16,6 +16,7 @@ use krishiv_stream::sources::notifications::{
 };
 
 use crate::error::QueueError;
+use crate::transport::{RemovalFailures, receipt};
 
 /// The most messages one request asks for. The service may answer with fewer.
 const MESSAGES_PER_REQUEST: usize = 1000;
@@ -111,7 +112,7 @@ impl GcsQueue {
         if !input_path.starts_with("gs://") {
             return Err(invalid(
                 "path",
-                input_path,
+                "(not shown)",
                 "'cloudFiles.subscription' needs a path that starts with 'gs://'",
             ));
         }
@@ -122,11 +123,31 @@ impl GcsQueue {
         })
     }
 
-    async fn acknowledge_some(&self, ids: &[String]) -> usize {
-        match self.client.acknowledge(&self.subscription, ids).await {
+    async fn pull_some(&self, max: usize) -> Result<Vec<Notice>, QueueError> {
+        let messages = self.client.pull(&self.subscription, max).await?;
+        messages
+            .into_iter()
+            .take(max)
+            .map(|message| {
+                receipt(Some(&message.ack_id))?;
+                Ok(Notice {
+                    body: notice(&message.attributes),
+                    receipt: message.ack_id,
+                })
+            })
+            .collect()
+    }
+
+    async fn acknowledge_some(&self, ids: &[String], failures: &RemovalFailures) -> usize {
+        if failures.give_up() {
+            return ids.len();
+        }
+        let answer = self.client.acknowledge(&self.subscription, ids).await;
+        failures.note(answer.is_ok());
+        match answer {
             Ok(()) => 0,
             Err(e) => {
-                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "messages were not acknowledged");
+                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "messages were not acknowledged");
                 ids.len()
             }
         }
@@ -247,29 +268,23 @@ impl NotificationQueue for GcsQueue {
             let pulls = max.div_ceil(MESSAGES_PER_REQUEST).min(self.parallelism);
             let answers = try_join_all((0..pulls).map(|i| {
                 let some = (max - i * MESSAGES_PER_REQUEST).min(MESSAGES_PER_REQUEST);
-                self.client.pull(&self.subscription, some)
+                self.pull_some(some)
             }))
             .await
             .map_err(|e| {
-                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "no messages received");
+                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no messages received");
                 e.during("be read")
             })?;
-            Ok(answers
-                .into_iter()
-                .flatten()
-                .map(|message| Notice {
-                    body: notice(&message.attributes),
-                    receipt: message.ack_id,
-                })
-                .collect())
+            Ok(answers.into_iter().flatten().collect())
         })
     }
 
     fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async move {
+            let failures = RemovalFailures::default();
             let calls: Vec<_> = requests(receipts)
                 .into_iter()
-                .map(|ids| self.acknowledge_some(ids))
+                .map(|ids| self.acknowledge_some(ids, &failures))
                 .collect();
             Ok(stream::iter(calls)
                 .buffer_unordered(ACKNOWLEDGES_AT_ONCE)

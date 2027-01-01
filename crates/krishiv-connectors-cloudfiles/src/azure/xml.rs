@@ -6,6 +6,9 @@ use quick_xml::events::{BytesRef, Event};
 
 const MAX_DEPTH: usize = 8;
 
+/// An answer has at most 32 messages with eight elements each.
+const MAX_ELEMENTS: usize = 1_000;
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Element {
     pub(crate) name: String,
@@ -26,16 +29,24 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Element> {
     let mut reader = Reader::from_str(text.strip_prefix('\u{feff}').unwrap_or(text));
     let mut open: Vec<Element> = Vec::new();
     let mut root = None;
+    let mut elements = 0;
     loop {
+        if elements > MAX_ELEMENTS {
+            return None;
+        }
         let closed = match reader.read_event().ok()? {
             Event::Start(start) => {
                 if root.is_some() || open.len() == MAX_DEPTH {
                     return None;
                 }
+                elements += 1;
                 open.push(named(start.local_name().as_ref())?);
                 continue;
             }
-            Event::Empty(empty) if root.is_none() => named(empty.local_name().as_ref())?,
+            Event::Empty(empty) if root.is_none() => {
+                elements += 1;
+                named(empty.local_name().as_ref())?
+            }
             Event::End(_) => open.pop()?,
             Event::Text(t) => {
                 add(&mut open, &t.decode().ok()?);
@@ -129,5 +140,14 @@ mod tests {
             assert_eq!(parse(text.as_bytes()), None, "{text}");
         }
         assert_eq!(parse(b"<a>\xff</a>"), None);
+    }
+
+    #[test]
+    fn a_document_with_too_many_elements_is_refused() {
+        for element in ["<b/>", "<b></b>"] {
+            let of = |n: usize| parse(format!("<a>{}</a>", element.repeat(n)).as_bytes());
+            assert_eq!(of(MAX_ELEMENTS - 1).unwrap().children.len(), 999);
+            assert_eq!(of(MAX_ELEMENTS), None);
+        }
     }
 }

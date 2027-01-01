@@ -18,6 +18,7 @@ use crate::address::{Address, SqsSettings};
 use crate::client::{Client, CredentialsProvider};
 use crate::error::QueueError;
 use crate::message::s3_notice;
+use crate::transport::{RemovalFailures, receipt};
 
 /// The most messages one request receives or removes.
 const MESSAGES_PER_REQUEST: usize = 10;
@@ -77,7 +78,7 @@ impl SqsQueue {
         let address =
             Address::new(url, settings).map_err(|reason| invalid("cloudFiles.queueUrl", reason))?;
         let client = Client::new(address, settings, connector, credentials).map_err(|e| {
-            tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "no SQS client");
+            tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no SQS client");
             e.during("be opened")
         })?;
         Ok(Self {
@@ -103,11 +104,9 @@ impl SqsQueue {
         };
         messages
             .iter()
+            .take(max)
             .map(|message| {
-                let receipt = message
-                    .get("ReceiptHandle")
-                    .and_then(Value::as_str)
-                    .ok_or(QueueError::Protocol("a message has no receipt"))?;
+                let receipt = receipt(message.get("ReceiptHandle").and_then(Value::as_str))?;
                 let body = message.get("Body").and_then(Value::as_str);
                 Ok(Notice {
                     receipt: receipt.to_owned(),
@@ -118,7 +117,10 @@ impl SqsQueue {
     }
 
     /// Removes at most ten messages; returns how many are still there.
-    async fn remove_some(&self, receipts: &[String]) -> usize {
+    async fn remove_some(&self, receipts: &[String], failures: &RemovalFailures) -> usize {
+        if failures.give_up() {
+            return receipts.len();
+        }
         let entries: Vec<_> = receipts
             .iter()
             .enumerate()
@@ -126,7 +128,9 @@ impl SqsQueue {
             .collect();
         let body = json!({"QueueUrl": self.url, "Entries": entries});
         // The client has logged the failure.
-        let Ok(answer) = self.client.call("DeleteMessageBatch", &body).await else {
+        let answer = self.client.call("DeleteMessageBatch", &body).await;
+        failures.note(answer.is_ok());
+        let Ok(answer) = answer else {
             return receipts.len();
         };
         // The status is 200 even when nothing was removed, so only what the answer lists counts.
@@ -163,9 +167,10 @@ impl NotificationQueue for SqsQueue {
     /// Never fails: a message that could not be removed is counted, and comes back.
     fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async move {
+            let failures = RemovalFailures::default();
             let requests: Vec<_> = receipts
                 .chunks(MESSAGES_PER_REQUEST)
-                .map(|some| self.remove_some(some))
+                .map(|some| self.remove_some(some, &failures))
                 .collect();
             let left = stream::iter(requests)
                 .buffer_unordered(REMOVALS_AT_ONCE)

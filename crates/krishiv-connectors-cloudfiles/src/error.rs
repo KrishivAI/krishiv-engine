@@ -6,6 +6,8 @@ use std::fmt;
 use krishiv_common::error::{KrishivCloudFilesQueueError, KrishivError};
 use krishiv_store::egress::EgressRefusal;
 
+use crate::transport::for_log;
+
 /// A failed call. Neither `Display` nor `Debug` shows text from the service or from the user's options.
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -104,16 +106,18 @@ impl QueueError {
         )
     }
 
-    /// The part of the failure that belongs in the log and not in an error message.
+    /// The part of the failure that belongs in the log and not in an error message: short, and without the secrets that
+    /// can be found in it.
     #[must_use]
-    pub fn log_detail(&self) -> &str {
-        match self {
+    pub fn log_detail(&self) -> String {
+        let detail = match self {
             Self::Transport { detail } | Self::Credentials { detail } | Self::Client { detail } => {
                 detail
             }
             Self::Service { message, .. } => message.as_deref().unwrap_or(""),
             _ => "",
-        }
+        };
+        for_log(detail)
     }
 
     /// The error of a query that could not `operation`.
@@ -156,5 +160,32 @@ mod tests {
         );
         assert!(!format!("{e:?} {}", e.during("receive")).contains("123456789012"));
         assert_eq!(e.log_detail(), "for account 123456789012");
+    }
+
+    #[test]
+    fn the_detail_for_the_log_is_short_and_has_no_secret() {
+        let url = "https://acct.queue.core.windows.net/q?sv=2020-10-02&sig=hidden7f3a";
+        for detail in [
+            format!("cannot open {url}"),
+            format!("{}{url}", "x ".repeat(120)),
+            "password=hidden7f3a".to_owned(),
+        ] {
+            let message = Some(detail.clone());
+            for e in [
+                QueueError::Credentials {
+                    detail: detail.clone(),
+                },
+                QueueError::Transport { detail },
+                QueueError::Service {
+                    status: 400,
+                    code: None,
+                    message,
+                },
+            ] {
+                let text = e.log_detail();
+                assert!(!text.contains("hidden") && !text.is_empty(), "{text}");
+                assert!(text.chars().count() <= 300);
+            }
+        }
     }
 }

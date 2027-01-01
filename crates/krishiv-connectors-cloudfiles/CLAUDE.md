@@ -26,7 +26,14 @@ only Pub/Sub client in the repo.
 - No queue URL, receipt, message, credential or text from the service in an error; the service's code only.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.
-- A failed acknowledgement is counted, not raised: the message comes back and the source drops it.
+- A failed acknowledgement is counted, not raised: the message comes back and the source drops it. Azure deletes with one attempt,
+  and after 16 failed requests in a row the rest of the batch is left in the queue (`transport.rs`, `RemovalFailures`).
+- A message that is malformed, or names only files outside the input path, is counted and left in the queue, not acknowledged.
+- Text from the service reaches the log only through `QueueError::log_detail`, which redacts and shortens it. An input path that is
+  refused is not shown.
+- Limits: 500 events in a message, 4 KiB for a receipt, 1,000 elements in an XML document, `max` messages in an answer, and four
+  answers over 1 MiB in memory at once in the process (`transport.rs`).
+- The session wiring (not written yet) must check that the user may read the queue, and use credentials of that user, never the server's.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; bytes from the network give an error, never a panic.
 

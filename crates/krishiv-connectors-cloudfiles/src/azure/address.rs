@@ -71,7 +71,8 @@ impl Container {
             && account
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if name.is_empty() || !account_is_valid {
+        // A `:` would be a password; no container has one in its name.
+        if name.is_empty() || name.contains(':') || !account_is_valid {
             return Err(FORM);
         }
         Ok(Self {
@@ -197,6 +198,7 @@ mod tests {
             "abfss://in@acct.dfs.core.windows.net:444/a",
             "abfss://in@ac-ct.dfs.core.windows.net/a",
             "abfss://in@x@acct.dfs.core.windows.net/a",
+            "abfss://in:x@acct.dfs.core.windows.net/a",
         ] {
             assert!(Container::of(path).is_err(), "{path}");
         }

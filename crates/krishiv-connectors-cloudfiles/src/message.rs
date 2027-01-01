@@ -12,6 +12,10 @@ use crate::json;
 /// The longest message that is read. An S3 event has at most 64 KiB, and an envelope escapes it once.
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 
+/// The most records or events in a message that is read. One of the service holds a single one, or as many as fit its
+/// size limit with all their fields, which is fewer.
+pub(crate) const MAX_EVENTS: usize = 500;
+
 /// The files that the message `body` names.
 #[must_use]
 pub fn s3_notice(body: &str) -> NoticeBody {
@@ -45,6 +49,9 @@ fn read(body: &str, envelope: bool) -> Option<NoticeBody> {
 
 /// The records of an S3 event. One that cannot be read makes the whole message malformed.
 fn s3_records(records: &[Value]) -> Option<NoticeBody> {
+    if records.len() > MAX_EVENTS {
+        return None;
+    }
     let mut files = Vec::new();
     for record in records {
         let event = text(record, "eventName")?;
@@ -160,6 +167,19 @@ mod tests {
 
     fn notice(message: &Value) -> NoticeBody {
         s3_notice(&message.to_string())
+    }
+
+    #[test]
+    fn a_message_with_too_many_records_is_malformed() {
+        let most = created(&["a"; MAX_EVENTS]);
+        assert!(
+            most.to_string().len() > 64 * 1024,
+            "a real message is smaller"
+        );
+        assert_eq!(notice(&most), files(&["a"; MAX_EVENTS]));
+        let more = created(&["a"; MAX_EVENTS + 1]);
+        assert!(more.to_string().len() < MAX_MESSAGE_BYTES);
+        assert_eq!(notice(&more), NoticeBody::Malformed);
     }
 
     #[test]

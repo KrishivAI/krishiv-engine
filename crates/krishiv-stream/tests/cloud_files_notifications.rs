@@ -416,7 +416,8 @@ fn a_message_for_a_deleted_file_is_dropped() -> TestResult {
 }
 
 /// Section 8, "forged", and points 2 and 6 of the security review: nothing outside the input path
-/// is asked for, let alone loaded; the messages are acknowledged and counted.
+/// is asked for, let alone loaded. Every message is counted; one that says nothing about this stream can
+/// belong to another reader and stays in the queue.
 #[test]
 fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     let query = Query::default();
@@ -436,15 +437,18 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     query
         .queue
         .created(&["data/_hidden", "data/.tmp", "data/dir/"]);
+    query.queue.created(&["secret/x", "data/gone"]);
     running.cut()?;
     assert_eq!(running.loaded().len(), 0);
-    assert_eq!(query.bucket.stats().len(), 0);
-    assert_eq!(query.queue.acknowledged().len(), 6);
+    assert_eq!(query.bucket.stats(), ["s3://bucket/data/gone"]);
+    // A test event, hidden files below the input path, and a file of this stream beside others.
+    assert_eq!(query.queue.acknowledged(), ["r5", "r6", "r7"]);
     let counts = NotificationCounts {
-        received: 6,
+        received: 7,
         malformed: 1,
-        refused: 6,
+        refused: 7,
         ignored: 3,
+        missing: 1,
         ..NotificationCounts::default()
     };
     assert_eq!(running.counts(), counts);
@@ -475,6 +479,14 @@ fn a_cut_counts_the_files_that_messages_name() -> TestResult {
     assert_eq!(query.bucket.stats().len(), 18_000);
     assert_eq!(query.queue.acknowledged().len(), 6);
     assert_eq!(query.queue.waiting(), waiting);
+
+    // Later answers are as small as such messages need: at most the one that a cut's last request
+    // brings has to wait, when the cut has room for less than a whole message.
+    while query.queue.waiting() == waiting {
+        running.cut()?;
+    }
+    let taken = running.counts().received + query.queue.waiting() as u64;
+    assert!((99..=100).contains(&taken), "{taken}");
     Ok(())
 }
 

@@ -170,7 +170,14 @@ fn a_subscription_has_a_project_and_an_id() {
 fn the_path_and_the_queue_must_be_of_google_cloud() {
     let client = || Arc::new(Fake::default());
     let sub = options(NAME, None, 1);
-    assert!(GcsQueue::new(&sub, "s3://foo/data", None, client()).is_err());
+    for path in [
+        "s3://foo/data",
+        "https://h/in?sig=hidden",
+        "s3://k:hidden@b/x",
+    ] {
+        let e = GcsQueue::new(&sub, path, None, client()).unwrap_err();
+        assert!(!e.to_string().contains("hidden"), "{e}");
+    }
     let azure = NotificationOptions {
         queue: QueueAddress::Azure {
             name: "events".to_owned(),
@@ -237,4 +244,14 @@ async fn a_failed_pull_is_an_error_and_a_failed_acknowledge_is_counted() {
     assert!(queue.receive(1).await.is_err());
     let ids: Vec<String> = (0..1500).map(|i| i.to_string()).collect();
     assert_eq!(queue.acknowledge(&ids).await.unwrap(), 1500);
+}
+
+#[tokio::test]
+async fn an_answer_with_an_unusable_acknowledgement_id_is_an_error() {
+    let client = Arc::new(Fake::default());
+    client.waiting.lock().unwrap().push(PulledMessage {
+        ack_id: "a".repeat(5000),
+        attributes: BTreeMap::new(),
+    });
+    assert!(queue(&client, 1).receive(1).await.is_err());
 }

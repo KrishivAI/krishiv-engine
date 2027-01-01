@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::address::Container;
 use crate::json;
-use crate::message::{MAX_MESSAGE_BYTES, decoded, of, text};
+use crate::message::{MAX_EVENTS, MAX_MESSAGE_BYTES, decoded, of, text};
 
 const CREATED: &str = "Microsoft.Storage.BlobCreated";
 const RENAMED: &str = "Microsoft.Storage.BlobRenamed";
@@ -35,6 +35,9 @@ fn files(body: &str, container: &Container) -> Option<Vec<NotifiedFile>> {
         Value::Object(_) => std::slice::from_ref(&value),
         _ => return None,
     };
+    if events.len() > MAX_EVENTS {
+        return None;
+    }
     let mut found = Vec::new();
     for event in events {
         found.extend(file(event, container)?);
@@ -143,6 +146,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_message_with_too_many_events_is_malformed() {
+        let url = "https://acct.blob.core.windows.net/in/a";
+        let event = created("PutBlob", url, "a");
+        let of = |n: usize| read(&json!(vec![event.clone(); n]).to_string());
+        assert!(matches!(of(MAX_EVENTS), NoticeBody::Files(f) if f.len() == MAX_EVENTS));
+        assert_eq!(of(MAX_EVENTS + 1), NoticeBody::Malformed);
     }
 
     #[test]

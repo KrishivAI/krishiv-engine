@@ -3,9 +3,13 @@
 //! queue, and when a message is acknowledged.
 //!
 //! A message is acknowledged once each of its files is in an entry of the durable log, or needs no
-//! entry (loaded already, gone, too old, no input, outside the input path). Not later, at the
-//! epoch's commit: a query that fails again and again would let good messages expire into a
-//! dead-letter queue. Not earlier: a crash would lose the file until the next listing.
+//! entry (loaded already, gone, too old, no input). Not later, at the epoch's commit: a query that
+//! fails again and again would let good messages expire into a dead-letter queue. Not earlier: a
+//! crash would lose the file until the next listing.
+//!
+//! A message that says nothing about this stream, because it has no known form or names only files
+//! outside the input path, is counted and left alone. It can belong to another reader, so the
+//! queue's own retention or dead-letter queue decides about it.
 //!
 //! The lock of the log is always taken before the one of the state, and neither is held across an
 //! await.
@@ -67,6 +71,9 @@ struct State {
     /// Messages received and not looked at, for which the last cut had no room. They come before
     /// new ones: left to return to the queue, they would use up their deliveries.
     deferred: VecDeque<Notice>,
+    /// What a message of the queue's last answer cost on average; 0 before the first. Fewer are
+    /// asked for when they are expensive, as they would expire while they wait in `deferred`.
+    usual_cost: usize,
     counts: NotificationCounts,
 }
 
@@ -85,6 +92,22 @@ struct Held {
 }
 
 impl State {
+    /// How many messages to ask the queue for, when a cut wants `most` and has `left` to spend.
+    fn request(&self, most: usize, left: usize) -> usize {
+        most.min((left / self.usual_cost.max(1)).max(1))
+    }
+
+    /// Keeps an answer of the queue.
+    fn keep(&mut self, received: Vec<Notice>) {
+        let total = received
+            .iter()
+            .fold(0_usize, |sum, notice| sum.saturating_add(cost(notice)));
+        if !received.is_empty() {
+            self.usual_cost = total.div_ceil(received.len());
+        }
+        self.deferred.extend(received);
+    }
+
     /// Takes out the receipts of the messages that wait for no file any more.
     fn settled(&mut self) -> Vec<String> {
         let files = &self.files;
@@ -213,8 +236,9 @@ impl Notified {
                 break false;
             }
             if self.lock().deferred.is_empty() {
-                let received = self.queue.receive(ask).await?;
-                self.lock().deferred.extend(received);
+                let request = self.lock().request(ask, left);
+                let received = self.queue.receive(request).await?;
+                self.lock().keep(received);
             }
             let (notices, spent) = self.lock().draw(ask, left);
             if notices.is_empty() {
@@ -242,7 +266,8 @@ impl Notified {
         Ok(asked)
     }
 
-    /// Sorts the files of `notices` and holds the messages. Nothing changes when the store fails.
+    /// Sorts the files of `notices` and holds the messages that are about this stream. Nothing
+    /// changes when the store fails.
     async fn take(&self, source: &FileSource, notices: Vec<Notice>) -> Result<()> {
         let mut counts = NotificationCounts::default();
         let mut held = Vec::with_capacity(notices.len());
@@ -255,6 +280,8 @@ impl Notified {
             for Notice { receipt, body } in notices {
                 counts.received += 1;
                 let mut paths = Vec::new();
+                // Whether it is a message for this stream, which this stream may remove.
+                let mut ours = matches!(body, NoticeBody::Nothing);
                 let files = match body {
                     NoticeBody::Files(files) => files,
                     NoticeBody::Nothing => Vec::new(),
@@ -264,7 +291,9 @@ impl Notified {
                     }
                 };
                 for file in files {
-                    let path = match self.scope.place(&file) {
+                    let place = self.scope.place(&file);
+                    ours |= place != Place::Refused;
+                    let path = match place {
                         Place::Input(path) if source.is_input(&path) => path,
                         Place::Input(_) | Place::Ignored => {
                             counts.ignored += 1;
@@ -284,7 +313,9 @@ impl Notified {
                     }
                     paths.push(path);
                 }
-                held.push(Held { receipt, paths });
+                if ours {
+                    held.push(Held { receipt, paths });
+                }
             }
         }
         ask.sort_unstable();

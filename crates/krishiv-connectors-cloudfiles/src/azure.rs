@@ -28,6 +28,7 @@ pub use auth::AzureCredentials;
 
 use crate::client::CredentialsProvider;
 use crate::error::QueueError;
+use crate::transport::{RemovalFailures, receipt};
 use address::Container;
 use client::Client;
 
@@ -94,7 +95,7 @@ impl AzureQueue {
             ));
         };
         let container =
-            Container::of(input_path).map_err(|reason| invalid("path", input_path, reason))?;
+            Container::of(input_path).map_err(|reason| invalid("path", "(not shown)", reason))?;
         address::check_queue_name(name)
             .map_err(|reason| invalid("cloudFiles.queueName", name, reason))?;
         let messages = address::messages_url(&container, name, settings)
@@ -109,7 +110,7 @@ impl AzureQueue {
         };
         let client = Client::new(container.account.clone(), settings, connector, credentials)
             .map_err(|e| {
-                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "no Azure queue client");
+                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no Azure queue client");
                 e.during("be opened")
             })?;
         Ok(Self {
@@ -132,15 +133,13 @@ impl AzureQueue {
         list.children
             .iter()
             .filter(|element| element.name == "QueueMessage")
+            .take(max)
             .map(|message| {
                 let id = message
                     .child("MessageId")
                     .filter(|id| is_message_id(id))
                     .ok_or(QueueError::Protocol("a message has no valid id"))?;
-                let receipt = message
-                    .child("PopReceipt")
-                    .filter(|receipt| !receipt.is_empty())
-                    .ok_or(QueueError::Protocol("a message has no receipt"))?;
+                let receipt = receipt(message.child("PopReceipt"))?;
                 Ok(Notice {
                     receipt: format!("{id} {receipt}"),
                     body: message
@@ -153,8 +152,11 @@ impl AzureQueue {
             .collect()
     }
 
-    /// Whether the message of `receipt` is gone.
-    async fn remove(&self, receipt: &str) -> bool {
+    /// Whether the message of `receipt` is gone. One that stays comes back, so there is no second attempt.
+    async fn remove(&self, receipt: &str, failures: &RemovalFailures) -> bool {
+        if failures.give_up() {
+            return false;
+        }
         let Some((id, pop_receipt)) = receipt.split_once(' ').filter(|(id, _)| is_message_id(id))
         else {
             return false;
@@ -167,16 +169,31 @@ impl AzureQueue {
         url.query_pairs_mut().append_pair("popreceipt", pop_receipt);
         match self
             .client
-            .call("DeleteMessage", &Method::DELETE, &url)
+            .call_once("DeleteMessage", &Method::DELETE, &url)
             .await
         {
-            Ok(_) => true,
+            Ok(_) => {
+                failures.note(true);
+                true
+            }
             // An attempt whose answer was lost, or a message that expired.
             Err(QueueError::Service {
                 status: 404, code, ..
-            }) if code.as_deref() == Some("MessageNotFound") => true,
+            }) if code.as_deref() == Some("MessageNotFound") => {
+                failures.note(true);
+                true
+            }
             Err(e) => {
-                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "a message was not removed");
+                // These two are about this message alone.
+                let one = matches!(
+                    &e,
+                    QueueError::Service {
+                        status: 400 | 404,
+                        ..
+                    }
+                );
+                failures.note(one);
+                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "a message was not removed");
                 false
             }
         }
@@ -197,7 +214,7 @@ impl NotificationQueue for AzureQueue {
             }))
             .await
             .map_err(|e| {
-                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail(), "no messages received");
+                tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no messages received");
                 e.during("be read")
             })?;
             Ok(answers.into_iter().flatten().collect())
@@ -206,7 +223,8 @@ impl NotificationQueue for AzureQueue {
 
     fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async move {
-            let requests: Vec<_> = receipts.iter().map(|r| self.remove(r)).collect();
+            let failures = RemovalFailures::default();
+            let requests: Vec<_> = receipts.iter().map(|r| self.remove(r, &failures)).collect();
             let left = stream::iter(requests)
                 .buffer_unordered(REMOVALS_AT_ONCE)
                 .fold(0, |left, gone| {
@@ -348,6 +366,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_service_that_is_down_is_not_asked_to_remove_every_message() {
+        let fake = Fake::start().await;
+        for i in 0..10 {
+            fake.send(&event(&format!("data/{i}.json")));
+        }
+        let queue = queue_at(&fake, named("events", None), 1);
+        let receipts = receipts(&queue.receive(10).await.unwrap());
+        let many: Vec<String> = receipts.iter().cycle().take(200).cloned().collect();
+        fake.refuse(&[(503, "ServerBusy"); 200]);
+        assert_eq!(queue.acknowledge(&many).await.unwrap(), 200);
+        // The receive, and then no more than were sent before the limit of failures was seen.
+        let sent = fake.requests().len() - 1;
+        assert!((16..=32).contains(&sent), "{sent}");
+        assert_eq!(fake.left(), 10);
+    }
+
+    #[tokio::test]
     async fn a_busy_service_is_asked_again_and_an_error_shows_only_its_code() {
         let fake = Fake::start().await;
         fake.send(&event("data/a.json"));
@@ -381,6 +416,17 @@ mod tests {
             (other, PATH, "cloudFiles.connectionString"),
             (named("a/../b", None), PATH, "cloudFiles.queueName"),
             (named("events", None), "s3://bucket/data", "path"),
+            (named("events", None), "s3://key:hidden@bucket/data", "path"),
+            (
+                named("events", None),
+                "https://acct.blob.core.windows.net/in?sig=hidden",
+                "path",
+            ),
+            (
+                named("events", None),
+                "abfss://in:hidden@acct.dfs.core.windows.net/a",
+                "path",
+            ),
         ] {
             let result = AzureQueue::new(
                 &options(address, 1),
