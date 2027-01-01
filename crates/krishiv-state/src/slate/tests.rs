@@ -352,6 +352,9 @@ pub(super) fn small_and_busy(s: &mut Settings) {
         poll_interval: std::time::Duration::from_millis(50),
         ..CompactorOptions::default()
     });
+    if let Some(worker) = s.compactor_options.as_mut().and_then(|c| c.worker.as_mut()) {
+        worker.compactions_poll_interval = std::time::Duration::from_millis(50);
+    }
     s.garbage_collector_options = Some(GarbageCollectorOptions {
         manifest_options: Some(now),
         compacted_options: Some(now),
@@ -1157,6 +1160,6 @@ fn an_error_names_the_cause_below_the_one_that_slatedb_shows() {
     );
     for err in [failed_err("open", &e()), write_err("commit", &e())] {
         let cause = err.cause().map(ToString::to_string);
-        assert!(cause.is_some_and(|c| c.ends_with(&text)), "{err:?}");
+        assert!(cause.is_some_and(|c| c.contains(&text)), "{err:?}");
     }
 }

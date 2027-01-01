@@ -308,7 +308,7 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 
 #[test]
 fn a_stateless_query_has_no_backend_whatever_its_location() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
         let state = QueryState::choose(location, false, &Config::default(), None).unwrap();
         assert!(state.names().is_empty());
@@ -316,11 +316,41 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
     }
 }
 
+/// With every store, also one the checkpoint has already, and before anything is opened.
+#[test]
+fn state_in_a_local_folder_that_cannot_be_protected_is_refused() {
+    let dir = CheckpointLocation::Unprotected("/data/checkpoints/ticks".into());
+    let found = recorded("native");
+    for (config, recorded) in [
+        (Config::default(), None),
+        (store_config("slatedb"), None),
+        (store_config("native"), None),
+        (Config::default(), Some(&found)),
+    ] {
+        let r = QueryState::choose(Some(&dir), true, &config, recorded);
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::KrishivStateLocalCheckpointUnsupported)
+        );
+        let text = message(r);
+        for part in [
+            "/data/checkpoints/ticks",
+            "Windows",
+            "object storage",
+            "Linux or macOS",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+    let stateless = QueryState::choose(Some(&dir), false, &Config::default(), None).unwrap();
+    assert!(stateless.backend().is_none());
+}
+
 /// T6: never a silent fall-back to memory.
 #[cfg(not(feature = "slatedb"))]
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
-    let dir = CheckpointLocation::Directory(std::env::temp_dir());
+    let dir = CheckpointLocation::OwnDirectory(std::env::temp_dir());
     let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
@@ -354,7 +384,7 @@ fn the_checkpoint_decides_the_store_and_before_the_first_one_the_setting() {
 /// Refused before the location is opened: it does not exist.
 #[test]
 fn another_store_than_the_checkpoints_is_refused_by_name() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     for (given, found) in [("native", "slatedb"), ("slatedb", "native")] {
         let r = QueryState::choose(
             Some(&dir),
@@ -372,7 +402,7 @@ fn another_store_than_the_checkpoints_is_refused_by_name() {
 
 #[test]
 fn a_store_this_build_lacks_is_refused_and_never_replaced() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     let r = QueryState::choose(Some(&dir), true, &store_config("native"), None);
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let text = message(r);
@@ -388,7 +418,7 @@ fn a_store_this_build_lacks_is_refused_and_never_replaced() {
 #[cfg(feature = "slatedb")]
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert!(r.is_err());
 }
