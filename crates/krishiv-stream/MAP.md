@@ -194,7 +194,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
-  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
+  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` gives each guard the run's `FutureRowsPolicy`
+  (`check_at_start` refuses `side_output` with a limit, because no query writes the table yet) and refuses state
   in more than one task or partition.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned

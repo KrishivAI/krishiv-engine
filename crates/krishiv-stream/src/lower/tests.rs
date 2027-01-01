@@ -361,6 +361,38 @@ fn a_watermark_on_the_result_is_read_by_a_stage_of_its_own() {
     assert_eq!(query.delays_ms(), &BTreeMap::from([(WatermarkId(0), 5)]));
 }
 
+/// The future-row limit is a conf of the run, so each run's tasks get it.
+#[test]
+fn the_tasks_watermarks_follow_the_runs_future_row_limit() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    let run = |confs: &[(&str, &str)]| TaskRun {
+        conf: Arc::new(
+            (confs.iter())
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ),
+        ..task_run()
+    };
+    let policies = |confs: &[(&str, &str)]| {
+        let tasks = query.tasks(&run(confs), 2, &StateAssignment::stateless())?;
+        let guards = tasks.iter().flat_map(|task| &task.guards);
+        Ok::<_, KrishivError>(guards.map(|(_, guard)| guard.policy).collect::<Vec<_>>())
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    let cap = FutureRowsPolicy {
+        max_ahead: std::time::Duration::from_secs(600),
+        action: crate::future_rows::FutureRowsAction::Cap,
+    };
+    assert_eq!(policies(&[]).unwrap(), [None, None]);
+    let capped = policies(&[(ahead, "10m"), (action, "cap")]).unwrap();
+    assert_eq!(capped, [Some(cap), Some(cap)]);
+    let error = policies(&[(ahead, "10m"), (action, "side_output")]).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+}
+
 #[test]
 fn a_watermark_on_a_window_reads_its_end() {
     let window = ArrowType::Struct(
