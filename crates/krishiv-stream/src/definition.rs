@@ -220,8 +220,10 @@ impl Definition {
     }
 
     /// The hashes of the stateful Python operator `plan` over these rows, and its rows: the declared result. The
-    /// user's code is in neither, nor is its result: a restart may change both, as in Spark. The schema of a
-    /// group state is in the descriptor.
+    /// user's code is in neither, nor is its result: a restart may change both, as in Spark. So may the columns the
+    /// code gets as its values: the state holds only what the code put there, under schemas that are checked by
+    /// themselves. The event-time column is in `detail`, as that of a deduplication: timers and expiry times are
+    /// stored against its watermark. The schema of a group state is in the descriptor.
     pub(crate) fn stateful(
         &self,
         plan: &PythonStatefulPlan,
@@ -233,9 +235,12 @@ impl Definition {
             lineage = lineage.hash(self.column(key)?);
         }
         let rows = lineage.finish();
-        let detail = DefinitionHasher::new("stateful-kind")
+        let mut detail = DefinitionHasher::new("stateful-kind")
             .bytes(plan.kind.name().as_bytes())
             .bytes(plan.kind.time_name().as_bytes());
+        if let Some(time) = plan.event_time {
+            detail = detail.hash(self.column(time)?);
+        }
         let columns = (plan.udf.output.iter().enumerate())
             .map(|(at, column)| {
                 DefinitionHasher::new("stateful-column")

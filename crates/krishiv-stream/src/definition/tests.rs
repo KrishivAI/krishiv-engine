@@ -450,6 +450,24 @@ fn a_stateful_operator_keeps_its_hashes_when_only_the_users_code_changes() {
     }
 }
 
+/// A restart may give the user's code other value columns, but not another event time.
+#[test]
+fn the_event_time_of_a_stateful_operator_is_in_its_detail_and_its_values_are_not() {
+    let rows = source(&["a", "b"], false);
+    let of = |event_time, values: &[usize]| {
+        let kind = StatefulKind::TransformWithState(TimeMode::EventTime);
+        let mut plan = stateful(&[0], kind, &[DataType::Long]);
+        plan.event_time = event_time;
+        plan.udf.sides[0].columns = values.to_vec();
+        let hashes = rows.stateful(&plan).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    let [none, a, b] = [None, Some(0), Some(1)].map(|at| of(at, &[0, 1]));
+    assert!(none.0 == a.0 && a.0 == b.0, "the lineage");
+    assert!(none.1 != a.1 && a.1 != b.1 && none.1 != b.1, "the detail");
+    assert_eq!(b, of(Some(1), &[1]), "the values");
+}
+
 /// Checkpoints hold these values too, one pair for each API.
 #[test]
 fn the_stored_values_of_a_stateful_operator_never_change() {

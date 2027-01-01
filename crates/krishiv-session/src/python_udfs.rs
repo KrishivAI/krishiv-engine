@@ -1117,6 +1117,29 @@ mod tests {
         assert_eq!(*hook.0.lock().unwrap(), ["native"]);
     }
 
+    /// A native function is the embedder's code: a query that calls it needs no right to run client code.
+    #[cfg(feature = "unstable-ir")]
+    #[test]
+    fn a_native_function_is_no_client_code() {
+        let s = crate::Session::new().unwrap();
+        s.register_udf(Native).unwrap();
+        s.register_python_udf(PythonUdfDef {
+            name: "p".to_owned(),
+            eval_type: PythonEvalType::ScalarPandas,
+            return_type: DataType::Integer,
+            deterministic: true,
+            thread_safe: true,
+        });
+        let asks = |sql: &str| {
+            let used = futures::executor::block_on(s.analyze(sql)).unwrap().info;
+            let udf = crate::Securable::System(crate::auth::SYSTEM_UDF.to_owned());
+            used.securables.iter().any(|used| used.securable == udf)
+        };
+        assert!(!asks("SELECT native()"));
+        assert!(asks("SELECT p(1)"));
+        assert!(asks("SELECT native(), (SELECT max(p(1)))"));
+    }
+
     #[cfg(feature = "unstable-ir")]
     #[derive(Debug)]
     struct Native;

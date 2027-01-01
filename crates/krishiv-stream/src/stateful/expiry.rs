@@ -191,11 +191,10 @@ impl KeyedStateServer {
         Ok(())
     }
 
-    /// Finds the earliest expiry time of every key group of a restored task.
+    /// Finds the earliest expiry time of every key group of a restored task. Every group is looked at, whatever the
+    /// definitions say: after a rescale the definitions can be in another task's key groups, and this task learns of a
+    /// time to live only from `init`, later.
     pub(super) async fn load_expiries(&mut self) -> Result<()> {
-        if (self.definitions().iter()).all(|variable| variable.ttl_ms.is_none()) {
-            return Ok(());
-        }
         for group in self.groups.clone() {
             let group = KeyGroup::new(group).ok_or_else(|| internal("no such key group"))?;
             let prefix = self.layout.time_prefix(TimeIndex::Expiries, group)?;

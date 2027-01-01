@@ -849,3 +849,138 @@ async fn describe_function_of_a_udf_follows_the_profile() {
         );
     }
 }
+
+/// Allows everything but, once revoked, `USAGE` on `System("udf")`: the right to run client code.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl Revocable {
+    fn revoke(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn revoked(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(u64::from(self.revoked()))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let client_code = *securable == krishiv_session::Securable::System("udf".to_owned())
+            && privilege == krishiv_session::Privilege::Usage;
+        let decision = if client_code && self.revoked() {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A session with the fake runtime, and the policy that can take the right to run client code away.
+fn revocable() -> (Session, Arc<Revocable>, Arc<Mutex<Seen>>) {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    session.set_python_udf_runtime(Arc::new(PlusOne {
+        seen: Arc::clone(&seen),
+        fail_on: None,
+    }));
+    (session, policy, seen)
+}
+
+#[tokio::test]
+async fn a_registered_function_needs_the_right_to_run_client_code_at_each_query() {
+    let (s, policy, seen) = revocable();
+    s.register_python_udf(plus_one_def("py_plus"));
+    let sql = "SELECT py_plus(id) FROM range(3) ORDER BY 1";
+    assert_eq!(longs(&s, sql).await, [Some(1), Some(2), Some(3)]);
+    let used = s.analyze(sql).await.unwrap().info.securables;
+    assert!(used.iter().any(|used| {
+        used.securable == krishiv_session::Securable::System("udf".to_owned())
+            && used.privilege == krishiv_session::Privilege::Usage
+    }));
+    let calls = seen.lock().unwrap().calls.len();
+    policy.revoke();
+    let e = s.sql(sql).await.unwrap().collect().await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
+    assert_eq!(seen.lock().unwrap().calls.len(), calls);
+    // A query without client code goes on.
+    assert_eq!(longs(&s, "SELECT max(id) FROM range(3)").await, [Some(2)]);
+}
+
+/// A running query asks for the right again between its epochs, and a stateful function asks like the others.
+#[cfg(feature = "streaming")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_with_a_function_ends_once_the_right_is_revoked() {
+    let (s, policy, seen) = revocable();
+    s.register_python_udf(plus_one_def("py_plus"));
+    let ticks = s
+        .read_stream()
+        .format("rate-micro-batch")
+        .option("rowsPerBatch", "5")
+        .load()
+        .unwrap();
+    let query = ticks
+        .select_expr(["py_plus(value) AS v"])
+        .unwrap()
+        .write_stream()
+        .format("memory")
+        .query_name("plus")
+        .start()
+        .await
+        .unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + wait;
+    while seen.lock().unwrap().calls.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the function ran");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(query.is_active(), "{:?}", query.exception());
+    policy.revoke();
+    let e = query.await_termination_timeout(wait).await.unwrap_err();
+    assert!(
+        e.to_string().contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+        "{e}"
+    );
+
+    let out = krishiv_types::StructType::new(vec![krishiv_types::StructField::new(
+        "v",
+        DataType::Long,
+        true,
+    )]);
+    let stateful = PythonUdfDef {
+        eval_type: PythonEvalType::TransformWithStateRow,
+        return_type: DataType::Struct(out),
+        ..plus_one_def("counts")
+    };
+    let e = ticks
+        .group_by([ticks.col("value")])
+        .transform_with_state_in_python(&stateful, 1, "Update", "ProcessingTime", None)
+        .unwrap()
+        .write_stream()
+        .format("memory")
+        .query_name("counts")
+        .output_mode("update")
+        .start()
+        .await
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
+}

@@ -117,7 +117,8 @@ pub(crate) enum SlotTake {
     Taken,
     /// Too few are free: the waker is woken when one frees.
     Wait,
-    /// More than the owner can ever hold (`limit` is [`CallThreads::slot_limit`]).
+    /// More than the owner can ever hold ([`CallThreads::slot_limit_for`]), or more than comes free while its
+    /// running callbacks and the streaming queries of now go on.
     TooMany,
 }
 
@@ -239,12 +240,13 @@ impl Queue {
         self.waiting_slots.iter().map(|w| w.waker.clone()).collect()
     }
 
-    /// The slots of the owners `of` picks that do not come free by waiting: those of running callbacks and of
-    /// streaming queries.
-    fn pinned_slots(&self, of: impl Fn(&Owner) -> bool) -> usize {
-        self.callback_slots
+    /// The slots of the owners `of` picks that do not come free by waiting: those of streaming queries and, when the
+    /// request may come from inside a callback (`inside`), those of running callbacks.
+    fn pinned_slots(&self, inside: bool, of: impl Fn(&Owner) -> bool) -> usize {
+        let callbacks = inside.then_some(&self.callback_slots);
+        self.lasting_slots
             .iter()
-            .chain(&self.lasting_slots)
+            .chain(callbacks.into_iter().flatten())
             .filter(|(owner, _)| of(owner))
             .map(|(_, held)| held)
             .sum()
@@ -467,42 +469,35 @@ impl CallThreads {
         }
         // An owner with a callback running may be asking from inside it: what could be granted only after
         // that callback ends is refused, not waited for. (A request of the same owner from elsewhere is
-        // refused too: the two cannot be told apart here.)
+        // refused too: the two cannot be told apart here.) So is what only the end of a streaming query would
+        // free: its tasks keep their slots for its life, and it may be the query that asks. The callbacks of
+        // other sessions may each be asking too, so none of them ends first either.
         let asker = {
             let queue = self.shared.lock();
-            let held = queue.callback_slots.get(owner).copied().unwrap_or(0);
-            let all: usize = queue.callback_slots.values().sum();
-            // The callbacks of the tenant's other sessions may each be asking too: none of them ends first.
-            let grouped: usize = queue
-                .callback_slots
-                .iter()
-                .filter(|(o, _)| o.same_group(owner))
-                .map(|(_, held)| held)
-                .sum();
-            if held > 0
-                && (held + n > self.slot_limit_for(owner)
-                    || all + n > self.total_limit()
-                    || (owner.group().is_some() && grouped + n > self.tenant_slot_limit()))
-            {
+            let inside = queue.callback_slots.contains_key(owner);
+            if !self.served_by_waiting(&queue, owner, n, inside) {
                 return (SlotTake::TooMany, Vec::new());
             }
-            if held > 0 { Asker::Inside } else { Asker::Task }
+            if inside { Asker::Inside } else { Asker::Task }
         };
         self.queue_slots(owner, n, ticket, waker, asker)
     }
 
-    /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it.
-    pub(crate) fn take_callback_slot(&self, owner: &Owner) -> CallbackSlot {
+    /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it. `None`
+    /// when only the end of a streaming query would free one: the callback may be that query's own.
+    pub(crate) fn take_callback_slot(&self, owner: &Owner) -> Option<CallbackSlot> {
         let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
         let mut ticket = None;
         loop {
-            // One slot is within every limit ([`Self::slot_limit_for`] is at least 1).
+            if !self.served_by_waiting(&self.shared.lock(), owner, 1, false) {
+                return None;
+            }
             if let Some(slot) = self
                 .queue_slots(owner, 1, &mut ticket, &waker, Asker::Callback)
                 .1
                 .pop()
             {
-                return CallbackSlot(slot);
+                return Some(CallbackSlot(slot));
             }
             std::thread::park();
         }
@@ -609,7 +604,10 @@ impl CallThreads {
         *queue.lasting_slots.entry(owner.clone()).or_default() += 1;
         group_add(&mut queue.slots_by_group, owner, 1);
         queue.slots_total += 1;
+        // What waits may now wait for the end of a streaming query: it asks again and is refused.
+        let wakers = queue.slot_wakers();
         drop(queue);
+        wakers.into_iter().for_each(Waker::wake);
         Some(TaskSlot {
             shared: Arc::clone(&self.shared),
             owner: owner.clone(),
@@ -618,12 +616,13 @@ impl CallThreads {
     }
 
     /// Whether `n` slots of `owner` come free once the running tasks that end on their own have ended, with the
-    /// callbacks and streaming queries of now still running.
-    fn served_by_waiting(&self, queue: &Queue, owner: &Owner, n: usize) -> bool {
-        queue.pinned_slots(|o| o == owner) + n <= self.slot_limit_for(owner)
-            && queue.pinned_slots(|_| true) + n <= self.total_limit()
+    /// streaming queries of now still running, and the callbacks too when the request may come from `inside` one.
+    fn served_by_waiting(&self, queue: &Queue, owner: &Owner, n: usize, inside: bool) -> bool {
+        queue.pinned_slots(inside, |o| o == owner) + n <= self.slot_limit_for(owner)
+            && queue.pinned_slots(inside, |_| true) + n <= self.total_limit()
             && (owner.group().is_none()
-                || queue.pinned_slots(|o| o.same_group(owner)) + n <= self.tenant_slot_limit())
+                || queue.pinned_slots(inside, |o| o.same_group(owner)) + n
+                    <= self.tenant_slot_limit())
     }
 
     /// Whether `n` slots can go to `owner`, behind the first `ahead` waiters, for a request that arrived as
@@ -641,7 +640,7 @@ impl CallThreads {
         // for room in all, which this request would take).
         let held_back = queue.waiting_slots.iter().take(ahead).any(|w| {
             if asker == Asker::Inside {
-                &w.owner == owner && !w.callback && self.served_by_waiting(queue, owner, w.n)
+                &w.owner == owner && !w.callback && self.served_by_waiting(queue, owner, w.n, true)
             } else {
                 &w.owner == owner
                     || w.owner.same_group(owner)
@@ -816,14 +815,14 @@ mod tests {
     fn callbacks_of_one_tenant_do_not_wait_for_each_other() {
         let calls = CallThreads::with_tenant_cap(8, 4, 3, Duration::from_secs(60));
         let (a, b) = (tenant_owner("t", "a"), tenant_owner("t", "b"));
-        let _first = calls.take_callback_slot(&a);
+        let _first = calls.take_callback_slot(&a).expect("a slot");
         let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
         assert!(
             matches!(take, SlotTake::Taken),
             "one callback leaves a slot"
         );
         drop(slots);
-        let _second = calls.take_callback_slot(&b);
+        let _second = calls.take_callback_slot(&b).expect("a slot");
         for owner in [&a, &b] {
             let (take, _) = calls.take_slots(owner, 1, &mut None, Waker::noop());
             assert!(matches!(take, SlotTake::TooMany));
@@ -843,7 +842,7 @@ mod tests {
             (tenant, tenant_owner("t", "a"), tenant_owner("t", "b")),
             (plain, owner("a"), owner("b")),
         ] {
-            let callback = calls.take_callback_slot(&a);
+            let callback = calls.take_callback_slot(&a).expect("a slot");
             let mut waiting = None;
             let (take, _) = calls.take_slots(&b, 2, &mut waiting, Waker::noop());
             assert_eq!(take, SlotTake::Wait, "the callback holds one of the two");
@@ -863,7 +862,7 @@ mod tests {
     fn a_callbacks_request_is_not_starved_by_its_sessions_later_ones() {
         let calls = CallThreads::new(4, 4, Duration::from_secs(60));
         let a = owner("a");
-        let _callback = calls.take_callback_slot(&a);
+        let _callback = calls.take_callback_slot(&a).expect("a slot");
         let (_, task) = calls.take_slots(&a, 1, &mut None, Waker::noop());
         assert_eq!(task.len(), 1);
         let mut wide = None;
@@ -889,7 +888,7 @@ mod tests {
     fn a_callbacks_request_passes_its_sessions_next_callback() {
         let calls = CallThreads::new(3, 4, Duration::from_secs(60));
         let (a, b) = (owner("a"), owner("b"));
-        let first = calls.take_callback_slot(&a);
+        let first = calls.take_callback_slot(&a).expect("a slot");
         let mut other = None;
         let (take, _) = calls.take_slots(&b, 2, &mut other, Waker::noop());
         assert_eq!(take, SlotTake::Wait, "the callback holds one of the two");
@@ -911,32 +910,86 @@ mod tests {
         assert_eq!(take, SlotTake::Taken);
     }
 
-    /// A waiter of the session that needs the slot a streaming query keeps does not hold a callback's request
-    /// back: that slot is not freed by waiting. Once it is, the waiter goes first.
+    /// A waiter of the session that needs a slot which another session's streaming queries took meanwhile does not
+    /// hold a callback's request back, and is refused when it asks again. While they are gone it keeps its turn.
     #[test]
     fn a_callbacks_request_passes_a_waiter_that_a_streaming_query_blocks() {
-        let calls = CallThreads::new(4, 4, Duration::from_secs(60));
-        let a = owner("a");
-        let _callback = calls.take_callback_slot(&a);
-        let reader = calls.try_take_now(&a);
-        assert!(reader.is_some());
+        let calls = CallThreads::new(5, 4, Duration::from_secs(60));
+        let (a, b) = (owner("a"), owner("b"));
+        let _callback = calls.take_callback_slot(&a).expect("a slot");
+        let (_, task) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+        assert_eq!(task.len(), 1);
         let mut wide = None;
         let (take, _) = calls.take_slots(&a, 2, &mut wide, Waker::noop());
-        assert_eq!(take, SlotTake::Wait);
+        assert_eq!(take, SlotTake::Wait, "one of the three is free");
+        let readers = [calls.try_take_now(&b), calls.try_take_now(&b)];
+        assert!(readers.iter().all(Option::is_some));
+        drop(task);
         let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
         assert_eq!(take, SlotTake::Taken, "the waiter cannot be served");
-        drop((slots, reader));
+        let (take, _) = calls.take_slots(&a, 2, &mut wide, Waker::noop());
+        assert_eq!(take, SlotTake::TooMany);
+        drop(readers);
+        let (take, _) = calls.take_slots(&a, 2, &mut wide, Waker::noop());
+        assert_eq!(take, SlotTake::Wait, "behind the request that passed it");
+        drop(slots);
         let (take, _) = calls.take_slots(&a, 1, &mut None, Waker::noop());
-        assert_eq!(take, SlotTake::Wait, "now it can");
+        assert_eq!(take, SlotTake::Wait, "now the waiter can be served");
         let (take, _slots) = calls.take_slots(&a, 2, &mut wide, Waker::noop());
         assert_eq!(take, SlotTake::Taken);
+    }
+
+    /// Only the end of a streaming query frees the slots it keeps, and it may be that query which asks: what needs
+    /// one of them is refused, from a callback, for a callback and with none running.
+    #[test]
+    fn what_only_the_end_of_a_streaming_query_frees_is_refused() {
+        let calls = CallThreads::new(8, 3, Duration::from_secs(60));
+        let a = owner("a");
+        let stateful = calls.try_take_now(&a);
+        assert!(stateful.is_some());
+        let take = |n| calls.take_slots(&a, n, &mut None, Waker::noop()).0;
+        assert_eq!(take(2), SlotTake::TooMany, "one of the two is kept");
+        assert_eq!(take(1), SlotTake::Taken);
+        let callback = calls.take_callback_slot(&a).expect("the other slot");
+        assert_eq!(take(1), SlotTake::TooMany, "from inside the callback");
+        drop(callback);
+        let second = calls.try_take_now(&a);
+        assert!(second.is_some());
+        assert!(calls.take_callback_slot(&a).is_none());
+        drop((stateful, second));
+        assert_eq!(take(2), SlotTake::Taken);
+    }
+
+    /// An operator that waits for slots asks again when a streaming query takes one for its life.
+    #[test]
+    fn a_streaming_query_wakes_the_waiters_it_may_block() {
+        struct Woken(std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let calls = CallThreads::new(4, 3, Duration::from_secs(60));
+        let (a, b) = (owner("a"), owner("b"));
+        let (_, task) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+        assert_eq!(task.len(), 1);
+        let woken = Arc::new(Woken(std::sync::atomic::AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut wide = None;
+        let (take, _) = calls.take_slots(&a, 2, &mut wide, &waker);
+        assert_eq!(take, SlotTake::Wait);
+        let readers = [calls.try_take_now(&b), calls.try_take_now(&b)];
+        assert!(readers.iter().all(Option::is_some));
+        assert!(woken.0.load(std::sync::atomic::Ordering::SeqCst));
+        let (take, _) = calls.take_slots(&a, 2, &mut wide, &waker);
+        assert_eq!(take, SlotTake::TooMany);
     }
 
     /// A `foreachBatch` callback's slot: what its own queries would wait for is refused.
     #[test]
     fn a_callback_slot_refuses_what_could_only_wait_for_it() {
         let calls = CallThreads::new(1, 4, Duration::from_secs(60));
-        let slot = calls.take_callback_slot(&owner("a"));
+        let slot = calls.take_callback_slot(&owner("a")).expect("a slot");
         assert!(matches!(
             calls.submit(owner("a"), Box::new(|| {})),
             Err(Refused::Reserve)

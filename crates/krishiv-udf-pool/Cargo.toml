@@ -30,6 +30,7 @@ krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 # A stateful kind in a batch query keeps its state in memory for the query.
 krishiv-state = { path = "../krishiv-state", version = "=0.3.0", default-features = false }

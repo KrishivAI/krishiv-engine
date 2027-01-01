@@ -253,8 +253,7 @@ impl Ttl {
             }),
             ..spec
         })?;
-        let local = operator.local_state(&context(groups)).await?;
-        Ok(TaskRun { operator, local })
+        TaskRun::opened(operator, groups).await
     }
 
     /// The only task of the query, with a time to live of 10 ms.

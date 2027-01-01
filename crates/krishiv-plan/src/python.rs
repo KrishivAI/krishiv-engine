@@ -70,6 +70,19 @@ pub fn plan_is_deterministic(plan: &crate::LogicalPlan) -> bool {
 /// SQL functions are not reported: analysis has replaced their calls with their bodies.
 #[must_use]
 pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
+    find_user_function(plan, true)
+}
+
+/// [`user_function`] without the functions of the program that embeds the engine
+/// ([`FunctionId::Udf`]: native and SDK ones): the first Python or WebAssembly function `plan` runs.
+/// Their code comes from a client, so running one needs the right to run client code.
+#[must_use]
+pub fn client_function(plan: &crate::LogicalPlan) -> Option<&str> {
+    find_user_function(plan, false)
+}
+
+/// The first user function of `plan`; those of the embedder only when `embedder` is set.
+fn find_user_function(plan: &crate::LogicalPlan, embedder: bool) -> Option<&str> {
     use crate::walk::{Node, visit_distinct};
     let mut found = None;
     let _ = visit_distinct(Node::Plan(plan), |n| {
@@ -84,9 +97,10 @@ pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
             },
             Node::Expr(e) => match &e.node {
                 ExprNode::Resolved(ResolvedExpr::Function(f)) => match &f.id {
-                    FunctionId::Udf { name, .. }
-                    | FunctionId::PythonUdf { name, .. }
-                    | FunctionId::WasmUdf { name, .. } => Some(name.as_str()),
+                    FunctionId::PythonUdf { name, .. } | FunctionId::WasmUdf { name, .. } => {
+                        Some(name.as_str())
+                    }
+                    FunctionId::Udf { name, .. } => embedder.then_some(name.as_str()),
                     FunctionId::Builtin(_) | FunctionId::Registry { .. } => None,
                 },
                 _ => None,

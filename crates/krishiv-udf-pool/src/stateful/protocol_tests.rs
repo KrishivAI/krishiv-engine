@@ -409,7 +409,19 @@ impl Run {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
-        let local = operator.local_state(&context).await?;
+        let mut local = operator.local_state(&context).await?;
+        // The first epoch takes the caller and runs `init`.
+        let first = EpochContext {
+            epoch: EpochId(0),
+            batch_timestamp_us: 0,
+            watermark: WatermarkView {
+                for_late_events_us: i64::MIN,
+                for_eviction_us: i64::MIN,
+            },
+        };
+        operator
+            .emit(&EmitTrigger::EpochStart(Arc::new(first)), &mut local)
+            .await?;
         Ok(Self {
             operator,
             local,
@@ -503,6 +515,31 @@ fn a_call_without_grouping_columns_has_one_key() {
     assert_eq!((protocol.keys.len(), protocol.expired.len()), (1, 1));
     protocol.start_call(&[], 0, &[]).unwrap();
     assert!(protocol.keys.is_empty());
+}
+
+/// A worker names a key by its number: among the keys of a call, or among its expired timers.
+#[test]
+fn a_key_can_be_named_by_its_number() {
+    let number = |n: i64| {
+        let mut out = Writer::new();
+        out.int(n);
+        out.finish()
+    };
+    let mut protocol = StateProtocol::new(&long_schema("k"), true, parser()).unwrap();
+    let keys: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![7, 8, 7]))];
+    protocol.start_call(&keys[..], 3, &[]).unwrap();
+    assert_eq!(protocol.key_at(&number(1)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&one(8)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&number(3)).unwrap(), None);
+    assert_eq!(protocol.key_at(&number(-1)).unwrap(), None);
+    // The worker counts the timers it was given, and so not those that are not due for it.
+    protocol.start_call(&keys[..], 3, &[90, 5, 6]).unwrap();
+    protocol.keep_expired(50);
+    assert_eq!(protocol.key_at(&number(0)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&number(1)).unwrap(), Some(0));
+    assert_eq!(protocol.key_at(&number(2)).unwrap(), None);
+    protocol.end_call();
+    assert_eq!(protocol.key_at(&number(0)).unwrap(), None);
 }
 
 #[tokio::test]

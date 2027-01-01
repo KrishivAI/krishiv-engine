@@ -88,27 +88,28 @@ macro_rules! to_workspace {
     ) => {
         $(#[$schema_doc])*
         pub fn $schema_fn(schema: &$schema::Schema) -> Result<Schema> {
-            fn empty_zone(data_type: &$schema::DataType) -> bool {
+            fn unusable_zone(data_type: &$schema::DataType) -> bool {
                 use $schema::DataType as T;
                 match data_type {
-                    T::Timestamp(_, Some(zone)) => zone.is_empty(),
+                    T::Timestamp(_, Some(zone)) => zone.is_empty() || zone.contains('\0'),
                     T::List(f) | T::LargeList(f) | T::ListView(f) | T::LargeListView(f) => {
-                        empty_zone(f.data_type())
+                        unusable_zone(f.data_type())
                     }
-                    T::FixedSizeList(f, _) | T::Map(f, _) => empty_zone(f.data_type()),
-                    T::Struct(fields) => fields.iter().any(|f| empty_zone(f.data_type())),
-                    T::Union(fields, _) => fields.iter().any(|(_, f)| empty_zone(f.data_type())),
-                    T::Dictionary(key, value) => empty_zone(key) || empty_zone(value),
-                    T::RunEndEncoded(_, values) => empty_zone(values.data_type()),
+                    T::FixedSizeList(f, _) | T::Map(f, _) => unusable_zone(f.data_type()),
+                    T::Struct(fields) => fields.iter().any(|f| unusable_zone(f.data_type())),
+                    T::Union(fields, _) => fields.iter().any(|(_, f)| unusable_zone(f.data_type())),
+                    T::Dictionary(key, value) => unusable_zone(key) || unusable_zone(value),
+                    T::RunEndEncoded(_, values) => unusable_zone(values.data_type()),
                     _ => false,
                 }
             }
-            // The C Data Interface writes an empty time zone as no time zone.
-            if schema.fields().iter().any(|f| empty_zone(f.data_type())) {
+            // The C Data Interface writes an empty time zone as no time zone, and a
+            // zone's text ends at its first NUL.
+            if schema.fields().iter().any(|f| unusable_zone(f.data_type())) {
                 return Err(arrow_error(
                     $label,
                     "export schema",
-                    "a timestamp with an empty time zone",
+                    "a timestamp with an empty time zone or one with a NUL character",
                 ));
             }
             let exported = $schema::ffi::FFI_ArrowSchema::try_from(schema)
@@ -212,20 +213,20 @@ pub fn struct_59_to_60(array: &arrow_array_59::ArrayRef) -> Result<RecordBatch> 
 }
 
 #[cfg(feature = "arrow-59")]
-fn has_empty_time_zone(data_type: &DataType) -> bool {
+fn has_unusable_time_zone(data_type: &DataType) -> bool {
     use DataType as T;
     match data_type {
-        T::Timestamp(_, Some(zone)) => zone.is_empty(),
+        T::Timestamp(_, Some(zone)) => zone.is_empty() || zone.contains('\0'),
         T::List(f) | T::LargeList(f) | T::ListView(f) | T::LargeListView(f) => {
-            has_empty_time_zone(f.data_type())
+            has_unusable_time_zone(f.data_type())
         }
-        T::FixedSizeList(f, _) | T::Map(f, _) => has_empty_time_zone(f.data_type()),
-        T::Struct(fields) => fields.iter().any(|f| has_empty_time_zone(f.data_type())),
+        T::FixedSizeList(f, _) | T::Map(f, _) => has_unusable_time_zone(f.data_type()),
+        T::Struct(fields) => fields.iter().any(|f| has_unusable_time_zone(f.data_type())),
         T::Union(fields, _) => fields
             .iter()
-            .any(|(_, f)| has_empty_time_zone(f.data_type())),
-        T::Dictionary(key, value) => has_empty_time_zone(key) || has_empty_time_zone(value),
-        T::RunEndEncoded(_, values) => has_empty_time_zone(values.data_type()),
+            .any(|(_, f)| has_unusable_time_zone(f.data_type())),
+        T::Dictionary(key, value) => has_unusable_time_zone(key) || has_unusable_time_zone(value),
+        T::RunEndEncoded(_, values) => has_unusable_time_zone(values.data_type()),
         _ => false,
     }
 }
@@ -239,16 +240,17 @@ fn has_empty_time_zone(data_type: &DataType) -> bool {
 #[cfg(feature = "arrow-59")]
 pub fn schema_60_to_59(schema: &Schema) -> Result<arrow_schema_59::Schema> {
     const LABEL: &str = "60 to 59";
-    // The C Data Interface writes an empty time zone as no time zone.
+    // The C Data Interface writes an empty time zone as no time zone, and a
+    // zone's text ends at its first NUL.
     if schema
         .fields()
         .iter()
-        .any(|f| has_empty_time_zone(f.data_type()))
+        .any(|f| has_unusable_time_zone(f.data_type()))
     {
         return Err(arrow_error(
             LABEL,
             "export schema",
-            "a timestamp with an empty time zone",
+            "a timestamp with an empty time zone or one with a NUL character",
         ));
     }
     let exported = arrow_schema::ffi::FFI_ArrowSchema::try_from(schema)

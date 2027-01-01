@@ -160,9 +160,19 @@ impl ForeachFunction {
         let (done, result) = mpsc::channel();
         // A callback's own queries make scalar calls on this pool, so its task holds a slot: the threads
         // keep one for them, and an owner with one call is refused them instead of waiting for itself.
-        let _slot = rpc
-            .is_some()
-            .then(|| self.pool.calls().take_callback_slot(&self.owner));
+        let _slot = match rpc {
+            None => None,
+            Some(_) => match self.pool.calls().take_callback_slot(&self.owner) {
+                Some(slot) => Some(slot),
+                None => {
+                    return Err(self.pool.worker_limit(
+                        "foreachBatch beside streaming queries that keep a Python worker",
+                        2,
+                        &self.owner,
+                    ));
+                }
+            },
+        };
         self.pool.submit_task(
             &self.owner,
             Box::new(move || {

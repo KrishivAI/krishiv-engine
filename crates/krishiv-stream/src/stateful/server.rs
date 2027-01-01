@@ -126,6 +126,8 @@ pub struct KeyedStateServer {
     pub(super) expiries: Expiries,
     /// The key groups of the task.
     pub(super) groups: Range<u32>,
+    /// The number of the epoch.
+    pub(super) epoch: u64,
     /// The batch timestamp of the epoch.
     pub(super) batch_ms: i64,
     /// The watermark that expires timers.
@@ -174,6 +176,7 @@ impl KeyedStateServer {
             due: Due::default(),
             expiries: Expiries::default(),
             groups,
+            epoch: 0,
             batch_ms: 0,
             watermark_ms: 0,
             event_time_ttl: false,
@@ -218,6 +221,13 @@ impl KeyedStateServer {
     #[must_use]
     pub fn handle_state(&self) -> HandleState {
         self.handle_state
+    }
+
+    /// The number of the epoch that the calls belong to. The user's code is loaded again for each epoch, as Spark
+    /// starts a Python runner for each micro-batch.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// The batch timestamp of the epoch in milliseconds: the processing time of all its calls.
