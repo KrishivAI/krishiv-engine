@@ -619,3 +619,81 @@ fn a_group_whose_marks_are_gone_is_refused_and_not_written_again() {
         lake.check(&[1]);
     }
 }
+
+/// Five groups, each killed up to three times after a random time. Meanwhile tables conflict, do
+/// not answer, cannot be reached, are compacted, and get late requests. The last step of a killed process
+/// may still run when the next one starts.
+fn random_kills(seed: u64) {
+    // xorshift64*
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut random = |below: u64| {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % below
+    };
+    let lake = Lake::new();
+    let mut generation = 1;
+    let mut process = lake.start(generation);
+    for group in 1..=5 {
+        let txns = process.prepare(group);
+        let kills = random(4);
+        for kill in 0..kills {
+            for (_, catalog) in lake.catalogs() {
+                catalog.down.store(random(8) == 0, Ordering::SeqCst);
+                match random(8) {
+                    0 => catalog.script([Answer::Killed { applied: false }]),
+                    1 => catalog.script([Answer::Killed { applied: true }]),
+                    2 => catalog.script([Answer::Conflict, Answer::Killed { applied: true }]),
+                    3 => catalog.script([Answer::Late, Answer::Killed { applied: false }]),
+                    4 => catalog.script([Answer::Late]),
+                    5 => catalog.script([Answer::Dropped]),
+                    _ => {}
+                }
+            }
+            let after = Duration::from_millis(random(60));
+            lake.run(async {
+                let commit = process.sink.commit(key(group, kill > 0), txns.clone());
+                let ended = select(commit, Box::pin(tokio::time::sleep(after))).await;
+                if let Either::Left((outcome, _)) = ended {
+                    outcome.unwrap_or_else(|e| panic!("seed {seed}, group {group}: {e}"));
+                }
+            });
+            drop(process);
+            for (_, catalog) in lake.catalogs() {
+                catalog.unscripted();
+                if random(2) == 0 {
+                    catalog.deliver();
+                }
+                if random(4) == 0 && !catalog.history().is_empty() {
+                    catalog.compact();
+                }
+            }
+            generation += 1;
+            process = lake.start(generation);
+        }
+        for (_, catalog) in lake.catalogs() {
+            catalog.down.store(random(8) == 0, Ordering::SeqCst);
+        }
+        let committed = process.commit(group, kills > 0, &txns);
+        committed.unwrap_or_else(|e| panic!("seed {seed}, group {group}: {e}"));
+        process.close(group);
+        for (_, catalog) in lake.catalogs().filter(|_| random(4) == 0) {
+            catalog.deliver();
+        }
+    }
+    for (_, catalog) in lake.catalogs() {
+        catalog.down.store(false, Ordering::SeqCst);
+    }
+    process.epoch(6);
+    let late: usize = lake.catalogs().map(|(_, c)| c.deliver()).sum();
+    assert_eq!(late, 0, "seed {seed}");
+    lake.check(&[1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn kills_at_random_times_lose_and_repeat_no_row() {
+    for seed in 1..=10 {
+        random_kills(seed);
+    }
+}

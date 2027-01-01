@@ -73,6 +73,11 @@ impl Catalog {
         }
     }
 
+    /// Answers as usual again.
+    pub(crate) fn unscripted(&self) {
+        self.answers.lock().unwrap().clear();
+    }
+
     /// The scripted answers that no request got yet.
     pub(crate) fn unused(&self) -> usize {
         self.answers.lock().unwrap().len()
@@ -191,8 +196,12 @@ impl CommitTable for Catalog {
         let count = || self.requests.fetch_add(1, Ordering::SeqCst);
         match answer {
             Some(Answer::Killed { applied }) => {
-                if applied {
-                    assert!(self.land(request));
+                // Only the last request of a process that was killed before can be stale here.
+                if applied && !self.land(request) {
+                    return CommitOutcome::Conflict {
+                        stale: true,
+                        class: None,
+                    };
                 }
                 count();
                 return std::future::pending().await;

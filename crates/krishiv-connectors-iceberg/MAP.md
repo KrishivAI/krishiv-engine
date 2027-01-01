@@ -255,7 +255,7 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   refuses a process without a spill directory. All writers of a process share one `Combiner` and one `CatalogGate`, and
   their catalog calls run on the I/O runtime (`OnIo`), never on the compute worker that polls the writer. `CatalogGate::pause`
   is not called yet: the catalog errors carry no `Retry-After`. `sink/crash_tests.rs`: each kill point of the design's
-  recovery chapter over 20 tables, by `Killed`, `Held` and `Late` answers of `table/tests.rs`'s `Catalog`; after the next
+  recovery chapter over 20 tables, by `Killed`, `Held` and `Late` answers of `table/tests.rs`'s `Catalog`, and kills at random times; after the next
   start every row is in its table once. `payload.rs`: `PayloadReader`, for rows that bring
   their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
   returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
