@@ -310,8 +310,35 @@ fn value(e: &Expr) -> Option<ScalarValue> {
     value_or_null(e).flatten()
 }
 
+/// An integral literal under a widening cast (`id = 1` on a `BIGINT` column, where nothing has
+/// folded the constant, as in an overwrite's condition).
+fn widened(e: &Expr, to: &krishiv_types::DataType) -> Option<Option<ScalarValue>> {
+    use krishiv_types::DataType as T;
+    let ExprNode::Literal(l) = &e.node else {
+        return None;
+    };
+    let (v, width): (i64, u8) = match l {
+        Literal::Byte(v) => (i64::from(*v), 1),
+        Literal::Short(v) => (i64::from(*v), 2),
+        Literal::Integer(v) => (i64::from(*v), 4),
+        _ => return None,
+    };
+    if integral_width(to)? < width {
+        return None;
+    }
+    Some(Some(match to {
+        T::Short => ScalarValue::Int16(i16::try_from(v).ok()?),
+        T::Integer => ScalarValue::Int32(i32::try_from(v).ok()?),
+        T::Long => ScalarValue::Int64(v),
+        _ => ScalarValue::Int8(i8::try_from(v).ok()?),
+    }))
+}
+
 /// A literal's value: `Some(None)` for NULL, `None` for anything else.
 pub(super) fn value_or_null(e: &Expr) -> Option<Option<ScalarValue>> {
+    if let ExprNode::Cast { expr, to, .. } = &e.node {
+        return widened(expr, to);
+    }
     let ExprNode::Literal(l) = &e.node else {
         return None;
     };

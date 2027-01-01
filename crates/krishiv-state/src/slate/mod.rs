@@ -427,7 +427,7 @@ impl SlateDbBackend {
         groups: Range<u32>,
         slots: &StateSlots,
         from: Option<Restore<'_>>,
-    ) -> Result<Box<dyn StateHandle>> {
+    ) -> Result<SlateDbHandle> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
@@ -535,7 +535,7 @@ impl SlateDbBackend {
             closed: false,
             closing: self.closing.clone(),
         };
-        Ok(Box::new(handle))
+        Ok(handle)
     }
 }
 
@@ -632,8 +632,11 @@ impl StateBackend for SlateDbBackend {
         slots: &'a StateSlots,
         from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        self.open_handle(ns, generation, groups, slots, from)
-            .boxed()
+        async move {
+            let handle = self.open_handle(ns, generation, groups, slots, from);
+            Ok(Box::new(handle.await?) as Box<dyn StateHandle>)
+        }
+        .boxed()
     }
 
     fn verify<'a>(
@@ -1225,10 +1228,12 @@ impl StateHandle for SlateDbHandle {
     fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             // Not waited for to the end: with the store down it would try for ever. The sweep removes the rest.
-            if let Some(releasing) = self.releasing.take() {
+            // It stays in the handle until it has stopped: a close cancelled here leaves it to the drop.
+            if let Some(releasing) = &mut self.releasing {
                 releasing.abort();
                 drop(releasing.await);
             }
+            self.releasing = None;
             let db = self.db.clone();
             // An error leaves nothing to undo: a later open never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.

@@ -59,6 +59,9 @@ impl DeltaMvTable {
     /// as they were named at `since`; a change of any other column is no schema change. `None`
     /// compares the whole schema.
     ///
+    /// The commits end at version `to`, or at the newest one when it is `None`. A refresh passes the version it
+    /// pinned: what was committed after it is for the next refresh.
+    ///
     /// A column is compared at every commit in between, with its column id and everything nested
     /// in it. So one that was dropped and added again, or that swapped its name with another, is
     /// a schema change even when the newest schema looks the same.
@@ -68,16 +71,19 @@ impl DeltaMvTable {
     pub async fn source_changes(
         &self,
         since: u64,
+        to: Option<u64>,
         table_id: &str,
         columns: Option<&BTreeSet<String>>,
     ) -> Result<SourceRead, KrishivError> {
-        let loaded = self.head_snapshot().await?;
-        let head = match &loaded {
-            Some((version, _)) => *version,
-            None => self.last_commit_from(since).await?,
+        let (head, id) = match to {
+            Some(to) => (to, None),
+            None => match self.head_snapshot().await? {
+                Some((version, state)) => (version, Some(state.id)),
+                None => (self.last_commit_from(since).await?, None),
+            },
         };
         let done = |change| Ok(SourceRead { head, change });
-        if loaded.is_some_and(|(_, state)| state.id != table_id) {
+        if id.is_some_and(|id| id != table_id) {
             return done(SourceChange::TableReplaced);
         }
         if !self.commit_present(since).await? {
