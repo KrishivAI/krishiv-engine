@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -217,6 +241,14 @@ SQLSTATE `0A000`.
 The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
 ~~~
 
+## KRISHIV_COORDINATOR_START_REFUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
@@ -351,6 +383,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise "krishiv.flightSql.maxStatementBytes".
+~~~
+
+## KRISHIV_FLUSS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_GRANTS_STORE_FAILURE
@@ -548,6 +588,22 @@ SQLSTATE `42501`.
 This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
+## KRISHIV_INGEST_CONNECTION_LOST
+
+SQLSTATE `08006`.
+
+~~~text
+The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_FENCED
+
+SQLSTATE `55000`.
+
+~~~text
+Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+~~~
+
 ## KRISHIV_INGEST_HISTORY_GAP
 
 SQLSTATE `55000`.
@@ -556,12 +612,84 @@ SQLSTATE `55000`.
 The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
 ~~~
 
+## KRISHIV_INGEST_IDLE
+
+SQLSTATE `HY008`.
+
+~~~text
+No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
+~~~
+
+## KRISHIV_INGEST_INVALID_MESSAGE
+
+SQLSTATE `22023`.
+
+~~~text
+The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again.
+~~~
+
+## KRISHIV_INGEST_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there.
+~~~
+
+## KRISHIV_INGEST_MARK_EXPIRES
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new.
+~~~
+
+## KRISHIV_INGEST_MARK_LOST
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new.
+~~~
+
+## KRISHIV_INGEST_OFFSET
+
+SQLSTATE `22023`.
+
+~~~text
+A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_STREAM_ID
+
+SQLSTATE `22023`.
+
+~~~text
+An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, "_" or "-".
+~~~
+
+## KRISHIV_INGEST_TABLE_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
 ## KRISHIV_INGEST_TARGET_NOT_EMPTY
 
 SQLSTATE `55000`.
 
 ~~~text
 The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
+## KRISHIV_INGEST_UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have.
 ~~~
 
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
@@ -876,6 +1004,14 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
+## KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE
+
+SQLSTATE `40001`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -898,6 +1034,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_HISTORY_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes.
 ~~~
 
 ## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
@@ -1185,7 +1329,7 @@ A pipeline that stores datasets needs a storage location. Set "storage" in the p
 SQLSTATE `42P07`.
 
 ~~~text
-The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name.
 ~~~
 
 ## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
@@ -1257,7 +1401,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> has <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read or write less per query or batch (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -1676,6 +1820,14 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
+~~~
+
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
 
 SQLSTATE `0A000`.
@@ -1770,6 +1922,30 @@ SQLSTATE `0A000`.
 
 ~~~text
 The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT
+
+SQLSTATE `42K09`.
+
+~~~text
+The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_TABLE_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The dynamic streaming sink stopped at table <tableName>: <reason>
 ~~~
 
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
@@ -1874,6 +2050,14 @@ SQLSTATE `55000`.
 
 ~~~text
 The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
+~~~
+
+## KRISHIV_STREAM_STAGED_FILE_MISSING
+
+SQLSTATE `58030`.
+
+~~~text
+The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
@@ -2028,6 +2212,14 @@ SQLSTATE `42K0E`.
 <message>
 ~~~
 
+## KRISHIV_UDF_LANGUAGE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+Functions written in <language> are not allowed on this server. The operator can allow them with "krishiv.udf.wasm.enabled".
+~~~
+
 ## KRISHIV_UDF_NOT_AVAILABLE
 
 SQLSTATE `39000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -2074,6 +2266,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WATERMARK_DELAY_NEGATIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: delay threshold (<delay>) should not be negative.
 ~~~
 
 ## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN

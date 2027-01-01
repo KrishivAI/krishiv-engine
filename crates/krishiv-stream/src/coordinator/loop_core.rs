@@ -177,7 +177,8 @@ impl<'a> LoopCore<'a> {
         retention: Retention,
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
-        let assignment = Assignment::new(config.tasks.iter().copied());
+        let assignment =
+            Assignment::new(config.tasks.iter().copied()).reading(config.task_sources.clone());
         let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
         Self {
@@ -501,7 +502,9 @@ impl<'a> LoopCore<'a> {
         hook: &'a dyn BatchSinkHook,
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
-        let mut call = hook.call(epoch);
+        let acks = self.tracker.acks(epoch);
+        let txns = acks.flat_map(|a| a.prepared.iter().cloned()).collect();
+        let mut call = hook.call(epoch, txns);
         let failure = loop {
             match select(self.io.next_event(), &mut call).await {
                 Either::Right((result, _)) => return result.map(Some),
@@ -547,7 +550,12 @@ impl<'a> LoopCore<'a> {
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]).
-    pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+    /// `watermarks` are the tracker's values with this epoch's acks observed (R7).
+    pub(crate) fn push_manifest(
+        &mut self,
+        epoch: EpochId,
+        watermarks: BTreeMap<WatermarkId, i64>,
+    ) -> Result<(), KrishivError> {
         let carried = self
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
@@ -556,6 +564,7 @@ impl<'a> LoopCore<'a> {
         let facts = EpochFacts {
             late_rows: self.late_rows.per_operator().clone(),
             future_rows: self.future_rows.totals().clone(),
+            watermarks,
             bad_records: self.bad_records.total(),
             source_loss: self.source_loss.totals().clone(),
             data_time_us: self

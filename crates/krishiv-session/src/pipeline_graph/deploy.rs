@@ -14,6 +14,7 @@ use krishiv_types::DataType;
 
 use super::{
     FlowQuery, GraphFlow, GraphName, GraphTableKind, RegisteredGraph, RunSelection, SourceLocation,
+    auto_cdc,
 };
 use crate::Session;
 use crate::pipelines::{
@@ -203,8 +204,9 @@ impl PipelineStart {
 /// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
 /// `kind`, `reads` (full names), `graph_fingerprint` and `compared_version` (both the same on
 /// every member; the version is null on a first deploy), `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
-/// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
-/// carries event text, as Spark Connect does, reads the plan from these.
+/// `schema` (Spark's schema JSON, null for a removed member), `downstream`, `user_code`, `auto_cdc`,
+/// `check_actions` and `connections`. A surface that only carries event text, as Spark Connect
+/// does, reads the plan from these. Every member has every field.
 fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
     let quoted = |name: &[String]| {
         let parts: Vec<_> = name
@@ -238,6 +240,10 @@ fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
         "lints": member.lints,
         "schema": schema,
         "downstream": member.downstream,
+        "user_code": member.user_code,
+        "auto_cdc": member.auto_cdc,
+        "check_actions": member.check_actions,
+        "connections": member.connections,
     });
     format!("Plan: {plan}")
 }
@@ -289,8 +295,8 @@ fn inputs(flow: &GraphFlow) -> AnalysisInputs {
     }
 }
 
-fn definition(flow: &GraphFlow) -> Definition {
-    match &flow.query {
+fn definition(flow: &GraphFlow) -> Result<Definition, KrishivError> {
+    Ok(match &flow.query {
         FlowQuery::Sql(text) => Definition::Sql(text.clone()),
         FlowQuery::Connect {
             relation,
@@ -299,7 +305,8 @@ fn definition(flow: &GraphFlow) -> Definition {
             relation: relation.clone(),
             spark_version: spark_version.clone(),
         },
-    }
+        FlowQuery::AutoCdc(_) => return Err(auto_cdc::not_applied()),
+    })
 }
 
 /// The flows of a graph by target; each dataset takes its own out, so what is left has no dataset.
@@ -334,7 +341,7 @@ impl<'g> Flows<'g> {
             }
             .into());
         };
-        member.source = Some(definition(flow));
+        member.source = Some(definition(flow)?);
         member.analysis = Some(inputs(flow));
         Ok(())
     }
@@ -345,12 +352,12 @@ impl<'g> Flows<'g> {
             .take(target)?
             .into_iter()
             .map(|flow| {
-                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow));
+                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow)?);
                 spec.analysis = Some(inputs(flow));
                 spec.location = location(&flow.location);
-                spec
+                Ok(spec)
             })
-            .collect();
+            .collect::<Result<_, KrishivError>>()?;
         Ok(())
     }
 }

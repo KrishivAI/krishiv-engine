@@ -469,6 +469,11 @@ impl Display for NodeLine<'_> {
                 crate::ColumnNamesOp::Deduplicate { subset } => {
                     write!(f, "Deduplicate {}", Names(subset))
                 }
+                crate::ColumnNamesOp::DeduplicateAll => f.write_str("Deduplicate (every column)"),
+                crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => match subset {
+                    Some(names) => write!(f, "DeduplicateWithinWatermark {}", Names(names)),
+                    None => f.write_str("DeduplicateWithinWatermark (every column)"),
+                },
                 crate::ColumnNamesOp::DropNa {
                     subset,
                     min_non_nulls,
@@ -498,6 +503,25 @@ impl Display for NodeLine<'_> {
                 }
             },
             PlanNode::Repartition { exprs, .. } => write!(f, "Repartition ({})", List(exprs)),
+            PlanNode::StreamDeduplicate {
+                keys,
+                within_watermark,
+                ..
+            } => {
+                let within = if *within_watermark {
+                    "WithinWatermark"
+                } else {
+                    ""
+                };
+                write!(f, "StreamDeduplicate{within} ({})", List(keys))
+            }
+            PlanNode::EventTimeWatermark {
+                column, delay_ms, ..
+            } => write!(
+                f,
+                "EventTimeWatermark {}, delay {delay_ms} ms",
+                List(std::slice::from_ref(column))
+            ),
             PlanNode::CollectMetrics { name, metrics, .. } => {
                 write!(
                     f,
@@ -1111,11 +1135,12 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));
@@ -1157,7 +1182,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             )));
         }
         // Spark prints the item only.
-        ExprNode::Pipe { expr, .. } | ExprNode::StoredField { expr, .. } => {
+        ExprNode::Pipe { expr, .. }
+        | ExprNode::StoredField { expr, .. }
+        | ExprNode::WithMetadata { expr, .. } => {
             out.push(Piece::Expr(expr));
         }
         ExprNode::MultiAlias { expr, names } => {

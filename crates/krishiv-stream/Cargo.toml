@@ -19,14 +19,16 @@ workspace = true
 default = []
 # Durable state for checkpointed stateful queries (ADR 0019).
 slatedb = ["krishiv-state/slatedb"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
+# The staged rows of a materialized view's sink.
+arrow-ipc.workspace = true
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true
@@ -65,6 +67,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The TTL state against a reference model (S14, T11), among others.
 proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true

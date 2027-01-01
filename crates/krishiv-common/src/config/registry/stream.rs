@@ -13,6 +13,43 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_LATE_ROWS,
+    &SUBSCRIBE_RETENTION,
+    &STREAM_FUTURE_ROWS_MAX_AHEAD,
+    &STREAM_FUTURE_ROWS_ACTION,
+    &STREAM_DELIVERY,
+    &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
+    &STREAM_MIN_EPOCHS_TO_RETAIN,
+    &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RESTORE_ON_DEFINITION_CHANGE,
+    &STREAM_RECOVERY_VERIFY_STATE,
+    &STREAM_RECOVERY_MAX_FAILED_STARTS,
+    &STREAM_RECOVERY_MAX_ANCESTORS,
+    &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
+    &STREAM_WRITER_TOKEN,
+    &STREAM_STATE_FORMAT_UPGRADE,
+    &STREAM_JOIN_STATE_BUCKET_MS,
+    &STREAM_EPOCH_INTERVAL,
+    &STREAM_CHECKPOINT_INTERVAL,
+    &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_ATTEMPTS,
+    &STREAM_CANCEL_GRACE_PERIOD,
+    &STREAM_MAX_ACTIVE_QUERIES,
+    &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+    &STREAM_AUTHORIZATION_INTERVAL,
+    &STREAM_STATE_TTL,
+    &STREAM_STATE_TTL_CLOCK,
+];
+
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
 pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.minInputBytes",
@@ -307,10 +344,9 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "No effect yet. How long a streaming query that fails before its first checkpoint waits for each task to \
-     close its state before it deletes the state the attempt wrote. A task that does not close in \
-     time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \
-     of a retry.",
+    "How long a streaming query waits for its tasks to close their state when a run ends, and \
+     how long closing a session waits for its queries to end. A task that does not close in time \
+     keeps its state until a later checkpoint cleans it up.",
     None,
 );
 /// How long a failed sink commit is retried before the query fails.
@@ -522,6 +558,22 @@ pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.subscribe.retention` (design 0.4-S19): the oldest position a subscription resumes.
+pub static SUBSCRIBE_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.subscribe.retention",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(24 * 60 * 60))),
+    doc: "How old the first change after a resumed position may be for a changelog \
+          subscription to resume there. An older position is refused with \
+          `KRISHIV_SUBSCRIPTION_EXPIRED`. A subscription may ask for its own value. Read when \
+          the subscription opens.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

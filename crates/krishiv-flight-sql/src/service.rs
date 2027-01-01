@@ -55,7 +55,7 @@ impl FlightSqlServer {
     /// The caller of a call that starts new work (handshake, statement, update, prepared-statement create/execute/bind,
     /// metadata command, session options): refused with `KRISHIV_SERVER_DRAINING` while the server drains (design P3-T066 §5.1), a
     /// non-retryable `FAILED_PRECONDITION` and not `UNAVAILABLE`.
-    fn admit_new<T>(&self, request: &Request<T>) -> Result<Authenticated, Status> {
+    pub(crate) fn admit_new<T>(&self, request: &Request<T>) -> Result<Authenticated, Status> {
         if self.draining() {
             return Err(draining());
         }
@@ -132,6 +132,18 @@ impl FlightSqlServer {
     ) -> Result<Response<DoPutStream>, Status> {
         let caller = self.admit_new(request)?;
         self.statement_ingest(load, stream, request.metadata(), &caller)
+            .await
+    }
+
+    /// `DoPut(krishiv.ingest.v1.OpenStream)` after the gate.
+    pub(crate) async fn do_put_open_stream(
+        &self,
+        open: crate::ingest_proto::OpenStream,
+        stream: Peekable<Streaming<FlightData>>,
+        request: &Request<()>,
+    ) -> Result<Response<DoPutStream>, Status> {
+        let caller = self.admit_new(request)?;
+        self.open_push_stream(open, stream, request.metadata(), &caller)
             .await
     }
 

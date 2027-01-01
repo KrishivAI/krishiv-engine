@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stateless operators of a streaming plan (0.4 DS-2 design §2): the
-//! filters and projections above its source, as operators a streaming task
+//! filters, projections and generators above its source, as operators a streaming task
 //! keeps for the whole run.
 //!
 //! A batch plan compiles its expressions once, with the query's start as
@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_plan::{AttrId, Expr, is_deterministic};
+use krishiv_plan::{AttrId, Expr, GeneratorKind, is_deterministic};
 use krishiv_types::batch::Batch;
 
-use super::compile::{Values, filter_op, project_op};
+use super::compile::{Values, filter_op, generate_op, project_op};
 use super::finalize::finalize_state;
 use super::{EvalEnv, WorkerContext};
 use crate::aggregate::{MomentRules, UdafEnv};
@@ -25,11 +25,12 @@ use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
 use crate::operators::local_mut;
-use crate::physical::{PhysNode, PhysicalPlan, ProjectItemPlan, SubqueryPlan};
+use crate::physical::{ExprEnv, PhysNode, PhysicalPlan, ProjectItemPlan, SubqueryPlan};
 
 /// The operators of a streaming plan above its source.
 pub struct StreamOperators<'a> {
-    /// The node they read: the first one that is no filter or projection.
+    /// The node they read: the first one that is no filter, projection or
+    /// generator.
     pub input: &'a PhysNode,
     /// The operators, the one that reads `input` first. Empty when the
     /// plan is its source alone.
@@ -61,35 +62,34 @@ pub fn stream_aggregate_rules(
     )
 }
 
-/// The filters and projections of `plan`, from its root down to the first
+/// The filters, projections and generators of `plan`, from its root down to the first
 /// other node. `input_schema` answers that node's columns, and refuses it
 /// when it is not a source a stream can read.
 ///
 /// # Errors
-/// `UNSUPPORTED_FEATURE` for a subquery, an aggregate state or a
-/// nondeterministic expression, whatever `input_schema` returns, and the
+/// `UNSUPPORTED_FEATURE` for a subquery, an aggregate state, a Python UDTF or
+/// a nondeterministic expression, whatever `input_schema` returns, and the
 /// errors of compiling the expressions.
 pub fn stream_operators<'a>(
     plan: &'a PhysicalPlan,
     worker: &WorkerContext,
     input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
 ) -> Result<StreamOperators<'a>> {
-    stream_operators_from(plan, plan.root(), worker, input_schema)
+    stream_operators_over(plan.root(), plan.env(), worker, input_schema)
 }
 
-/// [`stream_operators`] from `node`, a node of `plan`, instead of its root:
-/// the chain below a stateful operator.
+/// [`stream_operators`] of the part of a plan that ends with `node`: one fragment of a query cut at its
+/// exchanges. `env` is the plan's.
 ///
 /// # Errors
 /// Those of [`stream_operators`].
-pub fn stream_operators_from<'a>(
-    plan: &'a PhysicalPlan,
-    node: &'a PhysNode,
+pub fn stream_operators_over<'a>(
+    mut node: &'a PhysNode,
+    env: &ExprEnv,
     worker: &WorkerContext,
     input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
 ) -> Result<StreamOperators<'a>> {
     let mut steps = Vec::new();
-    let mut node = node;
     loop {
         node = match node {
             PhysNode::Filter {
@@ -127,11 +127,31 @@ pub fn stream_operators_from<'a>(
                 });
                 input
             }
+            PhysNode::Generate {
+                input,
+                layout,
+                kind,
+                outer,
+                arg,
+                subqueries,
+            } => {
+                if *kind == GeneratorKind::PythonUdtf {
+                    return Err(unsupported("a Python UDTF in a streaming query"));
+                }
+                check("Generate", subqueries, std::iter::once(arg.as_ref()))?;
+                steps.push(Step::Generate {
+                    layout: layout.clone(),
+                    kind: *kind,
+                    outer: *outer,
+                    arg: Arc::clone(arg),
+                });
+                input
+            }
             _ => break,
         };
     }
     let mut schema = input_schema(node)?;
-    let mut env = EvalEnv::from_plan(plan.env());
+    let mut env = EvalEnv::from_plan(env);
     env.udfs.clone_from(&worker.udfs);
     let mut operators: Vec<Arc<dyn Operator>> = Vec::with_capacity(steps.len());
     for step in steps.into_iter().rev() {
@@ -145,7 +165,7 @@ pub fn stream_operators_from<'a>(
     })
 }
 
-/// Refuses what a streaming filter or projection cannot evaluate.
+/// Refuses what a streaming filter, projection or generator cannot evaluate.
 fn check<'e>(
     node: &str,
     subqueries: &[SubqueryPlan],
@@ -172,7 +192,7 @@ fn unsupported(feature: &str) -> KrishivError {
     .into()
 }
 
-/// One filter or projection as plan data.
+/// One filter, projection or generator as plan data.
 enum Step {
     Filter {
         layout: Vec<AttrId>,
@@ -182,6 +202,12 @@ enum Step {
         layout: Vec<AttrId>,
         items: Vec<ProjectItemPlan>,
         nullable: Option<Vec<bool>>,
+    },
+    Generate {
+        layout: Vec<AttrId>,
+        kind: GeneratorKind,
+        outer: bool,
+        arg: Arc<Expr>,
     },
 }
 
@@ -201,6 +227,12 @@ impl Step {
                 nullable,
             } => project_op(input, layout, items, nullable.as_deref(), &v)
                 .map(|p| p as Arc<dyn Operator>),
+            Self::Generate {
+                layout,
+                kind,
+                outer,
+                arg,
+            } => generate_op(input, layout, *kind, *outer, arg, &v).map(|g| g as Arc<dyn Operator>),
         };
         // Compiling recurses once per expression level, as planning does.
         krishiv_common::stack::on_big_stack(run)
@@ -208,7 +240,7 @@ impl Step {
     }
 }
 
-/// A filter or projection whose expressions are compiled per epoch.
+/// A filter, projection or generator whose expressions are compiled per epoch.
 struct EpochOperator {
     step: Step,
     input: SchemaRef,
@@ -240,6 +272,7 @@ impl Operator for EpochOperator {
         match self.step {
             Step::Filter { .. } => "Filter",
             Step::Project { .. } => "Project",
+            Step::Generate { .. } => "Generate",
         }
     }
 

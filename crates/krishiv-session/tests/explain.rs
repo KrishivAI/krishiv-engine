@@ -535,11 +535,14 @@ fn mv_always_takes_a_nondeterministic_value_column_under_a_primary_key() {
         .error_class()
     };
     assert_eq!(class(""), ErrorClass::KrishivMvNotIncrementalizable);
-    // The statement's own refusal without a lake table to write to, as for any incremental view.
-    assert_eq!(
-        class("PRIMARY KEY (n_regionkey)"),
+    // Past that check, `nation` is a temporary view, which a stored view may not read; without
+    // the `delta` feature the statement does not run at all.
+    let next = if cfg!(feature = "delta") {
+        ErrorClass::InvalidTempObjReference
+    } else {
         ErrorClass::UnsupportedFeatureCreatePipelineDatasetQueryExecution
-    );
+    };
+    assert_eq!(class("PRIMARY KEY (n_regionkey)"), next);
 }
 
 #[test]
@@ -589,7 +592,7 @@ fn mv_always_refused_at_create() {
         e.to_string().contains("non_incremental_operator(limit)"),
         "{e}"
     );
-    // A view that can refresh incrementally gets the statement's own refusal.
+    // A view that can refresh incrementally passes this check (`nation` is a temporary view).
     let e = block_on(
         s.sql("CREATE MATERIALIZED VIEW ok INCREMENTAL ALWAYS AS SELECT n_name FROM nation"),
     )

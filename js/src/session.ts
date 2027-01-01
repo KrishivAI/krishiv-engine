@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Backend } from "./backend.js";
+import type { Backend, MemoryUsage } from "./backend.js";
 import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
+import { Pipelines } from "./pipelines.js";
 import { notSupported, Options, type OptionValue } from "./options.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
+import { UdfRegistration } from "./udf.js";
 
 /**
  * `spark.read`, Spark's `DataFrameReader`: a file read is `SELECT * FROM <format>.`path``, which Spark SQL reads
@@ -55,9 +57,15 @@ export class Conf {
 
 export class Session {
   readonly conf: Conf;
+  /** Registers JavaScript and TypeScript functions. */
+  readonly udf: UdfRegistration;
+  /** Declarative pipelines: define, run and follow them. */
+  readonly pipelines: Pipelines;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
+    this.udf = new UdfRegistration(backend);
+    this.pipelines = new Pipelines(backend);
   }
 
   /** A new reader, so the options of one read do not reach the next. */
@@ -66,6 +74,11 @@ export class Session {
   static builder(): SessionBuilder { return new SessionBuilder(); }
 
   sql(text: string): DataFrame { return new DataFrame(this.backend, text); }
+  /**
+   * The engine's own memory count, to read next to `process.memoryUsage()`: the engine allocates outside the V8
+   * heap, so `heapUsed` does not include it. `undefined` in a remote session.
+   */
+  async memoryUsage(): Promise<MemoryUsage | undefined> { return this.backend.memoryUsage?.(); }
   close(): Promise<void> { return this.backend.close(); }
   async [Symbol.asyncDispose](): Promise<void> { await this.close(); }
 }

@@ -496,6 +496,7 @@ impl Encoder {
             PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
+            PhysNode::StreamWatermark(w) => Kind::StreamWatermark(self.stream_watermark(w)?),
             PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
             PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
             PhysNode::StreamSymmetricJoin(j) => {
@@ -837,6 +838,14 @@ impl Encoder {
                     read: encode_read(w.read.as_ref(), |f| self.expr(f))?,
                 })
             }
+            // The decoder's rule: refused here, not after the plan is sent.
+            TableWriteRequest::RowLevel(r)
+                if r.conflict_filter.is_some() == r.conflict_columns.is_empty() =>
+            {
+                return Err(CodecError::Unsupported(
+                    "a conflict filter and its columns, one without the other".to_owned(),
+                ));
+            }
             TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
                 op: match r.op {
                     RowLevelOperation::Delete => pb::RowLevelOperation::Delete,
@@ -1101,6 +1110,15 @@ impl Encoder {
                     .iter()
                     .map(|n| pb::PythonUdfArgName { name: n.clone() })
                     .collect(),
+            }),
+            FunctionId::WasmUdf {
+                name,
+                version,
+                digest,
+            } => pb::function::Id::WasmUdf(pb::WasmUdfFunction {
+                name: name.clone(),
+                version: u64::from(*version),
+                digest: digest.to_vec(),
             }),
             _ => return Err(unresolved("a function identity this version does not know")),
         };

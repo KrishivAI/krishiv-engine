@@ -4,10 +4,15 @@
 //! (`KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`, no file deleted), for an append too.
 
 use iceberg::TableUpdate;
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage};
 
-use super::commit_tests::{Case, Fault, Foreign, INIT, MINE, OURS, When, case, exists};
-use super::validate::history_complete;
+use super::commit_tests::{
+    Case, Fault, Foreign, INIT, MINE, OURS, When, case, exists, foreign_with,
+};
+use super::mv_sink_tests::own;
+use super::mv_writer_tests::run;
+use super::validate::{Validation, history_complete};
 
 /// Another writer's `expire_snapshots` removes `ids`.
 fn expire(ids: Vec<i64>) -> Foreign {
@@ -21,6 +26,17 @@ fn expire(ids: Vec<i64>) -> Foreign {
     })
 }
 
+/// A foreign append to `main` with the snapshot-summary entries `extra`.
+fn foreign_summarised(
+    c: &Case,
+    name: &str,
+    id: i64,
+    extra: Vec<(&'static str, String)>,
+) -> Foreign {
+    let (env, clock, base) = (&c.env, &c.clock, &c.base);
+    foreign_with(env, clock, base, name, id, "main", None, None, extra)
+}
+
 fn chain(links: &[(i64, Option<i64>)]) -> impl Fn(i64) -> Option<Option<i64>> + '_ {
     move |id| links.iter().find(|(i, _)| *i == id).map(|(_, p)| *p)
 }
@@ -28,6 +44,10 @@ fn chain(links: &[(i64, Option<i64>)]) -> impl Fn(i64) -> Option<Option<i64>> + 
 /// The write ends unknown, naming its write id, with every file kept and no second request.
 fn assert_unknown(c: &mut Case) {
     let e = c.run().unwrap_err();
+    assert_unknown_error(c, &e);
+}
+
+fn assert_unknown_error(c: &Case, e: &KrishivError) {
     assert_eq!(
         e.error_class(),
         ErrorClass::KrishivIcebergCommitStateUnknown,
@@ -51,6 +71,29 @@ fn an_own_commit_expired_after_a_lost_answer_is_unknown() {
     assert_unknown(&mut c);
     // This write's rows are in the table once, through the other append's manifest list.
     c.check(&[INIT, MINE, "901|1|f.parquet"]);
+}
+
+/// The same for a sink, with the other append made by another run of it: the gap is reported before
+/// the other run, since "another writer committed" would say that this commit did not land.
+#[test]
+fn a_gap_in_the_history_is_unknown_before_another_run_is_a_conflict() {
+    let mut c = case();
+    let mut theirs = own().iceberg_summary(2).to_vec();
+    theirs.push((SINK_WRITER, run(8, 1).to_text()));
+    c.cat.script(&[Fault::LostResponse]);
+    c.cat.on(
+        When::AfterRequest(1),
+        foreign_summarised(&c, "f.parquet", 901, theirs),
+    );
+    c.cat.on(When::AfterRequest(1), expire(vec![OURS]));
+    let e = c
+        .run_validated(&Validation {
+            own_mark: Some((own(), 1)),
+            writer: Some(SinkLineage::new(run(7, 1))),
+            ..Validation::none()
+        })
+        .unwrap_err();
+    assert_unknown_error(&c, &e);
 }
 
 /// The same after a conflict: the request may have been delivered twice, the first time applied.

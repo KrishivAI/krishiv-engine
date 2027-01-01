@@ -541,6 +541,62 @@
         }
       }
     },
+    "GetPipelineRequest": {
+      "fields": {
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetPipelineResponse": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
+        }
+      }
+    },
+    "GetPipelineRunRequest": {
+      "fields": {
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetPipelineRunResponse": {
+      "fields": {
+        "run": {
+          "jsonName": "run",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRun"
+        }
+      }
+    },
     "GetReadinessRequest": {
       "fields": {}
     },
@@ -711,6 +767,94 @@
           "oneof": null,
           "optional": false,
           "type": "int32"
+        }
+      }
+    },
+    "ListPipelineRunsRequest": {
+      "fields": {
+        "page_size": {
+          "jsonName": "pageSize",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "page_token": {
+          "jsonName": "pageToken",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListPipelineRunsResponse": {
+      "fields": {
+        "next_page_token": {
+          "jsonName": "nextPageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "runs": {
+          "jsonName": "runs",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRun"
+        }
+      }
+    },
+    "ListPipelinesRequest": {
+      "fields": {
+        "page_size": {
+          "jsonName": "pageSize",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "page_token": {
+          "jsonName": "pageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListPipelinesResponse": {
+      "fields": {
+        "next_page_token": {
+          "jsonName": "nextPageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "pipelines": {
+          "jsonName": "pipelines",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
         }
       }
     },
@@ -1000,8 +1144,8 @@
     },
     "PausePipelineRequest": {
       "fields": {
-        "pipeline": {
-          "jsonName": "pipeline",
+        "pipeline_id": {
+          "jsonName": "pipelineId",
           "label": "singular",
           "number": 1,
           "oneof": null,
@@ -1018,15 +1162,275 @@
         }
       }
     },
-    "PipelineStateResponse": {
+    "PausePipelineResponse": {
       "fields": {
-        "state": {
-          "jsonName": "state",
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
+        }
+      }
+    },
+    "Pipeline": {
+      "fields": {
+        "awaiting_owner": {
+          "jsonName": "awaitingOwner",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "graph_fingerprint": {
+          "jsonName": "graphFingerprint",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "last_epoch": {
+          "jsonName": "lastEpoch",
+          "label": "singular",
+          "number": 12,
+          "oneof": "_last_epoch",
+          "optional": true,
+          "type": "int64"
+        },
+        "last_run": {
+          "jsonName": "lastRun",
+          "label": "singular",
+          "number": 11,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineRun"
+        },
+        "member_count": {
+          "jsonName": "memberCount",
+          "label": "singular",
+          "number": 9,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "owner": {
+          "jsonName": "owner",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
           "label": "singular",
           "number": 1,
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "stale_members": {
+          "jsonName": "staleMembers",
+          "label": "repeated",
+          "number": 13,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "state": {
+          "jsonName": "state",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "storage": {
+          "jsonName": "storage",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "updated": {
+          "jsonName": "updated",
+          "label": "singular",
+          "number": 10,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "version": {
+          "jsonName": "version",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
+    "PipelineMemberRun": {
+      "fields": {
+        "downstream": {
+          "jsonName": "downstream",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "error_class": {
+          "jsonName": "errorClass",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "member": {
+          "jsonName": "member",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "refresh_id": {
+          "jsonName": "refreshId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "status": {
+          "jsonName": "status",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "PipelineRun": {
+      "fields": {
+        "ended": {
+          "jsonName": "ended",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "epoch": {
+          "jsonName": "epoch",
+          "label": "singular",
+          "number": 12,
+          "oneof": "_epoch",
+          "optional": true,
+          "type": "int64"
+        },
+        "error_class": {
+          "jsonName": "errorClass",
+          "label": "singular",
+          "number": 10,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "members": {
+          "jsonName": "members",
+          "label": "repeated",
+          "number": 13,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PipelineMemberRun"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "run_as": {
+          "jsonName": "runAs",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "sql_state": {
+          "jsonName": "sqlState",
+          "label": "singular",
+          "number": 11,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "started": {
+          "jsonName": "started",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "status": {
+          "jsonName": "status",
+          "label": "singular",
+          "number": 9,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "trigger": {
+          "jsonName": "trigger",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "triggered_by": {
+          "jsonName": "triggeredBy",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "version": {
+          "jsonName": "version",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
         }
       }
     },
@@ -1197,8 +1601,8 @@
           "optional": false,
           "type": "bool"
         },
-        "pipeline": {
-          "jsonName": "pipeline",
+        "pipeline_id": {
+          "jsonName": "pipelineId",
           "label": "singular",
           "number": 1,
           "oneof": null,
@@ -1473,8 +1877,8 @@
     },
     "ResumePipelineRequest": {
       "fields": {
-        "pipeline": {
-          "jsonName": "pipeline",
+        "pipeline_id": {
+          "jsonName": "pipelineId",
           "label": "singular",
           "number": 1,
           "oneof": null,
@@ -1488,6 +1892,18 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        }
+      }
+    },
+    "ResumePipelineResponse": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
         }
       }
     },
@@ -1620,6 +2036,62 @@
           "oneof": null,
           "optional": false,
           "type": "int64"
+        }
+      }
+    },
+    "RunPipelineRequest": {
+      "fields": {
+        "full_refresh": {
+          "jsonName": "fullRefresh",
+          "label": "repeated",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "full_refresh_all": {
+          "jsonName": "fullRefreshAll",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "refresh": {
+          "jsonName": "refresh",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "RunPipelineResponse": {
+      "fields": {
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
         }
       }
     },
@@ -1869,6 +2341,38 @@
         }
       }
     },
+    "StopPipelineRequest": {
+      "fields": {
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "StopPipelineResponse": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
+        }
+      }
+    },
     "Stream": {
       "fields": {
         "backpressure_ratio": {
@@ -2033,6 +2537,54 @@
         }
       }
     },
+    "TransferPipelineRequest": {
+      "fields": {
+        "owner_kind": {
+          "jsonName": "ownerKind",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "owner_name": {
+          "jsonName": "ownerName",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "TransferPipelineResponse": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
+        }
+      }
+    },
     "ValidateResourceGroupConfigRequest": {
       "fields": {
         "document": {
@@ -2155,6 +2707,28 @@
       "response": "GetLoadResponse",
       "serverStreaming": false
     },
+    "GetPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/pipelines/{pipeline_id}"
+      },
+      "privilege": "authenticated",
+      "request": "GetPipelineRequest",
+      "response": "GetPipelineResponse",
+      "serverStreaming": false
+    },
+    "GetPipelineRun": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/pipelines/{pipeline_id}/runs/{run_id}"
+      },
+      "privilege": "authenticated",
+      "request": "GetPipelineRunRequest",
+      "response": "GetPipelineRunResponse",
+      "serverStreaming": false
+    },
     "GetReadiness": {
       "clientStreaming": false,
       "http": {
@@ -2208,6 +2782,28 @@
       "privilege": "authenticated",
       "request": "LiftRevocationRequest",
       "response": "LiftRevocationResponse",
+      "serverStreaming": false
+    },
+    "ListPipelineRuns": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/pipelines/{pipeline_id}/runs"
+      },
+      "privilege": "authenticated",
+      "request": "ListPipelineRunsRequest",
+      "response": "ListPipelineRunsResponse",
+      "serverStreaming": false
+    },
+    "ListPipelines": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/pipelines"
+      },
+      "privilege": "authenticated",
+      "request": "ListPipelinesRequest",
+      "response": "ListPipelinesResponse",
       "serverStreaming": false
     },
     "ListQueries": {
@@ -2269,18 +2865,18 @@
       "clientStreaming": false,
       "http": {
         "method": "POST",
-        "path": "/pipelines/{pipeline}:pause"
+        "path": "/pipelines/{pipeline_id}:pause"
       },
       "privilege": "authenticated",
       "request": "PausePipelineRequest",
-      "response": "PipelineStateResponse",
+      "response": "PausePipelineResponse",
       "serverStreaming": false
     },
     "RefreshPipeline": {
       "clientStreaming": false,
       "http": {
         "method": "POST",
-        "path": "/pipelines/{pipeline}:refresh"
+        "path": "/pipelines/{pipeline_id}:refresh"
       },
       "privilege": "authenticated",
       "request": "RefreshPipelineRequest",
@@ -2313,11 +2909,11 @@
       "clientStreaming": false,
       "http": {
         "method": "POST",
-        "path": "/pipelines/{pipeline}:resume"
+        "path": "/pipelines/{pipeline_id}:resume"
       },
       "privilege": "authenticated",
       "request": "ResumePipelineRequest",
-      "response": "PipelineStateResponse",
+      "response": "ResumePipelineResponse",
       "serverStreaming": false
     },
     "ResumeServing": {
@@ -2342,6 +2938,17 @@
       "response": "RevokeCredentialsResponse",
       "serverStreaming": false
     },
+    "RunPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline_id}:run"
+      },
+      "privilege": "authenticated",
+      "request": "RunPipelineRequest",
+      "response": "RunPipelineResponse",
+      "serverStreaming": false
+    },
     "SetConfigDefaults": {
       "clientStreaming": false,
       "http": {
@@ -2364,6 +2971,28 @@
       "response": "SetLogLevelResponse",
       "serverStreaming": false
     },
+    "StopPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline_id}:stop"
+      },
+      "privilege": "authenticated",
+      "request": "StopPipelineRequest",
+      "response": "StopPipelineResponse",
+      "serverStreaming": false
+    },
+    "TransferPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline_id}:transfer"
+      },
+      "privilege": "authenticated",
+      "request": "TransferPipelineRequest",
+      "response": "TransferPipelineResponse",
+      "serverStreaming": false
+    },
     "ValidateResourceGroupConfig": {
       "clientStreaming": false,
       "http": {
@@ -2377,5 +3006,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 9
+  "revision": 11
 }

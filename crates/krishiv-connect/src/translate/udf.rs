@@ -134,6 +134,20 @@ pub trait UdfHost: Send {
     /// Whatever the host refuses.
     fn relation_python_udf(&mut self, udf: &PythonUdf) -> Result<krishiv_plan::PythonUdfRef>;
 
+    /// The plan leaf of a streaming read, built as the session's `readStream` builds it. A host with no session
+    /// refuses it.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` without a session or the `streaming` feature; the reader's errors.
+    fn stream_read(&mut self, read: super::stream::StreamRead) -> Result<krishiv_plan::PlanNode> {
+        let _ = read;
+        Err(super::errors::unsupported_field(
+            "Read",
+            "is_streaming",
+            "streaming reads",
+        ))
+    }
+
     /// The table-function name an inline call of the Python UDTF `udtf`
     /// (`common_inline_user_defined_table_function`) resolves by: the plan becomes
     /// `PlanNode::TableFunction` over it, analyzed as SQL's `FROM f(..)`. As for
@@ -152,7 +166,7 @@ pub(crate) fn no_host() -> krishiv_common::error::KrishivError {
 
 /// A command the server runs, as translated. Exhaustive on purpose: a new arm does not compile until the
 /// server runs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// `register_function` with a Python UDF: register `udf` under its name in the session.
     RegisterPythonUdf(PythonUdf),
@@ -166,6 +180,8 @@ pub enum Command {
     },
     /// `register_table_function` with a Python UDTF: register `udtf` under its name in the session.
     RegisterPythonUdtf(PythonUdtf),
+    /// `register_data_source` with a Python data source class.
+    RegisterPythonDataSource(super::data_source::PythonDataSource),
     /// `checkpoint_command`: checkpoint the command's relation (translated by the server, which
     /// runs the command) and hold the result under a new id.
     Checkpoint(CheckpointSpec),
@@ -183,6 +199,12 @@ pub enum Command {
     /// `create_dataframe_view`: register the command's relation (translated by the server, which runs
     /// the command) as a temporary view.
     CreateView(ViewSpec),
+    /// `write_stream_operation_start`: the server starts a streaming query over its relation.
+    StreamStart(Box<super::stream::StreamStartSpec>),
+    /// `streaming_query_command`: the server reads the command itself.
+    StreamingQuery(Box<pb::StreamingQueryCommand>),
+    /// `streaming_query_manager_command`: the server reads the command itself.
+    StreamingQueryManager(Box<pb::StreamingQueryManagerCommand>),
     /// `pipeline_command`: one step of a Declarative Pipelines client (`pyspark.pipelines`).
     Pipeline(crate::pipelines::PipelineCommand),
 }
@@ -213,9 +235,10 @@ pub struct CheckpointSpec {
 ///
 /// # Errors
 /// [`python_udf`]'s errors for `register_function`, [`super::python_udtf`]'s for
-/// `register_table_function`, the writer-state errors of the write commands
-/// ([`super::write::write_spec`], [`super::write::write_v2_spec`]), [`crate::pipelines::pipeline_command`]'s for
-/// `pipeline_command`; every other command is refused as
+/// `register_table_function`, [`super::python_data_source`]'s for `register_data_source`, the
+/// writer-state errors of the write commands ([`super::write::write_spec`],
+/// [`super::write::write_v2_spec`]), [`crate::pipelines::pipeline_command`]'s for `pipeline_command`; every
+/// other command is refused as
 /// [`super::command_not_supported`] refuses it (`INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, or
 /// `INVALID_ONE_OF_FIELD_NOT_SET` for an empty one).
 pub fn translate_command(
@@ -228,6 +251,9 @@ pub fn translate_command(
         }
         Some(CommandType::RegisterTableFunction(fun)) => {
             super::udtf::python_udtf(fun, opts).map(Command::RegisterPythonUdtf)
+        }
+        Some(CommandType::RegisterDataSource(source)) => {
+            super::data_source::python_data_source(source).map(Command::RegisterPythonDataSource)
         }
         Some(CommandType::CheckpointCommand(c)) => Ok(Command::Checkpoint(CheckpointSpec {
             local: c.local,
@@ -249,6 +275,13 @@ pub fn translate_command(
             replace: v.replace,
         })),
         Some(CommandType::WriteOperation(w)) => super::write::write_spec(w).map(Command::Write),
+        Some(CommandType::WriteStreamOperationStart(w)) => {
+            super::stream::stream_start_spec(w).map(|s| Command::StreamStart(Box::new(s)))
+        }
+        Some(CommandType::StreamingQueryCommand(c)) => Ok(Command::StreamingQuery(c.clone())),
+        Some(CommandType::StreamingQueryManagerCommand(c)) => {
+            Ok(Command::StreamingQueryManager(c.clone()))
+        }
         Some(CommandType::WriteOperationV2(w)) => {
             super::write::write_v2_spec(w).map(Command::WriteV2)
         }

@@ -211,13 +211,14 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 22 };
+        let kinds = if depth == 0 { 5 } else { 24 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
                 name: self.many(1, 2, Gen::name),
                 plan_id: self.plan_ref(),
                 by_identifier: self.flag(),
+                metadata: self.flag(),
             }),
             1 => ExprNode::Literal(self.literal()),
             2 => ExprNode::Star(Star {
@@ -383,6 +384,10 @@ impl Gen<'_> {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
             },
+            22 => ExprNode::WithMetadata {
+                expr: Arc::new(self.expr(d)),
+                metadata: krishiv_types::Metadata::with_comment(self.name()),
+            },
             _ => ExprNode::Subquery {
                 kind: match self.pick(3) {
                     0 => SubqueryKind::Scalar,
@@ -468,7 +473,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 39 };
+        let kinds = if depth == 0 { 4 } else { 41 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -625,6 +630,16 @@ impl Gen<'_> {
                 name: self.name(),
                 metrics: self.exprs(),
             },
+            40 => PlanNode::StreamDeduplicate {
+                input: self.input(d),
+                keys: self.exprs(),
+                within_watermark: self.flag(),
+            },
+            39 => PlanNode::EventTimeWatermark {
+                input: self.input(d),
+                column: Arc::new(self.expr(1)),
+                delay_ms: i64::from(self.pick(9)),
+            },
             35 => PlanNode::MetricViewRead {
                 input: self.input(d),
                 name: self.many(1, 3, Gen::name),
@@ -732,7 +747,14 @@ impl Gen<'_> {
             },
             33 => PlanNode::ColumnNames {
                 input: self.input(d),
-                op: match self.pick(3) {
+                op: match self.pick(6) {
+                    3 => crate::ColumnNamesOp::DeduplicateAll,
+                    4 => crate::ColumnNamesOp::Deduplicate {
+                        subset: self.many(0, 2, Gen::name),
+                    },
+                    5 => crate::ColumnNamesOp::DeduplicateWithinWatermark {
+                        subset: self.flag().then(|| self.many(0, 2, Gen::name)),
+                    },
                     0 => crate::ColumnNamesOp::ToDf(self.many(0, 2, Gen::name)),
                     1 => crate::ColumnNamesOp::Rename(self.many(0, 2, |g| (g.name(), g.name()))),
                     _ => crate::ColumnNamesOp::Drop {
@@ -749,7 +771,7 @@ impl Gen<'_> {
                 }),
             },
         };
-        LogicalPlan { node, origin }
+        LogicalPlan::new(node).with_origin(origin)
     }
 }
 
@@ -1040,6 +1062,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             m_string(name, w) || m_expr(expr, w)
         }
         ExprNode::Alias { expr, name } => m_string(name, w) || m_expr(expr, w),
+        ExprNode::WithMetadata { expr, metadata } => {
+            site!(
+                w,
+                *metadata = if metadata.is_empty() {
+                    krishiv_types::Metadata::with_comment("c")
+                } else {
+                    krishiv_types::Metadata::empty()
+                }
+            );
+            m_expr(expr, w)
+        }
         ExprNode::StoredField { expr, comment } => {
             site!(
                 w,
@@ -1162,6 +1195,15 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         eval_type: *eval_type,
                         thread_safe: *thread_safe,
                         arg_names: arg_names.clone(),
+                    },
+                    FunctionId::WasmUdf {
+                        name,
+                        version,
+                        digest,
+                    } => FunctionId::WasmUdf {
+                        name: name.clone(),
+                        version: version.wrapping_add(1),
+                        digest: *digest,
                     },
                 };
                 site!(w, *id = other);
@@ -1550,6 +1592,22 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             metrics,
         } => m_string(name, w) || m_exprs(metrics, w) || m_plan(input, w),
+        PlanNode::EventTimeWatermark {
+            input,
+            column,
+            delay_ms,
+        } => {
+            site!(w, *delay_ms += 1);
+            m_expr(column, w) || m_plan(input, w)
+        }
+        PlanNode::StreamDeduplicate {
+            input,
+            keys,
+            within_watermark,
+        } => {
+            site!(w, *within_watermark = !*within_watermark);
+            m_exprs(keys, w) || m_plan(input, w)
+        }
         PlanNode::MetricViewRead {
             input,
             name,
@@ -1828,9 +1886,39 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             site!(w, inputs.push(Arc::new(LogicalPlan::table(["x"]))));
             inputs.iter_mut().any(|i| m_plan(i, w))
         }
-        PlanNode::PipeOperator { input }
-        | PlanNode::ColumnNames { input, .. }
-        | PlanNode::Distinct { input } => m_plan(input, w),
+        PlanNode::PipeOperator { input } | PlanNode::Distinct { input } => m_plan(input, w),
+        PlanNode::ColumnNames { input, op } => {
+            match op {
+                crate::ColumnNamesOp::DeduplicateAll => {
+                    site!(
+                        w,
+                        *op = crate::ColumnNamesOp::DeduplicateWithinWatermark { subset: None }
+                    );
+                }
+                crate::ColumnNamesOp::Deduplicate { subset } => {
+                    if m_strings(subset, w) {
+                        return true;
+                    }
+                }
+                crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                    if let Some(names) = subset
+                        && m_strings(names, w)
+                    {
+                        return true;
+                    }
+                    // No list and an empty list are two calls.
+                    site!(
+                        w,
+                        *subset = match subset {
+                            Some(_) => None,
+                            None => Some(Vec::new()),
+                        }
+                    );
+                }
+                _ => {}
+            }
+            m_plan(input, w)
+        }
         PlanNode::WithCte { input, ctes } => {
             site!(
                 w,

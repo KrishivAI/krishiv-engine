@@ -59,8 +59,7 @@ use super::bind::{same, unsupported};
 use super::catalog::quoted;
 use super::coerce;
 use super::exprs::{
-    Bound, Cx, SPARK_DOC_ROOT, WindowUse, arg_type, cast_error, pretty, semantic_key,
-    unresolved_field,
+    Bound, Cx, SPARK_DOC_ROOT, WindowUse, arg_type, cast_error, find_field, pretty, semantic_key,
 };
 use super::resolve::{Attr, Rel, Resolver};
 use crate::walk::{Node, visit_distinct};
@@ -885,7 +884,7 @@ impl Resolver<'_> {
                     return Ok(None);
                 };
                 for (i, part) in parts[split..].iter().enumerate() {
-                    b = self.field_of(b, part, &parts[split + i - 1], parts, origin)?;
+                    b = self.field_of(b, part, &parts[split + i - 1], origin)?;
                 }
                 return Ok(Some(b));
             }
@@ -951,14 +950,12 @@ impl Resolver<'_> {
         }))
     }
 
-    /// The field `part` of the struct `base`, read from `parent`; `parts` is
-    /// the whole name, for the errors.
+    /// The field `part` of the struct `base`, read from `parent`.
     fn field_of(
         &self,
         base: Bound,
         part: &str,
         parent: &str,
-        parts: &[String],
         origin: Origin,
     ) -> Result<Bound, AnalysisError> {
         let Some(DataType::Struct(st)) = &base.ty.data_type else {
@@ -976,14 +973,7 @@ impl Resolver<'_> {
             ));
         };
         let cs = self.ctx.conf.case_sensitive;
-        let Some((ordinal, field)) = st
-            .fields()
-            .iter()
-            .enumerate()
-            .find(|(_, f)| same(f.name(), part, cs))
-        else {
-            return Err(unresolved_field(parts, st, origin));
-        };
+        let (ordinal, field) = find_field(&[part.to_owned()], st, cs, origin)?;
         let ty = arg_type(
             field.data_type().clone(),
             field.nullable() || base.ty.nullable,

@@ -1,0 +1,10 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Project [Title#9]
++- TopN 20, [EventTime#2 DESC NULLS LAST, Title#9 ASC NULLS FIRST]
+   +- Exchange SinglePartition
+      +- LocalTopN 20, [EventTime#2 DESC NULLS LAST, Title#9 ASC NULLS FIRST], bound #1
+         +- Project [Title#9, EventTime#2]
+            +- Scan spark_catalog.default.hits [EventTime#2, Title#9], PushedFilters: [(NOT (Title#9 == ''))]

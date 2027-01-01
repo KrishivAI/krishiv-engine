@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -316,6 +316,9 @@ pub mod node {
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
+        /// feature: stream_watermark_v1
+        #[prost(message, tag = "53")]
+        StreamWatermark(super::StreamWatermarkNode),
     }
 }
 /// feature: nested_loop_split
@@ -793,6 +796,22 @@ pub struct StreamLimitNode {
     pub input: u32,
     #[prost(uint64, tag = "3")]
     pub limit: u64,
+}
+/// feature: stream_watermark_v1
+/// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamWatermarkNode {
+    /// Which of the query's watermarks it is, from 0.
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// The event-time column's position in the input: a timestamp or a window.
+    #[prost(uint64, tag = "3")]
+    pub column: u64,
+    /// How far the watermark stays behind the greatest event time, in microseconds; never negative.
+    #[prost(int64, tag = "4")]
+    pub delay_us: i64,
 }
 /// feature: stream_topn_v1
 /// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
@@ -2416,7 +2435,7 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
@@ -2435,6 +2454,9 @@ pub mod function {
         /// feature: python_udf
         #[prost(message, tag = "11")]
         PythonUdf(super::PythonUdfFunction),
+        /// feature: wasm_udf
+        #[prost(message, tag = "12")]
+        WasmUdf(super::WasmUdfFunction),
     }
 }
 /// A function of the registry, by name and registry id. A worker must run
@@ -2481,6 +2503,21 @@ pub struct PythonUdfFunction {
 pub struct PythonUdfArgName {
     #[prost(string, optional, tag = "1")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// A session-registered WebAssembly UDF (Rust, JavaScript or any language
+/// compiled to a module), by name and registration version. The plan never
+/// carries the module; the worker resolves it through its UDF runtime.
+/// feature: wasm_udf
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WasmUdfFunction {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub version: u64,
+    /// SHA-256 (32 bytes) of the module and its setup payload: a worker holding
+    /// other code under this name and version refuses the call.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: ::prost::alloc::vec::Vec<u8>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

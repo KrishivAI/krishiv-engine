@@ -101,7 +101,7 @@ mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 pub use stream_ops::{
-    StreamOperators, stream_aggregate_rules, stream_operators, stream_operators_from,
+    StreamOperators, stream_aggregate_rules, stream_operators, stream_operators_over,
 };
 mod compile;
 mod observe;
@@ -145,6 +145,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the WebAssembly UDFs a plan names.
+    wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -249,6 +251,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            wasm: None,
             relations: None,
             spill: None,
             scopes: None,
@@ -1102,6 +1105,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamWatermark(_)
             | PhysNode::StreamSource(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
             )),

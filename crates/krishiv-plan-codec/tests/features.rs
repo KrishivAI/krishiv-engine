@@ -176,6 +176,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(
+        message("stream_watermark").features,
+        ["stream_watermark_v1"]
+    );
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     for name in ["stream_window_changes", "stream_window_append"] {
         assert_eq!(
@@ -919,6 +923,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
         ("stream_window_changes", &["stream_window_v1", "window"][..]),
     ] {
@@ -2939,6 +2944,40 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A plan calling a WebAssembly UDF lists `wasm_udf` beside `python_udf` (the
+/// node that evaluates the call); a reader without it refuses the plan naming
+/// the feature, and a digest that is not 32 bytes is corrupt.
+#[test]
+fn a_wasm_udf_needs_its_feature() {
+    assert_eq!(message("wasm_udf").features, ["python_udf", "wasm_udf"]);
+    assert_eq!(Feature::WasmUdf.kind(), FeatureKind::Semantic);
+    let bytes = message("wasm_udf").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::WasmUdf),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["wasm_udf".to_owned()]
+        }
+    );
+    let mut m = message("wasm_udf");
+    let mut cut = 0;
+    for e in &mut m.exprs {
+        if let Some(pb::expr::Kind::Function(f)) = &mut e.kind
+            && let Some(pb::function::Id::WasmUdf(u)) = &mut f.id
+        {
+            u.digest.truncate(31);
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "no WebAssembly UDF in the case");
+    corrupt(&m, "a WebAssembly UDF digest that is not 32 bytes");
+}
+
 /// A Python UDF call with arguments passed by name also lists
 /// `python_udf_named_args`: a reader without it refuses the plan, which it
 /// would run with the arguments in the wrong places.
@@ -3222,6 +3261,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamWatermark(_)
                     | pb::node::Kind::StreamTopN(_)
                     | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
@@ -3713,6 +3753,19 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
     });
     assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
 
+    let negative = "a watermark with a negative delay";
+    let e = corrupted("stream_watermark", |k| match k {
+        pb::node::Kind::StreamWatermark(w) => w.delay_us = -1,
+        other => panic!("not a stream watermark: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(negative.to_owned()));
+    let mut w = inventory::stream_watermark();
+    w.delay_us = -1;
+    assert_eq!(
+        encode(&inventory::plan_of(PhysNode::StreamWatermark(w))).unwrap_err(),
+        CodecError::Unsupported(negative.to_owned())
+    );
+
     for (change, expected) in [
         (
             (|t| t.output = 0) as fn(&mut Wire),
@@ -4174,6 +4227,56 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// An append with a push stream's mark needs `ingest_mark` (semantic: a reader without it would
+/// write the rows and lose the offset); an append without one lists none.
+#[test]
+fn an_append_with_an_ingest_mark_needs_its_feature() {
+    assert_eq!(Feature::IngestMark.kind(), FeatureKind::Semantic);
+    assert_eq!(feature_of(Construct::IngestMark), Some(Feature::IngestMark));
+    let name = "table_write_ingest_mark";
+    let features = message(name).features;
+    assert!(features.contains(&"ingest_mark".to_owned()), "{features:?}");
+    let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::IngestMark),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["ingest_mark".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    // The write reads its options whatever their case, so the feature is listed for any.
+    let mut upper = root.root().clone();
+    let PhysNode::TableWrite {
+        request: krishiv_exec::physical::TableWriteRequest::Write(w),
+        ..
+    } = &mut upper
+    else {
+        panic!("{upper:?}");
+    };
+    w.options = w
+        .options
+        .iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v.clone()))
+        .collect();
+    let listed = krishiv_plan_codec::features::plan_features(&plan_of(upper));
+    assert!(listed.contains(&Feature::IngestMark), "{listed:?}");
+    let features = message("table_write").features;
+    assert!(
+        !features.contains(&"ingest_mark".to_owned()),
+        "{features:?}"
+    );
+}
+
 /// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
 /// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
 #[test]
@@ -4206,22 +4309,35 @@ fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
     assert_eq!(missing, vec![id]);
     assert_eq!(decode(&bytes).unwrap(), root);
 
-    let mut node = root.root().clone();
-    let PhysNode::TableWrite {
-        request: TableWriteRequest::RowLevel(r),
-        ..
-    } = &mut node
-    else {
-        panic!("{node:?}");
+    let conflict = |filtered: bool, columns: bool| {
+        let mut node = root.root().clone();
+        let PhysNode::TableWrite {
+            request: TableWriteRequest::RowLevel(r),
+            ..
+        } = &mut node
+        else {
+            panic!("{node:?}");
+        };
+        // The fields themselves: `with_conflict_filter` never leaves one without the other.
+        if !filtered {
+            r.conflict_filter = None;
+        }
+        if !columns {
+            r.conflict_columns.clear();
+        }
+        krishiv_exec::physical::PhysicalPlan::new(
+            node,
+            std::sync::Arc::clone(root.schema()),
+            root.explain().clone(),
+            root.env().clone(),
+        )
+        .with_warnings(root.warnings().to_vec())
     };
-    *r = r.clone().with_conflict_filter(None, Vec::new());
-    let root = krishiv_exec::physical::PhysicalPlan::new(
-        node,
-        std::sync::Arc::clone(root.schema()),
-        root.explain().clone(),
-        root.env().clone(),
-    )
-    .with_warnings(root.warnings().to_vec());
+    for (filtered, columns) in [(true, false), (false, true)] {
+        let err = encode(&conflict(filtered, columns)).unwrap_err();
+        assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+    }
+    let root = conflict(false, false);
     let masked = encode(&root).unwrap();
     assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
     assert_eq!(

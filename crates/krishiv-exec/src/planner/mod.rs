@@ -32,10 +32,13 @@ mod build;
 mod build_project;
 mod decide;
 pub(crate) mod eval;
+mod event_time;
 mod explain;
 mod file_table;
 mod finalize;
 mod footer_summary;
+mod incremental;
+mod ingest_mark;
 mod join;
 mod key_count;
 mod late_fetch;
@@ -57,6 +60,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_dedup;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
@@ -77,6 +81,11 @@ pub(crate) use build::concat_schemas;
 pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
+pub use incremental::plan_incremental;
+pub use ingest_mark::{
+    INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,
+    shown as shown_offset,
+};
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
 pub use metadata_answer::{
@@ -95,8 +104,8 @@ pub use row_level::{
     exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity, TableProvider,
-    TableProviderResolver, WriteClustering,
+    HeldMark, MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity,
+    TableProvider, TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,

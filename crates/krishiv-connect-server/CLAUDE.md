@@ -33,6 +33,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/execute.rs` `ExecutePlan` for ROOT relations
 - `src/execute/pipeline_command.rs` `pipeline_command`: the dataflow graph commands of `pyspark.pipelines` and `start_run`
 - `src/udf.rs` Python UDFs: `UdfHost` and `SessionPython`, each session's UDFs
+- `src/data_source.rs` Python data sources (`spark.dataSource.register`): registering, and loading on the UDF pool
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request`
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4): the request's trace id on a failed call that sent a `traceparent`
 - `src/status.rs` `status_of`: a `KrishivError` as Spark's gRPC status
@@ -42,6 +43,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order
 - `src/statement.rs` the SQL statement API v1: `StatementApi::new(manager, auth, draining, StatementConfig)`, `router()`, `sweep`/`spawn_sweeper`
 - `src/local.rs` `LocalServer`: a Connect server on `127.0.0.1:0` and `[::1]` on a thread of its own, authenticated by a token made for each start
+- `src/loopback.rs` what serves a `foreachBatch` function's requests
 - `tests/server.rs`, `tests/execute.rs`, `tests/rpcs.rs`, `tests/analyze_access.rs`, `tests/reattach.rs`, `tests/auth.rs`, `tests/tls.rs`
 
 ## Invariants

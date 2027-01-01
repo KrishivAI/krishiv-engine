@@ -5,6 +5,13 @@
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STATE_MAX_INSTANCES_PER_WORKER,
+    &STATE_PUT_BUFFER_BYTES,
+    &STATE_BLOCK_CACHE_BYTES,
+];
+
 const fn startup(
     key: &'static str,
     group: ConfigGroup,
@@ -56,5 +63,7 @@ pub static STATE_BLOCK_CACHE_BYTES: ConfigEntry = startup(
     ValueType::Size,
     ConfigValue::Size(256 * MIB),
     "Bytes of memory one worker uses to cache blocks of state store files read back from the \
-     object store, shared by all its state store instances.",
+     object store, shared by all its state store instances. It is reserved from the engine's \
+     memory while a query with durable state runs, and is at most a quarter of \
+     `krishiv.memory.limit`.",
 );

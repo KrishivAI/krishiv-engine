@@ -44,6 +44,8 @@ use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
+use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableIdentity,
     TableProvider,
@@ -471,6 +473,29 @@ impl DeltaTable {
         })
     }
 
+    /// This table at `version`, with the settings it was opened with.
+    ///
+    /// # Errors
+    /// As [`Self::open_with`].
+    pub(crate) async fn at_version(&self, version: u64) -> Result<Self, KrishivError> {
+        if version == self.version() {
+            return Ok(self.clone());
+        }
+        let options = OpenOptions {
+            version: Some(version),
+            name: Some(self.inner.name.clone()),
+            cache: None,
+        };
+        let engine = self.inner.engine.clone();
+        let mut table = Self::open_with(engine, options, &Config::new()).await?;
+        let inner = Arc::get_mut(&mut table.inner)
+            .ok_or_else(|| internal("a table just opened is already shared".to_owned()))?;
+        inner.scan_options = self.inner.scan_options;
+        inner.limits = self.inner.limits;
+        inner.persistent_dvs = self.inner.persistent_dvs;
+        Ok(table)
+    }
+
     /// The snapshot's version.
     #[must_use]
     pub fn version(&self) -> u64 {
@@ -523,6 +548,21 @@ impl DeltaTable {
                     .map_err(|err| from_kernel(&err, &root))
             })
             .await?
+    }
+
+    /// The offset this version holds for the push-ingest stream `stream`
+    /// ([`crate::commit::ingest_app_id`]); `None` when it holds none.
+    ///
+    /// # Errors
+    /// As [`has_idempotency_key`](Self::has_idempotency_key).
+    pub async fn ingest_mark(&self, stream: &str) -> Result<Option<i64>, KrishivError> {
+        crate::commit::held_ingest_mark(
+            &self.inner.engine,
+            &self.inner.snapshot,
+            stream,
+            self.name(),
+        )
+        .await
     }
 
     /// The kernel snapshot.
@@ -691,6 +731,20 @@ impl TableProvider for DeltaTable {
         Ok(Arc::new(self.delta_scan()))
     }
 
+    /// The rows its commits added and removed ([`crate::mv::DeltaChanges`]); `None` when the read may
+    /// skip missing or corrupt files, whose rows a view could never take back.
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        let options = &self.inner.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return Ok(None);
+        }
+        let changes = crate::mv::DeltaChanges::new(self.clone(), scan.projection.clone())?;
+        Ok(Some(Arc::new(changes)))
+    }
+
     fn identity(&self) -> Option<TableIdentity> {
         let snapshot = &self.inner.snapshot;
         Some(identity_of(
@@ -819,6 +873,11 @@ impl TableProvider for DeltaTable {
     /// Append, truncate, overwrite by filter and dynamic overwrite (design section 4.1).
     fn capabilities(&self) -> krishiv_exec::planner::TableCapabilities {
         crate::write::sink::capabilities()
+    }
+
+    /// The `txn` offset of the stream at this version.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        Box::pin(DeltaTable::ingest_mark(self, stream))
     }
 
     /// The Delta write sink ([`crate::write`]); its commit loop is bounded by

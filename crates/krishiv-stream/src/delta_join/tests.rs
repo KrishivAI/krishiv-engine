@@ -9,10 +9,12 @@ use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change of one input: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<&'static str>, i64);
@@ -37,6 +39,21 @@ impl Predicate for FirstValueLess {
     }
 }
 
+/// Fails on a pair of the values 1 and 2, as an ANSI expression does on a row it cannot compute.
+#[derive(Debug)]
+struct FailsOnOneAndTwo;
+
+impl Predicate for FailsOnOneAndTwo {
+    fn evaluate(&self, batch: &RecordBatch) -> Result<BooleanArray> {
+        let left = batch.column(1).as_string::<i32>();
+        let right = batch.column(3).as_string::<i32>();
+        if left.iter().zip(right.iter()).any(|pair| pair == (ONE, TWO)) {
+            return Err(internal("the condition ran on a pair of no snapshot"));
+        }
+        Ok(vec![true; batch.num_rows()].into())
+    }
+}
+
 fn strings(names: &[&str]) -> SchemaRef {
     let field = |name: &&str| Field::new(*name, arrow_schema::DataType::Utf8, true);
     Arc::new(Schema::new(names.iter().map(field).collect::<Vec<_>>()))
@@ -49,6 +66,11 @@ fn spec(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         keys: vec![0],
         projection: vec![0, 1],
     };
+    let keys = [JoinKey {
+        data_type: DataType::String,
+        null_safe: false,
+    }];
+    let names = StreamDeltaJoin::state_names(StateOperatorId(5), inputs, &keys);
     StreamDeltaJoinSpec {
         operator: StateOperatorId(5),
         inputs: vec![side; inputs],
@@ -57,7 +79,8 @@ fn spec(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         schema: strings(&["k", "v"].repeat(inputs)),
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names.expect("the names")),
+        restore: None,
     }
 }
 
@@ -126,7 +149,11 @@ impl Run {
         Self {
             epoch: self.epoch,
             sink: self.sink,
-            ..Self::new(StreamDeltaJoinSpec { restore, ..spec }).await
+            ..Self::new(StreamDeltaJoinSpec {
+                restore: RestoreFrom::for_tests(&restore),
+                ..spec
+            })
+            .await
         }
     }
 
@@ -281,6 +308,24 @@ async fn the_residual_condition_drops_false_and_null() {
     assert_eq!(run.sink, Sink::new());
 }
 
+/// The left row arrives as its only match leaves: no snapshot has the pair, so the condition must not see it.
+#[tokio::test]
+async fn the_residual_condition_never_sees_a_pair_of_no_snapshot() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(StreamDeltaJoinSpec {
+        residual: Some(Arc::new(FailsOnOneAndTwo)),
+        ..spec(&backend, 2)
+    })
+    .await;
+    run.step(&[(1, &[(A, TWO, 1)])]).await;
+    run.step(&[(0, &[(A, ONE, 1)]), (1, &[(A, TWO, -1), (A, ONE, 1)])])
+        .await;
+    assert_eq!(run.sink, sink(&[(&[A, ONE, A, ONE], 1)]));
+    // The other way round: the left row leaves as the match arrives.
+    run.step(&[(0, &[(A, ONE, -1)]), (1, &[(A, TWO, 1)])]).await;
+    assert_eq!(run.sink, Sink::new());
+}
+
 #[tokio::test]
 async fn only_the_projected_columns_are_returned() {
     let backend = Arc::new(MemoryBackend::default());
@@ -339,7 +384,7 @@ async fn a_restored_task_joins_the_committed_rows() {
         .epoch(&[(0, &[(B, ONE, 1)])], BarrierKind::Checkpoint)
         .await
         .expect("a checkpoint");
-    assert_eq!(snapshots.len(), 2, "one per input");
+    assert_eq!(snapshots.len(), 1, "one state instance");
 
     let mut run = run.restart(spec(&backend, 2), snapshots).await;
     run.step(&[(1, &[(A, TWO, 1), (B, TWO, 1)])]).await;

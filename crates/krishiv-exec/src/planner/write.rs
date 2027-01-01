@@ -14,6 +14,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::UnsupportedFeatureTableOperation;
 use krishiv_plan::Expr;
 
+use super::ingest_mark::IngestMarks;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::error::Result;
 
@@ -126,6 +127,15 @@ impl WriteRequest {
         idempotency_key_option(&self.options)
     }
 
+    /// The push-ingest marks this write's commit moves, carried in the options as the
+    /// idempotency key is; empty for every other write.
+    ///
+    /// # Errors
+    /// Those of [`IngestMarks::from_options`]: a malformed mark is never read as none.
+    pub fn ingest_marks(&self) -> Result<IngestMarks> {
+        IngestMarks::from_options(&self.options)
+    }
+
     /// The filter of an [`WriteMode::OverwriteByFilter`] write as the typed
     /// predicate a table decides its removals by, keeping **exactly** the
     /// rows the filter keeps (TRUE where it is TRUE): `None` for another
@@ -170,6 +180,9 @@ pub struct TableCapabilities {
     /// `AUTOMATIC_SCHEMA_EVOLUTION`: the table evolves its schema to fit a
     /// write's.
     pub automatic_schema_evolution: bool,
+    /// Not a Spark value: an append of this table writes the
+    /// [`IngestMarks`] of its request in the same commit as the rows.
+    pub ingest_marks: bool,
 }
 
 impl TableCapabilities {

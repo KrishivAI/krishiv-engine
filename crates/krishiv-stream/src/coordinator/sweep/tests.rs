@@ -8,7 +8,7 @@ use std::time::Instant;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::InternalError;
-use krishiv_state::{StateHandle, StateNamespace, VerifyDepth, VerifyError};
+use krishiv_state::{Restore, StateHandle, StateNamespace, StateSlots, VerifyDepth, VerifyError};
 
 use super::super::store::MemoryCheckpointStore;
 use super::*;
@@ -37,7 +37,8 @@ impl StateBackend for Recorder {
         _ns: &'a StateNamespace,
         _generation: u32,
         _groups: Range<u32>,
-        _from: &'a [StateSnapshot],
+        _slots: &'a StateSlots,
+        _from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>, KrishivError>> {
         async { Err(refused()) }.boxed()
     }
@@ -90,16 +91,27 @@ impl Clock for Jump {
 }
 
 /// Lands the checkpoint of `epoch` by `generation` at the slot of the same number, naming the
-/// handles `names`.
+/// handles `names`, each for its own part of the key groups.
 async fn land(store: &MemoryCheckpointStore, epoch: u64, generation: u32, names: &[&[u8]]) {
     let mut manifest = sample();
     manifest.epoch = EpochId(epoch);
     manifest.generation = generation;
     for snapshots in manifest.state.values_mut() {
         let first = snapshots[0].clone();
-        *snapshots = names
-            .iter()
-            .map(|h| StateSnapshot::new(first.namespace.clone(), 0..4096, "memory", 1, h))
+        let parts = u32::try_from(names.len()).unwrap();
+        *snapshots = (0..parts)
+            .zip(names)
+            .map(|(i, h)| {
+                let groups = 4096 * i / parts..4096 * (i + 1) / parts;
+                StateSnapshot::new(
+                    first.namespace.clone(),
+                    groups,
+                    EpochId(epoch),
+                    "memory",
+                    1,
+                    h,
+                )
+            })
             .collect();
     }
     let start = EntryHeader::start(None, None, generation);
@@ -249,4 +261,58 @@ async fn a_failed_sweep_is_reported_and_tried_again_a_period_later() {
         .unwrap();
     assert_eq!(seen, ["failed", "swept", "superseded"]);
     assert_eq!(clock.now(), start + 2 * SWEEP_PERIOD);
+}
+
+/// A clock whose sleeps never end.
+#[derive(Debug)]
+struct Stuck;
+
+impl Clock for Stuck {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep_until(
+        &self,
+        _: Instant,
+    ) -> Result<krishiv_memory::BoxFuture<'static, ()>, MemoryError> {
+        Ok(Box::pin(std::future::pending()))
+    }
+}
+
+#[tokio::test]
+async fn a_run_sweeps_next_to_its_epochs_and_not_again_at_its_end() {
+    let (store, backend, sweeper) = sweeper(4);
+    land(&store, 10, 4, &[b"a"]).await;
+    let run = RunSweep::new(Some(sweeper), &Stuck, &|warning| panic!("{warning}"));
+    // The epochs give way once, which is when the sweep runs.
+    assert_eq!(run.beside(tokio::task::yield_now().map(|()| 7)).await, 7);
+    assert_eq!(backend.sweeps.lock().unwrap().len(), 1);
+    run.last().await;
+    assert_eq!(backend.sweeps.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_too_short_for_a_sweep_makes_one_at_its_end() {
+    let (store, backend, sweeper) = sweeper(4);
+    let run = RunSweep::new(Some(sweeper), &Stuck, &|warning| panic!("{warning}"));
+    run.beside(async {}).await;
+    assert!(backend.sweeps.lock().unwrap().is_empty());
+    land(&store, 10, 4, &[b"a"]).await;
+    run.last().await;
+    assert_eq!(backend.sweeps.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_sweep_is_a_warning_and_the_epochs_go_on() {
+    let (store, backend, sweeper) = sweeper(4);
+    land(&store, 10, 4, &[b"a"]).await;
+    *backend.fail.lock().unwrap() = true;
+    let warnings = Mutex::new(Vec::new());
+    let warn = |message: &str| warnings.lock().unwrap().push(message.to_owned());
+    let run = RunSweep::new(Some(sweeper), &Stuck, &warn);
+    assert_eq!(run.beside(tokio::task::yield_now().map(|()| 7)).await, 7);
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("old state was not removed: "));
 }

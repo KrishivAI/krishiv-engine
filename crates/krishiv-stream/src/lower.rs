@@ -5,8 +5,8 @@
 //! Every task runs the same chain. Which splits a task reads is the coordinator's choice per epoch,
 //! so the number of tasks is the caller's and does not follow the number of splits. A chain with a
 //! [`StatefulStage`] runs as one task that owns every key group: nothing sends a row to the task of
-//! its key yet. A streaming aggregate is such a stage; the filters and projections above it run in
-//! the same task.
+//! its key yet. A streaming aggregate is such a stage; the filters, projections and generators above
+//! it run in the same task.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,32 +16,36 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, WorkerContext,
-    stream_aggregate_rules, stream_operators, stream_operators_from,
+    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
+    StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
+    stream_operators_over,
 };
-use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{QueryId, TaskId};
+use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
-use crate::aggregate::{
-    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, aggregate_state_name,
-};
+use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
-use crate::local::LocalTask;
+use crate::dedup::StreamDedup;
+use crate::dedup::lower::{dedup_spec, dedup_state_names};
+use crate::definition::Definition;
+use crate::future_rows::EventTimeGuard;
+use crate::late::EventTimeColumn;
+use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
-use crate::plan_check::{OperatorDescriptor, OperatorKind};
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
 use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
 
 /// The source a plan's leaf reads.
@@ -60,8 +64,10 @@ pub struct StageState {
     pub operator: StateOperatorId,
     /// Where its state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots it goes on from; empty when it starts without state.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states.
+    pub layout: OperatorLayout,
+    /// The checkpoint it goes on from; `None` without one.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// Makes a stage's operator, which opens its own state from what it is given.
@@ -111,6 +117,13 @@ pub struct LoweredQuery {
     /// Source side first; never empty.
     stages: Vec<StagePlan>,
     schema: SchemaRef,
+    /// What the rows after the last stage are; `None` after a stage added by [`Self::then`].
+    definition: Option<Definition>,
+    /// The watermarks, each with the stage whose input its event times are read from; at most one
+    /// per stage.
+    guards: Vec<(usize, EventTimeGuard)>,
+    /// Each watermark's delay in milliseconds.
+    delays_ms: BTreeMap<WatermarkId, i64>,
 }
 
 impl fmt::Debug for LoweredQuery {
@@ -119,6 +132,7 @@ impl fmt::Debug for LoweredQuery {
         f.debug_struct("LoweredQuery")
             .field("source", &self.source)
             .field("stages", &names)
+            .field("watermarks", &self.guards)
             .finish_non_exhaustive()
     }
 }
@@ -151,56 +165,82 @@ impl fmt::Debug for TaskRun {
     }
 }
 
-/// Lowers `plan`: filters and projections over one streaming source, with at most one streaming
-/// aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's leaf.
+/// Lowers `plan`: filters, projections, watermarks and deduplications over one streaming source, with
+/// at most one streaming aggregate among them, whose rows follow `mode`. `bind` answers the source of the plan's
+/// leaf.
 ///
 /// # Errors
 /// Those of `bind`; `UNSUPPORTED_FEATURE` for any other node, naming it, for an aggregate in
-/// append mode, which needs a watermark, and for an expression a stream cannot evaluate (see
-/// [`stream_operators`]); `INTERNAL_ERROR` when a bound column is not in the source's schema.
+/// append mode, and for an expression a stream cannot evaluate (see [`stream_operators_over`]);
+/// `INTERNAL_ERROR` when a bound column is not in the source's schema.
 pub fn lower(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
     mode: OutputMode,
     bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
 ) -> Result<LoweredQuery, KrishivError> {
+    let mut lowered = lower_chain(plan, plan.root(), worker, Some(mode), bind)?;
+    // Event times are read from a stage's input, so a watermark on the query's result needs one.
+    if lowered
+        .guards
+        .iter()
+        .any(|(at, _)| *at == lowered.stages.len())
+    {
+        lowered.pass_through()?;
+    }
+    Ok(lowered)
+}
+
+/// The stages from `node` down to the source. `mode` is the output mode of an aggregate among them,
+/// `None` below one, where a second aggregate is refused.
+fn lower_chain<B>(
+    plan: &PhysicalPlan,
+    node: &PhysNode,
+    worker: &WorkerContext,
+    mode: Option<OutputMode>,
+    bind: B,
+) -> Result<LoweredQuery, KrishivError>
+where
+    B: FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
+{
     let mut below = None;
-    let chain = stream_operators(plan, worker, |node| {
-        let lowered = match node {
-            PhysNode::StreamIncAggregate(aggregate) => {
-                let input = lower_chain(plan, &aggregate.input, worker, bind)?;
-                let (stage, schema) = aggregate_stage(plan, aggregate, worker, mode, &input)?;
-                input.then(stage, schema)
+    let chain = stream_operators_over(node, plan.env(), worker, |node| {
+        let lowered = match (node, mode) {
+            (PhysNode::StreamIncAggregate(aggregate), Some(mode)) => {
+                let input = lower_chain(plan, &aggregate.input, worker, None, bind)?;
+                let (stage, schema, definition) =
+                    aggregate_stage(plan, aggregate, worker, mode, &input)?;
+                LoweredQuery {
+                    definition: Some(definition),
+                    ..input.then(stage, schema)
+                }
             }
-            node => lower_source(node, bind)?,
+            (PhysNode::StreamDedup(dedup), _) => {
+                let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                let (stage, definition) = dedup_stage(dedup, &input)?;
+                let schema = Arc::clone(input.schema());
+                LoweredQuery {
+                    definition: Some(definition),
+                    ..input.then(stage, schema)
+                }
+            }
+            (PhysNode::StreamWatermark(watermark), _) => {
+                lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
+            }
+            (node, _) => lower_source(node, bind)?,
         };
         let schema = Arc::clone(&lowered.schema);
         below = Some(lowered);
         Ok(schema)
     })?;
-    above(below, chain.operators)
+    above(below, node, chain.operators)
 }
 
-/// The filters and projections from `node` down to the source.
-fn lower_chain(
-    plan: &PhysicalPlan,
-    node: &PhysNode,
-    worker: &WorkerContext,
-    bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
-) -> Result<LoweredQuery, KrishivError> {
-    let mut below = None;
-    let chain = stream_operators_from(plan, node, worker, |node| {
-        let lowered = lower_source(node, bind)?;
-        let schema = Arc::clone(&lowered.schema);
-        below = Some(lowered);
-        Ok(schema)
-    })?;
-    above(below, chain.operators)
-}
-
-/// `below` with `operators` between it and the sink.
+/// `below` with `operators`, lowered from the filters, projections and generators at `top`, between it and
+/// the sink.
 fn above(
     below: Option<LoweredQuery>,
+    top: &PhysNode,
     operators: Vec<Arc<dyn Operator>>,
 ) -> Result<LoweredQuery, KrishivError> {
     let mut lowered = below.ok_or_else(|| {
@@ -210,6 +250,9 @@ fn above(
     })?;
     if let Some(last) = operators.last() {
         lowered.schema = last.schema();
+    }
+    if let Some(definition) = &lowered.definition {
+        lowered.definition = Some(definition.above(top)?);
     }
     lowered
         .stages
@@ -231,10 +274,14 @@ fn lower_source(
     let SourceBinding { source, columns } = bind(leaf)?;
     let select = Select::new(&source.schema(), columns)?;
     let schema = Arc::clone(&select.schema);
+    let definition = Definition::source(source.id(), &schema)?;
     Ok(LoweredQuery {
         source,
         stages: vec![StagePlan::Stateless(Arc::new(select))],
         schema,
+        definition: Some(definition),
+        guards: Vec::new(),
+        delays_ms: BTreeMap::new(),
     })
 }
 
@@ -245,7 +292,8 @@ fn aggregate_stage(
     worker: &WorkerContext,
     mode: OutputMode,
     input: &LoweredQuery,
-) -> Result<(StatefulStage, SchemaRef), KrishivError> {
+) -> Result<(StatefulStage, SchemaRef, Definition), KrishivError> {
+    let (hashes, definition) = input.defined()?.aggregate(&node.aggregate)?;
     let output = match mode {
         OutputMode::Update => StreamAggregateOutput::Update,
         OutputMode::Complete => StreamAggregateOutput::Complete,
@@ -275,11 +323,13 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?);
+    let state_name = StreamAggregate::state_name(&key_types)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
-            .with_state_name(state_name),
+            .with_state_name(state_name)
+            .with_lineage(hashes.lineage)
+            .with_detail(hashes.detail),
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -287,12 +337,83 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 output,
                 backend: state.backend,
+                layout: state.layout,
                 restore: state.restore,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
         }),
     };
-    Ok((stage, schema))
+    Ok((stage, schema, definition))
+}
+
+/// The stage of the deduplication `node` over `input`; its rows have the input's columns.
+fn dedup_stage(
+    node: &StreamDedupPlan,
+    input: &LoweredQuery,
+) -> Result<(StatefulStage, Definition), KrishivError> {
+    if let Some(fault) = node.fault() {
+        return Err(InternalError {
+            message: fault.to_owned(),
+        }
+        .into());
+    }
+    let (hashes, definition) = input.defined()?.dedup(node)?;
+    let schema = Arc::clone(input.schema());
+    let mut key = Vec::with_capacity(node.keys.len());
+    for part in &node.keys {
+        let field = schema.field(part.column);
+        // A window's part goes by the names of both, as `window.start`.
+        let name = match (part.field, field.data_type()) {
+            (Some(at), arrow_schema::DataType::Struct(ends)) => {
+                let end = ends.get(at).map_or("", |end| end.name());
+                format!("{}.{end}", field.name())
+            }
+            _ => field.name().clone(),
+        };
+        let nullable = field.is_nullable();
+        key.push(StructField::new(name, part.data_type.clone(), nullable));
+    }
+    let names = dedup_state_names(node)?;
+    let mut names = names.into_iter();
+    let unnamed = || InternalError {
+        message: "a stream deduplication has a state without a name".to_owned(),
+    };
+    let state_name = names.next().ok_or_else(unnamed)?;
+    let (kind, value, index) = match node.kind {
+        StreamDedupKind::Keys => (OperatorKind::Dedupe, Vec::new(), None),
+        StreamDedupKind::WithinWatermark { .. } => {
+            // Spark's name for the value.
+            let expires = StructField::new("expiresAtMicros", DataType::Long, false);
+            let index = StateSchemas {
+                key: std::iter::once(&expires).chain(&key).cloned().collect(),
+                value: Vec::new(),
+                value_encoding_version: 1,
+            };
+            let index = (names.next().ok_or_else(unnamed)?, index);
+            (
+                OperatorKind::DedupeWithinWatermark,
+                vec![expires],
+                Some(index),
+            )
+        }
+    };
+    let mut descriptor = OperatorDescriptor::new(kind, key, value)
+        .with_state_name(state_name)
+        .with_lineage(hashes.lineage)
+        .with_detail(hashes.detail);
+    descriptor.states.extend(index);
+    let node = node.clone();
+    let stage = StatefulStage {
+        name: "StreamDedup",
+        descriptor,
+        build: Arc::new(move |state: StageState| {
+            let schema = Arc::clone(&schema);
+            let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
+            spec.operator = state.operator;
+            Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
+        }),
+    };
+    Ok((stage, definition))
 }
 
 fn unsupported(feature: String) -> KrishivError {
@@ -300,6 +421,58 @@ fn unsupported(feature: String) -> KrishivError {
 }
 
 impl LoweredQuery {
+    /// What the rows are, for the hashes of a stateful operator over them.
+    fn defined(&self) -> Result<&Definition, KrishivError> {
+        self.definition.as_ref().ok_or_else(|| {
+            InternalError {
+                message: "a stateful streaming operator over rows without a definition".to_owned(),
+            }
+            .into()
+        })
+    }
+
+    /// The delay of every watermark of the query, in milliseconds.
+    #[must_use]
+    pub fn delays_ms(&self) -> &BTreeMap<WatermarkId, i64> {
+        &self.delays_ms
+    }
+
+    /// The query with the watermark `node` on its rows: the next stage reads the event times.
+    fn watermark(mut self, node: &StreamWatermarkPlan) -> Result<Self, KrishivError> {
+        if self.guards.iter().any(|(at, _)| *at == self.stages.len()) {
+            self.pass_through()?;
+        }
+        let field = self.schema.fields().get(node.column).ok_or_else(|| {
+            KrishivError::from(InternalError {
+                message: format!("a watermark on column {} its rows do not have", node.column),
+            })
+        })?;
+        let column = match field.data_type() {
+            arrow_schema::DataType::Struct(_) => EventTimeColumn::WindowEnd(node.column),
+            _ => EventTimeColumn::Timestamp(node.column),
+        };
+        let guard = EventTimeGuard {
+            watermark: node.id,
+            column,
+            policy: None,
+        };
+        self.guards.push((self.stages.len(), guard));
+        if (self.delays_ms.insert(node.id, node.delay_us / 1000)).is_some() {
+            return Err(InternalError {
+                message: format!("two watermarks with the id {}", node.id.0),
+            }
+            .into());
+        }
+        Ok(self)
+    }
+
+    /// Adds a stage that hands every row on as it is.
+    fn pass_through(&mut self) -> Result<(), KrishivError> {
+        let all = Select::new(&self.schema, (0..self.schema.fields().len()).collect())?;
+        self.stages.push(StagePlan::Stateless(Arc::new(all)));
+        Ok(())
+    }
+
     /// The source every task reads.
     #[must_use]
     pub fn source(&self) -> &Arc<dyn StreamSource> {
@@ -317,6 +490,7 @@ impl LoweredQuery {
     pub fn then(mut self, stage: StatefulStage, schema: SchemaRef) -> Self {
         self.stages.push(StagePlan::Stateful(stage));
         self.schema = schema;
+        self.definition = None;
         self
     }
 
@@ -376,8 +550,14 @@ impl LoweredQuery {
                     exec: Arc::new(exec),
                     released: run.released.clone(),
                 },
+                input: LocalInput::Source(self.source.id()),
+                output: LocalOutput::Sink,
                 stages: stages.clone(),
-                contexts: self.contexts(run.clone()),
+                guards: self.guards.clone(),
+                contexts: stage_contexts(
+                    self.stages.iter().map(StagePlan::name).collect(),
+                    run.clone(),
+                ),
             }
         };
         Ok((0..count).map(task).collect())
@@ -406,6 +586,7 @@ impl LoweredQuery {
                     Stage::Stateful((stage.build)(StageState {
                         operator: given.id,
                         backend: Arc::clone(backend),
+                        layout: given.layout.clone(),
                         restore: given.restore.clone(),
                     })?)
                 }
@@ -416,42 +597,41 @@ impl LoweredQuery {
             None => Ok(stages),
         }
     }
+}
 
-    /// Each stage's context for one epoch, whose batch time is the clock of the stage's
-    /// expressions. Operator 0 is the task itself.
-    fn contexts(&self, run: TaskRun) -> EpochContexts {
-        let names: Vec<&'static str> = self.stages.iter().map(StagePlan::name).collect();
-        Box::new(move |epoch, stage| {
-            let name = names.get(stage).copied();
-            let op = u32::try_from(stage).ok().and_then(|s| s.checked_add(1));
-            let (Some(name), Some(op)) = (name, op) else {
-                return Err(InternalError {
-                    message: format!("a streaming task has no stage {stage}"),
-                }
-                .into());
-            };
-            let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
-            let ctx = TaskContext::for_stream(query, executor, OperatorId(op), name);
-            Ok(Arc::new(ctx.with_epoch_time(epoch.batch_timestamp_us)))
-        })
-    }
+/// The context of each stage, by its name, for one epoch, whose batch time is the clock of the stage's
+/// expressions. Operator 0 is the task itself.
+pub(crate) fn stage_contexts(names: Vec<&'static str>, run: TaskRun) -> EpochContexts {
+    Box::new(move |epoch, stage| {
+        let name = names.get(stage).copied();
+        let op = u32::try_from(stage).ok().and_then(|s| s.checked_add(1));
+        let (Some(name), Some(op)) = (name, op) else {
+            return Err(InternalError {
+                message: format!("a streaming task has no stage {stage}"),
+            }
+            .into());
+        };
+        let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
+        let ctx = TaskContext::for_stream(query, executor, OperatorId(op), name);
+        Ok(Arc::new(ctx.with_epoch_time(epoch.batch_timestamp_us)))
+    })
 }
 
 /// The node's name as its `Debug` form starts.
-fn node_name(node: &PhysNode) -> String {
+pub(crate) fn node_name(node: &PhysNode) -> String {
     let text = format!("{node:?}");
     let end = text.find(|c: char| !c.is_alphanumeric());
     text[..end.unwrap_or(text.len())].to_owned()
 }
 
 /// The first stage of every chain: the leaf's columns out of the source's.
-struct Select {
+pub(crate) struct Select {
     columns: Vec<usize>,
     schema: SchemaRef,
 }
 
 impl Select {
-    fn new(source: &SchemaRef, columns: Vec<usize>) -> Result<Self, KrishivError> {
+    pub(crate) fn new(source: &SchemaRef, columns: Vec<usize>) -> Result<Self, KrishivError> {
         let schema = source.project(&columns).map_err(|e| InternalError {
             message: format!("a streaming plan reads a column its source does not have: {e}"),
         })?;

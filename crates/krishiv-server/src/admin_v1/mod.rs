@@ -64,19 +64,24 @@ pub use pb::{
     DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
     GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
     GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
     GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
     GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
     ListStreamsRequest, ListStreamsResponse, LoadHistogram, PausePipelineRequest,
-    PipelineStateResponse, Query, ReadinessCheck, RefreshPipelineRequest, RefreshPipelineResponse,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumePipelineRequest, ResumeServingRequest, ResumeServingResponse, Revocation,
-    RevokeCredentialsRequest, RevokeCredentialsResponse, Session, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, Stream,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumePipelineRequest,
+    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, Revocation,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse,
+    Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest,
+    SetLogLevelResponse, StopPipelineRequest, StopPipelineResponse, Stream,
+    TransferPipelineRequest, TransferPipelineResponse, ValidateResourceGroupConfigRequest,
+    ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -85,7 +90,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 9;
+pub const ADMIN_V1_REVISION: i64 = 11;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -426,25 +431,7 @@ pub trait AdminApi: Send + Sync + 'static {
         unsupported("SetConfigDefaults")
     }
 
-    /// Stops the scheduled runs of a pipeline (`Operate`).
-    fn pause_pipeline(
-        &self,
-        _call: &Call,
-        _request: PausePipelineRequest,
-    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
-        unsupported("PausePipeline")
-    }
-
-    /// Lifts a pause (`Operate`); after an owner transfer only the new owner may.
-    fn resume_pipeline(
-        &self,
-        _call: &Call,
-        _request: ResumePipelineRequest,
-    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
-        unsupported("ResumePipeline")
-    }
-
-    /// Starts a run of a pipeline as the caller.
+    /// Runs every member of a pipeline, to the end of the run. Its owner, or `Manage`.
     fn refresh_pipeline(
         &self,
         _call: &Call,
@@ -514,6 +501,87 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: ListStreamsRequest,
     ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
         unsupported("ListStreams")
+    }
+
+    /// `ListPipelines`.
+    fn list_pipelines(
+        &self,
+        _call: &Call,
+        _request: ListPipelinesRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelinesResponse>> {
+        unsupported("ListPipelines")
+    }
+
+    /// `GetPipeline`.
+    fn get_pipeline(
+        &self,
+        _call: &Call,
+        _request: GetPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineResponse>> {
+        unsupported("GetPipeline")
+    }
+
+    /// `ListPipelineRuns`.
+    fn list_pipeline_runs(
+        &self,
+        _call: &Call,
+        _request: ListPipelineRunsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRunsResponse>> {
+        unsupported("ListPipelineRuns")
+    }
+
+    /// `GetPipelineRun`.
+    fn get_pipeline_run(
+        &self,
+        _call: &Call,
+        _request: GetPipelineRunRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
+        unsupported("GetPipelineRun")
+    }
+
+    /// `RunPipeline`.
+    fn run_pipeline(
+        &self,
+        _call: &Call,
+        _request: RunPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RunPipelineResponse>> {
+        unsupported("RunPipeline")
+    }
+
+    /// `StopPipeline`.
+    fn stop_pipeline(
+        &self,
+        _call: &Call,
+        _request: StopPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<StopPipelineResponse>> {
+        unsupported("StopPipeline")
+    }
+
+    /// `PausePipeline`.
+    fn pause_pipeline(
+        &self,
+        _call: &Call,
+        _request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PausePipelineResponse>> {
+        unsupported("PausePipeline")
+    }
+
+    /// `ResumePipeline`.
+    fn resume_pipeline(
+        &self,
+        _call: &Call,
+        _request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
+        unsupported("ResumePipeline")
+    }
+
+    /// `TransferPipeline`.
+    fn transfer_pipeline(
+        &self,
+        _call: &Call,
+        _request: TransferPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<TransferPipelineResponse>> {
+        unsupported("TransferPipeline")
     }
 }
 

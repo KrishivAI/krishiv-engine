@@ -339,6 +339,41 @@
         },
         "type": "object"
       },
+      "GetPipelineRequest": {
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetPipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
+      "GetPipelineRunRequest": {
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetPipelineRunResponse": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/PipelineRun"
+          }
+        },
+        "type": "object"
+      },
       "GetReadinessRequest": {
         "properties": {},
         "type": "object"
@@ -445,6 +480,59 @@
         "properties": {
           "liftedCount": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ListPipelineRunsRequest": {
+        "properties": {
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          },
+          "pipelineId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListPipelineRunsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineRun"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ListPipelinesRequest": {
+        "properties": {
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListPipelinesResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "pipelines": {
+            "items": {
+              "$ref": "#/components/schemas/Pipeline"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -622,7 +710,7 @@
       },
       "PausePipelineRequest": {
         "properties": {
-          "pipeline": {
+          "pipelineId": {
             "type": "string"
           },
           "requestId": {
@@ -631,9 +719,130 @@
         },
         "type": "object"
       },
-      "PipelineStateResponse": {
+      "PausePipelineResponse": {
         "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
+      "Pipeline": {
+        "properties": {
+          "awaitingOwner": {
+            "type": "boolean"
+          },
+          "graphFingerprint": {
+            "type": "string"
+          },
+          "lastEpoch": {
+            "format": "int64",
+            "type": "string"
+          },
+          "lastRun": {
+            "$ref": "#/components/schemas/PipelineRun"
+          },
+          "memberCount": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "staleMembers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "state": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          },
+          "updated": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineMemberRun": {
+        "properties": {
+          "downstream": {
+            "type": "boolean"
+          },
+          "errorClass": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          },
+          "refreshId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineRun": {
+        "properties": {
+          "ended": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "epoch": {
+            "format": "int64",
+            "type": "string"
+          },
+          "errorClass": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineMemberRun"
+            },
+            "type": "array"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "runAs": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "sqlState": {
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "triggeredBy": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
             "type": "string"
           }
         },
@@ -708,7 +917,7 @@
           "fullRefresh": {
             "type": "boolean"
           },
-          "pipeline": {
+          "pipelineId": {
             "type": "string"
           },
           "requestId": {
@@ -846,11 +1055,19 @@
       },
       "ResumePipelineRequest": {
         "properties": {
-          "pipeline": {
+          "pipelineId": {
             "type": "string"
           },
           "requestId": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResumePipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
           }
         },
         "type": "object"
@@ -928,6 +1145,40 @@
           },
           "sessionsEnded": {
             "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RunPipelineRequest": {
+        "properties": {
+          "fullRefresh": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fullRefreshAll": {
+            "type": "boolean"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "refresh": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RunPipelineResponse": {
+        "properties": {
+          "runId": {
             "type": "string"
           }
         },
@@ -1041,6 +1292,25 @@
         },
         "type": "object"
       },
+      "StopPipelineRequest": {
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StopPipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
       "Stream": {
         "properties": {
           "backpressureRatio": {
@@ -1117,6 +1387,31 @@
         },
         "type": "object"
       },
+      "TransferPipelineRequest": {
+        "properties": {
+          "ownerKind": {
+            "type": "string"
+          },
+          "ownerName": {
+            "type": "string"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransferPipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -1143,7 +1438,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "9"
+    "version": "11"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1433,13 +1728,197 @@
         "x-privilege": "authenticated"
       }
     },
-    "/api/admin/v1/pipelines/{pipeline}:pause": {
+    "/api/admin/v1/pipelines": {
+      "get": {
+        "operationId": "ListPipelines",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPipelinesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}": {
+      "get": {
+        "operationId": "GetPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}/runs": {
+      "get": {
+        "operationId": "ListPipelineRuns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPipelineRunsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}/runs/{run_id}": {
+      "get": {
+        "operationId": "GetPipelineRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetPipelineRunResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:pause": {
       "post": {
         "operationId": "PausePipeline",
         "parameters": [
           {
             "in": "path",
-            "name": "pipeline",
+            "name": "pipeline_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -1461,7 +1940,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PipelineStateResponse"
+                  "$ref": "#/components/schemas/PausePipelineResponse"
                 }
               }
             },
@@ -1481,13 +1960,13 @@
         "x-privilege": "authenticated"
       }
     },
-    "/api/admin/v1/pipelines/{pipeline}:refresh": {
+    "/api/admin/v1/pipelines/{pipeline_id}:refresh": {
       "post": {
         "operationId": "RefreshPipeline",
         "parameters": [
           {
             "in": "path",
-            "name": "pipeline",
+            "name": "pipeline_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -1529,13 +2008,13 @@
         "x-privilege": "authenticated"
       }
     },
-    "/api/admin/v1/pipelines/{pipeline}:resume": {
+    "/api/admin/v1/pipelines/{pipeline_id}:resume": {
       "post": {
         "operationId": "ResumePipeline",
         "parameters": [
           {
             "in": "path",
-            "name": "pipeline",
+            "name": "pipeline_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -1557,7 +2036,151 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PipelineStateResponse"
+                  "$ref": "#/components/schemas/ResumePipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:run": {
+      "post": {
+        "operationId": "RunPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:stop": {
+      "post": {
+        "operationId": "StopPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:transfer": {
+      "post": {
+        "operationId": "TransferPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferPipelineResponse"
                 }
               }
             },

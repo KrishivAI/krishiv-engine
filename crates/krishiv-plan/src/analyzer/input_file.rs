@@ -722,6 +722,8 @@ impl Binder<'_> {
             | PlanNode::Generate { .. }
             | PlanNode::JoinHint { .. }
             | PlanNode::Sample { .. }
+            | PlanNode::EventTimeWatermark { .. }
+            | PlanNode::StreamDeduplicate { .. }
             | PlanNode::CollectMetrics { .. } => self.widen_input(p),
             PlanNode::Join { .. } => self.join(p),
             PlanNode::Union {

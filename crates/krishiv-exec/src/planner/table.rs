@@ -4,24 +4,32 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
+use krishiv_common::error::{
+    KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature, TableOrViewNotFound,
+};
 use krishiv_memory::{MemoryPool, RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
+use crate::change_source::ChangeSource;
 use crate::error::Result;
 use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::physical::ScanNode;
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
 
+/// The future of [`TableProvider::ingest_mark`].
+pub type HeldMark<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<i64>, KrishivError>> + Send + 'a>>;
 /// Which table, at which version, a provider reads: what lineage consumers join on, whatever the
 /// table is called today. Every member is `None` when it is not known, never a guess.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -116,6 +124,21 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         TableCapabilities::default()
     }
 
+    /// The offset the opened version of the table holds for push stream
+    /// `stream`; `None` when it holds none. Only a table that declares
+    /// [`TableCapabilities::ingest_marks`] answers.
+    ///
+    /// # Errors
+    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for every other table; the
+    /// format's own errors when the mark cannot be read.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> HeldMark<'a> {
+        let _ = stream;
+        Box::pin(std::future::ready(Err(KrishivIngestUnsupportedTable {
+            table_name: format!("{self:?}"),
+        }
+        .into())))
+    }
+
     /// How the rows of the write `request` describes are clustered before
     /// they reach [`writer`](Self::writer)'s sink; `None` (the default) leaves
     /// each driver its own rows.
@@ -181,6 +204,16 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// opened with, no I/O. The default does not know. A provider that wraps another passes its on.
     fn identity(&self) -> Option<TableIdentity> {
         None
+    }
+
+    /// The changes of the table between two of its versions, of the columns `scan` projects. `None`
+    /// (the default) when the table cannot tell them: a materialized view over it is then recomputed.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a scan whose changes it cannot read.
+    fn change_source(&self, scan: &ScanNode) -> Result<Option<Arc<dyn ChangeSource>>> {
+        let _ = scan;
+        Ok(None)
     }
 
     /// Sets of column names, each unique among the table's rows whose

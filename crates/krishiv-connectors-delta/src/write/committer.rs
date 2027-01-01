@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use delta_kernel::SnapshotRef;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::IngestMarks;
 use object_store::path::Path;
 
 use super::checkpoint::spawn_checkpoint;
 use super::files::delete_files;
+use crate::commit::actions::SchemaOp;
 use crate::commit::prepared::{CommitKey, PreparedCommit, TaskCounts};
 use crate::commit::winner::{files_of, read_one};
 use crate::commit::{
@@ -111,9 +113,25 @@ impl<'a> DeltaCommitter<'a> {
         prepared: Vec<PreparedCommit>,
         read: ReadSet,
     ) -> Result<CommitOutcome, CommitFailure> {
+        self.commit_evolving(key, prepared, read, Vec::new(), IngestMarks::default())
+            .await
+    }
+
+    /// [`Self::commit`], which also makes the schema changes `schema_ops` and moves the push-ingest
+    /// marks `marks`. They are the driver's to give: no part carries them.
+    pub(super) async fn commit_evolving(
+        &self,
+        key: CommitKey,
+        prepared: Vec<PreparedCommit>,
+        read: ReadSet,
+        schema_ops: Vec<SchemaOp>,
+        marks: IngestMarks,
+    ) -> Result<CommitOutcome, CommitFailure> {
         let files: Vec<Path> = prepared.iter().flat_map(|p| p.files.clone()).collect();
         let recovered = prepared.iter().any(|p| p.recovered);
-        let done = self.commit_parts(key.clone(), prepared, read).await;
+        let done = self
+            .commit_parts(key.clone(), prepared, read, schema_ops, marks)
+            .await;
         let (committed, counts) = self.settle(&key, files, recovered, done).await?;
         Ok(CommitOutcome { committed, counts })
     }
@@ -172,14 +190,16 @@ impl<'a> DeltaCommitter<'a> {
         key: CommitKey,
         prepared: Vec<PreparedCommit>,
         read: ReadSet,
+        schema_ops: Vec<SchemaOp>,
+        marks: IngestMarks,
     ) -> Result<(Committed, TaskCounts), CommitFailure> {
-        let (staged, counts) =
-            PreparedCommit::merge(prepared, key, read, self.snapshot).map_err(|error| {
-                CommitFailure {
-                    error,
-                    not_landed: true,
-                }
+        let (mut staged, counts) = PreparedCommit::merge(prepared, key, read, self.snapshot)
+            .map_err(|error| CommitFailure {
+                error,
+                not_landed: true,
             })?;
+        staged.actions.schema_ops = schema_ops;
+        staged.ingest_marks = marks;
         let snapshot = Arc::clone(self.snapshot);
         let committed = commit_known(self.engine, snapshot, staged, self.limits).await?;
         Ok((committed, counts))

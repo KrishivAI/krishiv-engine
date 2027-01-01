@@ -85,6 +85,8 @@
 //! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
 //! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::EventTimeWatermark` | U, R | - | `withWatermark` |
+//! | `PlanNode::StreamDeduplicate` | R | - | `dropDuplicates`, `dropDuplicatesWithinWatermark` |
 //! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
 //! | `PlanNode::SecurityBarrier` | R | - | - |
@@ -107,6 +109,7 @@
 //! | `ExprNode::Cast` | U, R | Q1, Q3-Q8, Q10, Q12, Q14, Q15, Q20 | `cast` |
 //! | `ExprNode::Collate` | U | - | - |
 //! | `ExprNode::StoredField` | U | - | - |
+//! | `ExprNode::WithMetadata` | U | - | - |
 //! | `ExprNode::Alias` | U | Q1, Q3-Q17, Q19, Q21, Q22 | `col.alias` |
 //! | `ExprNode::Field` | U | - | - |
 //! | `ExprNode::UpdateFields` | U | - | - |
@@ -140,12 +143,15 @@ pub mod cache;
 mod dag;
 mod display;
 mod encode;
+pub mod event_time;
 mod expr;
 mod fingerprint;
 pub mod function;
 pub mod ivm;
 mod literal;
 mod local;
+mod nearest_by;
+mod order;
 mod origin;
 mod partial;
 mod pivot_build;
@@ -201,7 +207,8 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 
 pub use barrier::PolicyRef;
 pub use cache::{
-    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+    CacheKey, DefinitionHasher, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash,
+    semantic_plan_hash,
 };
 pub use display::Annotated;
 #[doc(hidden)]
@@ -219,6 +226,7 @@ pub use function::{
 };
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
+pub use nearest_by::{NearestBy, nearest_by_join};
 pub use origin::{Origin, PlanId, SourceId, Span};
 pub use partial::{contains_finalize_state, partial_state_columns};
 pub use pivot_build::grouped_pivot;
@@ -261,6 +269,7 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
     }
 }
 
+pub use order::{Repeatability, order_insensitive};
 pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,

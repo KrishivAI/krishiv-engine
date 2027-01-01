@@ -19,6 +19,7 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
+use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
 use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
@@ -36,8 +37,10 @@ mod assemble;
 mod conf;
 mod deploy;
 mod diff;
+mod json;
 mod lifecycle;
 mod names;
+mod plan_fields;
 mod plans;
 mod policy;
 mod record;
@@ -457,6 +460,19 @@ pub struct MemberPlan {
     /// Whether the run refreshes it only because it reads a selected dataset, directly or not.
     /// Always false without a [selection](DeployRequest::selection).
     pub downstream: bool,
+    /// Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python
+    /// data source, directly or in a view it reads. For a removed member, whether client code was
+    /// deployed with it.
+    pub user_code: bool,
+    /// Whether an AUTO CDC flow writes it.
+    pub auto_cdc: bool,
+    /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
+    /// each once, in lower case. The checks are not evaluated yet, which a lint says.
+    pub check_actions: Vec<String>,
+    /// What it uses outside the catalog, each name once: the format of a source read by path or of
+    /// a sink, in lower case, and the scope of each secret the options of a read refer to. Never
+    /// the value of a secret. For a removed member, the format of its sink.
+    pub connections: Vec<String>,
 }
 
 /// What a deploy did, or would do.
@@ -599,6 +615,36 @@ impl Session {
 }
 
 impl Pipelines<'_> {
+    /// The request with the datasets a client named as text. A name may leave out its catalog and schema when
+    /// one member has it; the run refuses a name that is no member or fits more than one.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_SELECTION_INVALID` for a named dataset beside `full_refresh_all` or one named in both
+    /// lists, and the parser's error for a name that is no identifier.
+    pub fn select(
+        &self,
+        mut request: RunRequest,
+        full_refresh_all: bool,
+        refresh: &[String],
+        full_refresh: &[String],
+    ) -> Result<RunRequest, KrishivError> {
+        let parser = self.session.parser_options();
+        let catalog = self.session.catalog();
+        let scope = NameScope {
+            catalog: catalog.current_catalog(),
+            database: catalog.current_database(),
+        };
+        // Spark's checks of the two lists; the names stay as written for the run to resolve.
+        RunSelection::new(full_refresh_all, refresh, full_refresh, &scope, &parser)?;
+        let names = |list: &[String]| -> Result<Vec<DatasetName>, KrishivError> {
+            list.iter().map(|name| parse_name(name, &parser)).collect()
+        };
+        request.refresh_selection = names(refresh)?;
+        request.full_refresh_selection = names(full_refresh)?;
+        request.full_refresh_all = full_refresh_all;
+        Ok(request)
+    }
+
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
@@ -626,6 +672,20 @@ impl Pipelines<'_> {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
         run::run(self.session, request, events).await
+    }
+
+    /// Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
+    ///
+    /// The run goes on after this call and holds the session's state until it ended, so the session may be
+    /// dropped. Only [`Self::stop`] ends it early. A call made while another run waits for its turn returns
+    /// the id of that run.
+    ///
+    /// # Errors
+    /// Everything [`Self::run`] refuses before a run exists: an unknown, paused or stopped pipeline, one that
+    /// awaits its owner, an unknown dataset in the selection and a read-only session. A later failure is in
+    /// the run's record.
+    pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
+        run::start(self.session, request).await
     }
 
     /// [`run`](Self::run), returning a run that failed with what failed it instead of the error
@@ -683,6 +743,15 @@ impl Pipelines<'_> {
     /// As [`Self::stop`].
     pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         lifecycle::status(self.session, key).await
+    }
+
+    /// Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+    /// [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
     /// The pipelines the caller owns or manages.

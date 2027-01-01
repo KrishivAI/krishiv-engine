@@ -162,22 +162,22 @@ not hold, it uses the session's value; the last column is what Spark uses then.
 ### Changes to a query
 
 The changes that Spark's guide names under "Recovery Semantics after Changes in a Streaming Query".
-The queries that run today keep no state: a checkpoint that holds state is refused for them. The
-operator and schema checks below apply to the stored state of an operator.
+Aggregations and deduplications keep state, and the operator and schema checks below apply to it. A
+checkpoint that holds state is refused for a query that keeps none.
 
 | Change between restarts | Spark's guide | Krishiv | Test |
 |---|---|---|---|
 | Number of input sources (without source names) | not allowed | refused at the start | `source_ids/tests.rs::unnamed_sources_need_the_records_count` |
-| Type of an input source | not allowed | not checked: the checkpoint does not record it | |
-| Source rate limits | allowed | not checked | |
-| Subscribed topics or files | generally not allowed | not checked | |
-| Type of the output sink | some pairs allowed | not checked | |
+| Type of an input source | not allowed | refused from `rate` to `rate-micro-batch` and back; other pairs are not checked: the checkpoint does not record the type | `krishiv-session/tests/streaming_queries.rs::a_restart_refuses_the_offsets_of_the_other_rate_source` |
+| Source rate limits | allowed | allowed: the next batch planned after the start uses the new limit | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_rate_limit` |
+| Subscribed topics or files | generally not allowed | Kafka: an added topic is read from its earliest offset, and one that is not 0 is data loss; a removed topic is data loss too (`KAFKA_DATA_LOSS`); files: not checked | `krishiv-connectors-kafka/tests/source.rs::a_restart_with_other_topics_reads_new_ones_and_refuses_to_drop_one` |
+| Type of the output sink | some pairs allowed | not checked: the new sink gets the batches that are not committed yet. The memory sink refuses a used checkpoint outside complete mode (`_LEGACY_ERROR_TEMP_1299`) | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_sink` |
 | Sink options: output directory, topic, `foreach` code | directory not allowed, others allowed | not checked | |
-| Filters and map-like operations | allowed | not checked: they keep no state | |
-| Projection with another output schema | allowed if the sink accepts it | not checked | |
+| Filters and map-like operations | allowed | allowed: they keep no state | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_filter` |
+| Projection with another output schema | allowed if the sink accepts it | not checked: the sink gets the new schema | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_a_projection_with_another_schema` |
 | A stateful operator added, removed or of another kind | not allowed | refused: `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
 | Number or types of grouping, aggregate, deduplication or join columns | not allowed | refused: `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
-| Join type or condition, with the same state schema | not allowed or not defined | not checked | |
+| Join type or condition, with the same state schema | not allowed or not defined | no checkpoint holds the state of a join: a join of two streams does not start | `krishiv-session/tests/streaming_queries.rs::a_join_of_two_streams_does_not_start` |
 
 ## Error conditions
 
@@ -185,7 +185,7 @@ operator and schema checks below apply to the stored state of an operator.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-19 raised, 146 never raised, 18 not applicable.
+28 raised, 137 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -221,14 +221,14 @@ operator and schema checks below apply to the stored state of an operator.
 | `CHECKPOINT_FILE_CHECKSUM_VERIFICATION_FAILED` | 4.2.1, 4.3.0 | never raised |  |
 | `CONCURRENT_STREAM_LOG_UPDATE` | 4.2.1, 4.3.0 | raised |  |
 | `CONNECT_INVALID_PLAN.MULTIPLE_PATHS_NOT_SUPPORTED_FOR_STREAMING_SOURCE` | 4.2.1, 4.3.0 | never raised |  |
-| `CONNECT_INVALID_PLAN.STREAMING_QUERY_NOT_FOUND` | 4.2.1, 4.3.0 | never raised |  |
-| `CONNECT_INVALID_PLAN.STREAMING_QUERY_RUN_ID_MISMATCH` | 4.2.1, 4.3.0 | never raised |  |
+| `CONNECT_INVALID_PLAN.STREAMING_QUERY_NOT_FOUND` | 4.2.1, 4.3.0 | raised |  |
+| `CONNECT_INVALID_PLAN.STREAMING_QUERY_RUN_ID_MISMATCH` | 4.2.1, 4.3.0 | raised |  |
 | `DATA_SOURCE_MICRO_BATCH_SCAN_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_BUILD_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `EMITTING_ROWS_OLDER_THAN_WATERMARK_NOT_ALLOWED` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | never raised |  |
+| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | raised |  |
+| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | raised |  |
 | `FLATMAPGROUPSWITHSTATE_USER_FUNCTION_ERROR` | 4.2.1, 4.3.0 | never raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE` | 4.2.1, 4.3.0 | raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.NULL_VALUE` | 4.2.1, 4.3.0 | never raised |  |
@@ -249,7 +249,7 @@ operator and schema checks below apply to the stored state of an operator.
 | `NESTED_SEQUENTIAL_STREAMING_UNION` | 4.2.1, 4.3.0 | never raised |  |
 | `NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING` | 4.2.1, 4.3.0 | raised |  |
 | `NOT_STREAMING_DATASET` | 4.2.1, 4.3.0 | never raised |  |
-| `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` | 4.2.1, 4.3.0 | never raised |  |
+| `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` | 4.2.1, 4.3.0 | raised |  |
 | `REQUIRES_EXPLICIT_NAME_IN_WATERMARK_CLAUSE` | 4.2.1, 4.3.0 | never raised |  |
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAMING_QUERY_UNEXPECTED_RETURN_VALUE` | 4.2.1, 4.3.0 | never raised |  |
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAM_LIFECYCLE_ALREADY_COMPLETED` | 4.2.1, 4.3.0 | never raised |  |

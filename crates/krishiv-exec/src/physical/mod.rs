@@ -47,6 +47,7 @@ mod children;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
+mod order;
 pub mod splits;
 mod stream;
 
@@ -87,7 +88,7 @@ pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
     match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
-    stream_join_predicates, stream_operators, stream_operators_from,
+    stream_join_predicates, stream_operators, stream_operators_over,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -101,7 +102,7 @@ pub use stream::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -885,6 +886,8 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// A streaming query's source (`stream_source`).
     StreamSource(StreamSourcePlan),
+    /// The event time and watermark of a stream (`stream_watermark_v1`).
+    StreamWatermark(StreamWatermarkPlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).

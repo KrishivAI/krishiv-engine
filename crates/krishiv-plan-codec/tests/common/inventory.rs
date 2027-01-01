@@ -26,7 +26,7 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1153,6 +1153,16 @@ pub(crate) fn stream_limit() -> StreamLimitPlan {
     }
 }
 
+/// A stream's watermark, the second of its query.
+pub(crate) fn stream_watermark() -> StreamWatermarkPlan {
+    StreamWatermarkPlan {
+        id: krishiv_types::stream::WatermarkId(1),
+        input: boxed(scan()),
+        column: 2,
+        delay_us: 10_000_000,
+    }
+}
+
 /// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
 pub(crate) fn stream_topn() -> StreamTopNPlan {
     let dedup = stream_dedup();
@@ -1710,6 +1720,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_ingest_mark",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write({
+                    let mut w =
+                        WriteRequest::new(WriteMode::Append, "`c`.`db`.`t`", written_schema());
+                    w.options = BTreeMap::from([(
+                        krishiv_exec::planner::INGEST_MARK_OPTION.to_owned(),
+                        "sensor-7:41:99".to_owned(),
+                    )]);
+                    w.write_id = Some("0b7f3a6e-5c1d-4e2a-9f8b-1a2b3c4d5e6f".to_owned());
+                    w
+                }),
+            },
+        ),
+        (
             "table_write_by_filter",
             PhysNode::TableWrite {
                 input: boxed(scan()),
@@ -1892,6 +1919,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::StreamDedup(stream_dedup_unbounded()),
         ),
         ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        (
+            "stream_watermark",
+            PhysNode::StreamWatermark(stream_watermark()),
+        ),
         ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
         (
             "stream_topn_append",
@@ -3187,6 +3218,19 @@ pub(crate) fn python_eval() -> PhysNode {
     python_call(vec![col(1, "a", DataType::Integer)], Vec::new())
 }
 
+/// A WebAssembly UDF call (`wasm_udf`), in the same node as a Python one: by
+/// name, registration version and content digest.
+pub(crate) fn wasm_eval() -> PhysNode {
+    udf_eval(
+        FunctionId::WasmUdf {
+            name: "wasm_udf".to_owned(),
+            version: 2,
+            digest: std::array::from_fn(|i| u8::try_from(i).unwrap_or(0)),
+        },
+        vec![col(1, "a", DataType::Integer)],
+    )
+}
+
 /// The same with a second argument, passed by name (`py_udf(a, y => a)`).
 pub(crate) fn python_eval_named() -> PhysNode {
     python_call(
@@ -3199,16 +3243,23 @@ pub(crate) fn python_eval_named() -> PhysNode {
 }
 
 fn python_call(args: Vec<Arc<Expr>>, arg_names: Vec<Option<String>>) -> PhysNode {
+    udf_eval(
+        FunctionId::PythonUdf {
+            name: "py_udf".to_owned(),
+            version: 3,
+            eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
+            thread_safe: false,
+            arg_names,
+        },
+        args,
+    )
+}
+
+fn udf_eval(id: FunctionId, args: Vec<Arc<Expr>>) -> PhysNode {
     let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             within_group: Vec::new(),
-            id: FunctionId::PythonUdf {
-                name: "py_udf".to_owned(),
-                version: 3,
-                eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
-                thread_safe: false,
-                arg_names,
-            },
+            id,
             kind: FunctionKind::Scalar,
             args,
             distinct: false,
@@ -3685,6 +3736,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push(("wasm_udf".to_owned(), plan_of(wasm_eval())));
     out.push((
         "python_udf_named_args".to_owned(),
         plan_of(python_eval_named()),

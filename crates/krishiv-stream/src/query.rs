@@ -14,7 +14,7 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::{StateOperatorId, StateSnapshot};
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
+use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit, WatermarkId};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -25,9 +25,10 @@ use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, dr
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
-use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
@@ -43,6 +44,7 @@ use crate::recovery::{
 use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
+use crate::task::Stage;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 
 #[cfg(test)]
@@ -104,6 +106,12 @@ pub trait RunState: StartChecks {
 
     /// Takes back the claim of a run that ended, for the next start.
     fn give_back(&self, _claim: Option<StateClaim>) {}
+
+    /// What removes the durable state that older generations left, for the run of `generation`
+    /// over the checkpoint `store`; `None` when the query has no durable state.
+    fn sweeper(&self, _store: Arc<dyn CheckpointStore>, _generation: u32) -> Option<Sweeper> {
+        None
+    }
 }
 
 impl RunState for Stateless {}
@@ -119,6 +127,10 @@ impl RunState for StateStart {
 
     fn give_back(&self, claim: Option<StateClaim>) {
         StateStart::give_back(self, claim);
+    }
+
+    fn sweeper(&self, store: Arc<dyn CheckpointStore>, generation: u32) -> Option<Sweeper> {
+        StateStart::sweeper(self, store, generation)
     }
 }
 
@@ -216,10 +228,14 @@ pub async fn run_query<C: RunState + Sync>(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
+            let sweeper = checks.sweeper(Arc::new(run.root.clone()), started.generation);
+            let warn = |message: &str| env.warn(message);
+            let sweep = RunSweep::new(sweeper, &*run.clock, &warn);
             let generation = Generation {
                 metadata,
                 started: &started,
                 assignment: &assignment,
+                sweep: &sweep,
             };
             let result = run_generation(&run, &log, generation, profile, env, on_started).await;
             checks.give_back(claim);
@@ -252,6 +268,7 @@ struct Generation<'a> {
     metadata: CheckpointMetadata,
     started: &'a Started,
     assignment: &'a StateAssignment,
+    sweep: &'a RunSweep<'a>,
 }
 
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
@@ -267,6 +284,7 @@ async fn run_generation(
         metadata,
         started,
         assignment,
+        sweep,
     } = generation;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
@@ -346,9 +364,24 @@ async fn run_generation(
         run.parallelism,
         assignment,
     )?;
-    let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
+    let no_data_epochs = (tasks.iter().flat_map(|task| &task.stages))
+        .filter_map(|stage| match stage {
+            Stage::Stateful(op) => Some(op.no_data_epoch()),
+            Stage::Stateless(_) => None,
+        })
+        .collect();
+    let mut task_sources = BTreeMap::new();
+    let mut aligned_tasks = Vec::new();
+    for task in &tasks {
+        match &task.input {
+            LocalInput::Source(source) => {
+                task_sources.insert(task.ctx.task, *source);
+            }
+            LocalInput::Edges(_) => aligned_tasks.push(task.ctx.task),
+        }
+    }
     let mut io = LocalQuery {
-        source: Arc::clone(run.lowered.source()),
+        sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
         tasks,
@@ -369,6 +402,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features.clone(),
         },
@@ -377,7 +413,7 @@ async fn run_generation(
     .start()?;
     on_started(io.canceller());
 
-    let result = async {
+    let epochs = async {
         let cadence = Cadence::from_conf(
             &settings,
             cadence::Profile::EpochBatched {
@@ -393,13 +429,14 @@ async fn run_generation(
             start_header: started.start_header.clone(),
             writer: log.writer(),
             sources: started.sources.clone(),
-            tasks: task_ids,
+            tasks: task_sources.keys().copied().collect(),
+            task_sources,
             limit: run.limit.clone(),
             conf,
             commit_every: cadence.commit_every,
             close_timeout: cadence.close_timeout,
             commit_retry: cadence.commit_retry,
-            aligned_tasks: Vec::new(),
+            aligned_tasks,
             previous: None,
             destructive_hold_back: true,
             released,
@@ -409,7 +446,12 @@ async fn run_generation(
             &io,
             &io,
             config,
-            watermarks(&settings, stored.newest())?,
+            watermarks(
+                &settings,
+                run.lowered.delays_ms(),
+                stored.newest(),
+                restored,
+            )?,
             NoDataRule::new(
                 no_data_batches(&settings),
                 profile == Profile::Triggered(TriggeredKind::Once),
@@ -417,6 +459,7 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
+        .with_no_data_epochs(no_data_epochs)
         .with_retention(retention(log, &settings).await?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
@@ -425,16 +468,20 @@ async fn run_generation(
         // cannot overlap with the call (S0 §2.7).
         epochs.wait_straggler().await;
         result
-    }
-    .await;
+    };
+    let result = sweep.beside(Box::pin(epochs)).await;
     // On every way out: a task inside the user's `foreach` writer would write next to a new start,
     // and one with state would still hold it when the claim on the state goes back.
     io.stop_tasks().await;
+    // A stopped query does not wait for a sweep.
+    if matches!(result, Ok(DriveEnd::Terminated)) {
+        sweep.last().await;
+    }
     result
 }
 
 /// The manifest's entries of the operators that keep state.
-fn stored_operators(
+pub(crate) fn stored_operators(
     assignment: &StateAssignment,
 ) -> Result<BTreeMap<StateOperatorId, StoredOperator>, KrishivError> {
     let mut stored = BTreeMap::new();
@@ -448,6 +495,7 @@ fn stored_operators(
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: operator.descriptor.clone(),
+                places: operator.layout.states.clone(),
                 ttl: None,
             },
         );
@@ -512,17 +560,17 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
 }
 
 /// The checkpoint files a restart continues from.
-struct Stored {
+pub(crate) struct Stored {
     /// The records from the open group on, oldest first, with their file bytes.
     records: Vec<(EpochRecord, Vec<u8>)>,
     /// The newest closed group.
-    committed: Option<EpochId>,
+    pub(crate) committed: Option<EpochId>,
     /// The groups above it whose marker file is damaged: committed again, their files left as they are.
     damaged: Vec<EpochId>,
 }
 
 impl Stored {
-    async fn read(
+    pub(crate) async fn read(
         store: &dyn CheckpointStore,
         durable: Option<EpochId>,
         chain: &[EpochId],
@@ -578,13 +626,13 @@ impl Stored {
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
-    fn newest(&self) -> Option<&EpochRecord> {
+    pub(crate) fn newest(&self) -> Option<&EpochRecord> {
         self.records.last().map(|(record, _)| record)
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
     /// lacks takes the session's.
-    fn conf(
+    pub(crate) fn conf(
         &self,
         pinned: Option<&EpochRecord>,
         line: &str,
@@ -599,7 +647,7 @@ impl Stored {
 
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
-    async fn resume(
+    pub(crate) async fn resume(
         self,
         io: &LocalIo,
         restored: Option<&Manifest>,
@@ -670,7 +718,7 @@ async fn newest_marker(
     Ok((None, damaged))
 }
 
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
@@ -697,10 +745,13 @@ fn ended_splits(manifest: &Manifest) -> BTreeSet<SourceSplit> {
         .collect()
 }
 
-/// The tracker of a query without watermark operators, at the newest record's watermark.
-fn watermarks(
+/// The tracker of a query whose watermarks have these delays, at the later of the newest record's
+/// watermark and the restored manifest's: the record was written before its epoch's rows were seen.
+pub(crate) fn watermarks(
     settings: &BTreeMap<String, String>,
+    delays_ms: &BTreeMap<WatermarkId, i64>,
     newest: Option<&EpochRecord>,
+    restored: Option<&Manifest>,
 ) -> Result<WatermarkTracker, KrishivError> {
     let name = settings
         .get("spark.sql.streaming.multipleWatermarkPolicy")
@@ -708,21 +759,24 @@ fn watermarks(
     let policy = MultipleWatermarkPolicy::from_conf(name).ok_or_else(|| InternalError {
         message: format!("the watermark policy '{name}' passed the settings check"),
     })?;
-    let mut tracker = WatermarkTracker::epoch_batched(policy, BTreeMap::new());
+    let mut tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
     if let Some(record) = newest {
-        tracker.restore(record.context.watermark, i64::MIN);
+        let global_ms = restored
+            .and_then(|m| m.watermarks.values().max())
+            .map_or(i64::MIN, |us| us.div_euclid(1000));
+        tracker.restore(record.context.watermark, global_ms);
     }
     Ok(tracker)
 }
 
-fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
+pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
     settings
         .get("spark.sql.streaming.noDataMicroBatches.enabled")
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
 /// The retained manifests, from the ones found in the checkpoint.
-async fn retention(
+pub(crate) async fn retention(
     log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
 ) -> Result<Retention, KrishivError> {
@@ -768,7 +822,7 @@ async fn check_source(
 
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind;
 /// `state_removed` is false for one that did, whose state stays for the sweep.
-async fn write_end(
+pub(crate) async fn write_end(
     log: &CheckpointLog,
     started: &Started,
     reason: EndReason,

@@ -205,6 +205,9 @@ pub struct ScopedStores {
     config: Arc<Config>,
     sched: Arc<krishiv_io::IoScheduler>,
     cwd: String,
+    /// Whether these stores may open `hdfs://` (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
 }
 
 impl fmt::Debug for ScopedStores {
@@ -226,7 +229,18 @@ impl ScopedStores {
             config,
             sched,
             cwd: cwd.into(),
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
         }
+    }
+
+    /// Lets these stores open `hdfs://`: only for an embedded runtime, as
+    /// `krishiv_store::StoreRegistry::with_local_hdfs` says (ADR 0080).
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
+        self
     }
 
     /// A path locator whose stores under each scope of `sources` sign with that scope's source, registered under
@@ -258,10 +272,15 @@ impl ScopedStores {
         cache_scope: krishiv_io::CacheScope,
         configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
     ) -> Arc<dyn PathLocator> {
-        let registry = configure(
-            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-                .with_cache_scope(cache_scope),
-        );
+        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+            .with_cache_scope(cache_scope);
+        #[cfg(feature = "hdfs")]
+        let registry = if self.local_hdfs {
+            registry.with_local_hdfs()
+        } else {
+            registry
+        };
+        let registry = configure(registry);
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -866,6 +885,16 @@ impl CatalogSetup {
     pub fn setting(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.settings.push((key.into(), value.into()));
         self
+    }
+
+    /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+    pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.settings
+            .iter()
+            .filter(|(key, _)| crate::catalog_decl::is_warehouse_key(key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
     }
 
     /// The factory of one catalog type (a later one of the same type replaces it).
@@ -1701,6 +1730,21 @@ impl crate::Session {
             .inbound
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Inbound { method, credential });
+    }
+
+    /// A handle of this session for one request: whatever it runs reaches the `delegated` catalogs
+    /// with that request's authentication and user token (see [`Self::set_inbound_credential`],
+    /// which records the session's latest instead). Two requests of one session at the same time
+    /// each use their own. The session's state is shared, as with every clone.
+    #[must_use]
+    pub fn with_inbound_credential(
+        &self,
+        method: Method,
+        credential: Option<InboundCredential>,
+    ) -> Self {
+        let mut handle = self.clone();
+        handle.request_inbound = Some(Inbound { method, credential });
+        handle
     }
 
     /// The namespaces directly under `parent` of the declared catalog `catalog` (any letter case)

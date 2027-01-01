@@ -131,6 +131,16 @@ mkdir -p scripts && echo s > scripts/s.sh && git add scripts/s.sh && git commit 
 push_logged ci/on-release || fail "push from a release base was refused"
 [ ! -s "$FAKE_CARGO_LOG" ] || fail "a script-only change on a release base ran cargo: $(cat "$FAKE_CARGO_LOG")"
 echo "ok: a release base is scoped by the branch's own files"
+# The same for a branch cut from a development branch (dev/*).
+git switch -q main && git switch -q -c dev/9.9
+echo d > Cargo.toml && git add Cargo.toml && git commit -q -m dev-only
+KRISHIV_SKIP_TESTS=1 git push -q origin dev/9.9 >/dev/null 2>&1 || fail "dev branch push was refused"
+git fetch -q origin
+git switch -q -c ci/on-dev
+mkdir -p scripts && echo t > scripts/t.sh && git add scripts/t.sh && git commit -q -m dev-script
+push_logged ci/on-dev || fail "push from a dev base was refused"
+[ ! -s "$FAKE_CARGO_LOG" ] || fail "a script-only change on a dev base ran cargo: $(cat "$FAKE_CARGO_LOG")"
+echo "ok: a dev base is scoped by the branch's own files"
 # The tests a push runs are the packages hook-scope names, built in the shared folder without debug info.
 git switch -q main && git switch -q -c feature/crate
 mkdir -p crates/a && echo x > crates/a/x.rs && git add crates && git commit -q -m crate

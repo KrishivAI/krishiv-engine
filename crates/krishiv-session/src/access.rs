@@ -45,7 +45,8 @@ pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_ch
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
-pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use path_prefix::same_place;
+pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
@@ -471,10 +472,24 @@ impl Session {
                 class.name().to_owned()
             }
         };
+        // `ReadOnlyPolicy::for_copy` refuses these before the inner policy is asked, so on such a session
+        // the denial is always the mode's own. The space keeps out a table of the same name in a schema
+        // `system` of another catalog.
+        let history = self.state.hides_history
+            && parameter("securable").is_some_and(|s| {
+                let s = s.to_ascii_lowercase();
+                read_only::HISTORY_TABLES
+                    .iter()
+                    .any(|t| s.ends_with(&format!(" `{}`.`{t}`", crate::system::SYSTEM)))
+            });
         match (not_a_read, a_path) {
             (Some(privilege), _) => statement_not_allowed(reason(read_but_needs(privilege))),
             (None, true) => statement_not_allowed(reason(format!(
                 "{}, but it reads by path",
+                StatementClass::Read.name()
+            ))),
+            (None, false) if history => statement_not_allowed(reason(format!(
+                "{}, but it reads the query history",
                 StatementClass::Read.name()
             ))),
             (None, false) => e,
@@ -645,8 +660,11 @@ impl Session {
         checked: &[(Securable, Privilege)],
         env: &QueryEnv,
     ) -> bool {
-        let Statement::CreateTable(c) = statement else {
-            return false;
+        let c = match statement {
+            Statement::CreateTable(c) => c,
+            // A materialized view creates and owns its table as `CREATE TABLE .. AS` does.
+            Statement::CreatePipelineDataset(c) => &c.table,
+            _ => return false,
         };
         let Securable::Table(t) = securable else {
             return false;

@@ -793,3 +793,36 @@ fn the_creator_of_a_metric_view_owns_it() {
     );
     ok(&ana, "DROP VIEW mv");
 }
+
+/// Creating a materialized view asks what `CREATE TABLE .. AS` asks, and its creator owns it.
+#[cfg(feature = "delta")]
+#[test]
+fn a_materialized_view_belongs_to_its_creator() {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let run = |s: &Session, sql: &str| {
+        tokio.block_on(async {
+            let batches = s.sql(sql).await?.collect().await?;
+            Ok::<usize, KrishivError>(batches.iter().map(arrow_array::RecordBatch::num_rows).sum())
+        })
+    };
+    let ok = |s: &Session, sql: &str| run(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let denied = |s: &Session, sql: &str| {
+        let e = run(s, sql).map(|_| ()).unwrap_err();
+        assert_eq!(e.error_class().name(), DENIED, "{sql}: {e}");
+    };
+    let w = World::new();
+    let (root, ana, bob) = (w.admin(), w.user("ana"), w.user("bob"));
+    ok(&root, "CREATE TABLE src (a INT) USING delta");
+    ok(&root, "INSERT INTO src VALUES (1)");
+    let create = "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src";
+    ok(&root, "GRANT USAGE ON SCHEMA default TO user:ana");
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    denied(&ana, create);
+    ok(&root, "GRANT SELECT ON TABLE src TO user:ana");
+    ok(&ana, create);
+    ok(&root, "INSERT INTO src VALUES (2)");
+    ok(&ana, "REFRESH MATERIALIZED VIEW v");
+    assert_eq!(ok(&ana, "SELECT * FROM v"), 2);
+    denied(&bob, "SELECT * FROM v");
+    run(&bob, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+}
