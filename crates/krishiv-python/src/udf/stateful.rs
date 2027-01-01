@@ -124,7 +124,7 @@ impl StatefulHost for EmbeddedHost {
             let guard = CancelOnDrop(Arc::clone(&call));
             let stopped = pool.stopped();
             pool.submit_long(Box::new(move |py| {
-                run(py, &registered, port, &call, stopped)
+                run(py, &registered, port, &call, stopped);
             }))
             .map_err(|e| InternalError {
                 message: format!("cannot start a thread for a stateful Python function: {e}"),

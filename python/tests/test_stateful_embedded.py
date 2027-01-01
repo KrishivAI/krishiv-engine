@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import struct
+from importlib.util import find_spec
 from typing import Any
 
 import pyarrow as pa
@@ -19,6 +20,9 @@ from krishiv.sql.streaming.stateful_processor_util import TransformWithStateInPa
 from krishiv.sql.types import StructType
 
 KEYS = "k string, v long"
+
+# As in Spark, the three stateful methods are built on `pandas_udf`, which needs pandas.
+needs_pandas = pytest.mark.skipif(find_spec("pandas") is None, reason="needs pandas")
 
 
 def _spark() -> Any:
@@ -66,6 +70,7 @@ class _Totals(StatefulProcessor):
 OUTPUT = "k string, total long, seen long, odd long"
 
 
+@needs_pandas
 def test_a_processor_keeps_each_kind_of_state_per_key() -> None:
     df = _spark().createDataFrame([("a", 1), ("b", 2), ("a", 3), ("a", 4), (None, 5)], KEYS)
     out = df.groupBy("k").transformWithState(_Totals(), OUTPUT, "Update", "None")
@@ -77,6 +82,7 @@ def test_a_processor_keeps_each_kind_of_state_per_key() -> None:
     ]
 
 
+@needs_pandas
 def test_many_keys_come_back_once_each() -> None:
     df = _spark().range(5000).selectExpr("cast(id % 700 as string) k", "id v")
     out = _sorted(df.groupBy("k").transformWithState(_Totals(), OUTPUT, "Update", "None"))
@@ -86,6 +92,7 @@ def test_many_keys_come_back_once_each() -> None:
     assert out == sorted((k, sum(vs), len(vs), sum(v % 2 for v in vs)) for k, vs in want.items())
 
 
+@needs_pandas
 def test_initial_state_is_seen_before_the_rows() -> None:
     spark = _spark()
     df = spark.createDataFrame([("a", 1), ("b", 2)], KEYS)
@@ -96,6 +103,7 @@ def test_initial_state_is_seen_before_the_rows() -> None:
     assert ("b", 2, 1, 0) in rows
 
 
+@needs_pandas
 def test_each_run_starts_from_the_processor_as_it_was_passed() -> None:
     class Counting(_Totals):
         calls = 0
@@ -114,6 +122,7 @@ def test_each_run_starts_from_the_processor_as_it_was_passed() -> None:
     assert processor.calls == 0
 
 
+@needs_pandas
 def test_an_error_of_the_processor_reaches_the_caller_and_the_session_goes_on() -> None:
     class Fails(_Totals):
         def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
@@ -127,10 +136,16 @@ def test_an_error_of_the_processor_reaches_the_caller_and_the_session_goes_on() 
     assert _sorted(grouped.transformWithState(_Totals(), OUTPUT, "Update", "None")) == [("a", 1, 1, 1)]
 
 
-def test_a_limit_ends_the_processors_it_no_longer_needs() -> None:
-    df = _spark().range(20000).selectExpr("cast(id as string) k", "id v")
+@needs_pandas
+def test_a_limit_over_the_output_keeps_whole_rows_and_the_session_goes_on() -> None:
+    # The engine stores all output of a Python relation before it reads any, so every key still runs.
+    spark = _spark()
+    df = spark.range(500).selectExpr("cast(id as string) k", "id v")
     out = df.groupBy("k").transformWithState(_Totals(), OUTPUT, "Update", "None")
-    assert len(out.limit(3).collect()) == 3
+    rows = _rows(out.limit(3))
+    assert len({row[0] for row in rows}) == 3
+    assert all(row == (row[0], int(row[0]), 1, int(row[0]) % 2) for row in rows)
+    assert len(_rows(out)) == 500
 
 
 def test_pandas_frames() -> None:
