@@ -171,13 +171,13 @@ impl PlanBuilder {
             if file.content != ContentKind::Data {
                 return Err(format!(
                     "the scan task of {} reads a delete file as data",
-                    file.path
+                    file_name(&file.path)
                 ));
             }
             if task.residual_filter.is_some_and(|f| !always_true(&f)) {
                 return Err(format!(
                     "the scan task of {} has a residual filter, and no filter was sent",
-                    file.path
+                    file_name(&file.path)
                 ));
             }
             let assigned = self.assign(
@@ -191,7 +191,10 @@ impl PlanBuilder {
                 .insert(file.path.clone(), Arc::clone(&assigned))
                 .is_some()
             {
-                return Err(format!("the data file {} is in two scan tasks", file.path));
+                return Err(format!(
+                    "the data file {} is in two scan tasks",
+                    file_name(&file.path)
+                ));
             }
             self.tasks.push(FileScanTask {
                 file: Arc::new(self.entry(file)),
@@ -227,6 +230,7 @@ impl PlanBuilder {
         references: &[u64],
         deletes: &[DeleteFileEntry],
     ) -> Result<TaskDeletes, String> {
+        let name = file_name(path);
         let mut out = TaskDeletes::default();
         let mut seen = HashSet::new();
         for &at in references {
@@ -235,7 +239,7 @@ impl PlanBuilder {
                 .and_then(|i| deletes.get(i))
                 .ok_or_else(|| {
                     format!(
-                        "the scan task of {path} refers to delete file {at} of an answer with {}",
+                        "the scan task of {name} refers to delete file {at} of an answer with {}",
                         deletes.len()
                     )
                 })?;
@@ -247,8 +251,9 @@ impl PlanBuilder {
                 && named != path
             {
                 return Err(format!(
-                    "the scan task of {path} refers to the delete file {}, which is for {named}",
-                    file.path
+                    "the scan task of {name} refers to the delete file {}, which is for {}",
+                    file_name(&file.path),
+                    file_name(named)
                 ));
             }
             match delete.kind {
@@ -260,11 +265,11 @@ impl PlanBuilder {
                     if self.deletes.insert(key, Arc::clone(&vector)).is_some() {
                         return Err(format!(
                             "a deletion vector of {} is named by two data files",
-                            file.path
+                            file_name(&file.path)
                         ));
                     }
                     if out.deletion_vector.replace(vector).is_some() {
-                        return Err(format!("the data file {path} has two deletion vectors"));
+                        return Err(format!("the data file {name} has two deletion vectors"));
                     }
                 }
                 DeleteKind::PositionDelete => out.position_deletes.push(self.shared(delete)?),
@@ -295,14 +300,20 @@ impl PlanBuilder {
         } else {
             Err(format!(
                 "the delete file {} is described in two ways",
-                file.path
+                file_name(&file.path)
             ))
         }
     }
 
     fn delete_file(&self, wire: WireFile) -> Result<DeleteFileEntry, String> {
-        let file = self.content_file(wire)?;
-        let path = &file.path;
+        let mut file = self.content_file(wire)?;
+        // Only a deletion vector is a part of its file. The others are read whole and once per path, so a range
+        // must not make two entries of one file.
+        if file.format != FileFormatKind::Puffin {
+            file.content_offset = None;
+            file.content_size_in_bytes = None;
+        }
+        let path = file_name(&file.path);
         let kind = match file.content {
             ContentKind::Data => {
                 return Err(format!(
@@ -344,7 +355,8 @@ impl PlanBuilder {
     }
 
     fn content_file(&self, wire: WireFile) -> Result<ContentFile, String> {
-        let path = wire.file_path;
+        let full_path = wire.file_path;
+        let path = file_name(&full_path);
         if wire.key_metadata.is_some_and(|v| !v.is_null()) {
             return Err(format!("the file {path} is encrypted"));
         }
@@ -362,7 +374,7 @@ impl PlanBuilder {
             "puffin" => FileFormatKind::Puffin,
             _ => return Err(format!("the file {path} has an unknown format")),
         };
-        let partition = self.partition(&path, wire.spec_id, wire.partition)?;
+        let partition = self.partition(path, wire.spec_id, wire.partition)?;
         let counts = |map| counts(map).map_err(|e| format!("the file {path} has {e}"));
         let bounds = |map| {
             self.bounds(map)
@@ -388,10 +400,11 @@ impl PlanBuilder {
             referenced_data_file: wire.referenced_data_file,
             content_offset: wire.content_offset,
             content_size_in_bytes: wire.content_size_in_bytes,
-            path,
+            path: full_path,
         })
     }
 
+    /// `path` is for the errors.
     fn partition(
         &self,
         path: &str,
@@ -454,6 +467,19 @@ impl PlanBuilder {
             .zip(values)
             .filter_map(|(id, v)| Some((id, bound(&v, self.types.get(&id)?)?)))
             .collect())
+    }
+}
+
+/// What an error says of a file: the plain start of its name. A catalog's path may hold credentials or be a signed
+/// URL, and these errors come before the check of the locations.
+fn file_name(path: &str) -> &str {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let name = path.rsplit(['/', '@']).next().unwrap_or_default();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let end = name.find(|c| !plain(c)).unwrap_or(name.len()).min(128);
+    match &name[..end] {
+        "" => "(name not shown)",
+        name => name,
     }
 }
 

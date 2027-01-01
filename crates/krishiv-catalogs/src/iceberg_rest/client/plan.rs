@@ -11,7 +11,7 @@
 //! - **Resends.** A request is sent once, and once more after a 401 when the token can be renewed. Only when the
 //!   catalog advertises `idempotency-key-lifetime` do the two `POST`s carry an `Idempotency-Key` (a UUIDv7 made for
 //!   the operation, the same on every send of it within that lifetime), and then a lost answer or a 5xx is asked for
-//!   once more, within the lifetime and the one deadline of the call.
+//!   once more, within the lifetime and the one deadline of the call. After such an answer no other key is made.
 //! - **Answers** are the raw bytes under the client's caps of bytes and depth: the connector parses them. They may hold credentials.
 
 use std::time::{Duration, Instant};
@@ -87,6 +87,10 @@ struct Key {
     lifetime: Duration,
     /// When it was first sent.
     sent: Option<Instant>,
+    /// Whether a request with it had no certain answer: the operation may have been done, so the key is kept.
+    unsure: bool,
+    /// Whether a request was not sent because the kept key was past its lifetime.
+    ran_out: bool,
 }
 
 impl Key {
@@ -95,6 +99,8 @@ impl Key {
             value: uuid::Uuid::now_v7().to_string(),
             lifetime,
             sent: None,
+            unsure: false,
+            ran_out: false,
         }
     }
 
@@ -103,14 +109,18 @@ impl Key {
         self.sent.is_none_or(|at| at.elapsed() < self.lifetime)
     }
 
-    /// The key for a request sent now. One past its lifetime is replaced: it comes here only after the catalog
-    /// refused the token of the earlier request, which therefore did nothing.
-    fn header(&mut self) -> String {
+    /// The key for a request sent now. One past its lifetime is replaced when the catalog refused the token of
+    /// every earlier request, which therefore did nothing; `None` when one of them may have been done.
+    fn header(&mut self) -> Option<String> {
         if !self.lives() {
+            if self.unsure {
+                self.ran_out = true;
+                return None;
+            }
             *self = Self::new(self.lifetime);
         }
         self.sent.get_or_insert_with(Instant::now);
-        self.value.clone()
+        Some(self.value.clone())
     }
 }
 
@@ -315,7 +325,19 @@ impl RestClient {
                 Err(RestError::Status { status, .. }) => *status >= 500,
                 _ => false,
             };
-        Ok(if again { send(&mut key) } else { first })
+        if !again {
+            return Ok(first);
+        }
+        if let Some(key) = &mut key {
+            key.unsure = true;
+        }
+        let second = send(&mut key);
+        // A key that ran out before the resend: the first answer stands.
+        Ok(if key.is_some_and(|k| k.ran_out) {
+            first
+        } else {
+            second
+        })
     }
 
     #[expect(
@@ -351,9 +373,14 @@ impl RestClient {
                 request.headers.extend(self.delegation_headers());
             }
             request.headers.extend(act_as.clone());
-            request
-                .headers
-                .extend(key.as_mut().map(|k| ("Idempotency-Key", k.header())));
+            if let Some(key) = key {
+                let Some(value) = key.header() else {
+                    return Err(RestError::Transport(
+                        "the idempotency key ran out before the resend".to_owned(),
+                    ));
+                };
+                request.headers.push(("Idempotency-Key", value));
+            }
             request.bearer.clone_from(&bearer);
             let mut response = self.http.call(request, deadline)?;
             if matches!(response.status, 200 | 204) {

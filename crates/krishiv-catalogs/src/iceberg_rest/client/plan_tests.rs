@@ -161,6 +161,44 @@ fn a_key_is_replaced_only_after_its_lifetime() {
     let first = key.header();
     assert!(!key.lives());
     assert_ne!(first, key.header());
+    key.unsure = true;
+    assert_eq!(key.header(), None, "the operation may have been done");
+}
+
+/// The first request may have been done, so the resend never goes out under another key: here the key runs out while
+/// the catalog refuses the table's token.
+#[test]
+fn a_resend_makes_no_new_key() {
+    let config = json!({
+        "defaults": {}, "overrides": {}, "endpoints": ALL, "idempotency-key-lifetime": "PT1S",
+    });
+    let config = config.to_string();
+    let mut calls = 0;
+    let server = serve(move |r| {
+        if r.target.starts_with("/v1/config") {
+            return Reply::Json(200, config.clone());
+        }
+        calls += 1;
+        match calls {
+            1 => failed(503, "X"),
+            2 => {
+                std::thread::sleep(Duration::from_millis(1100));
+                failed(419, "X")
+            }
+            _ => ok("late"),
+        }
+    });
+    let (c, who, ns) = (client(&server), RestCaller::server(), ["db".to_owned()]);
+    let own = SecretString::new("table-token");
+    let e = c
+        .plan_scan_as(&who, &mut Some(&own), &ns, "t", b"{}")
+        .unwrap_err();
+    assert!(e.to_string().contains("503"), "{e}");
+    let seen = sent(&server);
+    // One on a machine so slow that the key ran out before the resend.
+    assert!(seen.len() <= 2, "{}", seen.len());
+    let keys: Vec<_> = seen.iter().map(|s| s.header("idempotency-key")).collect();
+    assert!(keys.iter().all(|k| k.is_some() && *k == keys[0]));
 }
 
 #[test]

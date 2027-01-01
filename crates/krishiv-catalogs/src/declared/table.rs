@@ -1550,7 +1550,8 @@ impl RestCommitTransport for RestCommitter {
             .into());
         };
         // The catalog may have taken the planning over since the write began: its next attempt would read the
-        // manifests. After a request whose answer was lost, this leaves the outcome unknown and the files kept.
+        // manifests. The commit loop sends nothing after this class of error; after a request whose answer was
+        // lost, the outcome is unknown and the files are kept.
         if t.planned_by_server() {
             return Err(unsupported(format!(
                 "writing the Iceberg REST table {}, whose scans the catalog plans",

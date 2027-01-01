@@ -46,6 +46,8 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Not applied: a 503.
+    Unavailable,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
 }
@@ -124,6 +126,9 @@ impl Lake {
             }});
             return Reply::Json(403, error.to_string());
         }
+        if matches!(fault, Fault::Unavailable) {
+            return Reply::Json(503, "{}".to_owned());
+        }
         self.version += 1;
         let next = format!(
             "{}/metadata/v{}-rest.metadata.json",
@@ -135,8 +140,10 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
-                    // `RefusedWithClass` returned above.
-                    Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
+                    // The other two returned above.
+                    Fault::LostAfterApply | Fault::Unavailable | Fault::RefusedWithClass => {
+                        Reply::Raw(Vec::new())
+                    }
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),
@@ -401,7 +408,8 @@ fn a_409_after_a_foreign_commit_is_rebased() {
 fn a_write_stops_when_the_catalog_takes_over_the_planning() {
     let data_files =
         |dir: &std::path::Path| std::fs::read_dir(dir.join("db/t/data")).unwrap().count();
-    for lost in [false, true] {
+    for fault in [None, Some(Fault::LostAfterApply), Some(Fault::Unavailable)] {
+        let lost = fault.is_some();
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
         for (key, value) in [
@@ -411,8 +419,7 @@ fn a_write_stops_when_the_catalog_takes_over_the_planning() {
         ] {
             table.metadata["properties"][format!("commit.status-check.{key}")] = value.into();
         }
-        let script: &[Fault] = if lost { &[Fault::LostAfterApply] } else { &[] };
-        let (server, lake) = catalog(&table, script);
+        let (server, lake) = catalog(&table, fault.as_slice());
         let io = LocalIo::new(dir.path()).unwrap();
         let cat = built(&server, Some("true")).unwrap();
         let writer = open(&cat, &io);
@@ -422,27 +429,18 @@ fn a_write_stops_when_the_catalog_takes_over_the_planning() {
         let (sent, files) = (commits(&server), data_files(dir.path()));
         lake.lock().unwrap().server_planned = true;
         let e = append(&*writer, &[(5, "e")]).unwrap_err();
+        // Never sent again: a request that was not applied the first time would commit now.
+        assert_eq!(commits(&server), sent + 1, "{fault:?}: {e}");
+        assert!(
+            e.to_string().contains("whose scans the catalog plans"),
+            "{e}"
+        );
         if lost {
-            // The probes stay without an answer: the same attempt once more, which its base check refuses.
-            let bodies: Vec<String> = server
-                .seen()
-                .iter()
-                .filter(|s| s.method == "POST" && path(s) == TABLE)
-                .map(|s| s.body.clone())
-                .collect();
-            assert_eq!(bodies.len(), sent + 2, "{e}");
-            assert_eq!(bodies[sent], bodies[sent + 1]);
             assert_eq!(
                 e.error_class(),
                 ErrorClass::KrishivIcebergCommitStateUnknown
             );
             assert!(data_files(dir.path()) > files, "the files were deleted");
-        } else {
-            assert_eq!(commits(&server), sent + 1, "{e}");
-            assert!(
-                e.to_string().contains("whose scans the catalog plans"),
-                "{e}"
-            );
         }
     }
 }

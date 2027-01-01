@@ -217,8 +217,8 @@ fn a_delete_file_is_described_in_one_way() {
     let of = |name: &str, delete: &Value| {
         answer(std::slice::from_ref(delete), &[task(&data(name), &[0])])
     };
-    let e = equality("e");
-    let (plan, _) = plan(&[of("a", &e), of("b", &e)]).unwrap();
+    let (e, read) = (equality("e"), plan);
+    let (plan, _) = read(&[of("a", &e), of("b", &e)]).unwrap();
     assert!(std::sync::Arc::ptr_eq(
         &plan.tasks[0].deletes.equality_deletes[0],
         &plan.tasks[1].deletes.equality_deletes[0],
@@ -229,6 +229,69 @@ fn a_delete_file_is_described_in_one_way() {
     ] {
         let other = with(equality("e"), change);
         refused(&[of("a", &e), of("b", &other)], "described in two ways");
+        // Such a file is read once per path: a range is no second file.
+        let ranged = with(
+            other,
+            json!({ "content-offset": 4, "content-size-in-bytes": 40 }),
+        );
+        refused(&[of("a", &e), of("b", &ranged)], "described in two ways");
+    }
+    for file in [equality("e"), position("e")] {
+        let ranged = with(file.clone(), json!({ "content-offset": 4 }));
+        let (both, _) = read(&[of("a", &file), of("b", &ranged)]).unwrap();
+        assert_eq!(both.delete_files.len(), 1);
+    }
+}
+
+/// The errors come before the check of the locations, so a path may hold anything.
+#[test]
+fn an_error_shows_no_more_of_a_path_than_a_file_name() {
+    for (path, shown) in [
+        (
+            "s3://key:hidden@bucket/hidden/f-1.parquet?X-Amz-Signature=hidden#hidden",
+            "f-1.parquet",
+        ),
+        ("https://h/f.parquet?next=/hidden", "f.parquet"),
+        ("s3://key:hidden@bucket", "bucket"),
+        ("s3://h/f.parquet%3Fsig=hidden", "f.parquet"),
+        ("s3://h/hidden/", "(name not shown)"),
+        ("s3://h/\u{e9}hidden", "(name not shown)"),
+    ] {
+        let (a, e) = (data(path), equality(path));
+        let no_columns = with(e.clone(), json!({ "equality-ids": [] }));
+        let other = with(e.clone(), json!({ "record-count": 11 }));
+        let meant = with(
+            position(path),
+            json!({ "referenced-data-file": format!("{path}x") }),
+        );
+        let v = vector(path, 4);
+        let twice = [task(&a, &[]), task(&a, &[])];
+        for wrong in [
+            answer(
+                &[],
+                &[task(&with(a.clone(), json!({ "key-metadata": "00" })), &[])],
+            ),
+            answer(&[], &[task(&with(a.clone(), json!({ "spec-id": 9 })), &[])]),
+            answer(
+                &[],
+                &[task(&with(a.clone(), json!({ "partition": [1] })), &[])],
+            ),
+            answer(&[], &[task(&e, &[])]),
+            answer(&[], &[task(&a, &[7])]),
+            answer(&[], &twice),
+            answer(std::slice::from_ref(&a), &[]),
+            answer(&[no_columns], &[]),
+            answer(&[meant], &[task(&a, &[0])]),
+            answer(&[e.clone(), other], &[task(&a, &[0, 1])]),
+            answer(
+                std::slice::from_ref(&v),
+                &[task(&a, &[0]), task(&data("b"), &[0])],
+            ),
+            answer(&[v, vector(path, 44)], &[task(&a, &[0, 1])]),
+        ] {
+            let e = plan(&[wrong]).err().unwrap();
+            assert!(e.contains(shown) && !e.contains("hidden"), "{e}");
+        }
     }
 }
 
