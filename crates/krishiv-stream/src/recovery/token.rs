@@ -121,6 +121,29 @@ impl WriterClaim {
             && log.above(last_slot, self.token).await?.is_none())
     }
 
+    /// Whether the log as it is now lets this start pass its token and request checks. Writes nothing.
+    ///
+    /// A caller that stops a running query to make room for this start asks first, so that a start
+    /// the log refuses leaves that query running. The start makes the same checks again.
+    ///
+    /// # Errors
+    /// `KRISHIV_STREAM_WRITER_FENCED` when the log refuses the claim, and the store's errors.
+    pub async fn check_start(&self, log: &CheckpointLog) -> Result<(), KrishivError> {
+        loop {
+            let mut view = log.view().await?;
+            self.check_head(&view)?;
+            match self.check_request(log, &mut view).await {
+                // The running query added an entry in between: what was read is out of date.
+                Err(Stop::Moved) => {}
+                Err(Stop::Refused(e)) => return Err(e),
+                // Ends about the chosen checkpoint, which this does not look at.
+                Ok(()) | Err(Stop::Unusable { .. } | Stop::AlreadyStarted { .. }) => {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     /// Whether the head allows this start: its token is not below the log's highest, and an
     /// in-run restart follows the run's own newest entry.
     pub(super) fn check_head(&self, view: &LogView) -> Result<(), KrishivError> {
