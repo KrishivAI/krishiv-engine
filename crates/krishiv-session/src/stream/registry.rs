@@ -26,6 +26,7 @@ use krishiv_common::error::{
     KrishivStreamTooManyQueries,
 };
 use krishiv_stream::coordinator::drive::DriveEnd;
+use krishiv_stream::recovery::WriterClaim;
 use krishiv_stream::sinks::memory::MemoryTables;
 use tokio::sync::watch;
 
@@ -163,6 +164,8 @@ pub(super) struct NewQuery {
     pub(super) run_id: String,
     pub(super) name: Option<String>,
     pub(super) guarantee: DeliveryGuarantee,
+    /// The writer it starts as.
+    pub(super) claim: WriterClaim,
     /// Whether the checkpoint would take this start. Asked only before an active run of the same id is stopped for it:
     /// a start that is refused leaves that run as it is.
     pub(super) admitted: BoxFuture<'static, Result<(), KrishivError>>,
@@ -334,6 +337,7 @@ where
         run_id: new.run_id,
         name: new.name,
         runtime: Arc::downgrade(&state.runtime),
+        claim: new.claim,
         owner: crate::sessions::owner_key(&state.principal),
         conf: Arc::clone(&state.conf),
         streams: Arc::clone(&state.streams),
@@ -359,6 +363,11 @@ where
     });
     let operates = operates_sessions(state).await;
     if let Some(old) = admit(state, &q, Some(operates))? {
+        // An active run that is still starting may not be in the log yet. One that this start would lose against is
+        // waited for, so that the log answers with it.
+        if q.claim.is_behind(&old.claim) {
+            old.wait_until(|s| s.phase != Phase::Starting).await;
+        }
         new.admitted.await?;
         tracing::warn!(
             "Stopping existing streaming query [id={}, runId={}], as a new run is being started.",
