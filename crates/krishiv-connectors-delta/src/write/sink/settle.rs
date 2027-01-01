@@ -10,6 +10,7 @@ use delta_kernel::expressions::{Expression as KExpr, Predicate as Pred, Predicat
 use delta_kernel::schema::DataType;
 use delta_kernel::snapshot::SnapshotRef;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::IngestMarks;
 use object_store::path::Path;
 
 use super::{DeltaWriteSink, Failure, Mode, internal, select_removes};
@@ -53,6 +54,8 @@ impl DeltaWriteSink {
             table: table.name().to_owned(),
             write_id: self.write_id.clone(),
             idempotency_key: self.idempotency_key.clone(),
+            // The statement's, not a task's: `settle` gives them to the commit.
+            ingest_marks: IngestMarks::default(),
             operation: CommitOperation::Write,
             operation_parameters: parameters,
             operation_metrics: vec![
@@ -106,6 +109,13 @@ impl DeltaWriteSink {
             && !adds_column
         {
             release();
+            if !self.ingest_marks.is_empty() {
+                // A caller that took this for a commit would move its stream past rows that a
+                // resuming client then sends again.
+                return Err(Failure::NotCommitted(internal(
+                    "a push-ingest write without rows has no commit to hold its mark",
+                )));
+            }
             self.outcome
                 .set(outcome::skipped(table.snapshot().version()));
             return Ok(false);
@@ -176,7 +186,13 @@ impl DeltaWriteSink {
         // The committer deletes the files that no commit can hold.
         let ops = self.options.evolution.as_ref().map(|e| e.ops.clone());
         let committed = DeltaCommitter::new(engine, table.name(), table.snapshot(), self.limits)
-            .commit_evolving(key, vec![part], read_set, ops.unwrap_or_default())
+            .commit_evolving(
+                key,
+                vec![part],
+                read_set,
+                ops.unwrap_or_default(),
+                self.ingest_marks.clone(),
+            )
             .await
             .map_err(|f| Failure::Unknown(f.error))?
             .committed;

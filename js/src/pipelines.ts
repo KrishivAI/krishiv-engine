@@ -63,6 +63,14 @@ export interface MemberPlan {
   schema: unknown;
   /** Whether it is refreshed only because it reads a selected dataset. */
   downstream: boolean;
+  /** Whether it runs a function or a data source a user wrote, directly or in a view it reads. */
+  userCode: boolean;
+  /** Whether an AUTO CDC flow writes it. */
+  autoCdc: boolean;
+  /** The actions of the checks its table properties declare. The checks are not evaluated yet. */
+  checkActions: string[];
+  /** What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets. */
+  connections: string[];
 }
 
 export interface PipelinePlan {
@@ -84,6 +92,10 @@ export interface MemberRun {
   member: string;
   status: string;
   refreshId: string | null;
+  /** What the refresh was: `initial`, `incremental` or `full`; `null` when the record does not say. */
+  refreshKind: string | null;
+  /** Why, when it was not the first or an ordinary refresh, such as `full_refresh_requested`. */
+  refreshReasons: string[];
   errorClass: string | null;
   downstream: boolean;
 }
@@ -128,11 +140,13 @@ export interface PipelineStatus {
 /* The engine's JSON (`crates/krishiv-session/src/pipelines/json.rs`). */
 interface MemberPlanJson {
   name: string; change: string; decision: string | null; effect: string; refresh_reasons: string[];
-  lints: string[]; schema: unknown; downstream: boolean;
+  lints: string[]; schema: unknown; downstream: boolean; user_code: boolean; auto_cdc: boolean;
+  check_actions: string[]; connections: string[];
 }
 interface PlanJson { pipeline_id: string | null; version: number | null; members: MemberPlanJson[] }
 interface MemberRunJson {
-  member: string; status: string; refresh_id: string | null; error_class: string | null; downstream: boolean;
+  member: string; status: string; refresh_id: string | null; refresh_kind: string | null; refresh_reasons: string[];
+  error_class: string | null; downstream: boolean;
 }
 interface RunJson {
   run_id: string; pipeline_id: string; version: number; trigger: string; triggered_by: string; run_as: string;
@@ -159,6 +173,10 @@ function planOf(j: PlanJson): PipelinePlan {
       lints: m.lints,
       schema: m.schema,
       downstream: m.downstream,
+      userCode: m.user_code,
+      autoCdc: m.auto_cdc,
+      checkActions: m.check_actions,
+      connections: m.connections,
     })),
   };
 }
@@ -182,6 +200,8 @@ function runOf(j: RunJson): PipelineRun {
       member: m.member,
       status: m.status,
       refreshId: m.refresh_id,
+      refreshKind: m.refresh_kind,
+      refreshReasons: m.refresh_reasons,
       errorClass: m.error_class,
       downstream: m.downstream,
     })),

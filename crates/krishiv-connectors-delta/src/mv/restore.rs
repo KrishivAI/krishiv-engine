@@ -152,6 +152,7 @@ impl DeltaMvTable {
                 table: name.clone(),
                 write_id: file_uuid(),
                 idempotency_key: Some(key.clone()),
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: CommitOperation::Custom("RESTORE"),
                 operation_parameters: vec![
                     ("version".to_owned(), Some(target.to_string())),

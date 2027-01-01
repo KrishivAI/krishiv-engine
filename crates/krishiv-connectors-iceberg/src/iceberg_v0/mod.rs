@@ -88,6 +88,8 @@ mod cherrypick_golden_tests;
 #[cfg(test)]
 mod commit_history_tests;
 #[cfg(test)]
+mod commit_ingest_tests;
+#[cfg(test)]
 mod commit_keep_tests;
 #[cfg(test)]
 mod commit_tests;

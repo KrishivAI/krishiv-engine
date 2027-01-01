@@ -13,7 +13,9 @@ use arrow_array::{Int64Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
-use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivUnsupportedFeature,
+};
 use krishiv_exec::Result;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -23,7 +25,11 @@ use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 const FORMAT: &str = "rate-micro-batch";
 const SPLIT: &str = "0";
-const OFFSET_VERSION: u16 = 1;
+/// Not `rate`'s 2: the two offsets have the same size, so only this tells them apart.
+const OFFSET_VERSION: u16 = 3;
+/// What both rate sources wrote in development builds, never in a release. Neither reads it: it does not say which
+/// of the two wrote it.
+const FIRST_OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// The most `numPartitions` accepted: the planner's partition limit
 /// (`krishiv_optimizer::partition_advice::MAX_PARTITIONS`), so the unit list stays small.
@@ -290,6 +296,14 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
+        if [FIRST_OFFSET_VERSION, 2].contains(&offset.version) {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a restart from a checkpoint of another source type (`rate`), or of a development \
+                          build that did not record the type"
+                    .into(),
+            }
+            .into());
+        }
         if offset.version != OFFSET_VERSION {
             return Err(internal("a rate offset of an unknown version"));
         }
@@ -372,4 +386,19 @@ fn internal(message: &str) -> KrishivError {
         message: message.to_owned(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_offset_that_names_this_source_is_read() {
+        let at = |version| Position::decode(&SourceOffset::new(version, &[0; 16]));
+        assert!(at(3).is_ok());
+        for version in [FIRST_OFFSET_VERSION, 2] {
+            let refused = at(version).map(|_| ()).unwrap_err().to_string();
+            assert!(refused.contains("another source type"), "{refused}");
+        }
+    }
 }
